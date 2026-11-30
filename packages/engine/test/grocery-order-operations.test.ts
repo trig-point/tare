@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import type { TestContext } from "node:test";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { loadConfig } from "../src/config.ts";
 import * as orders from "../src/grocery/order-operations.ts";
@@ -34,11 +33,6 @@ const result = async (...args: Parameters<typeof json>) => {
   return body.error ? `${status} ${body.error.code}` : String(status);
 };
 
-function enable(context: TestContext) {
-  orders.setGroceryOrderIssuersForTest(data.enabled);
-  context.after(() => orders.setGroceryOrderIssuersForTest());
-}
-
 test("both issuers default to disabled and write no rows", async (context) => {
   const { admin, database } = await pantryHarness(context);
   for (const issuer of ["doordash", "instacart"]) {
@@ -61,8 +55,8 @@ test("browser routes refuse non-owners and admit their fallback owner session", 
     config,
     pantry: unused as never,
     stock: unused as never,
+    groceryOrderIssuers: data.enabled,
   });
-  enable(context);
   for (const [index, suffix] of paths.entries()) {
     const path = root + suffix;
     assert.equal(await result(member, path, bodies[index]), "403 forbidden");
@@ -75,7 +69,7 @@ test("browser routes report disabled Grocy", async (context) => {
   assert.equal(status, "503 pantry_disabled");
 });
 test("Access service credentials edit through HTTP and MCP, and cannot ignore", async (context) => {
-  const setup = await pantryHarness(context);
+  const setup = await pantryHarness(context, data.enabled);
   const { app, admin } = setup;
   const client = await auth.mcpSession(context, setup, admin.user.id);
   const actor = { sub: "", common_name: "example-agent" };
@@ -85,7 +79,6 @@ test("Access service credentials edit through HTTP and MCP, and cannot ignore", 
     request: async (path: string, init?: RequestInit) =>
       app.request(path, { ...init, headers }),
   };
-  enable(context);
   for (const [index, suffix] of paths.entries()) {
     const status = await result(service, root + suffix, bodies[index]);
     assert.equal(status, index < 2 ? "200" : "403 forbidden");
@@ -94,7 +87,7 @@ test("Access service credentials edit through HTTP and MCP, and cannot ignore", 
   for (const mode of ["access", "fallback"] as const) {
     const exposed = agentOperationsFor(mode).map(({ name }) => name);
     const matched = names.filter((name) => exposed.includes(name));
-    assert.deepEqual(matched, names.slice(0, 2));
+    assert.deepEqual(matched, ["record_grocery_order", "amend_grocery_order"]);
   }
   for (const name of names)
     assert.ok(isGroceryOperation(name) && isPantryOperation(name));
@@ -131,18 +124,61 @@ test("Access service credentials edit through HTTP and MCP, and cannot ignore", 
   assert.deepEqual([response.status, await response.text()], [200, ""]);
 });
 test("request bytes and line count are capped independently", async (context) => {
-  const { admin } = await pantryHarness(context);
-  const lines = Array.from({ length: 60 }, (_, index) => data.orderLine(index));
+  const setup = await pantryHarness(context, data.enabled);
+  const { admin } = setup;
+  const client = await auth.mcpSession(context, setup, admin.user.id);
+  const ascii = {
+    name: "n".repeat(120),
+    pack_text: "p".repeat(120),
+    issuer_product_id: "s".repeat(128),
+    barcode: "9".repeat(48),
+  };
+  const lines = Array.from({ length: 60 }, (_, index) => {
+    const line = data.orderLine(index);
+    return {
+      ...line,
+      ...ascii,
+      source_line_id: line.source_line_id.padEnd(64, "x"),
+    };
+  });
   const body = { ...data.orderPayload, lines };
-  const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
-  assert.ok(bytes(body) < 49_152);
-  const crowded = { ...body, lines: [...lines, data.orderLine(60)] };
-  const countError = await result(admin, root, crowded);
+  assert.equal(await result(admin, root, body), "200", "HTTP 60 lines");
+  const name = "record_grocery_order";
+  const accepted = await client.callTool({ name, arguments: body });
+  assert.partialDeepStrictEqual(accepted.structuredContent, { repeat: true });
+  const crowded = [...lines, data.orderLine(60)];
+  const countError = await result(admin, root, { ...body, lines: crowded });
   assert.equal(countError, "400 grocery_order_too_large");
+  const calls = [
+    [name, { ...body, lines: crowded }],
+    ["amend_grocery_order", { ...change, lines: crowded }],
+  ] as const;
+  for (const [tool, args] of calls) {
+    const reply = await client.callTool({ name: tool, arguments: args });
+    const expected = JSON.stringify({
+      error: { code: "grocery_order_too_large" },
+    });
+    assert.partialDeepStrictEqual(
+      reply,
+      {
+        isError: true,
+        content: [{ type: "text", text: expected }],
+      },
+      tool,
+    );
+  }
   const text = "\u0001".repeat(120);
   const fields = { name: text, pack_text: text, issuer_product_id: text };
   const large = lines.slice(0, 23).map((line) => ({ ...line, ...fields }));
-  const oversized = { ...body, lines: large };
-  assert.ok(bytes(oversized) > 49_152);
-  assert.equal(await result(admin, root, oversized), "413 body_too_large");
+  assert.equal(
+    await result(admin, root, { ...body, lines: large }),
+    "413 body_too_large",
+  );
+});
+
+test("ill-formed source line ID is rejected before SQLite can replace it", async (context) => {
+  const { admin } = await pantryHarness(context, data.enabled);
+  const lines = [{ ...data.orderLine(0), source_line_id: "line-\ud800" }];
+  const input = { ...data.orderPayload, lines };
+  assert.equal(await result(admin, root, input), "400 invalid_request");
 });

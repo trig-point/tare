@@ -48,6 +48,14 @@ test("an 18-line order replays regardless of payload line order", (context) => {
   const replay = record({ lines: lines.toReversed() });
   assert.deepEqual(replay, { ...first, repeat: true });
   assert.throws(() => record(), /grocery_order_exists/);
+  assert.throws(
+    () => record({ lines, placed_at: data.cutoff }),
+    /grocery_order_exists/,
+  );
+  assert.throws(
+    () => record({ lines, delivered_at: data.cutoff }),
+    /grocery_order_exists/,
+  );
 });
 test("amend changes open lines, appends and keeps original replay", (context) => {
   const { record, amend, rows } = setup(context);
@@ -60,6 +68,22 @@ test("amend changes open lines, appends and keeps original replay", (context) =>
   assert.equal(rows(order_id)[0]?.delivered_micros, 2_500_000);
   assert.deepEqual(amend([], 2), { ...amended, repeat: true });
   assert.deepEqual(record({ lines }), { ...amended, repeat: true });
+});
+test("amend keeps open lines and applies restore admission only to appends", (context) => {
+  const { record, amend, rows, restart } = setup(context);
+  const { order_id } = record();
+  const purchasedDate = rows(order_id)[0]?.purchased_date;
+  restart(data.delivered);
+  const edited = { ...data.orderLine(0), name: "Revised item" };
+  const result = amend([edited]);
+  assert.equal(result.lines[0]?.state, "open", "edited line stays open");
+  assert.equal(
+    rows(order_id)[0]?.purchased_date,
+    purchasedDate,
+    "purchase date stays fixed",
+  );
+  assert.deepEqual(amend([edited], 2), { ...result, repeat: true });
+  assert.equal(amend([data.orderLine(1)], 2).lines[1]?.state, "held");
 });
 test("amend refuses a stale revision", (context) => {
   const { record, amend } = setup(context);
@@ -96,8 +120,29 @@ test("both timestamps must be present and strictly after the cutoff", (context) 
     const order = record({ source_order_id: `held-${index}`, placed_at });
     assert.equal(order.lines[0]?.state, "held");
   }
-  restart(data.delivered);
-  assert.equal(record({ placed_at: "2026-11-30" }).lines[0]?.state, "held");
+  const cases = [
+    ["delivery-equal", data.delivered, data.cutoff, "held"],
+    ["delivery-missing", data.delivered, null, "held"],
+    ["date-after", "2026-11-30", "2026-11-30", "open"],
+    ["day-start-equal", "2026-11-30", "2026-11-30T05:00:01Z", "held"],
+    [
+      "sub-ms-after",
+      "2026-11-30T05:00:00.0001Z",
+      "2026-11-30T05:00:00.0001Z",
+      "open",
+    ],
+    [
+      "sub-ms-equal",
+      "2026-11-30T05:00:00.0000Z",
+      "2026-11-30T05:00:00.0000Z",
+      "held",
+    ],
+  ] as const;
+  for (const [source_order_id, placed_at, delivered_at, expected] of cases) {
+    if (source_order_id === "day-start-equal") restart(data.delivered);
+    const order = record({ source_order_id, placed_at, delivered_at });
+    assert.equal(order.lines[0]?.state, expected, source_order_id);
+  }
 });
 test("ignore reserves its ID; un-ignore after restore holds", (context) => {
   const { record, amend, ignore, restart, database } = setup(context);
