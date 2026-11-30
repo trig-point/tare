@@ -133,6 +133,8 @@ test("registry constrains public and administrator operations and inventories ev
       "adopt_grocery_step",
       "abandon_grocery",
       "read_grocery",
+      "record_grocery_order",
+      "amend_grocery_order",
       "read_workout_schedule",
       "replace_workout_schedule",
       "today_workout",

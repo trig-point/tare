@@ -28,6 +28,7 @@ import { replaceBinding } from "../queries/grocery/replace-binding.ts";
 import { reserveTransaction } from "../queries/grocery/reserve-transaction.ts";
 import { rotateNonce } from "../queries/grocery/rotate-nonce.ts";
 import { setRequestState } from "../queries/grocery/set-request-state.ts";
+import { stampRestoreTime } from "../queries/grocery/stamp-restore-time.ts";
 import { readConnection } from "../queries/pantry/read-connection.ts";
 import { selectFood } from "../queries/select-food.ts";
 
@@ -595,6 +596,7 @@ export function recoverGroceries(scope: WriteScope, now: string) {
   const database = scopeDatabase(scope);
   recoverSteps(database, { now });
   rotateNonce(database, { nonce: randomUUID().replaceAll("-", "") });
+  stampRestoreTime(database, { now });
 }
 
 export const openGroceryCount = (database: Database) =>
