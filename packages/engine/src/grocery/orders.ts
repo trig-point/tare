@@ -115,7 +115,7 @@ type OrderVersion = Pick<ReadOrderResult, "id" | "revision">;
 export type GroceryOrderIssuers = Record<RecordInput["issuer"], boolean>;
 type OrderKey = Pick<RecordInput, "issuer" | "source_order_id">;
 type Times = Pick<RecordInput, "placed_at" | "delivered_at">;
-type StoredLine = ReturnType<typeof readOrderLines>[number];
+export type StoredLine = ReturnType<typeof readOrderLines>[number];
 const locked = () => new OperationError(409, "grocery_line_locked");
 const tooLarge = () => new OperationError(400, "grocery_order_too_large");
 
@@ -237,17 +237,40 @@ export function recordGroceryOrder(context: OrderContext, input: RecordInput) {
   });
 }
 
-function changeOrder(
+function orderAtRevision(
   context: OrderContext,
-  input: AmendInput | IgnoreInput,
+  input: OrderKey & { expected_revision: number },
+) {
+  const order = findOrder(context, input);
+  if (!order) throw new OperationError(404, "grocery_not_found");
+  if (order.revision !== input.expected_revision)
+    throw new OperationError(409, "grocery_order_changed");
+  return order;
+}
+
+export function openOrderLine(lines: StoredLine[], sourceLineId: string) {
+  const line = lines.find((line) => line.source_line_id === sourceLineId);
+  if (!line) throw new OperationError(404, "grocery_not_found");
+  if (line.state !== "open") throw locked();
+  return line;
+}
+
+export function readOpenOrderLine(context: OrderContext, input: IgnoreInput) {
+  const order = orderAtRevision(context, input);
+  return openOrderLine(
+    readOrderLines(context.database, { order_id: order.id }),
+    input.source_line_id,
+  );
+}
+
+export function changeOrder(
+  context: OrderContext,
+  input: OrderKey & { expected_revision: number },
   change: (order: ReadOrderResult, lines: StoredLine[]) => boolean,
 ) {
   const { database, now } = context;
   return writeTransaction(database, () => {
-    const order = findOrder(context, input);
-    if (!order) throw new OperationError(404, "grocery_not_found");
-    if (order.revision !== input.expected_revision)
-      throw new OperationError(409, "grocery_order_changed");
+    const order = orderAtRevision(context, input);
     const lines = readOrderLines(database, { order_id: order.id });
     if (!change(order, lines)) return response(database, order, true);
     const { changes } = bumpOrderRevision(database, { now }, { id: order.id });

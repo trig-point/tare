@@ -22,6 +22,7 @@ const clock = { now: () => new Date("2026-01-01T00:00:00Z") };
 export async function mappingHarness(
   context: TestContext,
   mode: "access" | "fallback" = "access",
+  groceryOrderIssuers?: import("../../src/grocery/orders.ts").GroceryOrderIssuers,
 ) {
   const late = <Service extends object>(read: () => Service) =>
     new Proxy({} as Service, {
@@ -31,6 +32,7 @@ export async function mappingHarness(
     mode === "access" ? accessConfig : loadConfig({ DATABASE_URL: ":memory:" });
   const harness = await twoUsers(context, mode, {
     config: { ...config, grocy },
+    groceryOrderIssuers,
     pantry: late(() => pantry),
     grocery: late(() => grocery),
     stock: disabledStock,
