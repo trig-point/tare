@@ -27,6 +27,7 @@ const clock = { now: () => new Date("2026-01-01T00:00:00Z") };
 const now = clock.now().getTime();
 const markExecuting =
   "UPDATE grocery_batch_lines SET state = 'executing', plan = '{}'";
+type Fixture = ReturnType<typeof setup>;
 const lineVersion = (batch: NonNullable<ReturnType<Fixture["read"]>>) => ({
   ...version(batch),
   line: 1,
@@ -98,6 +99,41 @@ function setup(context: TestContext) {
     assert.ok(fence);
     return fence;
   };
+  const addRequest = (number: number, fence: ReturnType<typeof lease>) => {
+    const mutationId = randomUUID();
+    database
+      .prepare(
+        "INSERT INTO grocery_batch_request_ids (user_id, mutation_id, batch_id, line_number) VALUES (?, ?, ?, ?)",
+      )
+      .run(userId, mutationId, fence.batch_id, number);
+    const { request } = writeTransaction(database, (scope) =>
+      insertGroceryRequest(
+        scope,
+        {
+          userId,
+          ownerId: userId,
+          mutationId,
+          fence,
+          plan: "{}",
+          steps: ["stock_add"],
+          generation: 1,
+          restoreNonce: currentNonce(database),
+          food: {
+            values: ownedFoodValues({
+              name: "Example grains",
+              serving_size: 50,
+              serving_unit: "g",
+              kcal: 170,
+              provenance: "estimated",
+            }),
+          },
+        },
+        clock,
+      ),
+    );
+    const read = () => readGrocery(database, userId, mutationId);
+    return { read, requestId: request.id };
+  };
   return {
     database,
     read,
@@ -105,6 +141,7 @@ function setup(context: TestContext) {
     end,
     owner,
     addUser,
+    addRequest,
     lease,
     pantry,
     execute: () => {
@@ -215,7 +252,7 @@ test("locked lines and stale or foreign end requests are refused", (context) => 
 });
 
 test("SQLite rejects a second active batch and the store caps lines at 40", (context) => {
-  const { draft, read, end } = setup(context);
+  const { database, draft, read, end, lease } = setup(context);
   let batch = draft();
   assert.throws(() => draft(), stale);
   while (batch.lines.length < 40) batch = draft(version(batch));
@@ -225,7 +262,14 @@ test("SQLite rejects a second active batch and the store caps lines at 40", (con
   );
   assert.throws(() => draft(version(batch)), { code: "grocery_batch_full" });
   assert.deepEqual(read(), batch);
+  database.exec("UPDATE grocery_batch_lines SET state = 'ready'");
+  const fence = lease(batch.id);
   end("discard");
+  const count = database.prepare(
+    "SELECT count(*) FROM grocery_batch_lines WHERE batch_id = ?",
+  );
+  assert.equal(count.pluck().get(batch.id), 0);
+  assert.equal(renewGroceryBatchLease(database, fence, now), false);
   const next = draft();
   assert.notEqual(next.id, batch.id);
   const replay = { ...lineVersion(next), batchId: batch.id };
@@ -277,57 +321,12 @@ test("the execute mutex blocks all three end paths even without a request row", 
   assert.deepEqual(read(), batch);
 });
 
-type Fixture = ReturnType<typeof setup>;
-
-function addRequest(
-  fixture: Fixture,
-  batchId: number,
-  number: number,
-  fence: ReturnType<Fixture["lease"]>,
-) {
-  const { database, owner } = fixture;
-  const mutationId = randomUUID();
-  const userId = owner.userId;
-  database
-    .prepare(
-      "INSERT INTO grocery_batch_request_ids (user_id, mutation_id, batch_id, line_number) VALUES (?, ?, ?, ?)",
-    )
-    .run(userId, mutationId, batchId, number);
-  const { request } = writeTransaction(database, (scope) =>
-    insertGroceryRequest(
-      scope,
-      {
-        userId,
-        ownerId: userId,
-        mutationId,
-        fence,
-        plan: "{}",
-        steps: ["stock_add"],
-        generation: 1,
-        restoreNonce: currentNonce(database),
-        food: {
-          values: ownedFoodValues({
-            name: "Example grains",
-            serving_size: 50,
-            serving_unit: "g",
-            kcal: 170,
-            provenance: "estimated",
-          }),
-        },
-      },
-      clock,
-    ),
-  );
-  const read = () => readGrocery(database, userId, mutationId);
-  return { read, requestId: request.id };
-}
-
 test("cancel marks a line with purchase evidence finished", (context) => {
-  const fixture = setup(context);
-  const { database, draft, end, lease } = fixture;
+  const { database, draft, end, lease, addRequest } = setup(context);
   const batch = draft();
   database.exec(markExecuting);
-  addRequest(fixture, batch.id, 1, lease(batch.id));
+  const fence = lease(batch.id);
+  addRequest(1, fence);
   database.exec(`
     UPDATE grocery_steps SET state = 'confirmed', transaction_id = '123', product_id = 7, stock_log_max = 0;
     UPDATE grocery_requests SET state = 'abandoned';
@@ -335,13 +334,14 @@ test("cancel marks a line with purchase evidence finished", (context) => {
   `);
   assert.throws(() => end("discard", batch), { code: "grocery_batch_kept" });
   end("cancel", batch);
+  assert.equal(renewGroceryBatchLease(database, fence, now), false);
   const states = database.prepare("SELECT state FROM grocery_batch_lines");
   assert.deepEqual(states.pluck().all(), ["finished"]);
 });
 
 test("close rolls back while sending, then recovery permits reset and keeps purchase evidence", (context) => {
-  const fixture = setup(context);
-  const { database, draft, end, read, owner, pantry } = fixture;
+  const { database, draft, end, read, owner, pantry, lease, addRequest } =
+    setup(context);
   const batch = draft(version(draft()));
   const batchId = batch.id;
   const checkBusy = () => {
@@ -350,8 +350,8 @@ test("close rolls back while sending, then recovery permits reset and keeps purc
   };
   database.exec(markExecuting);
   checkBusy();
-  const fence = fixture.lease(batchId);
-  const purchased = addRequest(fixture, batchId, 1, fence);
+  const fence = lease(batchId);
+  const purchased = addRequest(1, fence);
   database.exec(`
     UPDATE grocery_batch_request_ids SET retired = 1;
     UPDATE grocery_batch_lines SET state = 'ready';
@@ -363,7 +363,7 @@ test("close rolls back while sending, then recovery permits reset and keeps purc
   database.exec(
     "UPDATE grocery_batch_lines SET state = 'executing' WHERE number = 2",
   );
-  const sending = addRequest(fixture, batchId, 2, fence);
+  const sending = addRequest(2, fence);
   database
     .prepare(
       "UPDATE grocery_steps SET state = 'sending', claim_token = ?, product_id = 7, stock_log_max = 0 WHERE request_id = ?",
@@ -392,7 +392,7 @@ test("close rolls back while sending, then recovery permits reset and keeps purc
     "SELECT state FROM grocery_batch_lines ORDER BY number",
   );
   assert.deepEqual(states.pluck().all(), ["finished", "cancelled"]);
-  const newer = fixture.lease(draft().id);
+  const newer = lease(draft().id);
   assert.deepEqual(end("close", batch), { batch_id: batchId, state: "closed" });
   assert.equal(renewGroceryBatchLease(database, newer, now), true);
 });
