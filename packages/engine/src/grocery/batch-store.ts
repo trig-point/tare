@@ -335,13 +335,9 @@ function mergeDraft(
       clear(key);
   }
   if (barcodeChanged) {
-    for (const key of [
-      "label",
-      "manual_nutrients",
-      "raw_name",
-      "grocy_product_id",
-    ] as const)
+    for (const key of ["label", "manual_nutrients", "raw_name"] as const)
       clear(key);
+    if (previous?.draft.barcode) clear("grocy_product_id");
     if (parsed.data.food_id === undefined) clear("food_id");
   }
   if (picked_source || manual_nutrients) clear("label");
