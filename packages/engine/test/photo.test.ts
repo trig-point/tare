@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { loadConfig } from "../src/config.ts";
-import { createEgressPredicate } from "../src/pantry/egress.ts";
+import { createEgressPredicate, grocyLocators } from "../src/pantry/egress.ts";
 import {
   createVisionEstimator,
   type VisionEstimator,
@@ -236,14 +236,12 @@ test("vision egress blocks URLs, body text and replies through the mounted endpo
   const signal = new AbortController().signal;
   for (const secret of [
     "generativelanguage.googleapis.com",
-    png.toString("base64"),
+    "Name the visible foods",
   ]) {
     const unsafe = createEgressPredicate(secret);
     const estimate = createVisionEstimator(vision, fetch, unsafe);
-    assert.equal(
-      (await estimate(png, "image/png", signal)).status,
-      "vision_failed",
-    );
+    const result = await estimate(png, "image/png", signal);
+    assert.equal(result.status, "vision_failed");
   }
   assert.equal(request.mock.callCount(), 0);
   const { app, signIn } = fixture(context, { config });
@@ -251,6 +249,12 @@ test("vision egress blocks URLs, body text and replies through the mounted endpo
   headers.set("Cookie", cookie(await signIn()));
   headers.set("Content-Type", "image/png");
   const send = () => app.request(path, { method: "POST", headers, body: png });
+  const image = Buffer.from("iVBORw0KGgoA//pi", "base64");
+  const locators = grocyLocators("http://pi");
+  const ordinary = createEgressPredicate(undefined, locators, ["x"]);
+  const estimate = createVisionEstimator(vision, fetch, ordinary);
+  parts[0] = { text: JSON.stringify({ parts: [part] }) };
+  assert.equal((await estimate(image, "image/png", signal)).status, "ok");
   const text = JSON.stringify({ parts: [{ ...part, name: key }] });
   parts[0] = { text };
   await rejection(await send(), 503, "vision_invalid_response");

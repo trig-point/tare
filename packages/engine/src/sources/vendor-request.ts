@@ -20,6 +20,19 @@ export function vendorSignal(
   return options?.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
 }
 
+function decodePercent(text: string) {
+  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+  return text.replace(/(?:%[0-9a-f]{2})+/gi, (run) => {
+    const bytes = new Uint8Array(run.length / 3);
+    for (let offset = 0; offset < run.length; offset += 3)
+      bytes[offset / 3] = Number.parseInt(
+        run.slice(offset + 1, offset + 3),
+        16,
+      );
+    return decoder.decode(bytes);
+  });
+}
+
 export function unsafeVendorUrl(
   url: URL,
   unsafe?: VendorRequest["unsafeEgress"],
@@ -28,19 +41,16 @@ export function unsafeVendorUrl(
   if (!unsafe) return false;
   const rawPath = url.pathname;
   if (unsafe(includeOrigin ? url.href : `${rawPath}${url.search}`)) return true;
-  const decodedPath = rawPath
-    .split("/")
-    .map((segment) => {
-      try {
-        return decodeURIComponent(segment);
-      } catch {
-        return segment;
-      }
-    })
-    .join("/");
-  if (unsafe(decodedPath)) return true;
+  if (unsafe(decodePercent(rawPath)) || unsafe(decodePercent(url.search)))
+    return true;
   for (const [key, value] of url.searchParams) {
-    if (unsafe(key) || unsafe(value)) return true;
+    if (
+      unsafe(key) ||
+      unsafe(value) ||
+      unsafe(decodePercent(key)) ||
+      unsafe(decodePercent(value))
+    )
+      return true;
   }
   return false;
 }
@@ -68,5 +78,5 @@ export async function readVendorJson(response: Response): Promise<unknown> {
   } finally {
     reader.releaseLock();
   }
-  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  return JSON.parse(new TextDecoder().decode(Buffer.concat(chunks)));
 }

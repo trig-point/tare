@@ -245,20 +245,18 @@ test("operation execution controls refresh, combines guards and stops pre-aborte
   const refreshAll = context.mock.fn();
   const homeAssistant = { refreshAll };
   const deps = { ...dependencies(database), config, homeAssistant };
-  const handler = context.mock.fn<Operation["handler"]>(
-    (_input, { execution }) => {
-      if (execution)
-        for (const value of ["fixture-key", "custom"])
-          assert.equal(execution.unsafeEgress?.(value), true);
-      return { status: 204 };
-    },
-  );
+  const respond: Operation["handler"] = () => ({ status: 204 });
+  const handler = context.mock.fn<Operation["handler"]>(respond);
   const operation = { ...whoami, method: "POST", handler } as const;
   const identity = { person: admin, credential: "session" } as const;
   const run = (options?: OperationOptions) =>
     executeOperation(operation, {}, identity, deps, options);
   const unsafeEgress = (value: string) => value === "custom";
   await run({ skipHomeAssistantRefresh: true, unsafeEgress });
+  const execution = handler.mock.calls[0]?.arguments[1].execution;
+  assert.ok(execution);
+  for (const value of ["fixture-key", "custom"])
+    assert.equal(execution.unsafeEgress?.(value), true);
   assert.equal(refreshAll.mock.callCount(), 0);
   await run();
   assert.equal(refreshAll.mock.callCount(), 1);

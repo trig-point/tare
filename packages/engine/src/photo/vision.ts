@@ -143,9 +143,13 @@ export function createVisionEstimator(
         mediaType,
         image.toString("base64"),
       );
-      const payload = JSON.stringify(body);
-      if (unsafeEgress?.(url) || unsafeEgress?.(payload))
+      if (
+        unsafeEgress &&
+        (unsafeEgress(url) ||
+          unsafeEgress(JSON.stringify(adapter(config, mediaType, "").body)))
+      )
         return { status: "vision_failed" };
+      const payload = JSON.stringify(body);
       const init: RequestInit & { duplex: "half" } = {
         method: "POST",
         headers: { "Content-Type": "application/json", ...headers },

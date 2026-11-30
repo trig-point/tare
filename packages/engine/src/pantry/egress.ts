@@ -79,18 +79,22 @@ export function createEgressPredicate(
   extraSecrets: readonly (string | undefined)[] = [],
 ) {
   const jsonEscape = (value: string) => JSON.stringify(value).slice(1, -1);
-  const forms = [key, ...extraSecrets].flatMap((secret) =>
-    secret
-      ? [
-          secret,
-          jsonEscape(secret),
-          jsonEscape(jsonEscape(secret)),
-          encodeURIComponent(secret.toWellFormed()),
-        ]
-      : [],
-  );
+  // Short extra keys can be placeholders for local providers.
+  const extras = extraSecrets.filter((secret) => secret && secret.length >= 8);
+  const forms = [key, ...extras].flatMap((secret) => {
+    if (!secret) return [];
+    const encoded = encodeURIComponent(secret.toWellFormed());
+    return [
+      secret,
+      jsonEscape(secret),
+      jsonEscape(jsonEscape(secret)),
+      encoded,
+      encoded.replace(/%[0-9A-F]{2}/g, (triplet) => triplet.toLowerCase()),
+    ];
+  });
   const locations = locators
     .filter(Boolean)
+    .flatMap((locator) => [locator, encodeURIComponent(locator.toWellFormed())])
     .map((locator) => locator.toLowerCase());
   return (payload: string) => {
     if (forms.some((secret) => payload.includes(secret))) return true;
