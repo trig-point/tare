@@ -182,3 +182,19 @@ test("ill-formed source line ID is rejected before SQLite can replace it", async
   const input = { ...data.orderPayload, lines };
   assert.equal(await result(admin, root, input), "400 invalid_request");
 });
+
+test("delivery outside the four-digit local year rolls back the order", async (context) => {
+  const { admin, database } = await pantryHarness(context, data.enabled);
+  const delivered_at = "0000-01-01T00:00:00+01:00";
+  const input = { ...data.orderPayload, delivered_at };
+  assert.equal(await result(admin, root, input), "400 invalid_request");
+  const orders = database.prepare("SELECT id FROM grocery_orders");
+  assert.equal(orders.get(), undefined);
+});
+
+test("whitespace-only product names are invalid", async (context) => {
+  const { admin } = await pantryHarness(context, data.enabled);
+  const lines = [{ ...data.orderLine(0), name: "   " }];
+  const input = { ...data.orderPayload, lines };
+  assert.equal(await result(admin, root, input), "400 invalid_request");
+});

@@ -211,3 +211,16 @@ test("appends cannot exceed 60 total lines", (context) => {
   record({ lines });
   assert.throws(() => amend([data.orderLine(60)]), /grocery_order_too_large/);
 });
+
+test("an appended line uses the delivery day across install midnight", (context) => {
+  const { record, amend, rows } = setup(context);
+  const { order_id } = record({
+    placed_at: data.cutoff,
+    delivered_at: data.delivered,
+  });
+  amend([data.orderLine(1)]);
+  const appended = rows(order_id).find(
+    (line) => line.source_line_id === "line-1",
+  );
+  assert.equal(appended?.purchased_date, "2026-11-30");
+});
