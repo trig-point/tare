@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
+import type { AppOptions } from "../../src/auth/routes.ts";
 import { loadConfig } from "../../src/config.ts";
 import {
   createPantryStock,
@@ -111,7 +112,10 @@ export function grocyFetch(routes: Record<string, GrocyRoute>) {
 }
 
 /** Grocy stock: product 7 holds 10, 9 holds 3, 10 holds 5, and 8 is active but empty; every unit is 2. */
-export async function pantryHarness(context: TestContext) {
+export async function pantryHarness(
+  context: TestContext,
+  groceryOrderIssuers?: AppOptions["groceryOrderIssuers"],
+) {
   const wired: { pantry?: PantryService; stock?: PantryStock } = {};
   // The owner exists only after the app does, so both are wired in afterwards.
   const late = <Value extends object>(read: () => Value | undefined) =>
@@ -120,6 +124,7 @@ export async function pantryHarness(context: TestContext) {
     });
   const egress = { ...grocy };
   const harness = await twoUsers(context, "access", {
+    groceryOrderIssuers,
     pantry: late(() => wired.pantry),
     stock: late(() => wired.stock),
     config: {

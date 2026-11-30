@@ -539,3 +539,29 @@ test("0055 tags archived menu history and leaves sign-off and calories intact", 
   const activation = String(marker.get());
   assert.equal(new Date(activation).toISOString(), activation);
 });
+
+test("0061 adds a null restore cutoff and preserves the existing nonce", (context) => {
+  const database = new Database(":memory:");
+  const folder = mkdtempSync(join(tmpdir(), "tare-grocery-orders-"));
+  context.after(() => {
+    database.close();
+    rmSync(folder, { recursive: true, force: true });
+  });
+  for (const name of readdirSync(migrations).filter(
+    (name) => Number(name.split("_")[0]) <= 60,
+  ))
+    cpSync(new URL(name, migrations), join(folder, name));
+  const before = pathToFileURL(folder + sep);
+  applyMigrations(database, before);
+  database.exec(
+    "UPDATE grocery_restore_nonce SET nonce = 'example-0060-nonce'",
+  );
+  applyMigrations(database);
+  const restore = database.prepare(
+    "SELECT nonce, restored_at FROM grocery_restore_nonce",
+  );
+  assert.deepEqual(restore.get(), {
+    nonce: "example-0060-nonce",
+    restored_at: null,
+  });
+});
