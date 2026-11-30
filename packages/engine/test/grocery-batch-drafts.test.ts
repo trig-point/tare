@@ -201,7 +201,7 @@ test("draft provenance, atomic sticky refusal and optimistic revisions", (contex
   });
   const [line] = confirmed.lines;
   assert.ok(line);
-  assert.equal(line.barcode_format, "upc_e");
+  assert.deepEqual([line.revision, line.barcode_format], [5, "upc_e"]);
   assert.deepEqual(line.provenance, {
     name: "browser",
     kcal: "browser",
