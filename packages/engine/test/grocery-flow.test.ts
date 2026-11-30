@@ -828,17 +828,17 @@ test("saved grocery mappings replay, report live drift and stay fenced after res
   ].map((code) => `barcode=${code}`);
   const storeInput = { ...input, key: storeKey, barcodeAmount: null };
   const storeScan = { ...storeKey, packText: "zwei gro\u0308ssen" };
-  assert.throws(() => service.saveMapping(userId, input, options), {
+  assert.throws(() => service.saveMapping(userId, input), {
     code: "grocery_not_completed",
   });
-  assert.throws(() => service.saveMapping(member.user.id, input, options), {
+  assert.throws(() => service.saveMapping(member.user.id, input), {
     code: "forbidden",
   });
   await assert.rejects(service.lookupMapping(member.user.id, equivalent), {
     code: "forbidden",
   });
   assert.throws(
-    () => service.saveMapping(userId, { ...input, storeUnit: "" }, options),
+    () => service.saveMapping(userId, { ...input, storeUnit: "" }),
     { code: "mapping_invalid" },
   );
   assert.throws(
@@ -867,18 +867,22 @@ test("saved grocery mappings replay, report live drift and stay fenced after res
   assert.ok(row);
   assert.equal(row.barcode, key.code);
   assert.throws(
-    () => service.saveMapping(userId, { ...input, barcodeAmount: 2 }, options),
+    () => service.saveMapping(userId, { ...input, barcodeAmount: 2 }),
     { code: "mapping_barcode_amount" },
   );
 
   const saved = service.saveMapping(userId, input);
   assert.deepEqual(service.saveMapping(userId, input), saved);
   assert.throws(
-    () => service.saveMapping(userId, { ...input, shelfLifeDays: 31 }, options),
+    () => service.saveMapping(userId, { ...input, shelfLifeDays: 31 }),
     { code: "mapping_conflict" },
   );
   assert.deepEqual(await service.lookupMapping(userId, key), {
     kind: "missing",
+  });
+  assert.deepEqual(await service.lookupMapping(userId, key, options), saved);
+  assert.throws(() => service.saveMapping(userId, { ...input, key }, options), {
+    code: "mapping_conflict",
   });
   queries.length = 0;
   assert.deepEqual(await service.lookupMapping(userId, equivalent), saved);
@@ -967,7 +971,7 @@ test("saved grocery mappings replay, report live drift and stay fenced after res
     hold.release();
   }
   await pending;
-  assert.throws(() => service.saveMapping(userId, input, options), {
+  assert.throws(() => service.saveMapping(userId, input), {
     code: "grocery_connection_changed",
   });
   const count = database.prepare(
