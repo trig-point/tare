@@ -138,6 +138,7 @@ test("fallback stage and attach bind target revisions and reject a mismatched st
     "grocery_setup_changed",
   );
   const linked = grocery.proposeLinked;
+  let proposedAmount: number | undefined;
   for (const change of [
     { plan: { amount: 9 } },
     { plan: { purchased_date: "2024-02-28" } },
@@ -152,6 +153,7 @@ test("fallback stage and attach bind target revisions and reject a mismatched st
     grocery.proposeLinked = async (...args) => {
       const result = await linked(...args);
       assert.ok(result.plan);
+      proposedAmount = args[1].amount;
       assert.equal(result.plan.purchased_date, "2024-02-29");
       assert.equal(result.plan.best_before_date, "2024-03-01");
       return {
@@ -160,11 +162,9 @@ test("fallback stage and attach bind target revisions and reject a mismatched st
         steps: change.steps ?? result.steps,
       };
     };
-    check(
-      await post("/lines/attach", attach(2, staged.setup_hash)),
-      409,
-      "grocery_plan_mismatch",
-    );
+    const refused = await post("/lines/attach", attach(2, staged.setup_hash));
+    assert.equal(proposedAmount, 0.5000005);
+    check(refused, 409, "grocery_plan_mismatch");
     assert.deepEqual(bound(), []);
   }
   grocery.proposeLinked = linked;
@@ -201,19 +201,31 @@ test("fallback stage and attach bind target revisions and reject a mismatched st
   const [amended] = stored();
   assert.ok(amended);
   assert.notEqual(amended.scanned_revision, amended.revision);
-  check(await post("/lines/setup", stage(7)), 200);
+  check(await post("/lines/detach", line(7)), 200);
+  const restaged = check(
+    await post("/lines/setup", {
+      ...stage(8),
+      input: { ...setupInput, quantity_per_serving: 2 },
+    }),
+    200,
+  );
   assert.equal(bound().length, 1);
-  check(await post("/lines/detach", line(8)), 404, "grocery_setup_missing");
-  check(await post("/lines/detach", line(8, "line-1")), 200);
   check(
     await post("/lines/attach", attach(9, staged.setup_hash)),
     409,
+    "grocery_setup_changed",
+  );
+  check(await post("/lines/detach", line(9)), 404, "grocery_setup_missing");
+  check(await post("/lines/detach", line(9, "line-1")), 200);
+  check(
+    await post("/lines/attach", attach(10, restaged.setup_hash)),
+    409,
     "grocery_order_changed",
   );
-  check(await post("/lines/setup", stage(8)), 409, "grocery_order_changed");
+  check(await post("/lines/setup", stage(9)), 409, "grocery_order_changed");
   check(
     await post("/lines/setup", {
-      ...stage(9),
+      ...stage(10),
       input: { ...setupInput, amount: 1 },
     }),
     400,
@@ -229,10 +241,10 @@ test("fallback stage and attach bind target revisions and reject a mismatched st
   ]) {
     database.prepare("UPDATE grocery_order_lines SET state = ?").run(state);
     for (const [suffix, input] of [
-      ["setup", stage(9)],
-      ["attach", attach(9, staged.setup_hash)],
-      ["detach", line(9)],
-      ["scan", scan(9)],
+      ["setup", stage(10)],
+      ["attach", attach(10, staged.setup_hash)],
+      ["detach", line(10)],
+      ["scan", scan(10)],
     ] as const)
       check(await post(`/lines/${suffix}`, input), 409, "grocery_line_locked");
   }
@@ -240,7 +252,7 @@ test("fallback stage and attach bind target revisions and reject a mismatched st
 
 test("Access MCP stages, only browser scans or attaches, and reset fences a held proposal", async (context) => {
   const harness = await mappingHarness(context, "access", enabled);
-  const { admin, app, database, hold, member, userId } = harness;
+  const { admin, app, database, grocery, hold, member, userId } = harness;
   const post = (suffix: string, body: unknown) =>
     json(admin, root + suffix, body);
   const order = check(
@@ -282,13 +294,31 @@ test("Access MCP stages, only browser scans or attaches, and reset fences a held
     }
   }
   check(await post("/lines/attach", attach(2, hash)), 200);
-  for (const [code, reason] of [
+  const attachment = database.prepare("SELECT * FROM grocery_line_attachments");
+  const approved = attachment.get();
+  assert.ok(approved);
+  const refusedStage = await client.callTool({
+    name: "stage_grocery_setup",
+    arguments: stage(3),
+  });
+  assert.equal(refusedStage.isError, true);
+  assert.match(JSON.stringify(refusedStage.content), /grocery_line_locked/);
+  assert.deepEqual(attachment.all(), [approved]);
+  assert.deepEqual(
+    database
+      .prepare("SELECT revision FROM grocery_orders WHERE id = ?")
+      .get(order.order_id),
+    { revision: 3 },
+  );
+  for (const [code, reason, format] of [
     ["12345671", "barcode_check_digit"],
     ["21234567", "barcode_prefix"],
     ["SKU1", "barcode_not_retail"],
     ["12345678901", "barcode_not_retail"],
+    ["12345670", "invalid_request", "ean_13"],
+    ["21234567", "invalid_request", "upc_e"],
   ])
-    check(await post("/lines/scan", scan(3, code)), 400, reason);
+    check(await post("/lines/scan", { ...scan(3, code), format }), 400, reason);
   check(await post("/lines/scan", scan(3)), 200);
   check(
     await post("/lines/scan", { ...scan(4, "04252614"), format: "upc_e" }),
@@ -306,9 +336,34 @@ test("Access MCP stages, only browser scans or attaches, and reset fences a held
     kind: "retail",
     key: "00042100005264",
   });
-  const staged = check(await post("/lines/setup", stage(5, "line-1")), 200);
+  const second = "line-1";
+  const scannedCode = "12345670";
+  const scannedKey = { kind: "barcode", code: scannedCode } as const;
+  const assertScanCurrent = () => {
+    const row = readOrderLines(database, { order_id: order.order_id })[1];
+    assert.ok(row);
+    assert.equal(row.scanned_barcode, scannedCode);
+    assert.equal(row.scanned_revision, row.revision);
+  };
+  check(
+    await post("/lines/scan", { ...line(5, second), code: scannedCode }),
+    200,
+  );
+  const firstStage = check(await post("/lines/setup", stage(6, second)), 200);
+  assertScanCurrent();
+  check(
+    await post("/lines/attach", attach(7, firstStage.setup_hash, second)),
+    200,
+  );
+  check(await post("/lines/detach", line(8, second)), 200);
+  assertScanCurrent();
+  const staged = check(await post("/lines/setup", stage(9, second)), 200);
+  const attachSecond = attach(10, staged.setup_hash, second);
+  grocery.ignoreKey(userId, scannedKey);
+  check(await post("/lines/attach", attachSecond), 409, "grocery_not_pending");
+  grocery.unignoreKey(userId, scannedKey);
   const paused = hold("/objects/products/1");
-  const pending = post("/lines/attach", attach(6, staged.setup_hash, "line-1"));
+  const pending = post("/lines/attach", attachSecond);
   try {
     await paused.reached;
     check(
@@ -323,13 +378,13 @@ test("Access MCP stages, only browser scans or attaches, and reset fences a held
     assert.deepEqual(database.prepare(`SELECT id FROM ${table}`).all(), []);
   }
   check(
-    await post("/lines/attach", attach(6, staged.setup_hash, "line-1")),
+    await post("/lines/attach", attachSecond),
     404,
     "grocery_setup_missing",
   );
   check(
     await post("/lines/setup", {
-      ...stage(6),
+      ...stage(10),
       input: { ...setupInput, product: { create: { name: grocy.apiKey } } },
     }),
     400,
@@ -453,7 +508,13 @@ test("attach handles missing delivery, never expiry and stored input egress", as
     assert.equal(addOf(proposal.plan, 3).best_before_date, "2999-12-31");
     return proposal;
   };
-  for (const scenario of ["zero", "undated", "never", "egress"] as const) {
+  for (const scenario of [
+    "zero",
+    "undated",
+    "never",
+    "egress",
+    "restored",
+  ] as const) {
     const source_order_id = scenario;
     const post = (suffix: string, body: object) =>
       json(admin, root + suffix, { ...body, source_order_id });
@@ -472,13 +533,29 @@ test("attach handles missing delivery, never expiry and stored input egress", as
           "UPDATE grocery_staged_setups SET input = json_set(input, '$.food.create.source', ?) WHERE input_hash = ?",
         )
         .run(grocy.apiKey, setup_hash);
+    if (scenario === "restored")
+      writeTransaction(database, (scope) => {
+        markBackup(database);
+        recoverGroceries(scope, "2026-01-01T00:00:00Z");
+      });
+    const readsBefore = reads;
+    const attachmentsBefore = database
+      .prepare("SELECT id FROM grocery_line_attachments")
+      .all();
     const result = await post("/lines/attach", {
       ...attach(2, setup_hash),
       shelf_life_days: null,
     });
     if (scenario === "never") check(result, 200);
     else if (scenario === "egress") check(result, 400, "invalid_request");
-    else check(result, 409, "grocery_plan_mismatch");
+    else if (scenario === "restored") {
+      check(result, 409, "grocery_connection_changed");
+      assert.equal(reads, readsBefore);
+      assert.deepEqual(
+        database.prepare("SELECT id FROM grocery_line_attachments").all(),
+        attachmentsBefore,
+      );
+    } else check(result, 409, "grocery_plan_mismatch");
   }
   assert.equal(reads, 1);
 });
