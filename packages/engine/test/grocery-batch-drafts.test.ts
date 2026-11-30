@@ -176,6 +176,30 @@ test("draft provenance, atomic sticky refusal and optimistic revisions", (contex
     Object.keys(line.draft).sort(),
     Object.keys(line.provenance).sort(),
   );
+  const rematched = draft({
+    ...edit,
+    batchRevision: confirmed.revision,
+    lineRevision: 4,
+    writer: "wrapper",
+    fields: { grocy_product_id: 8 },
+  });
+  const cleared = draft({
+    ...edit,
+    batchRevision: rematched.revision,
+    lineRevision: 5,
+    fields: { grocy_product_id: null },
+  });
+  const next = { ...edit, ...version(cleared), lineRevision: 6 };
+  assert.equal(cleared.lines[0]?.provenance.grocy_product_id, "browser");
+  assert.throws(
+    () =>
+      draft({ ...next, writer: "wrapper", fields: { grocy_product_id: 8 } }),
+    { code: "grocery_field_sticky", issues: ["grocy_product_id"] },
+  );
+  assert.throws(
+    () => draft({ ...next, fields: { grocy_product_id: 9 } }),
+    invalid,
+  );
 });
 
 test("SQLite rejects a second active batch and the store caps lines at 40", (context) => {
@@ -244,6 +268,10 @@ for (const action of ["discard", "cancel", "close"] as const)
     } else
       database.prepare("UPDATE grocery_batch_lines SET state = 'ready'").run();
     const result = end(action, batch);
+    const lineCount = database
+      .prepare("SELECT count(*) FROM grocery_batch_lines WHERE batch_id = ?")
+      .pluck();
+    if (action === "discard") assert.equal(lineCount.get(batch.id), 0);
     assert.equal(renewGroceryBatchLease(database, fence, now), false);
     assert.equal(
       database.prepare("SELECT token FROM grocery_batch_leases").get(),
@@ -253,6 +281,22 @@ for (const action of ["discard", "cancel", "close"] as const)
     if (action === "close") assert.deepEqual(end(action, batch), result);
     assert.equal(renewGroceryBatchLease(database, next, now), true);
   });
+
+test("ending a batch keeps a lease row that belongs to another batch", (context) => {
+  const { database, draft, end, owner } = setup(context);
+  const old = draft();
+  end("close", old);
+  database
+    .prepare(
+      "INSERT INTO grocery_batch_leases (user_id, batch_id, token, expires_at) VALUES (?, ?, 'example-token', ?)",
+    )
+    .run(owner.userId, old.id, now + 1);
+  end("cancel", draft());
+  const leased = database
+    .prepare("SELECT batch_id FROM grocery_batch_leases")
+    .pluck();
+  assert.equal(leased.get(), old.id);
+});
 
 test("the execute mutex blocks all three end paths even without a request row", (context) => {
   const { draft, execute, read, end } = setup(context);
@@ -312,6 +356,28 @@ function addRequest(
   const read = () => readGrocery(database, userId, mutationId);
   return { read, mutationId, requestId: request.id };
 }
+
+test("cancel marks a line with purchase evidence finished", (context) => {
+  const fixture = setup(context);
+  const { database, draft, end, lease } = fixture;
+  const batch = draft();
+  database.exec(
+    "UPDATE grocery_batch_lines SET state = 'executing', plan = '{}'",
+  );
+  const { requestId } = addRequest(fixture, batch.id, 1, lease(batch.id));
+  database.exec("UPDATE grocery_batch_lines SET state = 'ready'");
+  database
+    .prepare(
+      "UPDATE grocery_steps SET state = 'adopted', transaction_id = '123' WHERE request_id = ?",
+    )
+    .run(requestId);
+  database
+    .prepare("UPDATE grocery_requests SET state = 'abandoned' WHERE id = ?")
+    .run(requestId);
+  end("cancel", batch);
+  const states = database.prepare("SELECT state FROM grocery_batch_lines");
+  assert.deepEqual(states.pluck().all(), ["finished"]);
+});
 
 test("close rolls back while sending, then recovery permits reset and keeps purchase evidence", (context) => {
   const fixture = setup(context);
