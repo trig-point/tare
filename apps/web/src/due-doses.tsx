@@ -1,4 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useIsMutating,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useRouterState } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import {
@@ -43,10 +48,19 @@ export function DueDoses({
   const hash = useRouterState({ select: (state) => state.location.hash });
   const section = useRef<HTMLElement>(null);
   const shown = doses.data?.length ?? 0;
+  const scrolled = useRef(false);
+  const settled = doses.isSuccess && !doses.isFetching;
   useEffect(() => {
-    if (hash === "doses" && (shown > 0 || doses.isError))
+    if (hash !== "doses") {
+      scrolled.current = false;
+      return;
+    }
+    if (scrolled.current) return;
+    if (shown > 0 || doses.isError) {
+      scrolled.current = true;
       section.current?.scrollIntoView({ block: "start" });
-  }, [hash, shown, doses.isError]);
+    } else if (settled) scrolled.current = true;
+  }, [hash, shown, doses.isError, settled]);
   if (!shown && !doses.isError) return null;
   return (
     <section
@@ -91,7 +105,9 @@ function DoseRow({
 }) {
   const client = useQueryClient();
   const queryKey = dueDosesKey(person);
+  const mutationKey = ["dose-answer", person, dose.key];
   const answer = useMutation({
+    mutationKey,
     networkMode: "always",
     mutationFn: async (action: "log" | "skip") => {
       if (!online || !navigator.onLine) throw new Error("Offline");
@@ -108,7 +124,9 @@ function DoseRow({
       void refreshToday(client, person);
     },
   });
-  const disabled = !online || !tapsReady || answer.isPending;
+  // The answer outlives this row when the screen remounts mid-request.
+  const answering = useIsMutating({ mutationKey }) > 0;
+  const disabled = !online || !tapsReady || answering;
   const time = new Date(dose.scheduled_at).toLocaleTimeString([], {
     hour: "numeric",
     minute: "2-digit",
@@ -131,6 +149,7 @@ function DoseRow({
       <div className="flex shrink-0 gap-3">
         <Button
           className={press}
+          aria-label={`Taken: ${dose.name}`}
           disabled={disabled}
           onClick={() => answer.mutate("log")}
         >
@@ -139,6 +158,7 @@ function DoseRow({
         <Button
           variant="ghost"
           className={press}
+          aria-label={`Skip: ${dose.name}`}
           disabled={disabled}
           onClick={() => answer.mutate("skip")}
         >
