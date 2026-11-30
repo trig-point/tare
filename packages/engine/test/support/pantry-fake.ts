@@ -7,11 +7,22 @@ import {
   type PantryStock,
 } from "../../src/pantry/requests.ts";
 import {
-  createPantryService,
+  createPantryService as createService,
   type PantryService,
 } from "../../src/pantry/service.ts";
 import { accessConfig, credentials } from "../auth-support.ts";
 import { twoUsers } from "./two-users.ts";
+
+type PantryOptions = Parameters<typeof createService>[0];
+
+export function createPantryService({
+  groceryInFlight = () => false,
+  ...options
+}: Omit<PantryOptions, "groceryInFlight"> & {
+  groceryInFlight?: PantryOptions["groceryInFlight"];
+}) {
+  return createService({ ...options, groceryInFlight });
+}
 
 export const grocy = {
   url: "http://grocy/api",
@@ -129,7 +140,6 @@ export async function pantryHarness(context: TestContext) {
   const ok = <Value>(value: Value) =>
     Promise.resolve({ status: "ok" as const, value });
   wired.pantry = createPantryService({
-    groceryInFlight: () => false,
     database,
     config: grocy,
     ownerId: admin.user.id,

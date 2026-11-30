@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
 import { loadConfig } from "../src/config.ts";
 import { guardPantryResponse } from "../src/pantry/egress.ts";
-import {
-  createPantryService,
-  type PantryService,
-} from "../src/pantry/service.ts";
+import type { PantryService } from "../src/pantry/service.ts";
 import {
   accessConfig,
   assertionHeader,
@@ -13,6 +10,7 @@ import {
   signAccessToken,
 } from "./auth-support.ts";
 import { test } from "./support/hang-ceiling.ts";
+import { createPantryService } from "./support/pantry-fake.ts";
 import { disabledStock } from "./support/stock.ts";
 import { twoUsers } from "./support/two-users.ts";
 
@@ -38,7 +36,6 @@ for (const mode of ["fallback", "access"] as const)
     });
     let requests = 0;
     const service = createPantryService({
-      groceryInFlight: () => false,
       database: setup.database,
       config: connectionConfig,
       ownerId: setup.admin.user.id,

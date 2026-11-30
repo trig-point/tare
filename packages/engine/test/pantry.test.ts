@@ -3,10 +3,13 @@ import type { TestContext } from "node:test";
 import type { Database } from "better-sqlite3";
 import { createGrocyClient } from "../src/grocy/client.ts";
 import { createJobRunner } from "../src/jobs.ts";
-import { createPantryService } from "../src/pantry/service.ts";
 import { fixture } from "./auth-support.ts";
 import { test } from "./support/hang-ceiling.ts";
-import { grocy as config, grocyFetch } from "./support/pantry-fake.ts";
+import {
+  grocy as config,
+  createPantryService,
+  grocyFetch,
+} from "./support/pantry-fake.ts";
 
 const product = {
   id: 1,
@@ -47,7 +50,6 @@ function setupService(context: TestContext) {
     fetch: grocy.fetch,
   });
   const options = {
-    groceryInFlight: () => false,
     database: setup.database,
     config,
     ownerId: setup.admin.id,
@@ -116,10 +118,7 @@ test("identity changes latch until reset, no-op preserves and disabled never tou
     { config: { ...config, username: "replacement" } },
     { ownerId: admin.id + 1 },
   ]) {
-    const drifted = createPantryService({
-      ...options,
-      ...changed,
-    });
+    const drifted = createPantryService({ ...options, ...changed });
     const owner = changed.ownerId ?? admin.id;
     assert.equal((await drifted.refresh(owner)).state, "reset_required");
     const reverted = createPantryService(options);
@@ -165,10 +164,7 @@ for (const outcome of ["success", "failure"] as const)
         return successorStock.promise;
       },
     };
-    const service = createPantryService({
-      ...setup.options,
-      client,
-    });
+    const service = createPantryService({ ...setup.options, client });
     const reports: string[] = [];
     const runner = createJobRunner({
       ...setup.options,

@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
 import { createGrocyClient } from "../src/grocy/client.ts";
-import { createPantryService } from "../src/pantry/service.ts";
 import { fixture } from "./auth-support.ts";
 import { test } from "./support/hang-ceiling.ts";
-import { grocy as config, grocyFetch } from "./support/pantry-fake.ts";
+import {
+  grocy as config,
+  createPantryService,
+  grocyFetch,
+} from "./support/pantry-fake.ts";
 
 // Values follow a disposable Grocy 4.7.1 capture, which returns native numbers.
 const position = (
@@ -77,7 +80,6 @@ function setupRecipes(context: TestContext) {
     fetch: grocy.fetch,
   });
   const options = {
-    groceryInFlight: () => false,
     database: setup.database,
     config,
     ownerId: setup.admin.id,
