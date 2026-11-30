@@ -128,6 +128,7 @@ function gemini(config: VisionConfig, mediaType: ImageType, data: string) {
 export function createVisionEstimator(
   config: VisionConfig,
   request = fetch,
+  unsafeEgress?: (payload: string) => boolean,
 ): VisionEstimator {
   const adapter = config.provider === "anthropic" ? anthropic : gemini;
   return async (image, mediaType, requestSignal) => {
@@ -142,6 +143,13 @@ export function createVisionEstimator(
         mediaType,
         image.toString("base64"),
       );
+      if (
+        unsafeEgress &&
+        (unsafeEgress(url) ||
+          unsafeEgress(JSON.stringify(adapter(config, mediaType, "").body)))
+      )
+        return { status: "vision_failed" };
+      const payload = JSON.stringify(body);
       const init: RequestInit & { duplex: "half" } = {
         method: "POST",
         headers: { "Content-Type": "application/json", ...headers },
@@ -151,7 +159,7 @@ export function createVisionEstimator(
         // Node fetch can replay a non-streamed request after HTTP 421.
         body: new ReadableStream<Uint8Array>({
           start(controller) {
-            controller.enqueue(new TextEncoder().encode(JSON.stringify(body)));
+            controller.enqueue(new TextEncoder().encode(payload));
             controller.close();
           },
         }),
@@ -167,9 +175,14 @@ export function createVisionEstimator(
       try {
         const envelope: unknown = await response.json();
         signal.throwIfAborted();
+        if (unsafeEgress?.(JSON.stringify(envelope)))
+          return { status: "vision_invalid_response" };
         const text = readText(envelope);
-        if (text === undefined) return { status: "vision_invalid_response" };
+        if (text === undefined || unsafeEgress?.(text))
+          return { status: "vision_invalid_response" };
         const estimate: unknown = JSON.parse(text);
+        if (unsafeEgress?.(JSON.stringify(estimate)))
+          return { status: "vision_invalid_response" };
         return { status: "ok", estimate };
       } catch (error) {
         if (!signal.aborted && error instanceof SyntaxError)

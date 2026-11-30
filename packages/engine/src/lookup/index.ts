@@ -8,6 +8,7 @@ import {
 } from "@tare/nutrition";
 import type { Database } from "better-sqlite3";
 import { scopeDatabase, writeTransaction } from "../db.ts";
+import type { OperationOptions } from "../operations/registry.ts";
 import type { SelectSourceFoodResult } from "../queries/select-source-food.ts";
 import { selectSourceFoodByKey } from "../queries/select-source-food-by-key.ts";
 import { selectSourceFoodsByBarcode } from "../queries/select-source-foods-by-barcode.ts";
@@ -36,6 +37,12 @@ export interface OnlineLookupResult {
   result: "match" | "ambiguous" | "no_match";
   foods: LookupFood[];
   sources: { usda: SourceStatus; off: SourceStatus };
+}
+
+export interface OnlineLookupDetails {
+  kind: "online";
+  rejected: number;
+  ambiguous: readonly LookupFood[];
 }
 
 function normalizedRecord(record: NutritionRecord): NutritionRecord {
@@ -90,10 +97,24 @@ async function lookup(
   database: Database,
   adapters: LookupAdapters,
   key: Extract<IdentityKey, { kind: "barcode" | "name" }>,
+  options?: OperationOptions,
 ): Promise<OnlineLookupResult> {
+  options?.signal?.throwIfAborted();
   const sources: OnlineLookupResult["sources"] = {
     usda: "not_called",
     off: "not_called",
+  };
+  let rejected = 0;
+  const finish = (
+    result: OnlineLookupResult["result"],
+    foods: LookupFood[] = [],
+  ) => {
+    options?.collectLookup?.({
+      kind: "online",
+      rejected,
+      ambiguous: result === "ambiguous" ? foods : [],
+    });
+    return { result, foods, sources };
   };
   const request = { kind: "explicit", key, basis: "any" } as const;
   const upc =
@@ -115,16 +136,15 @@ async function lookup(
         (record) => `${record.source}:${record.sourceId}`,
       ),
     );
-    return {
-      result: "match",
-      foods: cached
+    return finish(
+      "match",
+      cached
         .filter((row) => selected.has(`${row.source}:${row.source_key}`))
         .map(publicFood),
-      sources,
-    };
+    );
   }
   if (cacheResult.final && cacheResult.reason !== "ambiguous")
-    return { result: "no_match", foods: [], sources };
+    return finish("no_match");
   if (cacheResult.final) {
     const candidates = cached.filter(
       (_row, index) => cachedRecords[index]?.basis != null,
@@ -132,11 +152,10 @@ async function lookup(
     const source = candidates.some((row) => row.source === "usda")
       ? "usda"
       : "off";
-    return {
-      result: "ambiguous",
-      foods: candidates.filter((row) => row.source === source).map(publicFood),
-      sources,
-    };
+    return finish(
+      "ambiguous",
+      candidates.filter((row) => row.source === source).map(publicFood),
+    );
   }
 
   for (const source of ["usda", "off"] as const) {
@@ -148,10 +167,12 @@ async function lookup(
             key.kind === "barcode"
               ? [upc, key.code].filter(Boolean).join(" ")
               : [key.name, key.brand].filter(Boolean).join(" "),
+            options,
           )
         : key.kind === "barcode"
-          ? await adapters.off.lookupBarcode(key.code)
-          : await adapters.off.searchName(key.name, key.brand);
+          ? await adapters.off.lookupBarcode(key.code, options)
+          : await adapters.off.searchName(key.name, key.brand, options);
+    options?.signal?.throwIfAborted();
     if (response.status !== "ok") {
       sources[source] =
         response.status === "skipped" || response.status === "unconfigured"
@@ -163,6 +184,7 @@ async function lookup(
       continue;
     }
     sources[source] = "ok";
+    rejected += response.rejected;
     const records = response.records.map(normalizedRecord);
     const resolved = resolveLookup(request, { [source]: records });
     const ambiguous =
@@ -177,25 +199,27 @@ async function lookup(
       const rows = writeTransaction(database, (scope) =>
         kept.map((record) => storeRecord(scopeDatabase(scope), record)),
       );
-      return {
-        result: ambiguous ? "ambiguous" : "match",
-        foods: rows.map(publicFood),
-        sources,
-      };
+      return finish(ambiguous ? "ambiguous" : "match", rows.map(publicFood));
     }
   }
-  return { result: "no_match", foods: [], sources };
+  return finish("no_match");
 }
 
 export function lookupBarcode(
   database: Database,
   adapters: LookupAdapters,
   barcode: string,
+  options?: OperationOptions,
 ) {
-  return lookup(database, adapters, {
-    kind: "barcode",
-    code: normalizeBarcode(barcode),
-  });
+  return lookup(
+    database,
+    adapters,
+    {
+      kind: "barcode",
+      code: normalizeBarcode(barcode),
+    },
+    options,
+  );
 }
 
 export function searchOnline(
@@ -203,12 +227,18 @@ export function searchOnline(
   adapters: LookupAdapters,
   name: string,
   brand?: string,
+  options?: OperationOptions,
 ) {
-  return lookup(database, adapters, {
-    kind: "name",
-    name,
-    brand: brand ?? null,
-  });
+  return lookup(
+    database,
+    adapters,
+    {
+      kind: "name",
+      name,
+      brand: brand ?? null,
+    },
+    options,
+  );
 }
 
 export type CandidateFailure =
@@ -248,8 +278,10 @@ export async function searchFoodCandidates(
   adapters: LookupAdapters,
   query: string,
   limit: number,
+  options?: OperationOptions,
 ) {
-  const result = await adapters.usda.searchCandidates(query);
+  const result = await adapters.usda.searchCandidates(query, options);
+  options?.signal?.throwIfAborted();
   if (result.status !== "ok") throw new CandidateError(failure(result));
   const mass = result.foods.filter(
     ({ record }) => record.basis?.dimension === "mass",
@@ -285,12 +317,14 @@ export async function addSourceFood(
   database: Database,
   adapters: LookupAdapters,
   fdcId: number,
+  options?: OperationOptions,
 ): Promise<LookupFood> {
   if (!adapters.usda.configured) throw new CandidateError("lookup_unavailable");
   const key = { source: "usda", source_key: String(fdcId) } as const;
   const cached = selectSourceFoodByKey(database, key);
   if (cached) return massRow(cached);
-  const result = await adapters.usda.fetchCandidate(fdcId);
+  const result = await adapters.usda.fetchCandidate(fdcId, options);
+  options?.signal?.throwIfAborted();
   if (result.status !== "ok") throw new CandidateError(failure(result, true));
   const record = result.foods[0]?.record;
   if (!record)

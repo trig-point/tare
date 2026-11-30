@@ -1,6 +1,7 @@
 import { isIP } from "node:net";
 import type { MiddlewareHandler } from "hono";
 import type { AuthEnv } from "../auth/middleware.ts";
+import type { Config } from "../config.ts";
 import type { GrocyConfig } from "../grocy/config.ts";
 
 const groceryOperations = [
@@ -72,16 +73,53 @@ export function grocyLocators(url: string) {
   ].map((locator) => locator.toLowerCase());
 }
 
+export function createEgressPredicate(
+  key?: string,
+  locators: readonly string[] = [],
+  extraSecrets: readonly (string | undefined)[] = [],
+) {
+  const jsonEscape = (value: string) => JSON.stringify(value).slice(1, -1);
+  // Short extra keys can be placeholders for local providers.
+  const extras = extraSecrets.filter((secret) => secret && secret.length >= 8);
+  const forms = [key, ...extras].flatMap((secret) => {
+    if (!secret) return [];
+    const encoded = encodeURIComponent(secret.toWellFormed());
+    return [
+      secret,
+      jsonEscape(secret),
+      jsonEscape(jsonEscape(secret)),
+      encoded,
+      encoded.replace(/%[0-9A-F]{2}/g, (triplet) => triplet.toLowerCase()),
+    ];
+  });
+  const locations = locators
+    .filter(Boolean)
+    .flatMap((locator) => [locator, encodeURIComponent(locator.toWellFormed())])
+    .map((locator) => locator.toLowerCase());
+  return (payload: string) => {
+    if (forms.some((secret) => payload.includes(secret))) return true;
+    if (!locations.length) return false;
+    const lower = payload.toLowerCase();
+    return locations.some((locator) => lower.includes(locator));
+  };
+}
+
+export function configuredEgressPredicate(
+  config: Pick<Config, "grocy" | "orderModel" | "vision" | "usdaApiKey">,
+) {
+  return createEgressPredicate(
+    config.grocy?.apiKey,
+    config.grocy ? grocyLocators(config.grocy.url) : [],
+    [config.orderModel?.apiKey, config.vision?.apiKey, config.usdaApiKey],
+  );
+}
+
 export async function guardPantryResponse(
   response: Response,
   key: string,
   locators: string[] = [],
 ) {
-  const escaped = JSON.stringify(key).slice(1, -1);
-  const nested = JSON.stringify(escaped).slice(1, -1);
-  const unsafe = (payload: string) =>
-    [key, escaped, nested].some((secret) => payload.includes(secret)) ||
-    locators.some((locator) => payload.toLowerCase().includes(locator));
+  const unsafe = createEgressPredicate(key, locators);
   const headers = new Headers(response.headers);
   if (!response.body) return response;
   if (!headers.get("content-type")?.includes("text/event-stream")) {

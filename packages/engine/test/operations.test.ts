@@ -10,6 +10,7 @@ import {
   executeOperation,
   type Operation,
   OperationError,
+  type OperationOptions,
 } from "../src/operations/registry.ts";
 import {
   accessConfig,
@@ -236,6 +237,32 @@ test("registry constrains public and administrator operations and inventories ev
       ),
     );
   }
+});
+
+test("operation execution controls refresh, combines guards and stops pre-aborted handlers", async (context) => {
+  const { database, admin } = fixture(context);
+  const config = { ...fallbackConfig, usdaApiKey: "fixture-key" };
+  const refreshAll = context.mock.fn();
+  const homeAssistant = { refreshAll };
+  const deps = { ...dependencies(database), config, homeAssistant };
+  const respond: Operation["handler"] = () => ({ status: 204 });
+  const handler = context.mock.fn<Operation["handler"]>(respond);
+  const operation = { ...whoami, method: "POST", handler } as const;
+  const identity = { person: admin, credential: "session" } as const;
+  const run = (options?: OperationOptions) =>
+    executeOperation(operation, {}, identity, deps, options);
+  const unsafeEgress = (value: string) => value === "custom";
+  await run({ skipHomeAssistantRefresh: true, unsafeEgress });
+  const execution = handler.mock.calls[0]?.arguments[1].execution;
+  assert.ok(execution);
+  for (const value of ["fixture-key", "custom"])
+    assert.equal(execution.unsafeEgress?.(value), true);
+  assert.equal(refreshAll.mock.callCount(), 0);
+  await run();
+  assert.equal(refreshAll.mock.callCount(), 1);
+  const aborted = run({ signal: AbortSignal.abort() });
+  await assert.rejects(aborted, { name: "AbortError" });
+  assert.equal(handler.mock.callCount(), 2);
 });
 
 test("executor enforces the caller-class table and rereads administrator roles", async (context) => {

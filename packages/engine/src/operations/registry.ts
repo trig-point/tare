@@ -1,9 +1,16 @@
 import type { z as zod } from "zod";
 import type { AuthEnv, Person } from "../auth/middleware.ts";
 import type { AppOptions } from "../auth/routes.ts";
-import { isPantryOperation } from "../pantry/egress.ts";
+import type { FindFoodLookupDetails } from "../days/find-food.ts";
+import type { BarcodeFormat } from "../grocery/barcode.ts";
+import type { OnlineLookupDetails } from "../lookup/index.ts";
+import {
+  configuredEgressPredicate,
+  isPantryOperation,
+} from "../pantry/egress.ts";
 import type { PantryStock } from "../pantry/requests.ts";
 import { selectUser } from "../queries/select-user.ts";
+import type { VendorRequest } from "../sources/vendor-request.ts";
 
 export interface OperationIdentity {
   person?: Person;
@@ -15,8 +22,16 @@ export interface OperationDependencies extends AppOptions {
   signInLimiter: { waiting: number };
 }
 
+export interface OperationOptions extends VendorRequest {
+  skipHomeAssistantRefresh?: boolean;
+  // Supplies barcode.format on propose and execute. Omit it from execute input because the public schema rejects it.
+  trustedBarcodeFormat?: BarcodeFormat;
+  collectLookup?: (result: OnlineLookupDetails | FindFoodLookupDetails) => void;
+}
+
 export type OperationContext = OperationIdentity &
   OperationDependencies & {
+    execution?: OperationOptions;
     mode: AppOptions["config"]["identity"]["mode"];
   };
 export function operationPerson(identity: OperationIdentity): Person {
@@ -144,6 +159,7 @@ export async function executeOperation(
   rawInput: unknown,
   identity: OperationIdentity,
   deps: OperationDependencies,
+  execution?: OperationOptions,
 ): Promise<OperationResult> {
   authorizeOperation(operation, identity, deps);
   const input = operation.input.safeParse(rawInput);
@@ -159,12 +175,25 @@ export async function executeOperation(
           : undefined,
       )
     );
+  execution?.signal?.throwIfAborted();
+  const configuredUnsafe = execution && configuredEgressPredicate(deps.config);
   const result = await operation.handler(input.data, {
     ...deps,
     ...identity,
     mode: deps.config.identity.mode,
+    execution: execution && {
+      ...execution,
+      unsafeEgress: (payload) =>
+        Boolean(
+          configuredUnsafe?.(payload) || execution.unsafeEgress?.(payload),
+        ),
+    },
   });
-  if (operation.method !== "GET" && !isPantryOperation(operation.name)) {
+  if (
+    !execution?.skipHomeAssistantRefresh &&
+    operation.method !== "GET" &&
+    !isPantryOperation(operation.name)
+  ) {
     try {
       deps.homeAssistant?.refreshAll();
     } catch (error) {

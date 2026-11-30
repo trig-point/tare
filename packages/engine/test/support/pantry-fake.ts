@@ -39,6 +39,7 @@ type GrocyRoute =
       id?: string;
       body: unknown;
       search: URLSearchParams;
+      signal?: AbortSignal | null;
     }) => unknown)
   | unknown;
 
@@ -74,6 +75,7 @@ export function grocyFetch(routes: Record<string, GrocyRoute>) {
             path,
             id: path.match(/\/(\d+)(?=\/|$)/)?.[1],
             search: new URL(String(url)).searchParams,
+            signal: init?.signal,
             body: init?.body
               ? JSON.parse(await new Response(init.body).text())
               : undefined,
