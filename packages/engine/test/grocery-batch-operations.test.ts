@@ -181,3 +181,20 @@ test("close rolls back an earlier abandon while sending, then permits a replaced
   assert.equal((await reset()).status, 200);
   assert.equal(readConnection(database)?.generation, 2);
 });
+
+test("owner can remove a draft after retrying with the current line revision", async (context) => {
+  const fixture = await setup(context, "access");
+  const batch = await fixture.draft();
+  const removal = { ...version(batch), line: 1, line_revision: 0 };
+  assert.deepEqual(
+    await fixture.request("/remove", removal),
+    error(409, "grocery_batch_changed"),
+  );
+  const removed = await fixture.request("/remove", {
+    ...removal,
+    line_revision: batch.lines[0].revision,
+  });
+  assert.equal(removed.status, 200);
+  assert.deepEqual(removed.body.batch.lines, []);
+  assert.equal(removed.body.batch.revision, batch.revision + 1);
+});

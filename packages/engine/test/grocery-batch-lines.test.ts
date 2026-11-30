@@ -20,6 +20,7 @@ import {
 } from "../src/pantry/egress.ts";
 import { readConnection } from "../src/queries/pantry/read-connection.ts";
 import { saveBinding } from "../src/queries/pantry/save-binding.ts";
+import { updateBindingStatus } from "../src/queries/pantry/update-binding-status.ts";
 import * as auth from "./auth-support.ts";
 import { test } from "./support/hang-ceiling.ts";
 import { createPantryService, grocy } from "./support/pantry-fake.ts";
@@ -241,6 +242,12 @@ test("only complete lookup coverage with zero rejected records establishes a def
   };
   assert.ok(
     edit({ evidence: { lookup } }).lines[0]?.blockers.includes(
+      "lookup_needs_label",
+    ),
+  );
+  const needsLabel = { ...lookup, result: "needs_label", rejected: 0 } as const;
+  assert.ok(
+    edit({ evidence: { lookup: needsLabel } }).lines[0]?.blockers.includes(
       "lookup_needs_label",
     ),
   );
@@ -509,15 +516,18 @@ test("confirmation requires browser amount provenance and the matching stock uni
     code: "invalid_request",
   });
   assert.deepEqual(read(), before);
-  assert.throws(
-    () =>
-      edit({
-        fields: { amount: 200 },
-        evidence: { stock_confirmation: { amount: 200, unit: "box" } },
-      }),
-    { code: "invalid_request" },
-  );
-  assert.deepEqual(read(), before);
+  for (const patch of [
+    { unit: "box" },
+    { amount: 201 },
+    { unit_target: { id: 2 } },
+  ]) {
+    const stock_confirmation = { ...confirmation.stock_confirmation, ...patch };
+    assert.throws(
+      () => edit({ fields: { amount: 200 }, evidence: { stock_confirmation } }),
+      { code: "invalid_request" },
+    );
+    assert.deepEqual(read(), before);
+  }
   assert.ok(
     edit({ fields: { amount: 200 }, evidence: confirmation }).lines[0]?.draft
       .stock_confirmation,
@@ -552,12 +562,17 @@ test("confirmation expires on unit target or food evidence changes", (context) =
 });
 
 test("a barcode identity change clears item evidence while a name-only edit keeps the label", (context) => {
-  const { draft, edit } = fixture(context);
+  const { draft, edit, database, userId } = fixture(context);
   const barcode = { code: "00123456000070", amount: 1 };
   draft({
-    fields: { ...fields, barcode, kcal: 150, food_id: 1 },
-    evidence: { label, raw_name: "Original" },
+    fields: {
+      ...fields,
+      barcode,
+      kcal: 150,
+      food_id: estimatedFood(database, userId),
+    },
   });
+  edit({ evidence: { label, raw_name: "Original" } });
   assert.deepEqual(
     edit({ fields: { name: "Typo fixed" } }).lines[0]?.draft.label,
     label,
@@ -571,7 +586,8 @@ test("a barcode identity change clears item evidence while a name-only edit keep
   const nextBarcode = { ...barcode, code: "123456000071" };
   const changed = edit({ fields: { barcode: nextBarcode } }).lines[0];
   assert.deepEqual(changed?.draft, {
-    ...fields,
+    amount: fields.amount,
+    best_before_date: fields.best_before_date,
     barcode: nextBarcode,
     name: "Typo fixed",
     kcal: 150,
@@ -665,10 +681,15 @@ test("owned food is ready, foreign food is withheld, and a bare zero blocks", as
       fields: { food_id: estimatedFood(database, member.user.id) },
     }).lines[0]?.blockers.includes("missing_owned_food"),
   );
+  database.prepare("UPDATE foods SET kcal = NULL WHERE id = ?").run(owned);
+  const missing = edit({
+    fields: { food_id: owned, kcal: 150, quantity_per_serving: 100 },
+  }).lines[0];
+  assert.deepEqual(missing?.blockers, ["missing_kcal"]);
 });
 
 test("a same-generation binding replacement blocks the old draft", (context) => {
-  const { database, userId, draft, read } = fixture(context);
+  const { database, userId, draft, read, edit } = fixture(context);
   const connection = readConnection(database);
   assert.ok(connection);
   const food_id = estimatedFood(database, userId);
@@ -683,11 +704,34 @@ test("a same-generation binding replacement blocks the old draft", (context) => 
     quantity_per_serving: 100,
     change_token: binding,
   };
-  assert.equal(saveBinding(database, params).changes, 1);
   const stock_intent = { ...stock(), product: { id: 7 }, binding };
   assert.equal(
-    draft({ fields: { ...fields, food_id, stock_intent } }).lines[0]?.eligible,
+    draft({
+      fields: {
+        ...fields,
+        food_id,
+        stock_intent: { ...stock_intent, binding: null },
+      },
+    }).lines[0]?.eligible,
     true,
+  );
+  assert.equal(saveBinding(database, params).changes, 1);
+  assert.deepEqual(read()?.lines[0]?.blockers, ["binding_changed"]);
+  const fixtureEdit = (intent: Draft["stock_intent"]) =>
+    edit({ fields: { stock_intent: intent } }).lines[0];
+  for (const product of [{ id: 8 }, { create: { name: "Different product" } }])
+    assert.deepEqual(fixtureEdit({ ...stock_intent, product })?.blockers, [
+      "binding_changed",
+    ]);
+  assert.equal(fixtureEdit(stock_intent)?.eligible, true);
+  assert.equal(
+    updateBindingStatus(database, { status: "unit_mismatch" }, params).changes,
+    1,
+  );
+  assert.deepEqual(read()?.lines[0]?.blockers, ["binding_changed"]);
+  assert.equal(
+    updateBindingStatus(database, { status: "valid" }, params).changes,
+    1,
   );
   assert.equal(
     saveBinding(database, {
@@ -791,4 +835,157 @@ test("a request for the browser product blocks readiness even after a wrapper ma
       ?.blockers,
     ["open_request_overlap"],
   );
+});
+
+test("an effective serving-basis change expires its ratio", (context) => {
+  const { draft, edit, database, userId } = fixture(context);
+  const box = { amount: 200, unit: "box" };
+  draft();
+  assert.equal(edit({ evidence: { label } }).lines[0]?.eligible, true);
+  assert.equal(
+    edit({ evidence: { manual_nutrients: manual } }).lines[0]?.eligible,
+    true,
+  );
+  assert.equal(
+    edit({ evidence: { label: { ...label, kcal: 50 } } }).lines[0]?.eligible,
+    true,
+  );
+  const half = { label: { ...label, serving_size: 50 } };
+  const changed = edit({ evidence: half }).lines[0];
+  assert.deepEqual(changed?.blockers, ["serving_quantity_needs_confirmation"]);
+  assert.equal(changed?.provenance.quantity_per_serving, undefined);
+  const stock_intent = stock("box");
+  assert.equal(
+    edit({
+      fields: { stock_intent, quantity_per_serving: 1 },
+      evidence: { ...half, stock_confirmation: box },
+    }).lines[0]?.eligible,
+    true,
+  );
+  const countChanged = edit({ evidence: { label } }).lines[0];
+  assert.equal(countChanged?.draft.stock_confirmation, undefined);
+  assert.ok(
+    countChanged?.blockers.includes("serving_quantity_needs_confirmation"),
+  );
+  assert.equal(
+    edit({
+      fields: { quantity_per_serving: 2 },
+      evidence: { ...half, stock_confirmation: box },
+    }).lines[0]?.eligible,
+    true,
+  );
+  const owned = estimatedFood(database, userId);
+  const other = estimatedFood(database, userId);
+  assert.equal(
+    edit({
+      fields: { ...fields, food_id: owned },
+    }).lines[0]?.eligible,
+    true,
+  );
+  const reassigned = edit({ fields: { food_id: other } }).lines[0];
+  assert.deepEqual(reassigned?.blockers, [
+    "serving_quantity_needs_confirmation",
+  ]);
+});
+
+test("replacing a barcode requires stock product selection again", (context) => {
+  const { draft, edit } = fixture(context);
+  const barcode = { code: "123456000070", amount: 1 };
+  const stock_intent = { ...stock(), product: { id: 7 } };
+  assert.equal(
+    draft({ fields: { ...fields, barcode, stock_intent }, evidence: { label } })
+      .lines[0]?.eligible,
+    true,
+  );
+  const next = { ...barcode, code: "123456000071" };
+  const rescanned = edit({ fields: { barcode: next }, evidence: { label } })
+    .lines[0];
+  assert.ok(rescanned?.blockers.includes("missing_stock_intent"));
+  assert.equal(rescanned?.draft.quantity_per_serving, undefined);
+  assert.equal(
+    edit({
+      fields: {
+        barcode,
+        stock_intent: { ...stock_intent, product: { id: 8 } },
+        quantity_per_serving: 100,
+      },
+      evidence: { label },
+    }).lines[0]?.eligible,
+    true,
+  );
+});
+
+test("new food evidence replaces all prior source fields and provenance", (context) => {
+  const { draft, edit, read, database, userId } = fixture(context);
+  const food_id = estimatedFood(database, userId);
+  const before = draft({ evidence: { label } });
+  assert.throws(() => edit({ fields: { food_id }, evidence: { label } }), {
+    code: "invalid_request",
+  });
+  assert.deepEqual(read(), before);
+  const patches = [
+    ["food_id", { fields: { food_id } }],
+    [undefined, { fields: { food_id: null } }],
+    ["food_id", { fields: { food_id } }],
+    ["label", { evidence: { label } }],
+    ["manual_nutrients", { evidence: { manual_nutrients: manual } }],
+    ["picked_source", { evidence: { picked_source: pick } }],
+    ["label", { fields: { food_id: null }, evidence: { label } }],
+  ] as const;
+  for (const [key, patch] of patches) {
+    const line = edit(patch).lines[0];
+    assert.ok(line);
+    for (const source of [
+      "food_id",
+      "label",
+      "manual_nutrients",
+      "picked_source",
+    ] as const) {
+      assert.equal(Object.hasOwn(line.draft, source), source === key);
+      assert.equal(Object.hasOwn(line.provenance, source), source === key);
+    }
+  }
+  database
+    .prepare(`
+    UPDATE grocery_batch_lines SET draft = json_set(draft, '$.food_id', ?),
+      provenance = json_set(provenance, '$.food_id', 'browser')
+  `)
+    .run(food_id);
+  const legacy = read();
+  assert.throws(() => edit({ writer: "model", fields: { name: "Changed" } }), {
+    code: "grocery_field_sticky",
+    issues: ["label"],
+  });
+  assert.deepEqual(read(), legacy);
+  assert.equal(
+    edit({ fields: { name: "Changed" } }).lines[0]?.draft.label,
+    undefined,
+  );
+});
+
+test("model cannot rename a line carrying browser lookup evidence", (context) => {
+  const { draft, edit, read } = fixture(context);
+  const cases = [
+    {
+      lookup: {
+        result: "needs_label",
+        sources: { usda: "ok", off: "ok" },
+        rejected: 0,
+      },
+    },
+    { candidates: [{ source: "off", source_food_id: 1, name: "Sample" }] },
+    { picked_source: pick },
+  ] satisfies NonNullable<Parameters<typeof upsertBatchLine>[1]["evidence"]>[];
+  for (const [index, evidence] of cases.entries()) {
+    const before = draft({ evidence });
+    assert.throws(
+      () => edit({ writer: "model", fields: { name: "Changed" } }, index + 1),
+      {
+        status: 409,
+        code: "grocery_field_sticky",
+        issues: ["name"],
+      },
+    );
+    assert.deepEqual(read(), before);
+  }
 });

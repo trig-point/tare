@@ -187,12 +187,12 @@ function snapshot(
               user_id: batch.user_id,
             })
           : null;
-        const binding = line.draft.stock_intent?.binding;
+        const intent = line.draft.stock_intent;
         const conflicts = linkingConflicts(
           line.draft,
           active.filter((other) => other !== line).map((other) => other.draft),
         );
-        if (binding) {
+        if (intent) {
           const live =
             food &&
             readBindingToken(database, {
@@ -200,8 +200,14 @@ function snapshot(
               generation: batch.generation,
               reference_id: food.id,
             });
-          if (live?.change_token !== binding || live.status !== "valid")
-            conflicts.push("binding_changed");
+          const productId =
+            "id" in intent.product ? intent.product.id : undefined;
+          const changed = intent.binding
+            ? live?.change_token !== intent.binding ||
+              live.status !== "valid" ||
+              (live.product_id != null && live.product_id !== productId)
+            : live !== null;
+          if (changed) conflicts.push("binding_changed");
         }
         return {
           ...line,
@@ -252,7 +258,38 @@ function containsUnsafeText(
   );
 }
 
+const nutritionFields = ["label", "manual_nutrients", "picked_source"] as const;
+const foodFields = ["food_id", ...nutritionFields] as const;
+
+function foodBasisChanged(
+  database: Database,
+  userId: number,
+  before: Draft,
+  after: Draft,
+) {
+  const select = (draft: Draft) =>
+    draft.food_id
+      ? selectFood(database, { id: draft.food_id, user_id: userId })
+      : (draft.label ?? draft.manual_nutrients ?? draft.picked_source);
+  const previous = select(before);
+  if (!previous) return false;
+  const next = select(after);
+  return (
+    previous.serving_size !== next?.serving_size ||
+    previous.serving_unit !== next?.serving_unit ||
+    (before.food_id != null &&
+      after.food_id != null &&
+      before.food_id !== after.food_id) ||
+    (before.picked_source &&
+      after.picked_source &&
+      before.picked_source.source_food_id !==
+        after.picked_source.source_food_id)
+  );
+}
+
 function mergeDraft(
+  database: Database,
+  userId: number,
   stored: Line | undefined,
   writer: Writer,
   fields: unknown,
@@ -318,13 +355,18 @@ function mergeDraft(
       previous?.draft.picked_source)
   )
     throw new OperationError(409, "grocery_field_sticky", {}, ["name"]);
-  const { label, manual_nutrients, picked_source, stock_confirmation } =
-    internal.data;
-  const nutrition = [label, manual_nutrients, picked_source].filter(
-    (value) => value !== undefined,
+  const { stock_confirmation } = internal.data;
+  const sources = nutritionFields.filter(
+    (key) => internal.data[key] !== undefined,
   );
-  if (nutrition.length > 1) throw new OperationError(400, "invalid_request");
-  for (const value of nutrition) validateNumbers(numbersFrom(value));
+  if (sources.length + Number(parsed.data.food_id != null) > 1)
+    throw new OperationError(400, "invalid_request");
+  const [nutritionKey] = sources;
+  const nutrition = nutritionKey && internal.data[nutritionKey];
+  if (nutrition) validateNumbers(numbersFrom(nutrition));
+  const previousSource = foodFields.find((key) => previous?.draft[key] != null);
+  const foodSource =
+    parsed.data.food_id != null ? "food_id" : (nutritionKey ?? previousSource);
 
   const clear = (key: Field) => {
     delete draft[key];
@@ -337,12 +379,19 @@ function mergeDraft(
   if (barcodeChanged) {
     for (const key of ["label", "manual_nutrients", "raw_name"] as const)
       clear(key);
-    if (previous?.draft.barcode) clear("grocy_product_id");
+    if (previous?.draft.barcode) {
+      clear("grocy_product_id");
+      if (parsed.data.stock_intent === undefined) clear("stock_intent");
+    }
     if (parsed.data.food_id === undefined) clear("food_id");
   }
-  if (picked_source || manual_nutrients) clear("label");
-  if (picked_source || label) clear("manual_nutrients");
   Object.assign(draft, internal.data);
+  for (const key of foodFields) {
+    if (key === foodSource && draft[key] != null) continue;
+    if (writer !== "browser" && Object.hasOwn(draft, key))
+      throw new OperationError(409, "grocery_field_sticky", {}, [key]);
+    clear(key);
+  }
 
   const stockChanged =
     draft.stock_intent?.stock_unit !==
@@ -351,15 +400,19 @@ function mergeDraft(
       draft.stock_intent?.unit,
       previous?.draft.stock_intent?.unit,
     );
+  const foodChanged = foodFields.some(
+    (key) => !isDeepStrictEqual(draft[key], previous?.draft[key]),
+  );
   if (
-    previous?.draft.stock_intent &&
-    stockChanged &&
-    parsed.data.quantity_per_serving === undefined
+    previous &&
+    parsed.data.quantity_per_serving === undefined &&
+    ((previous.draft.stock_intent && stockChanged) ||
+      (previousSource &&
+        (barcodeChanged ||
+          (foodChanged &&
+            foodBasisChanged(database, userId, previous.draft, draft)))))
   )
     clear("quantity_per_serving");
-  const foodChanged = (
-    ["food_id", "label", "manual_nutrients", "picked_source"] as const
-  ).some((key) => !isDeepStrictEqual(draft[key], previous?.draft[key]));
   if (
     previous?.draft.stock_confirmation &&
     (draft.amount !== previous.draft.amount || stockChanged || foodChanged)
@@ -382,7 +435,12 @@ function mergeDraft(
       provenance.amount !== "browser" ||
       stock_confirmation.amount !== draft.amount ||
       stock_confirmation.unit !== draft.stock_intent?.stock_unit ||
-      !draft.stock_intent
+      !draft.stock_intent ||
+      (stock_confirmation.unit_target !== undefined &&
+        !isDeepStrictEqual(
+          stock_confirmation.unit_target,
+          draft.stock_intent.unit,
+        ))
     )
       throw new OperationError(400, "invalid_request");
     draft.stock_confirmation = {
@@ -493,6 +551,8 @@ export function upsertBatchLine(
       );
     }
     const values = mergeDraft(
+      database,
+      input.userId,
       stored,
       input.writer,
       input.fields,
