@@ -180,6 +180,7 @@ export function createPantryService({
   clock,
   client = createGrocyClient({ config, ownerId }),
   dispatch,
+  groceryInFlight,
   report = () => {},
 }: {
   database: Database;
@@ -190,6 +191,7 @@ export function createPantryService({
     kick(): void;
     holds(requestId: string, number: number): boolean;
   };
+  groceryInFlight?: () => boolean;
   report?: (code: string) => void;
   client?: Pick<
     ReturnType<typeof createGrocyClient>,
@@ -888,6 +890,8 @@ export function createPantryService({
     },
     reset(userId: number, replaced = false) {
       authorize(userId);
+      if (groceryInFlight?.())
+        throw new OperationError(409, "pantry_requests_unresolved");
       if (!config) return read(userId);
       const refused = writeTransaction(database, (scope) => {
         const database = scopeDatabase(scope);

@@ -70,6 +70,7 @@ async function startEngine(scaleUsers: Map<string, number> | null) {
     config: config.grocy,
     ownerId: grocyOwner,
     clock,
+    groceryInFlight: () => grocery.executeInFlight(),
     // The dispatcher needs the service's refresh, so the service reaches it lazily.
     dispatch: {
       kick: () => dispatcher?.kick(),
