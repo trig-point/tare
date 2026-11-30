@@ -6,6 +6,7 @@ import { ownedFoodValues } from "../src/foods/create.ts";
 import {
   acquireGroceryBatchLease,
   type BatchFence,
+  releaseGroceryBatchLease,
 } from "../src/grocery/batch-lease.ts";
 import { createGroceryService, groceryPlan } from "../src/grocery/flow.ts";
 import * as store from "../src/grocery/store.ts";
@@ -46,7 +47,7 @@ function setup(context: TestContext) {
     .run(owner, mutationId, batch);
   const options = { database, config: grocy, ownerId: owner, clock };
   const acquire = () => acquireGroceryBatchLease(database, owner, batch, now);
-  const insert = (fence: BatchFence) =>
+  const insert = (fence?: BatchFence, plan = "{}") =>
     writeTransaction(database, (scope) =>
       store.insertGroceryRequest(
         scope,
@@ -54,7 +55,7 @@ function setup(context: TestContext) {
           ownerId: owner,
           userId: owner,
           mutationId,
-          plan: "{}",
+          plan,
           fence,
           generation: 1,
           restoreNonce: store.currentNonce(database),
@@ -151,20 +152,21 @@ const reserved = { code: "grocery_batch_reserved" };
 const stockEvidence = { product_id: 7, stock_log_max: 41 };
 
 test("a claimed response is recorded after takeover and a stale fence cannot bind", (context) => {
-  const { database, owner, options, acquire, insert, expire } = setup(context);
+  const { database, owner, options, mutationId, acquire, insert, expire } =
+    setup(context);
   const { clock } = options;
   createPantryService(options);
   const first = acquire();
   assert.ok(first);
+  assert.equal(acquire(), null);
+  assert.throws(() => insert(), reserved);
+  assert.throws(() => insert(first, "[]"), { code: "grocery_plan_changed" });
   const { request } = insert(first);
   const step = { request_id: request.id, number: 1 };
-  const claim = store.claimGroceryStep(
-    database,
-    step,
-    clock,
-    stockEvidence,
-    first,
-  );
+  const claimStep = (fence?: BatchFence) =>
+    store.claimGroceryStep(database, step, clock, stockEvidence, fence);
+  assert.throws(() => claimStep(), reserved);
+  const claim = claimStep(first);
   assert.ok(claim);
   expire();
   const second = acquire();
@@ -183,20 +185,31 @@ test("a claimed response is recorded after takeover and a stale fence cannot bin
   };
   const bind = (fence?: BatchFence) =>
     store.bindGrocery(database, { ...binding, fence }, clock);
+  assert.throws(() => bind(), reserved);
   assert.throws(() => bind(first), reserved);
+  assert.equal(releaseGroceryBatchLease(database, first), false);
   assert.equal(bind(second).state, "completed");
+  database
+    .prepare(
+      "UPDATE grocery_batch_request_ids SET retired = 1 WHERE mutation_id = ?",
+    )
+    .run(mutationId);
+  assert.throws(() => insert(second), reserved);
+  assert.equal(releaseGroceryBatchLease(database, second), true);
 });
 
 test("reset checks an in-flight execute inside its transaction and fenced adopt rejects asynchronously", async (context) => {
   const { database, owner, batch, mutationId, options } = setup(context);
   const entered = Promise.withResolvers<void>();
   const reply = Promise.withResolvers<Response>();
+  let holding = false;
   const grocery = createGroceryService({
     ...options,
     refresh: async () => {},
     client: createGroceryClient({
       ...options,
       fetch: async () => {
+        if (!holding) return Response.json({}, { status: 500 });
         entered.resolve();
         return reply.promise;
       },
@@ -228,6 +241,7 @@ test("reset checks an in-flight execute inside its transaction and fenced adopt 
   const execute = (mutation_id: string) =>
     grocery.execute(owner, { mutation_id, plan });
   await assert.rejects(execute(mutationId), { status: 409, ...reserved });
+  holding = true;
   const pending = assert.rejects(execute(randomUUID()), { status: 503 });
   const replace = () => pantry.reset(owner, true);
   try {
