@@ -17,7 +17,7 @@ export const storeKey = {
 export const raw = { kind: "barcode", code: "12345670" } as const;
 export const canonical = { kind: "barcode", code: "00123456000070" } as const;
 export const scan = { ...storeKey, packText: "two tins" };
-export const clock = { now: () => new Date("2026-01-01T00:00:00Z") };
+const clock = { now: () => new Date("2026-01-01T00:00:00Z") };
 
 export async function mappingHarness(
   context: TestContext,
@@ -38,8 +38,6 @@ export async function mappingHarness(
   const { database, admin } = harness;
   const userId = admin.user.id;
   const barcodeRows: Record<string, unknown>[] = [];
-  const barcodeReads: string[] = [];
-  const status = { failed: false };
   const fake = grocyFetch({
     "/system/info": { grocy_version: { Version: "4.7.1" } },
     "/objects/quantity_units/:id": {
@@ -66,29 +64,23 @@ export async function mappingHarness(
     "/stock/products/:id/add": ({ body }: { body: object }) => [
       { ...body, id: 42, product_id: 1, transaction_id: "9000", undone: 0 },
     ],
-    "/objects/product_barcodes": ({ search }: { search: URLSearchParams }) => {
-      const filter = search.get("query[]") ?? "";
-      barcodeReads.push(filter);
-      return status.failed
-        ? new Response(null, { status: 503 })
-        : barcodeRows.filter((row) => filter === `barcode=${row.barcode}`);
-    },
+    "/objects/product_barcodes": ({ search }: { search: URLSearchParams }) =>
+      barcodeRows.filter(
+        (row) => search.get("query[]") === `barcode=${row.barcode}`,
+      ),
   });
-  const client = createGroceryClient({
+  const grocery = createGroceryService({
+    database,
     config: grocy,
     ownerId: userId,
-    fetch: fake.fetch,
-  });
-  const onDatabase = (database: typeof harness.database) =>
-    createGroceryService({
-      database,
+    clock,
+    client: createGroceryClient({
       config: grocy,
       ownerId: userId,
-      clock,
-      client,
-      refresh: async () => {},
-    });
-  const grocery = onDatabase(database);
+      fetch: fake.fetch,
+    }),
+    refresh: async () => {},
+  });
   const pantry = createPantryService({
     database,
     config: grocy,
@@ -134,15 +126,5 @@ export async function mappingHarness(
       barcodeAmount: null,
     };
   }
-  return {
-    ...harness,
-    grocery,
-    pantry,
-    userId,
-    onDatabase,
-    complete,
-    barcodeRows,
-    barcodeReads,
-    status,
-  };
+  return { ...harness, grocery, userId, complete, barcodeRows };
 }
