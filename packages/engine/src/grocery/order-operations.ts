@@ -9,19 +9,14 @@ import {
 import {
   amendGroceryOrder,
   amendGroceryOrderInput,
+  groceryOrderMcpLines,
   groceryOrderOutput,
   ignoreGroceryOrderInput,
-  issuerProbeRecorded,
   type OrderContext,
   recordGroceryOrder,
   recordGroceryOrderInput,
   setGroceryOrderLineIgnored,
 } from "./orders.ts";
-
-let enabledIssuers = issuerProbeRecorded;
-export function setGroceryOrderIssuersForTest(enabled = issuerProbeRecorded) {
-  enabledIssuers = enabled;
-}
 
 function orderOperation<Input extends z.ZodType>(
   name: string,
@@ -32,6 +27,7 @@ function orderOperation<Input extends z.ZodType>(
     input: z.output<Input>,
   ) => ReturnType<typeof recordGroceryOrder>,
   callerClass: Operation["callerClass"] = "browser_and_agent",
+  mcpInput?: z.ZodType,
 ) {
   return defineOperation({
     name,
@@ -42,6 +38,7 @@ function orderOperation<Input extends z.ZodType>(
     admin: false,
     bodyLimit: 49_152,
     input,
+    mcpInput,
     output: groceryOrderOutput,
     inputRejection: (error) =>
       error.issues.some(
@@ -64,7 +61,7 @@ function orderOperation<Input extends z.ZodType>(
           user_id,
           timezone: config.timezone,
           now: clock.now().toISOString(),
-          enabled: enabledIssuers,
+          enabled: context.groceryOrderIssuers,
         },
         input,
       );
@@ -79,12 +76,16 @@ export const groceryOrderOperations = [
     "",
     recordGroceryOrderInput,
     recordGroceryOrder,
+    "browser_and_agent",
+    recordGroceryOrderInput.extend({ lines: groceryOrderMcpLines }),
   ),
   orderOperation(
     "amend_grocery_order",
     "/amend",
     amendGroceryOrderInput,
     amendGroceryOrder,
+    "browser_and_agent",
+    amendGroceryOrderInput.extend({ lines: groceryOrderMcpLines }),
   ),
   orderOperation(
     "ignore_grocery_order_line",

@@ -38,30 +38,36 @@ function micros(value: string) {
   return Number(whole) * stockPerUnitScale + Number(fraction.padEnd(6, "0"));
 }
 
+const wellFormed = (value: string) => value.isWellFormed();
 const lineId = z
   .string()
+  .refine(wellFormed)
   .min(1)
   .max(64)
   .refine((value) => value.trim() !== "");
 const lineInput = z.strictObject({
   source_line_id: lineId,
-  name: z.string().min(1).max(120),
+  name: z.string().min(1).max(120).refine(wellFormed),
   issuer_product_id: z
     .string()
     .min(1)
     .max(128)
+    .refine(wellFormed)
     .refine((value) => value.trim() !== ""),
   barcode: z
     .string()
     .regex(/^[0-9A-Za-z]{1,48}$/)
     .optional(),
-  pack_text: z.string().max(120),
+  pack_text: z.string().max(120).refine(wellFormed),
   delivered_quantity: z
     .string()
     .regex(/^\d{1,12}(\.\d{1,6})?$/)
     .refine((value) => Number.isSafeInteger(micros(value))),
 });
-const lines = z.array(lineInput).max(groceryOrderLineLimit);
+export const groceryOrderMcpLines = z.array(lineInput).meta({
+  description: `Up to ${groceryOrderLineLimit} lines per order`,
+});
+const lines = groceryOrderMcpLines.max(groceryOrderLineLimit);
 const key = {
   issuer: z.enum(["doordash", "instacart"]),
   source_order_id: z.string().regex(/^[A-Za-z0-9_.:-]{1,64}$/),
@@ -98,9 +104,10 @@ export type OrderContext = {
   user_id: number;
   timezone: string;
   now: string;
-  enabled?: Record<RecordInput["issuer"], boolean>;
+  enabled?: GroceryOrderIssuers;
 };
 type OrderVersion = Pick<ReadOrderResult, "id" | "revision">;
+export type GroceryOrderIssuers = Record<RecordInput["issuer"], boolean>;
 type OrderKey = Pick<RecordInput, "issuer" | "source_order_id">;
 type Times = Pick<RecordInput, "placed_at" | "delivered_at">;
 type StoredLine = ReturnType<typeof readOrderLines>[number];
@@ -252,22 +259,31 @@ export function amendGroceryOrder(context: OrderContext, input: AmendInput) {
     const appended = changes.filter((line) => !find(line.source_line_id));
     if (lines.length + appended.length > groceryOrderLineLimit)
       throw tooLarge();
-    const admission = lineAdmission(context, order);
+    const admission = appended.length ? lineAdmission(context, order) : null;
     let changed = false;
     for (const line of changes) {
       const current = find(line.source_line_id);
-      const values = { ...line, ...admission };
       if (!current) {
-        insertOrderLine(database, { ...values, order_id: order.id, now });
+        if (!admission) throw new Error("Missing admission for new order line");
+        insertOrderLine(database, {
+          ...line,
+          ...admission,
+          order_id: order.id,
+          now,
+        });
       } else {
         if (current.state !== "open") throw locked();
         if (
-          Object.entries(values).every(
+          Object.entries(line).every(
             ([key, value]) => current[key as keyof StoredLine] === value,
           )
         )
           continue;
-        updateOrderLine(database, { ...values, now }, { id: current.id });
+        updateOrderLine(
+          database,
+          { ...current, ...line, now },
+          { id: current.id },
+        );
       }
       changed = true;
     }
