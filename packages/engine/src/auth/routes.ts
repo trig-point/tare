@@ -5,6 +5,7 @@ import type { CalendarRefresher } from "../calendar/refresh.ts";
 import { type Config, validateTimezone } from "../config.ts";
 import { writeTransaction } from "../db.ts";
 import type { GroceryService } from "../grocery/flow.ts";
+import type { GroceryOrderIssuers } from "../grocery/orders.ts";
 import type { LookupAdapters } from "../lookup/index.ts";
 import { editDaySettings } from "../medications/store.ts";
 import {
@@ -34,6 +35,7 @@ import { createSession, hashToken } from "./sessions.ts";
 export interface AppOptions {
   pantry?: PantryService;
   grocery?: GroceryService;
+  groceryOrderIssuers?: GroceryOrderIssuers;
   shopping?: ShoppingService;
   stock?: PantryStock;
   database: Database;
