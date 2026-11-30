@@ -30,6 +30,7 @@
     "oauth4webapi": "3.8.8",
     "rate-limiter-flexible": "11.2.3",
     "request-filtering-agent": "3.2.1",
+    "unicode-case-folding": "1.1.2",
     "zod": "4.6.7"
   },
   "devDependencies": {

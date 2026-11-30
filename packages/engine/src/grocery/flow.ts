@@ -25,6 +25,7 @@ import { readConnection } from "../queries/pantry/read-connection.ts";
 import { selectFood } from "../queries/select-food.ts";
 import { groceryBarcode } from "./barcode.ts";
 import { assertGroceryRequestAccess, type BatchFence } from "./batch-lease.ts";
+import { createGroceryMappingService } from "./mapping.ts";
 import * as store from "./store.ts";
 
 const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -157,6 +158,7 @@ export function createGroceryService({
   clock,
   client,
   refresh,
+  singleVariantVerified,
   report = () => {},
 }: {
   database: Database;
@@ -165,6 +167,7 @@ export function createGroceryService({
   clock: { now(): Date };
   client: ReturnType<typeof createGroceryClient>;
   refresh: () => Promise<unknown>;
+  singleVariantVerified?: (issuer: string, productId: string) => boolean;
   report?: (code: string) => void;
 }) {
   const owner = ownerId ?? 0;
@@ -928,7 +931,17 @@ export function createGroceryService({
     }
     return view(userId, mutationId, null, candidates);
   }
+  const mapping = createGroceryMappingService({
+    database,
+    client,
+    admit,
+    singleVariantVerified,
+    parsePlan: (text) => groceryPlan.parse(JSON.parse(text)),
+  });
   return {
+    saveMapping: mapping.saveMapping,
+    lookupMapping: (...args: Parameters<typeof mapping.lookupMapping>) =>
+      track(mapping.lookupMapping(...args)),
     propose: (userId: number, input: Input, options?: OperationOptions) =>
       track(propose(userId, input, options)),
     status: (userId: number, mutationId?: string) =>

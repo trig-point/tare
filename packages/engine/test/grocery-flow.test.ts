@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { TestContext } from "node:test";
-import { writeTransaction } from "../src/db.ts";
+import { openDatabase, writeTransaction } from "../src/db.ts";
 import { ownedFoodValues } from "../src/foods/create.ts";
 import {
   createGroceryService,
+  groceryPlan,
   groceryProposal,
   groceryStatus,
+  legacyGroceryPlan,
 } from "../src/grocery/flow.ts";
 import { groceryOperations } from "../src/grocery/operations.ts";
 import * as store from "../src/grocery/store.ts";
@@ -44,7 +49,7 @@ const rice = {
       serving_unit: "g",
       kcal: 160,
       carbs_g: 36,
-      provenance: "label",
+      provenance: "label" as const,
       source: "Example package label",
     },
   },
@@ -749,4 +754,323 @@ test("a plan from before a restore cannot start, and abandon works while reset i
     "abandoned",
   );
   assert.equal(posts(), 1);
+});
+
+test("confirm plans keep the legacy hash and replay without a second write", async (context) => {
+  const { admin, database, wired, propose, posts } = await runner(context);
+  const userId = admin.user.id;
+  const service = wired.grocery as ReturnType<typeof createGroceryService>;
+  const plan = legacyGroceryPlan.parse(
+    (await propose({ ...rice, barcode: null })).body.plan,
+  );
+  // Byte-for-byte JSON of a plan stored before the optional barcode format existed.
+  const text = `{"food":{"create":{"name":"Example jasmine rice","serving_size":45,"serving_unit":"g","kcal":160,"protein_g":null,"carbs_g":36,"fat_g":null,"fiber_g":null,"kcal_low":null,"kcal_high":null,"provenance":"label","source":"Example package label","source_food_id":null}},"unit":{"create":{"name":"Serving","name_plural":"Servings"}},"location":{"create":{"name":"Pantry"}},"product":{"create":{"name":"Example rice"}},"barcode":null,"amount":2.5,"purchased_date":"2026-01-01","best_before_date":"never","quantity_per_serving":1,"food_seen":null,"generation":1,"restore_nonce":"${plan.restore_nonce}","binding_seen":null,"overlaps":[]}`;
+  assert.equal(JSON.stringify(plan), text);
+  assert.equal(JSON.stringify(groceryPlan.parse(plan)), text);
+  const hash = createHash("sha256").update(text).digest("hex");
+  const mutationId = mutation(1);
+  const stored = writeTransaction(database, (scope) =>
+    store.insertGroceryRequest(
+      scope,
+      {
+        ownerId: userId,
+        userId,
+        mutationId,
+        plan: text,
+        restoreNonce: plan.restore_nonce,
+        steps: ["unit", "location", "product", "stock_add"],
+        food: { values: ownedFoodValues(rice.food.create) },
+      },
+      clock,
+    ),
+  );
+  assert.equal(stored.request.plan_hash, hash);
+  const input = { mutation_id: mutationId, plan: groceryPlan.parse(plan) };
+  assert.throws(
+    () =>
+      service.saveMapping(userId, {
+        key: { kind: "barcode", code: "012345678905" },
+        requestMutationId: mutationId,
+        storeUnit: "pack",
+        stockPerUnitMicros: 1_000_000,
+        shelfLifeDays: null,
+        packText: "",
+        barcodeAmount: 1,
+      }),
+    { code: "grocery_not_completed" },
+  );
+  const completed = await service.execute(userId, input);
+  assert.equal(completed.request?.state, "completed");
+  assert.equal(posts(), 4);
+  assert.deepEqual(await service.execute(userId, input), completed);
+  assert.equal(posts(), 4);
+});
+
+test("saved grocery mappings replay, report live drift and stay fenced after reset", async (context) => {
+  const queries: string[] = [];
+  const { database, admin, member, wired, tables, fake } = await setup(
+    context,
+    queries,
+  );
+  const service = wired.grocery as ReturnType<typeof createGroceryService>;
+  const pantry = wired.pantry as ReturnType<typeof createPantryService>;
+  const userId = admin.user.id;
+  const requestMutationId = mutation(1);
+  const options = { trustedBarcodeFormat: "upc_e" } as const;
+  const key = { kind: "barcode", code: "12345670" } as const;
+  const equivalent = { kind: "barcode", code: "00123456000070" } as const;
+  const storeKey = {
+    kind: "store",
+    issuer: "example-mart",
+    productId: "PACK/123",
+  } as const;
+  const input = {
+    key: equivalent,
+    requestMutationId,
+    storeUnit: "pack",
+    stockPerUnitMicros: 2_500_000,
+    shelfLifeDays: 30,
+    packText: "  Zwei   Größen ",
+    barcodeAmount: 1,
+  };
+  const expectedQueries = [
+    "12345670",
+    "123456000070",
+    "0123456000070",
+    equivalent.code,
+  ].map((code) => `barcode=${code}`);
+  const storeInput = { ...input, key: storeKey, barcodeAmount: null };
+  const storeScan = { ...storeKey, packText: "zwei gro\u0308ssen" };
+  assert.throws(() => service.saveMapping(userId, input), {
+    code: "grocery_not_completed",
+  });
+  assert.throws(() => service.saveMapping(member.user.id, input), {
+    code: "forbidden",
+  });
+  await assert.rejects(service.lookupMapping(member.user.id, equivalent), {
+    code: "forbidden",
+  });
+  assert.throws(
+    () => service.saveMapping(userId, { ...input, storeUnit: "" }),
+    { code: "mapping_invalid" },
+  );
+  assert.throws(
+    () =>
+      service.saveMapping(userId, {
+        ...input,
+        key: { ...key, code: "123456789" },
+      }),
+    { code: "barcode_not_retail" },
+  );
+
+  const proposed = await service.propose(
+    userId,
+    { ...rice, barcode: { code: key.code, amount: 1 } },
+    options,
+  );
+  assert.ok(proposed.plan);
+  assert.deepEqual(queries, expectedQueries);
+  const result = await service.execute(
+    userId,
+    { mutation_id: requestMutationId, plan: proposed.plan },
+    options,
+  );
+  assert.equal(result.request?.state, "completed");
+  const row = tables.product_barcodes?.[0];
+  assert.ok(row);
+  assert.equal(row.barcode, key.code);
+  assert.throws(
+    () => service.saveMapping(userId, { ...input, barcodeAmount: 2 }),
+    { code: "mapping_barcode_amount" },
+  );
+
+  const saved = service.saveMapping(userId, input);
+  assert.deepEqual(service.saveMapping(userId, input), saved);
+  assert.equal(saved.details.stockPerUnitMicros, 2_500_000);
+  assert.throws(
+    () => service.saveMapping(userId, { ...input, shelfLifeDays: 31 }),
+    { code: "mapping_conflict" },
+  );
+  assert.deepEqual(await service.lookupMapping(userId, key), {
+    kind: "missing",
+  });
+  assert.deepEqual(await service.lookupMapping(userId, key, options), saved);
+  const looked = await service.lookupMapping(userId, key, options);
+  assert.equal(
+    looked.kind === "mapped" && looked.details.stockPerUnitMicros,
+    2_500_000,
+  );
+  assert.throws(() => service.saveMapping(userId, { ...input, key }, options), {
+    code: "mapping_conflict",
+  });
+  queries.length = 0;
+  assert.deepEqual(await service.lookupMapping(userId, equivalent), saved);
+  assert.deepEqual(queries.sort(), [...expectedQueries].sort());
+
+  const stored = service.saveMapping(userId, storeInput);
+  assert.deepEqual(await service.lookupMapping(userId, storeScan), stored);
+  const expectStale = async (reason: string) =>
+    assert.deepEqual(await service.lookupMapping(userId, equivalent), {
+      kind: "stale",
+      reason,
+    });
+  assert.deepEqual(
+    await service.lookupMapping(userId, {
+      ...storeScan,
+      packText: "three bags",
+    }),
+    {
+      kind: "stale",
+      reason: "pack_changed",
+    },
+  );
+  const blank = { ...storeKey, productId: "NO-PACK-TEXT" };
+  service.saveMapping(userId, { ...storeInput, key: blank, packText: "" });
+  assert.deepEqual(
+    await service.lookupMapping(userId, { ...blank, packText: "" }),
+    {
+      kind: "stale",
+      reason: "pack_changed",
+    },
+  );
+
+  for (const [field, value, reason] of [
+    ["status", "product_missing", "binding_status"],
+    ["product_id", 99, "product_changed"],
+    ["stock_unit_id", 99, "stock_unit_changed"],
+    ["quantity_per_serving", 2, "serving_conversion_changed"],
+  ] as const) {
+    const original = database
+      .prepare(`SELECT ${field} AS value FROM pantry_bindings`)
+      .get() as { value: string | number };
+    const update = database.prepare(`UPDATE pantry_bindings SET ${field} = ?`);
+    update.run(value);
+    await expectStale(reason);
+    assert.throws(
+      () =>
+        service.saveMapping(userId, {
+          ...storeInput,
+          key: { ...storeKey, productId: `test-${field}` },
+        }),
+      { code: reason },
+    );
+    update.run(original.value);
+  }
+  for (const field of ["product_id", "qu_id", "amount"]) {
+    const before = row[field];
+    row[field] = 99;
+    await expectStale("barcode_changed");
+    row[field] = before;
+  }
+
+  const rotate = database.prepare("UPDATE grocery_restore_nonce SET nonce = ?");
+  const { nonce } = database
+    .prepare("SELECT nonce FROM grocery_restore_nonce")
+    .get() as { nonce: string };
+  rotate.run("restored");
+  await expectStale("generation_changed");
+  assert.throws(() => service.saveMapping(userId, input), {
+    code: "grocery_connection_changed",
+  });
+  rotate.run(nonce);
+
+  fake.routes["/objects/product_barcodes"] = () =>
+    Response.json({}, { status: 500 });
+  await assert.rejects(service.lookupMapping(userId, equivalent), {
+    code: "pantry_read_failed",
+  });
+  fake.routes["/objects/product_barcodes"] = [];
+  assert.deepEqual(await service.lookupMapping(userId, equivalent), saved);
+  const hold = fake.hold("/objects/product_barcodes");
+  const pending = expectStale("generation_changed");
+  await hold.reached;
+  try {
+    assert.equal(pantry.reset(userId, true).generation, 2);
+  } finally {
+    hold.release();
+  }
+  await pending;
+  assert.throws(() => service.saveMapping(userId, input), {
+    code: "grocery_connection_changed",
+  });
+  const count = database.prepare(
+    "SELECT count(*) AS count FROM grocery_mappings",
+  );
+  assert.deepEqual(count.get(), { count: 3 });
+});
+
+test("grocery mappings save and look up on a file database", async (context) => {
+  const { admin, database, propose, execute } = await runner(context);
+  const userId = admin.user.id;
+  const barcode = { code: "012345678905", amount: 1 };
+  const requestMutationId = mutation(1);
+  const { plan } = (await propose({ ...rice, barcode })).body;
+  assert.equal(
+    (await execute({ mutation_id: requestMutationId, plan })).body.request
+      .state,
+    "completed",
+  );
+
+  const directory = await mkdtemp(join(tmpdir(), "tare-mapping-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, "tare.sqlite");
+  await database.backup(path);
+  const disk = openDatabase(path);
+  context.after(disk.close);
+  const forms: string[] = [];
+  const fake = grocyFetch({
+    "/objects/product_barcodes": ({ search }: { search: URLSearchParams }) => {
+      forms.push(search.get("query[]") ?? "");
+      return [];
+    },
+  });
+  const service = createGroceryService({
+    database: disk.database,
+    config: grocy,
+    ownerId: userId,
+    clock,
+    refresh: async () => {},
+    client: createGroceryClient({
+      config: grocy,
+      ownerId: userId,
+      fetch: fake.fetch,
+    }),
+    singleVariantVerified: (issuer, productId) =>
+      issuer === "example-mart" && productId === "single-pack",
+  });
+  const key = { kind: "barcode", code: barcode.code } as const;
+  const details = {
+    requestMutationId,
+    storeUnit: "pack",
+    stockPerUnitMicros: 1_000_000,
+    shelfLifeDays: null,
+    packText: "",
+  };
+  const saved = service.saveMapping(userId, {
+    ...details,
+    key,
+    barcodeAmount: 1,
+  });
+  assert.deepEqual(await service.lookupMapping(userId, key), saved);
+  assert.deepEqual(
+    forms,
+    ["012345678905", "0012345678905", "00012345678905"].map(
+      (code) => `barcode=${code}`,
+    ),
+  );
+  const storeKey = {
+    kind: "store",
+    issuer: "example-mart",
+    productId: "single-pack",
+  } as const;
+  const store = service.saveMapping(userId, {
+    ...details,
+    key: storeKey,
+    packText: " ",
+    barcodeAmount: null,
+  });
+  assert.deepEqual(
+    await service.lookupMapping(userId, { ...storeKey, packText: "" }),
+    store,
+  );
 });
