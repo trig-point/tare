@@ -8,6 +8,7 @@ import {
 import { bumpLineRevision } from "../queries/grocery/bump-line-revision.ts";
 import { deleteLineAttachment } from "../queries/grocery/delete-line-attachment.ts";
 import { insertLineAttachment } from "../queries/grocery/insert-line-attachment.ts";
+import { readCurrentLineAttachment } from "../queries/grocery/read-current-line-attachment.ts";
 import { readStagedSetup } from "../queries/grocery/read-staged-setup.ts";
 import { saveStagedSetup } from "../queries/grocery/save-staged-setup.ts";
 import { scanOrderLine } from "../queries/grocery/scan-order-line.ts";
@@ -190,6 +191,14 @@ export async function stageSetup(
       grocery.hasLineEvidence(context.user_id, keys)
     )
       throw new OperationError(409, "grocery_not_pending");
+    if (
+      readCurrentLineAttachment(context.database, {
+        ...pair,
+        line_id: line.id,
+        line_revision_seen: line.revision,
+      })
+    )
+      throw new OperationError(409, "grocery_line_locked");
     deleteLineAttachment(context.database, { line_id: line.id });
     saveStagedSetup(context.database, {
       ...pair,
@@ -210,14 +219,10 @@ export async function attachSetup(
 ) {
   const grocery = service(context);
   const line = readOpenOrderLine(context, input);
-  const readSetup = () => {
-    const setup = readStagedSetup(context.database, { line_id: line.id });
-    if (!setup) throw missing();
-    if (setup.input_hash !== input.setup_hash)
-      throw new OperationError(409, "grocery_setup_changed");
-    return setup;
-  };
-  const setup = readSetup();
+  const setup = readStagedSetup(context.database, { line_id: line.id });
+  if (!setup) throw missing();
+  if (setup.input_hash !== input.setup_hash)
+    throw new OperationError(409, "grocery_setup_changed");
   const pair = connection(context);
   if (
     setup.generation !== pair.generation ||
@@ -255,17 +260,6 @@ export async function attachSetup(
         )
       : null;
   return commitLine(context, input, line, pair, () => {
-    const current = readSetup();
-    if (
-      current.id !== setup.id ||
-      current.order_revision_seen !== setup.order_revision_seen
-    )
-      throw orderChanged();
-    if (
-      current.generation !== pair.generation ||
-      current.restore_nonce !== pair.restore_nonce
-    )
-      throw connectionChanged();
     if (
       decision.kind !== "unmapped" ||
       grocery.hasLineEvidence(context.user_id, keys)
