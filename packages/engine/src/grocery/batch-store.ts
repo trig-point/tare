@@ -168,20 +168,24 @@ function mergeDraft(
   const keys = Object.keys(parsed.data) as Field[];
   if (keys.some((key) => parsed.data[key] === undefined))
     throw new OperationError(400, "invalid_request");
-  if (
-    keys.some((key) =>
-      writer === "wrapper"
-        ? key !== "grocy_product_id"
-        : key === "grocy_product_id" ||
-          (writer === "model" && !suggestionFields.has(key)),
-    )
-  )
-    throw new OperationError(400, "invalid_request");
+  const refused = (key: Field) =>
+    writer === "wrapper"
+      ? key !== "grocy_product_id"
+      : writer === "model"
+        ? !suggestionFields.has(key)
+        : key === "grocy_product_id" && parsed.data[key] !== null;
+  if (keys.some(refused)) throw new OperationError(400, "invalid_request");
   const previous = stored && decodeLine(stored);
   const provenance: Provenance = { ...previous?.provenance };
-  const sticky = keys.filter(
-    (key) => provenance[key] && provenance[key] !== "suggestion",
-  );
+  // The wrapper may re-match its own earlier match; every other recorded source stays.
+  const sticky = keys.filter((key) => {
+    const source = provenance[key];
+    return (
+      source &&
+      source !== "suggestion" &&
+      !(writer === "wrapper" && source === "wrapper_match")
+    );
+  });
   if (writer !== "browser" && sticky.length)
     throw new OperationError(409, "grocery_field_sticky", {}, sticky);
   const draft = { ...previous?.draft, ...parsed.data };
@@ -335,7 +339,11 @@ export function endGroceryBatch(
       // Keep the header so SQLite cannot reuse its identity for a later draft.
       deleteBatchDrafts(database, key);
     } else {
-      const purchased = new Set<number>();
+      const purchased = new Set(
+        reservations
+          .filter((row) => row.purchased)
+          .map((row) => row.line_number),
+      );
       if (input.action === "close") {
         const now = input.clock.now().toISOString();
         for (const { request_id } of open) {
@@ -346,8 +354,6 @@ export function endGroceryBatch(
             busy();
           abandonSteps(database, { now }, { request_id });
         }
-        for (const row of reservations)
-          if (row.purchased) purchased.add(row.line_number);
       }
       for (const { number } of lines)
         closeBatchLine(
