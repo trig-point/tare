@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
-import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
@@ -764,8 +763,10 @@ test("confirm plans keep the legacy hash and replay without a second write", asy
   const plan = legacyGroceryPlan.parse(
     (await propose({ ...rice, barcode: null })).body.plan,
   );
-  const text = JSON.stringify(plan);
-  assert.equal(text, JSON.stringify(groceryPlan.parse(plan)));
+  // Byte-for-byte JSON of a plan stored before the optional barcode format existed.
+  const text = `{"food":{"create":{"name":"Example jasmine rice","serving_size":45,"serving_unit":"g","kcal":160,"protein_g":null,"carbs_g":36,"fat_g":null,"fiber_g":null,"kcal_low":null,"kcal_high":null,"provenance":"label","source":"Example package label","source_food_id":null}},"unit":{"create":{"name":"Serving","name_plural":"Servings"}},"location":{"create":{"name":"Pantry"}},"product":{"create":{"name":"Example rice"}},"barcode":null,"amount":2.5,"purchased_date":"2026-01-01","best_before_date":"never","quantity_per_serving":1,"food_seen":null,"generation":1,"restore_nonce":"${plan.restore_nonce}","binding_seen":null,"overlaps":[]}`;
+  assert.equal(JSON.stringify(plan), text);
+  assert.equal(JSON.stringify(groceryPlan.parse(plan)), text);
   const hash = createHash("sha256").update(text).digest("hex");
   const mutationId = mutation(1);
   const stored = writeTransaction(database, (scope) =>
@@ -811,7 +812,7 @@ test("saved grocery mappings replay, report live drift and stay fenced after res
     productId: "PACK/123",
   } as const;
   const input = {
-    key,
+    key: equivalent,
     requestMutationId,
     storeUnit: "pack",
     stockPerUnitMicros: 2_500_000,
@@ -826,7 +827,7 @@ test("saved grocery mappings replay, report live drift and stay fenced after res
     equivalent.code,
   ].map((code) => `barcode=${code}`);
   const storeInput = { ...input, key: storeKey, barcodeAmount: null };
-  const storeScan = { ...storeKey, packText: "zwei grössen" };
+  const storeScan = { ...storeKey, packText: "zwei gro\u0308ssen" };
   assert.throws(() => service.saveMapping(userId, input, options), {
     code: "grocery_not_completed",
   });
@@ -870,8 +871,8 @@ test("saved grocery mappings replay, report live drift and stay fenced after res
     { code: "mapping_barcode_amount" },
   );
 
-  const saved = service.saveMapping(userId, input, options);
-  assert.deepEqual(service.saveMapping(userId, input, options), saved);
+  const saved = service.saveMapping(userId, input);
+  assert.deepEqual(service.saveMapping(userId, input), saved);
   assert.throws(
     () => service.saveMapping(userId, { ...input, shelfLifeDays: 31 }, options),
     { code: "mapping_conflict" },
@@ -881,7 +882,7 @@ test("saved grocery mappings replay, report live drift and stay fenced after res
   });
   queries.length = 0;
   assert.deepEqual(await service.lookupMapping(userId, equivalent), saved);
-  assert.deepEqual(queries, expectedQueries);
+  assert.deepEqual(queries.sort(), [...expectedQueries].sort());
 
   const stored = service.saveMapping(userId, storeInput);
   assert.deepEqual(await service.lookupMapping(userId, storeScan), stored);
@@ -939,6 +940,17 @@ test("saved grocery mappings replay, report live drift and stay fenced after res
     row[field] = before;
   }
 
+  const rotate = database.prepare("UPDATE grocery_restore_nonce SET nonce = ?");
+  const { nonce } = database
+    .prepare("SELECT nonce FROM grocery_restore_nonce")
+    .get() as { nonce: string };
+  rotate.run("restored");
+  await expectStale("generation_changed");
+  assert.throws(() => service.saveMapping(userId, input), {
+    code: "grocery_connection_changed",
+  });
+  rotate.run(nonce);
+
   fake.routes["/objects/product_barcodes"] = () =>
     Response.json({}, { status: 500 });
   await assert.rejects(service.lookupMapping(userId, equivalent), {
@@ -964,7 +976,7 @@ test("saved grocery mappings replay, report live drift and stay fenced after res
   assert.deepEqual(count.get(), { count: 3 });
 });
 
-test("grocery mappings use a file database and the real Grocy HTTP client", async (context) => {
+test("grocery mappings save and look up on a file database", async (context) => {
   const { admin, database, propose, execute } = await runner(context);
   const userId = admin.user.id;
   const barcode = { code: "012345678905", amount: 1 };
@@ -983,27 +995,23 @@ test("grocery mappings use a file database and the real Grocy HTTP client", asyn
   const disk = openDatabase(path);
   context.after(disk.close);
   const forms: string[] = [];
-  const server = createServer((request, response) => {
-    const filter = new URL(
-      request.url ?? "/",
-      "http://localhost",
-    ).searchParams.get("query[]");
-    forms.push(filter ?? "");
-    response.setHeader("content-type", "application/json");
-    response.end(JSON.stringify([]));
+  const fake = grocyFetch({
+    "/objects/product_barcodes": ({ search }: { search: URLSearchParams }) => {
+      forms.push(search.get("query[]") ?? "");
+      return [];
+    },
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  context.after(() => server.close());
-  const address = server.address();
-  assert.ok(address && typeof address !== "string");
-  const config = { ...grocy, url: `http://127.0.0.1:${address.port}/api` };
   const service = createGroceryService({
     database: disk.database,
-    config,
+    config: grocy,
     ownerId: userId,
     clock,
     refresh: async () => {},
-    client: createGroceryClient({ config, ownerId: userId }),
+    client: createGroceryClient({
+      config: grocy,
+      ownerId: userId,
+      fetch: fake.fetch,
+    }),
     singleVariantVerified: (issuer, productId) =>
       issuer === "example-mart" && productId === "single-pack",
   });

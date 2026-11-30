@@ -16,6 +16,14 @@ test("retail mapping validates every equivalent barcode form and preserves scan 
     kind: "retail",
     key: "00123456000070",
   });
+  assert.deepEqual(strictBarcodeKey("049000028911"), {
+    kind: "retail",
+    key: "00049000028911",
+  });
+  assert.deepEqual(strictBarcodeKey("04252614", "upc_e"), {
+    kind: "retail",
+    key: "00042100005264",
+  });
   assert.deepEqual(strictBarcodeKey("20012345678909"), {
     kind: "retail",
     key: "20012345678909",
@@ -30,9 +38,8 @@ test("retail mapping validates every equivalent barcode form and preserves scan 
     assert.deepEqual(strictBarcodeKey(code), { kind: "exact", key: code });
   for (const [code, reason] of [
     ["012345678906", "barcode_check_digit"],
-    ["021234567899", "barcode_prefix"],
-    ["041234567897", "barcode_prefix"],
-    ["00020123456789", "barcode_prefix"],
+    ["212345678909", "barcode_prefix"],
+    ["0412345678903", "barcode_prefix"],
     ["2012345678907", "barcode_prefix"],
     ["2912345678900", "barcode_prefix"],
     ["23456789", "barcode_prefix"],

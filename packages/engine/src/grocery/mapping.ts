@@ -53,8 +53,12 @@ const detailsSchema = z.strictObject({
   barcodeAmount: z.number().positive().nullable(),
 });
 const saveSchema = detailsSchema.extend({ requestMutationId: z.uuid() });
+const barcodeFormat = z.enum(["upc_e", "upc_a", "ean_8", "ean_13"]);
 const savedDetails = detailsSchema.extend({
-  format: z.enum(["upc_e", "upc_a", "ean_8", "ean_13"]).nullable(),
+  format: barcodeFormat.nullable(),
+  planned: z
+    .strictObject({ code: z.string(), format: barcodeFormat.nullable() })
+    .nullable(),
 });
 type Mapping = MappingLatestResult;
 type Plan = z.output<typeof groceryPlan>;
@@ -98,7 +102,7 @@ function bindingDrift(
 }
 
 const normalizePack = (text: string) =>
-  caseFold(text.trim().replace(/\s+/gu, " "));
+  caseFold(text.normalize("NFC").trim().replace(/\s+/gu, " ")).normalize("NFC");
 const stale = (reason: string) => ({ kind: "stale", reason }) as const;
 const foundMapping = (mapping: Mapping) =>
   ({
@@ -157,7 +161,22 @@ export function createGroceryMappingService({
       )
         throw new OperationError(409, "grocery_connection_changed");
 
-      const serialized = JSON.stringify({ ...details, format: format ?? null });
+      const plan = parsePlan(request.plan);
+      const planned =
+        details.key.kind === "barcode" &&
+        plan.barcode &&
+        groceryBarcode(plan.barcode.code, plan.barcode.format).identity ===
+          groceryBarcode(details.key.code, format).identity
+          ? plan.barcode
+          : null;
+      const serialized = JSON.stringify({
+        ...details,
+        format: format ?? null,
+        planned: planned && {
+          code: planned.code,
+          format: planned.format ?? null,
+        },
+      });
       const replay = mappingReplay(database, {
         request_id: request.id,
         mapping_key,
@@ -168,7 +187,6 @@ export function createGroceryMappingService({
         return foundMapping(replay);
       }
 
-      const plan = parsePlan(request.plan);
       const productId =
         "id" in plan.product
           ? plan.product.id
@@ -179,13 +197,7 @@ export function createGroceryMappingService({
           : steps.find((step) => step.kind === "unit")?.object_id;
       if (!productId || !stockUnitId)
         throw new OperationError(409, "grocery_binding_missing");
-      if (
-        details.key.kind === "barcode" &&
-        plan.barcode &&
-        groceryBarcode(plan.barcode.code, plan.barcode.format).identity ===
-          groceryBarcode(details.key.code, format).identity &&
-        plan.barcode.amount !== details.barcodeAmount
-      )
+      if (planned && planned.amount !== details.barcodeAmount)
         throw new OperationError(409, "mapping_barcode_amount");
       const values = {
         request_id: request.id,
@@ -252,10 +264,14 @@ export function createGroceryMappingService({
     }
     if (storedKey.kind !== "barcode")
       throw new Error("Grocery mapping key mismatch");
+    const { planned } = mapping.details;
     const forms = new Set([
       ...groceryBarcode(storedKey.code, mapping.details.format ?? undefined)
         .forms,
       ...groceryBarcode(key.code, format).forms,
+      ...(planned
+        ? groceryBarcode(planned.code, planned.format ?? undefined).forms
+        : []),
     ]);
     let barcodeChanged = false;
     for (const form of forms) {

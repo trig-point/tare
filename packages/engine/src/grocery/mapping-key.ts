@@ -4,7 +4,7 @@ export function strictBarcodeKey(code: string, trustedFormat?: BarcodeFormat) {
   const { identity, forms } = groceryBarcode(code, trustedFormat);
   if (
     /^2\d{7}$/.test(code) ||
-    forms.some((form) => /^(02|04|2\d)\d{10,11}$/.test(form))
+    forms.some((form) => /^(02|04|2\d)\d{11}$/.test(form))
   )
     return { kind: "refused", reason: "barcode_prefix" } as const;
   if (!/^(\d{8}|\d{14})$/.test(identity))
