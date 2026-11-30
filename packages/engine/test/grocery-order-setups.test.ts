@@ -390,6 +390,36 @@ test("Access MCP stages, only browser scans or attaches, and reset fences a held
     400,
     "invalid_request",
   );
+  const fresh = check(await post("/lines/setup", stage(10)), 200);
+  check(await post("/lines/attach", attach(11, fresh.setup_hash)), 200);
+  const amended = await client.callTool({
+    name: "amend_grocery_order",
+    arguments: {
+      ...identity,
+      expected_revision: 12,
+      lines: [orderLine(0, "2")],
+    },
+  });
+  assert.partialDeepStrictEqual(amended.structuredContent, { revision: 13 });
+  const replacement = await app.request(`${root}/lines/setup`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      ...stage(13),
+      input: { ...setupInput, quantity_per_serving: 2 },
+    }),
+  });
+  const updated = check(
+    { status: replacement.status, body: await replacement.json() },
+    200,
+  );
+  assert.deepEqual(attachment.all(), []);
+  const [target] = readOrderLines(database, { order_id: order.order_id });
+  assert.ok(target);
+  const setup = readStagedSetup(database, { line_id: target.id });
+  assert.ok(setup);
+  assert.equal(setup.input_hash, updated.setup_hash);
+  assert.equal(JSON.parse(setup.input).quantity_per_serving, 2);
 });
 
 for (const race of ["ignore", "amend", "restore"] as const) {
