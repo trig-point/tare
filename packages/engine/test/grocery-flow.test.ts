@@ -786,6 +786,19 @@ test("confirm plans keep the legacy hash and replay without a second write", asy
   );
   assert.equal(stored.request.plan_hash, hash);
   const input = { mutation_id: mutationId, plan: groceryPlan.parse(plan) };
+  assert.throws(
+    () =>
+      service.saveMapping(userId, {
+        key: { kind: "barcode", code: "012345678905" },
+        requestMutationId: mutationId,
+        storeUnit: "pack",
+        stockPerUnitMicros: 1_000_000,
+        shelfLifeDays: null,
+        packText: "",
+        barcodeAmount: 1,
+      }),
+    { code: "grocery_not_completed" },
+  );
   const completed = await service.execute(userId, input);
   assert.equal(completed.request?.state, "completed");
   assert.equal(posts(), 4);
@@ -873,6 +886,7 @@ test("saved grocery mappings replay, report live drift and stay fenced after res
 
   const saved = service.saveMapping(userId, input);
   assert.deepEqual(service.saveMapping(userId, input), saved);
+  assert.equal(saved.details.stockPerUnitMicros, 2_500_000);
   assert.throws(
     () => service.saveMapping(userId, { ...input, shelfLifeDays: 31 }),
     { code: "mapping_conflict" },
@@ -881,6 +895,11 @@ test("saved grocery mappings replay, report live drift and stay fenced after res
     kind: "missing",
   });
   assert.deepEqual(await service.lookupMapping(userId, key, options), saved);
+  const looked = await service.lookupMapping(userId, key, options);
+  assert.equal(
+    looked.kind === "mapped" && looked.details.stockPerUnitMicros,
+    2_500_000,
+  );
   assert.throws(() => service.saveMapping(userId, { ...input, key }, options), {
     code: "mapping_conflict",
   });
