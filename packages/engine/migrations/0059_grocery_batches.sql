@@ -32,7 +32,7 @@ CREATE TABLE grocery_batch_request_ids (
   PRIMARY KEY (user_id, mutation_id),
   FOREIGN KEY (user_id, batch_id) REFERENCES grocery_batches(user_id, id),
   FOREIGN KEY (batch_id, line_number) REFERENCES grocery_batch_lines(batch_id, number)
-) STRICT;
+) STRICT, WITHOUT ROWID;
 CREATE UNIQUE INDEX grocery_batch_request_ids_current
   ON grocery_batch_request_ids (batch_id, line_number) WHERE retired = 0;
 
@@ -48,9 +48,10 @@ CREATE TRIGGER grocery_batch_request_ids_fresh BEFORE INSERT ON grocery_batch_re
 WHEN EXISTS (SELECT 1 FROM grocery_requests WHERE user_id = NEW.user_id AND mutation_id = NEW.mutation_id) BEGIN
   SELECT RAISE(ABORT, 'grocery request id already used');
 END;
--- INSERT OR REPLACE deletes its conflicting row without firing the delete trigger.
+-- OR REPLACE deletes its conflicting row without the delete trigger and swaps NULL for the default,
+-- so the table has no rowid and NULL is refused before conflict handling.
 CREATE TRIGGER grocery_batch_request_ids_no_replace BEFORE INSERT ON grocery_batch_request_ids
-WHEN EXISTS (
+WHEN NEW.retired IS NULL OR EXISTS (
   SELECT 1 FROM grocery_batch_request_ids
   WHERE (user_id = NEW.user_id AND mutation_id = NEW.mutation_id)
     OR (batch_id = NEW.batch_id AND line_number = NEW.line_number AND retired = 0 AND NEW.retired = 0)
@@ -61,7 +62,8 @@ CREATE TRIGGER grocery_batch_request_ids_kept BEFORE DELETE ON grocery_batch_req
   SELECT RAISE(ABORT, 'grocery batch request ids are kept');
 END;
 CREATE TRIGGER grocery_batch_request_ids_immutable BEFORE UPDATE ON grocery_batch_request_ids
-WHEN NEW.user_id != OLD.user_id OR NEW.mutation_id != OLD.mutation_id OR NEW.batch_id != OLD.batch_id
-  OR NEW.line_number != OLD.line_number OR NEW.retired < OLD.retired BEGIN
+WHEN NEW.user_id IS NOT OLD.user_id OR NEW.mutation_id IS NOT OLD.mutation_id
+  OR NEW.batch_id IS NOT OLD.batch_id OR NEW.line_number IS NOT OLD.line_number
+  OR NEW.retired IS NULL OR NEW.retired < OLD.retired BEGIN
   SELECT RAISE(ABORT, 'grocery batch request id is immutable');
 END;

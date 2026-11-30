@@ -115,21 +115,105 @@ test("SQLite limits each owner to one active batch and 40 line numbers", (contex
   });
 });
 
-test("INSERT OR REPLACE cannot erase or reassign a reservation", (context) => {
+test("no REPLACE form can erase, reassign or revive a reservation", (context) => {
   const { database, owner, batch, mutationId } = setup(context);
-  const sql =
-    "INSERT OR REPLACE INTO grocery_batch_request_ids (user_id, mutation_id, batch_id, line_number) VALUES (?, ?, ?, 1)";
-  const refused = { code: "SQLITE_CONSTRAINT_TRIGGER" };
-  assert.throws(
-    () => database.prepare(sql).run(owner, mutationId, batch),
-    refused,
-  );
-  assert.throws(
-    () => database.prepare(sql).run(owner, randomUUID(), batch),
-    refused,
-  );
-  const ids = "SELECT mutation_id FROM grocery_batch_request_ids";
-  assert.deepEqual(database.prepare(ids).all(), [{ mutation_id: mutationId }]);
+  const retire =
+    "UPDATE grocery_batch_request_ids SET retired = 1 WHERE mutation_id = ?";
+  const insertId =
+    "INSERT OR REPLACE INTO grocery_batch_request_ids (user_id, mutation_id, batch_id, line_number, retired) VALUES (?, ?, ?, 1, ?)";
+  // Parent rows may be replaced; the foreign key still holds, so only the reservation must survive.
+  const parents = new Set(["parent line", "parent batch"]);
+  const forms: [string, (current: string) => unknown][] = [
+    [
+      "same id",
+      () => database.prepare(insertId).run(owner, mutationId, batch, 0),
+    ],
+    [
+      "other id for the current line",
+      () => database.prepare(insertId).run(owner, randomUUID(), batch, 0),
+    ],
+    [
+      "NULL retired",
+      () => database.prepare(insertId).run(owner, randomUUID(), batch, null),
+    ],
+    [
+      "retired id again",
+      (current) => {
+        database.prepare(retire).run(current);
+        return database.prepare(insertId).run(owner, current, batch, 1);
+      },
+    ],
+    [
+      "un-retire through UPDATE",
+      (current) => {
+        database.prepare(retire).run(current);
+        database.prepare(insertId).run(owner, randomUUID(), batch, 0);
+        return database
+          .prepare(
+            "UPDATE OR REPLACE grocery_batch_request_ids SET retired = 0 WHERE mutation_id = ?",
+          )
+          .run(current);
+      },
+    ],
+    [
+      "NULL retired through UPDATE",
+      (current) => {
+        database.prepare(retire).run(current);
+        return database
+          .prepare(
+            "UPDATE OR REPLACE grocery_batch_request_ids SET retired = NULL WHERE mutation_id = ?",
+          )
+          .run(current);
+      },
+    ],
+    [
+      "rowid",
+      (current) => {
+        database.prepare(retire).run(current);
+        return database
+          .prepare(
+            "INSERT OR REPLACE INTO grocery_batch_request_ids (rowid, user_id, mutation_id, batch_id, line_number) VALUES (1, ?, ?, ?, 1)",
+          )
+          .run(owner, randomUUID(), batch);
+      },
+    ],
+    [
+      "parent line",
+      () =>
+        database
+          .prepare(
+            "INSERT OR REPLACE INTO grocery_batch_lines (batch_id, number, state) VALUES (?, 1, 'draft')",
+          )
+          .run(batch),
+    ],
+    [
+      "parent batch",
+      () =>
+        database
+          .prepare(
+            "INSERT OR REPLACE INTO grocery_batches (id, user_id, state, generation, restore_nonce) VALUES (?, ?, 'active', 1, 'x')",
+          )
+          .run(batch, owner),
+    ],
+    [
+      "DELETE",
+      () => database.prepare("DELETE FROM grocery_batch_request_ids").run(),
+    ],
+  ];
+  for (const [name, attempt] of forms) {
+    const savepoint = database.prepare("SAVEPOINT form");
+    savepoint.run();
+    if (parents.has(name)) attempt(mutationId);
+    else assert.throws(() => attempt(mutationId), Error, name);
+    database.prepare("ROLLBACK TO form").run();
+    database.prepare("RELEASE form").run();
+    const kept = database
+      .prepare(
+        "SELECT retired FROM grocery_batch_request_ids WHERE mutation_id = ?",
+      )
+      .all(mutationId);
+    assert.deepEqual(kept, [{ retired: 0 }], name);
+  }
 });
 
 const reserved = { code: "grocery_batch_reserved" };
