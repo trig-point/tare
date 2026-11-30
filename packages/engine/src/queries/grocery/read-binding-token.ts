@@ -8,6 +8,7 @@ export type ReadBindingTokenParams = {
 
 export type ReadBindingTokenResult = {
   product_id: number;
+  stock_unit_id: number;
   status: string;
   change_token: string;
 };
@@ -17,7 +18,7 @@ export function readBindingToken(
   params: ReadBindingTokenParams,
 ): ReadBindingTokenResult | null {
   const sql = `
-	SELECT product_id, status, change_token FROM pantry_bindings WHERE user_id = ? AND generation = ? AND reference_kind = 'food' AND reference_id = ? LIMIT 1;
+	SELECT product_id, stock_unit_id, status, change_token FROM pantry_bindings WHERE user_id = ? AND generation = ? AND reference_kind = 'food' AND reference_id = ? LIMIT 1;
 	
 	`;
   const res = db
@@ -31,8 +32,9 @@ export function readBindingToken(
 function mapArrayToReadBindingTokenResult(data: any) {
   const result: ReadBindingTokenResult = {
     product_id: data[0],
-    status: data[1],
-    change_token: data[2],
+    stock_unit_id: data[1],
+    status: data[2],
+    change_token: data[3],
   };
   return result;
 }

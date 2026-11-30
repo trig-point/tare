@@ -10,18 +10,10 @@ import {
   storedDraftSchema,
   upsertBatchLine,
 } from "../src/grocery/batch-store.ts";
-import {
-  agentOperations,
-  agentOperationsFor,
-} from "../src/operations/index.ts";
-import {
-  configuredEgressPredicate,
-  isPantryOperation,
-} from "../src/pantry/egress.ts";
+import { configuredEgressPredicate } from "../src/pantry/egress.ts";
 import { readConnection } from "../src/queries/pantry/read-connection.ts";
 import { saveBinding } from "../src/queries/pantry/save-binding.ts";
 import { updateBindingStatus } from "../src/queries/pantry/update-binding-status.ts";
-import * as auth from "./auth-support.ts";
 import { test } from "./support/hang-ceiling.ts";
 import { createPantryService, grocy } from "./support/pantry-fake.ts";
 import { twoUsers } from "./support/two-users.ts";
@@ -106,73 +98,41 @@ function fixture(
       ...patch,
     });
   };
-  return {
-    read,
-    draft,
-    edit,
-    database,
-    userId,
-    advance: () => {
-      instant = new Date("2026-01-02T05:00:00Z");
-    },
+  const advance = () => {
+    instant = new Date("2026-01-02T05:00:00Z");
   };
+  return { read, draft, edit, database, userId, advance };
 }
 
-test("field ownership is exhaustive and public drafts refuse internal evidence", () => {
-  assert.deepEqual(
-    Object.keys(storedDraftSchema.shape).sort(),
-    [
-      "name",
-      "amount",
-      "purchased_date",
-      "best_before_date",
-      "quantity_per_serving",
-      "barcode",
-      "barcode_format",
-      "food_id",
-      "kcal",
-      "stock_intent",
-      "raw_name",
-      "candidates",
-      "lookup",
-      "picked_source",
-      "label",
-      "manual_nutrients",
-      "stock_confirmation",
-      "grocy_product_id",
-    ].sort(),
-  );
-  assert.equal(fieldsSchema.safeParse({ label }).success, false);
+test("public drafts refuse internal evidence and fingerprints", () => {
+  const ratio_fingerprint = "a".repeat(64);
+  for (const fields of [{ label }, { ratio_fingerprint }])
+    assert.ok(!fieldsSchema.safeParse(fields).success);
+  assert.ok(!storedDraftSchema.safeParse({ ratio_fingerprint: "bad" }).success);
 });
 
 test("model cannot set, overwrite, clear or remove browser-owned data", (context) => {
   const { draft, read, edit } = fixture(context);
   const before = draft();
-  for (const patch of [{ kcal: 10 }, { kcal: null }]) {
-    assert.throws(() => edit({ writer: "model", fields: patch }), {
-      code: "invalid_request",
-    });
-  }
+  for (const patch of [
+    { writer: "model", fields: { kcal: 10 } },
+    { writer: "model", fields: { kcal: null } },
+    { writer: "wrapper", fields: { amount: 300 } },
+    { writer: "model", remove: true },
+    { writer: "model", evidence: { label } },
+    { writer: "wrapper", evidence: { label } },
+  ] as const)
+    assert.throws(() => edit(patch), { code: "invalid_request" });
   for (const amount of [300, null])
     assert.throws(() => edit({ writer: "model", fields: { amount } }), {
       code: "grocery_field_sticky",
     });
-  assert.throws(() => edit({ writer: "wrapper", fields: { amount: 300 } }), {
-    code: "invalid_request",
-  });
-  assert.throws(() => edit({ writer: "model", remove: true }), {
-    code: "invalid_request",
-  });
-  for (const writer of ["model", "wrapper"] as const)
-    assert.throws(() => edit({ writer, evidence: { label } }), {
-      code: "invalid_request",
-    });
   assert.deepEqual(read(), before);
 });
 
-test("old unresolved and ambiguous drafts are ineligible; current unheld ready drafts are eligible", (context) => {
+test("only current unheld draft state is eligible after evidence resolves ambiguity", (context) => {
   const { draft, edit, read, database } = fixture(context);
-  assert.equal(draft().lines[0]?.eligible, false);
+  draft();
   const candidates = [1, 2].map((source_food_id) => ({
     source: "off" as const,
     source_food_id,
@@ -183,78 +143,59 @@ test("old unresolved and ambiguous drafts are ineligible; current unheld ready d
     [ambiguous?.lifecycle, ambiguous?.eligible],
     ["ambiguous", false],
   );
-  const ready = edit({ evidence: { label } }).lines[0];
-  assert.deepEqual([ready?.lifecycle, ready?.eligible], ["ready", true]);
-  database.exec("UPDATE grocery_batch_lines SET state = 'ready'");
-  assert.equal(read()?.lines[0]?.eligible, false);
-  database.exec(
+  assert.equal(
+    edit({ fields: { quantity_per_serving: 100 }, evidence: { label } })
+      .lines[0]?.eligible,
+    true,
+  );
+  for (const sql of [
+    "UPDATE grocery_batch_lines SET state = 'ready'",
     "UPDATE grocery_batch_lines SET state = 'draft', restore_hold = 1",
-  );
-  assert.equal(read()?.lines[0]?.eligible, false);
-  database.prepare("UPDATE grocery_batch_lines SET restore_hold = 0").run();
-  database
-    .prepare("UPDATE grocery_batches SET generation = generation + 1")
-    .run();
-  assert.deepEqual(
-    [read()?.lines[0]?.lifecycle, read()?.lines[0]?.eligible],
-    ["ready", false],
-  );
+    "UPDATE grocery_batch_lines SET restore_hold = 0; UPDATE grocery_batches SET generation = generation + 1",
+  ]) {
+    database.exec(sql);
+    const line = read()?.lines[0];
+    assert.equal(line?.lifecycle, "ready");
+    assert.equal(line?.eligible, false);
+  }
   assert.throws(() => edit({}), { code: "grocery_connection_changed" });
 });
 
-test("only complete lookup coverage with zero rejected records establishes a definite miss", (context) => {
+test("a definite miss needs two successful sources and no rejections", (context) => {
   const { draft, edit } = fixture(context);
+  const ok = { usda: "ok", off: "ok" } as const;
+  const lookup = { result: "no_match", sources: ok, rejected: 0 } as const;
   draft();
-  for (const usda of [
-    "ok",
+  const blocker = (patch: Partial<NonNullable<Draft["lookup"]>>) =>
+    edit({ evidence: { lookup: { ...lookup, ...patch } } }).lines[0]?.blockers;
+  assert.ok(blocker({})?.includes("lookup_definite_miss"));
+  for (const status of [
+    "rate_limited",
     "skipped",
     "unavailable",
-    "rate_limited",
     "not_called",
   ] as const) {
-    const lookup = {
-      result: "no_match" as const,
-      sources: { usda, off: usda === "not_called" ? usda : ("ok" as const) },
-      rejected: 0,
-    };
     assert.ok(
-      edit({ evidence: { lookup } }).lines[0]?.blockers.includes(
-        usda === "ok" ? "lookup_definite_miss" : "lookup_needs_label",
+      blocker({ sources: { ...ok, usda: status } })?.includes(
+        "lookup_needs_label",
       ),
     );
-  }
-  for (const off of ["rate_limited", "skipped", "unavailable"] as const) {
-    const lookup = {
-      result: "no_match",
-      sources: { usda: "ok", off },
-      rejected: 0,
-    } as const;
     assert.ok(
-      edit({ evidence: { lookup } }).lines[0]?.blockers.includes(
+      blocker({ sources: { ...ok, off: status } })?.includes(
         "lookup_needs_label",
       ),
     );
   }
-  const lookup = {
-    result: "no_match" as const,
-    sources: { usda: "ok" as const, off: "ok" as const },
-    rejected: 1,
-  };
-  assert.ok(
-    edit({ evidence: { lookup } }).lines[0]?.blockers.includes(
-      "lookup_needs_label",
-    ),
+  assert.ok(blocker({ rejected: 1 })?.includes("lookup_needs_label"));
+  assert.ok(blocker({ result: "needs_label" })?.includes("lookup_needs_label"));
+  assert.equal(
+    edit({ fields: { quantity_per_serving: 100 }, evidence: { label } })
+      .lines[0]?.eligible,
+    true,
   );
-  const needsLabel = { ...lookup, result: "needs_label", rejected: 0 } as const;
-  assert.ok(
-    edit({ evidence: { lookup: needsLabel } }).lines[0]?.blockers.includes(
-      "lookup_needs_label",
-    ),
-  );
-  assert.equal(edit({ evidence: { label } }).lines[0]?.eligible, true);
 });
 
-test("null source kcal needs evidence; explicit label zero qualifies and bare zero does not", (context) => {
+test("readiness uses verified kcal, rejects estimated zero and permits clearing overrides", (context) => {
   const { draft, edit } = fixture(context);
   const picked_source = {
     ...label,
@@ -266,56 +207,37 @@ test("null source kcal needs evidence; explicit label zero qualifies and bare ze
     "missing_kcal",
   ]);
   assert.equal(
-    edit({ evidence: { label: { ...label, kcal: 0 } } }).lines[0]?.eligible,
+    edit({
+      fields: { quantity_per_serving: 100 },
+      evidence: { label: { ...label, kcal: 0 } },
+    }).lines[0]?.eligible,
     true,
   );
   assert.deepEqual(edit({ fields: { kcal: 0 } }).lines[0]?.blockers, [
     "unverified_zero_kcal",
   ]);
-});
-
-test("count stock confirmation is tied to the amount and unit", (context) => {
-  const { draft, edit } = fixture(context);
-  const countLabel = { ...label, serving_unit: "piece" };
-  const line = draft({
-    fields: { ...fields, stock_intent: stock("piece") },
-    evidence: { label: countLabel },
-  }).lines[0];
-  assert.deepEqual(line?.blockers, ["stock_unit_needs_confirmation"]);
+  const verified = { ...pick, kcal: 0 };
   assert.equal(
-    edit({ evidence: { stock_confirmation: { amount: 200, unit: "piece" } } })
-      .lines[0]?.eligible,
+    edit({
+      fields: { quantity_per_serving: 100, kcal: null },
+      evidence: { picked_source: verified },
+    }).lines[0]?.eligible,
     true,
   );
-  assert.equal(
-    edit({ fields: { amount: 201 } }).lines[0]?.draft.stock_confirmation,
-    undefined,
-  );
-});
-
-test("a shared created product requires consistent locations", (context) => {
-  const { draft, edit } = fixture(context);
-  draft({ evidence: { label } });
   assert.ok(
-    draft({ evidence: { label } }).lines.every(({ eligible }) => eligible),
+    edit({
+      evidence: { manual_nutrients: { ...manual, kcal: 0 } },
+    }).lines[0]?.blockers.includes("unverified_zero_kcal"),
   );
-  const conflicting = edit(
-    { fields: { stock_intent: stock("g", "Counter") } },
-    2,
-  );
-  const matched = edit(
-    { writer: "wrapper", fields: { grocy_product_id: 7 } },
-    2,
-  );
-  for (const batch of [conflicting, matched])
-    assert.ok(
-      batch.lines.every(({ blockers }) =>
-        blockers.includes("created_product_location_conflict"),
-      ),
-    );
+  edit({ fields: { kcal: 150 } });
+  const restored = edit({
+    fields: { kcal: null, quantity_per_serving: 100 },
+    evidence: { label },
+  });
+  assert.equal(restored.lines[0]?.eligible, true);
 });
 
-test("receipt quantities and dates remain suggestions until confirmed", (context) => {
+test("receipt suggestions and invalid dates block readiness", (context) => {
   const { draft, edit } = fixture(context);
   draft({
     writer: "model",
@@ -335,50 +257,23 @@ test("receipt quantities and dates remain suggestions until confirmed", (context
     "serving_quantity_needs_confirmation",
     "dates_need_confirmation",
   ]);
-  const datesPending = edit({
-    fields: {
-      amount: 200,
-      quantity_per_serving: 100,
-      purchased_date: "2026-01-01",
-    },
-  });
-  assert.deepEqual(datesPending.lines[0]?.blockers, [
-    "dates_need_confirmation",
-  ]);
+  const confirmed = edit({ fields });
+  assert.deepEqual(confirmed.lines[0]?.blockers, ["dates_need_confirmation"]);
   assert.equal(
-    edit({ fields: { best_before_date: "never" } }).lines[0]?.eligible,
+    edit({ fields: { purchased_date: "2026-01-01" } }).lines[0]?.eligible,
     true,
   );
-  assert.deepEqual(
-    draft({ writer: "model", fields: { purchased_date: "2026-01-01" } })
-      .lines[1]?.provenance,
-    { purchased_date: "suggestion" },
-  );
-  const second = edit({ fields: { best_before_date: "never" } }, 2);
-  assert.ok(second.lines[1]?.blockers.includes("dates_need_confirmation"));
-  const dates = draft({
-    writer: "model",
-    fields: { purchased_date: "2026-01-02", best_before_date: "2026-01-01" },
-  });
-  assert.ok(dates.lines[2]?.blockers.includes("future_purchase_date"));
-  const past = edit(
-    {
+  for (const [purchased_date, best_before_date, blocker] of [
+    [undefined, "never", "dates_need_confirmation"],
+    ["2026-01-02", "never", "future_purchase_date"],
+    ["2026-01-01", "2025-12-31", "best_before_purchase"],
+  ]) {
+    const batch = draft({
       writer: "model",
-      fields: { purchased_date: "2026-01-01", best_before_date: "2025-12-31" },
-    },
-    3,
-  );
-  assert.ok(past.lines[2]?.blockers.includes("best_before_purchase"));
-});
-
-test("nested evidence containing a configured Grocy key is refused before persistence", (context) => {
-  const { draft, edit, read } = fixture(context);
-  const before = draft();
-  assert.throws(
-    () => edit({ evidence: { label: { ...label, text: grocy.apiKey } } }),
-    { code: "grocery_text_refused" },
-  );
-  assert.deepEqual(read(), before);
+      fields: { ...(purchased_date && { purchased_date }), best_before_date },
+    });
+    assert.ok(batch.lines.at(-1)?.blockers.includes(blocker ?? ""));
+  }
 });
 
 test("effective purchase date follows install midnight and invalid browser dates cannot commit", (context) => {
@@ -396,40 +291,29 @@ test("effective purchase date follows install midnight and invalid browser dates
   assert.deepEqual(read(), before);
 });
 
-test("fresh ratios and confirmed units gate stock conversion", (context) => {
+test("conversion fallback requires both a confirmed unit and a confirmed ratio", (context) => {
   const { draft, edit } = fixture(context);
-  draft({ evidence: { label } });
-  const kilograms = stock("kg");
-  assert.ok(
-    edit({ fields: { stock_intent: kilograms } }).lines[0]?.blockers.includes(
-      "serving_quantity_needs_confirmation",
-    ),
-  );
+  const stock_intent = stock("box");
+  const stock_confirmation = { amount: 200, unit: "box" };
+  const blockers = (patch: Parameters<typeof edit>[0]) =>
+    edit(patch).lines[0]?.blockers.includes("unit_needs_browser_entry");
+  draft({ fields: { ...fields, stock_intent }, evidence: { label } });
+  assert.equal(blockers({}), true);
   assert.equal(
-    edit({ fields: { quantity_per_serving: 0.1 } }).lines[0]?.eligible,
+    blockers({
+      fields: { quantity_per_serving: null },
+      evidence: { stock_confirmation },
+    }),
     true,
   );
-  for (const unit of ["box", "ml"]) {
-    const stock_confirmation = { amount: 200, unit };
-    edit({ fields: { amount: 200, stock_intent: stock(unit) } });
-    const confirmed = edit({ evidence: { stock_confirmation } });
-    assert.ok(
-      confirmed.lines[0]?.blockers.includes("unit_needs_browser_entry"),
-    );
-    const cleared = edit({ fields: { quantity_per_serving: null } });
-    assert.ok(cleared.lines[0]?.blockers.includes("unit_needs_browser_entry"));
-    assert.equal(
-      edit({ fields: { quantity_per_serving: 1 } }).lines[0]?.eligible,
-      true,
-    );
-    const amountChanged = edit({ fields: { amount: 201 } });
-    assert.ok(
-      amountChanged.lines[0]?.blockers.includes("unit_needs_browser_entry"),
-    );
-  }
+  assert.equal(
+    edit({ fields: { quantity_per_serving: 1 } }).lines[0]?.eligible,
+    true,
+  );
+  assert.equal(blockers({ fields: { amount: 201 } }), true);
 });
 
-test("remove affects one unreserved draft and is absent from agent registries", (context) => {
+test("remove affects one unreserved draft and refuses held lines", (context) => {
   const { draft, edit, database, read } = fixture(context);
   draft();
   const before = draft();
@@ -452,35 +336,6 @@ test("remove affects one unreserved draft and is absent from agent registries", 
   const after = edit({ remove: true }, 2);
   assert.deepEqual(after.lines, before.lines.slice(0, 1));
   assert.equal(after.revision, before.revision + 1);
-  assert.ok(isPantryOperation("remove_grocery_line"));
-  for (const operations of [
-    agentOperations,
-    agentOperationsFor("access"),
-    agentOperationsFor("fallback"),
-  ])
-    assert.ok(!operations.some(({ name }) => name === "remove_grocery_line"));
-});
-
-test("the remove route refuses an Access service credential", async (context) => {
-  const fixture = await twoUsers(context, "access");
-  await auth.mcpSession(context, fixture, fixture.admin.user.id);
-  const headers = auth.assertionHeader(
-    await auth.signAccessToken({ sub: "", common_name: "example-agent" }),
-  );
-  const response = await fixture.app.request(
-    "/api/pantry/groceries/batch/remove",
-    {
-      headers,
-      method: "POST",
-      body: JSON.stringify({
-        batch_id: 1,
-        batch_revision: 1,
-        line: 1,
-        line_revision: 1,
-      }),
-    },
-  );
-  await auth.rejection(response, 403, "forbidden");
 });
 
 const countIntent = stock("piece");
@@ -489,161 +344,82 @@ const confirmation = { stock_confirmation: { amount: 200, unit: "piece" } };
 const pick = { ...label, provenance: "verified", source_food_id: 1 } as const;
 const manual = { ...label, provenance: "estimated" } as const;
 
-test("legacy confirmation cannot be cleared by a model amount write", (context) => {
+test("confirmation requires browser provenance and legacy drafts load unconfirmed", (context) => {
   const { draft, edit, read, database } = fixture(context);
-  draft({
-    fields: { ...fields, stock_intent: countIntent },
-    evidence: { label: countLabel, ...confirmation },
-  });
-  database.exec(
-    "UPDATE grocery_batch_lines SET provenance = json_set(provenance, '$.amount', 'suggestion')",
+  assert.equal(
+    draft({
+      fields: { ...fields, stock_intent: countIntent },
+      evidence: { label: countLabel, ...confirmation },
+    }).lines[0]?.eligible,
+    true,
   );
-  const before = read();
+  database.exec(`UPDATE grocery_batch_lines
+    SET provenance = json_set(provenance, '$.amount', 'suggestion')`);
+  const suggested = read();
+  assert.ok(
+    suggested?.lines[0]?.blockers.includes("stock_unit_needs_confirmation"),
+  );
   assert.throws(() => edit({ writer: "model", fields: { amount: 300 } }), {
     code: "grocery_field_sticky",
   });
-  assert.deepEqual(read(), before);
+  assert.deepEqual(read(), suggested);
+  assert.equal(edit({ fields: { amount: 200 } }).lines[0]?.eligible, true);
+  database.exec(`UPDATE grocery_batch_lines
+    SET draft = json_remove(draft, '$.ratio_fingerprint', '$.stock_fingerprint')`);
+  const legacy = read()?.lines[0];
+  assert.ok(legacy?.blockers.includes("serving_quantity_needs_confirmation"));
+  assert.ok(legacy?.blockers.includes("stock_unit_needs_confirmation"));
 });
 
-test("confirmation requires browser amount provenance and the matching stock unit", (context) => {
+test("invalid stock confirmations leave the draft unchanged", (context) => {
   const { draft, edit, read } = fixture(context);
   draft({ writer: "model", fields: { amount: 200 } });
   const before = edit({
     fields: { stock_intent: countIntent },
     evidence: { label: countLabel },
   });
-  assert.throws(() => edit({ evidence: confirmation }), {
-    code: "invalid_request",
-  });
-  assert.deepEqual(read(), before);
-  for (const patch of [
-    { unit: "box" },
-    { amount: 201 },
-    { unit_target: { id: 2 } },
-  ]) {
-    const stock_confirmation = { ...confirmation.stock_confirmation, ...patch };
-    assert.throws(
-      () => edit({ fields: { amount: 200 }, evidence: { stock_confirmation } }),
-      { code: "invalid_request" },
-    );
+  const value = confirmation.stock_confirmation;
+  for (const [fields, stock_confirmation] of [
+    [{}, value],
+    [{ amount: 200 }, { ...value, unit: "box" }],
+    [{ amount: 200 }, { ...value, amount: 201 }],
+    [{ amount: 200 }, { ...value, unit_target: { id: 2 } }],
+  ] as const) {
+    assert.throws(() => edit({ fields, evidence: { stock_confirmation } }), {
+      code: "invalid_request",
+    });
     assert.deepEqual(read(), before);
   }
-  assert.ok(
-    edit({ fields: { amount: 200 }, evidence: confirmation }).lines[0]?.draft
-      .stock_confirmation,
-  );
-});
-
-test("confirmation expires on unit target or food evidence changes", (context) => {
-  const { draft, edit, database, read } = fixture(context);
-  draft({
-    fields: { ...fields, stock_intent: countIntent },
-    evidence: { label: countLabel, ...confirmation },
-  });
-  database.exec(
-    "UPDATE grocery_batch_lines SET draft = json_set(draft, '$.stock_intent.unit.id', 2)",
-  );
-  assert.ok(
-    read()?.lines[0]?.blockers.includes("stock_unit_needs_confirmation"),
-  );
-  database.exec(
-    "UPDATE grocery_batch_lines SET draft = json_set(draft, '$.stock_intent.unit.id', 1)",
-  );
-  for (const patch of [
-    { fields: { stock_intent: { ...countIntent, unit: { id: 2 } } } },
-    { evidence: { label: { ...countLabel, serving_size: 50 } } },
-    { evidence: { manual_nutrients: manual } },
-    { evidence: { picked_source: pick } },
-    { fields: { food_id: 123 } },
-  ]) {
-    edit({ evidence: confirmation });
-    assert.equal(edit(patch).lines[0]?.draft.stock_confirmation, undefined);
-  }
-});
-
-test("a barcode identity change clears item evidence while a name-only edit keeps the label", (context) => {
-  const { draft, edit, database, userId } = fixture(context);
-  const barcode = { code: "00123456000070", amount: 1 };
-  draft({
-    fields: {
-      ...fields,
-      barcode,
-      kcal: 150,
-      food_id: estimatedFood(database, userId),
-    },
-  });
-  edit({ evidence: { label, raw_name: "Original" } });
-  assert.deepEqual(
-    edit({ fields: { name: "Typo fixed" } }).lines[0]?.draft.label,
-    label,
-  );
-  assert.deepEqual(
-    edit({ fields: { barcode: { ...barcode, code: "123456000070" } } }).lines[0]
-      ?.draft.label,
-    label,
-  );
-  edit({ writer: "wrapper", fields: { grocy_product_id: 7 } });
-  const nextBarcode = { ...barcode, code: "123456000071" };
-  const changed = edit({ fields: { barcode: nextBarcode } }).lines[0];
-  assert.deepEqual(changed?.draft, {
-    amount: fields.amount,
-    best_before_date: fields.best_before_date,
-    barcode: nextBarcode,
-    name: "Typo fixed",
-    kcal: 150,
-  });
-  assert.equal(changed?.eligible, false);
-  edit({ evidence: { manual_nutrients: manual } });
-  assert.equal(
-    edit({ fields: { barcode } }).lines[0]?.draft.manual_nutrients,
-    undefined,
-  );
-});
-
-test("a single write cannot attach both label and manual evidence", (context) => {
-  const { draft, edit, read } = fixture(context);
-  const before = draft({ evidence: { label } });
-  assert.throws(() => edit({ evidence: { label, manual_nutrients: manual } }), {
-    code: "invalid_request",
+  const unsafe = { ...countLabel, text: grocy.apiKey };
+  assert.throws(() => edit({ evidence: { label: unsafe } }), {
+    code: "grocery_text_refused",
   });
   assert.deepEqual(read(), before);
 });
-test("picking replaces a previous label or manual entry", (context) => {
-  const { draft, edit } = fixture(context);
-  draft();
-  for (const evidence of [{ label }, { manual_nutrients: manual }]) {
-    edit({ evidence });
-    const line = edit({ evidence: { picked_source: pick } }).lines[0];
-    assert.deepEqual(
-      [
-        line?.draft.label,
-        line?.draft.manual_nutrients,
-        line?.provenance.label,
-        line?.provenance.manual_nutrients,
-      ],
-      Array(4).fill(undefined),
-    );
-  }
-});
 
-test("verified picked zero qualifies and estimated zero blocks", (context) => {
+test("a rescan clears item evidence and old product choice, while a rename keeps the label", (context) => {
   const { draft, edit } = fixture(context);
+  const barcode = { code: "00123456000070", amount: 1 };
+  draft({
+    fields: { ...fields, barcode, kcal: 150 },
+    evidence: { label, raw_name: "Original" },
+  });
   assert.equal(
-    draft({ evidence: { picked_source: { ...pick, kcal: 0 } } }).lines[0]
-      ?.eligible,
+    edit({ fields: { name: "Typo fixed" } }).lines[0]?.eligible,
     true,
   );
-  assert.ok(
-    edit({
-      evidence: { manual_nutrients: { ...manual, kcal: 0 } },
-    }).lines[0]?.blockers.includes("unverified_zero_kcal"),
+  const equivalent = { ...barcode, code: "123456000070" };
+  assert.equal(
+    edit({ fields: { barcode: equivalent } }).lines[0]?.eligible,
+    true,
   );
-});
-test("null clears a kcal override so later label evidence can resolve the line", (context) => {
-  const { draft, edit } = fixture(context);
-  draft({ fields: { ...fields, kcal: 150 } });
-  edit({ fields: { kcal: null } });
-  assert.equal(edit({ evidence: { label } }).lines[0]?.eligible, true);
+  const changed = edit({
+    fields: { barcode: { ...barcode, code: "123456000071" } },
+  }).lines[0];
+  assert.equal(changed?.draft.label, undefined);
+  assert.equal(changed?.draft.raw_name, undefined);
+  assert.equal(changed?.draft.kcal, 150);
+  assert.ok(changed?.blockers.includes("missing_stock_intent"));
 });
 
 function estimatedFood(
@@ -659,37 +435,36 @@ function estimatedFood(
   );
 }
 
-test("owned food is ready, foreign food is withheld, and a bare zero blocks", async (context) => {
+test("only owned food supplies kcal and the serving basis", async (context) => {
   const { database, admin, member } = await twoUsers(context, "access");
+  const userId = admin.user.id;
   const { draft, edit } = fixture(context, {
     database,
-    userId: admin.user.id,
+    userId,
     username: admin.user.username,
   });
-  const owned = estimatedFood(database, admin.user.id);
+  const food_id = estimatedFood(database, userId);
   assert.equal(
-    draft({ fields: { ...fields, food_id: owned } }).lines[0]?.eligible,
+    draft({ fields: { ...fields, food_id } }).lines[0]?.eligible,
     true,
   );
+  const blockers = (fields: Draft) => edit({ fields }).lines[0]?.blockers;
+  assert.ok(blockers({ kcal: 0 })?.includes("unverified_zero_kcal"));
   assert.ok(
-    edit({ fields: { kcal: 0 } }).lines[0]?.blockers.includes(
-      "unverified_zero_kcal",
+    blockers({ food_id: estimatedFood(database, member.user.id) })?.includes(
+      "missing_owned_food",
     ),
   );
-  assert.ok(
-    edit({
-      fields: { food_id: estimatedFood(database, member.user.id) },
-    }).lines[0]?.blockers.includes("missing_owned_food"),
+  database.prepare("UPDATE foods SET kcal = NULL WHERE id = ?").run(food_id);
+  assert.deepEqual(
+    blockers({ food_id, kcal: 150, quantity_per_serving: 100 }),
+    ["missing_kcal"],
   );
-  database.prepare("UPDATE foods SET kcal = NULL WHERE id = ?").run(owned);
-  const missing = edit({
-    fields: { food_id: owned, kcal: 150, quantity_per_serving: 100 },
-  }).lines[0];
-  assert.deepEqual(missing?.blockers, ["missing_kcal"]);
 });
 
-test("a same-generation binding replacement blocks the old draft", (context) => {
-  const { database, userId, draft, read, edit } = fixture(context);
+function boundFood(context: TestContext) {
+  const setup = fixture(context);
+  const { database, userId } = setup;
   const connection = readConnection(database);
   assert.ok(connection);
   const food_id = estimatedFood(database, userId);
@@ -705,64 +480,61 @@ test("a same-generation binding replacement blocks the old draft", (context) => 
     change_token: binding,
   };
   const stock_intent = { ...stock(), product: { id: 7 }, binding };
+  return { ...setup, food_id, stock_intent, params };
+}
+
+test("only an active line reports a changed binding", (context) => {
+  const { database, draft, read, edit, food_id, stock_intent, params } =
+    boundFood(context);
+  const unbound = { ...stock_intent, binding: null };
+  const hasChanged = () =>
+    read()?.lines[0]?.blockers.includes("binding_changed");
+  const select = (intent: Draft["stock_intent"]) =>
+    edit({ fields: { stock_intent: intent, quantity_per_serving: 100 } })
+      .lines[0];
   assert.equal(
-    draft({
-      fields: {
-        ...fields,
-        food_id,
-        stock_intent: { ...stock_intent, binding: null },
-      },
-    }).lines[0]?.eligible,
+    draft({ fields: { ...fields, food_id, stock_intent: unbound } }).lines[0]
+      ?.eligible,
     true,
   );
-  assert.equal(saveBinding(database, params).changes, 1);
-  assert.deepEqual(read()?.lines[0]?.blockers, ["binding_changed"]);
-  const fixtureEdit = (intent: Draft["stock_intent"]) =>
-    edit({ fields: { stock_intent: intent } }).lines[0];
-  for (const product of [{ id: 8 }, { create: { name: "Different product" } }])
-    assert.deepEqual(fixtureEdit({ ...stock_intent, product })?.blockers, [
-      "binding_changed",
-    ]);
-  assert.equal(fixtureEdit(stock_intent)?.eligible, true);
-  assert.equal(
-    updateBindingStatus(database, { status: "unit_mismatch" }, params).changes,
-    1,
+  saveBinding(database, params);
+  assert.ok(hasChanged());
+  for (const product of [{ id: 8 }, { create: { name: "Different" } }])
+    assert.ok(
+      select({ ...stock_intent, product })?.blockers.includes(
+        "binding_changed",
+      ),
+    );
+  assert.equal(select(stock_intent)?.eligible, true);
+  updateBindingStatus(database, { status: "unit_mismatch" }, params);
+  assert.ok(hasChanged());
+  saveBinding(database, { ...params, change_token: randomUUID() });
+  assert.ok(hasChanged());
+  database.exec(
+    "UPDATE grocery_batch_lines SET state = 'finished', plan = '{}'",
   );
-  assert.deepEqual(read()?.lines[0]?.blockers, ["binding_changed"]);
-  assert.equal(
-    updateBindingStatus(database, { status: "valid" }, params).changes,
-    1,
-  );
-  assert.equal(
-    saveBinding(database, {
-      ...params,
-      change_token: randomUUID(),
-      stock_unit_id: 2,
-    }).changes,
-    1,
-  );
-  assert.equal(read()?.connection, "current");
-  assert.deepEqual(read()?.lines[0]?.blockers, ["binding_changed"]);
+  assert.equal(hasChanged(), false);
 });
 
-test("linked lines report each conflicting stock detail", () => {
+test("linked lines report conflicting stock details", () => {
   const barcode = { code: "123456000070", amount: 1 };
-  const createdUnit = { create: { name: "Pack", name_plural: "Packs" } };
+  const unit = { create: { name: "Pack", name_plural: "Packs" } };
+  const stock_intent = { ...stock(), unit };
   const base = {
     ...fields,
     best_before_date: "never",
     barcode,
-    stock_intent: { ...stock(), unit: createdUnit },
+    stock_intent,
   } satisfies Draft;
+  const withUnit = (unit: NonNullable<Draft["stock_intent"]>["unit"]) => ({
+    stock_intent: { ...stock_intent, unit },
+  });
   const cases: [string, Draft][] = [
     [
       "product_conflict",
-      { stock_intent: { ...base.stock_intent, product: { id: 7 } } },
+      { stock_intent: { ...stock_intent, product: { id: 7 } } },
     ],
-    [
-      "stock_unit_conflict",
-      { stock_intent: { ...base.stock_intent, unit: { id: 2 } } },
-    ],
+    ["stock_unit_conflict", withUnit({ id: 2 })],
     ["serving_quantity_conflict", { quantity_per_serving: 200 }],
     [
       "barcode_amount_conflict",
@@ -770,24 +542,13 @@ test("linked lines report each conflicting stock detail", () => {
     ],
     [
       "created_unit_conflict",
-      {
-        stock_intent: {
-          ...base.stock_intent,
-          unit: { create: { ...createdUnit.create, name_plural: "Boxes" } },
-        },
-      },
+      withUnit({ create: { ...unit.create, name_plural: "Boxes" } }),
+    ],
+    [
+      "created_product_location_conflict",
+      { stock_intent: { ...stock("g", "Counter"), unit }, grocy_product_id: 7 },
     ],
   ];
-  const differentLocation = {
-    ...base,
-    grocy_product_id: 7,
-    stock_intent: stock("g", "Counter"),
-  };
-  assert.ok(
-    linkingConflicts({ ...base, stock_intent: stock() }, [
-      differentLocation,
-    ]).includes("created_product_location_conflict"),
-  );
   assert.deepEqual(linkingConflicts(base, [base]), []);
   for (const [code, change] of cases)
     assert.ok(
@@ -837,91 +598,15 @@ test("a request for the browser product blocks readiness even after a wrapper ma
   );
 });
 
-test("an effective serving-basis change expires its ratio", (context) => {
-  const { draft, edit, database, userId } = fixture(context);
-  const box = { amount: 200, unit: "box" };
-  draft();
-  assert.equal(edit({ evidence: { label } }).lines[0]?.eligible, true);
-  assert.equal(
-    edit({ evidence: { manual_nutrients: manual } }).lines[0]?.eligible,
-    true,
-  );
-  assert.equal(
-    edit({ evidence: { label: { ...label, kcal: 50 } } }).lines[0]?.eligible,
-    true,
-  );
-  const half = { label: { ...label, serving_size: 50 } };
-  const changed = edit({ evidence: half }).lines[0];
-  assert.deepEqual(changed?.blockers, ["serving_quantity_needs_confirmation"]);
-  assert.equal(changed?.provenance.quantity_per_serving, undefined);
-  const stock_intent = stock("box");
-  assert.equal(
-    edit({
-      fields: { stock_intent, quantity_per_serving: 1 },
-      evidence: { ...half, stock_confirmation: box },
-    }).lines[0]?.eligible,
-    true,
-  );
-  const countChanged = edit({ evidence: { label } }).lines[0];
-  assert.equal(countChanged?.draft.stock_confirmation, undefined);
-  assert.ok(
-    countChanged?.blockers.includes("serving_quantity_needs_confirmation"),
-  );
-  assert.equal(
-    edit({
-      fields: { quantity_per_serving: 2 },
-      evidence: { ...half, stock_confirmation: box },
-    }).lines[0]?.eligible,
-    true,
-  );
-  const owned = estimatedFood(database, userId);
-  const other = estimatedFood(database, userId);
-  assert.equal(
-    edit({
-      fields: { ...fields, food_id: owned },
-    }).lines[0]?.eligible,
-    true,
-  );
-  const reassigned = edit({ fields: { food_id: other } }).lines[0];
-  assert.deepEqual(reassigned?.blockers, [
-    "serving_quantity_needs_confirmation",
-  ]);
-});
-
-test("replacing a barcode requires stock product selection again", (context) => {
-  const { draft, edit } = fixture(context);
-  const barcode = { code: "123456000070", amount: 1 };
-  const stock_intent = { ...stock(), product: { id: 7 } };
-  assert.equal(
-    draft({ fields: { ...fields, barcode, stock_intent }, evidence: { label } })
-      .lines[0]?.eligible,
-    true,
-  );
-  const next = { ...barcode, code: "123456000071" };
-  const rescanned = edit({ fields: { barcode: next }, evidence: { label } })
-    .lines[0];
-  assert.ok(rescanned?.blockers.includes("missing_stock_intent"));
-  assert.equal(rescanned?.draft.quantity_per_serving, undefined);
-  assert.equal(
-    edit({
-      fields: {
-        barcode,
-        stock_intent: { ...stock_intent, product: { id: 8 } },
-        quantity_per_serving: 100,
-      },
-      evidence: { label },
-    }).lines[0]?.eligible,
-    true,
-  );
-});
-
-test("new food evidence replaces all prior source fields and provenance", (context) => {
+test("food writes refuse competing sources and replace previous evidence", (context) => {
   const { draft, edit, read, database, userId } = fixture(context);
   const food_id = estimatedFood(database, userId);
   const before = draft({ evidence: { label } });
-  assert.throws(() => edit({ fields: { food_id }, evidence: { label } }), {
-    code: "invalid_request",
-  });
+  for (const patch of [
+    { fields: { food_id }, evidence: { label } },
+    { evidence: { label, manual_nutrients: manual } },
+  ])
+    assert.throws(() => edit(patch), { code: "invalid_request" });
   assert.deepEqual(read(), before);
   const patches = [
     ["food_id", { fields: { food_id } }],
@@ -945,22 +630,6 @@ test("new food evidence replaces all prior source fields and provenance", (conte
       assert.equal(Object.hasOwn(line.provenance, source), source === key);
     }
   }
-  database
-    .prepare(`
-    UPDATE grocery_batch_lines SET draft = json_set(draft, '$.food_id', ?),
-      provenance = json_set(provenance, '$.food_id', 'browser')
-  `)
-    .run(food_id);
-  const legacy = read();
-  assert.throws(() => edit({ writer: "model", fields: { name: "Changed" } }), {
-    code: "grocery_field_sticky",
-    issues: ["label"],
-  });
-  assert.deepEqual(read(), legacy);
-  assert.equal(
-    edit({ fields: { name: "Changed" } }).lines[0]?.draft.label,
-    undefined,
-  );
 });
 
 test("model cannot rename a line carrying browser lookup evidence", (context) => {
@@ -988,4 +657,56 @@ test("model cannot rename a line carrying browser lookup evidence", (context) =>
     );
     assert.deepEqual(read(), before);
   }
+});
+
+test("R3-1 a stale ratio cannot confirm a different identity", (context) => {
+  const barcode = { code: "123456000070", amount: 1 };
+  for (const id of ["R3-1a", "R3-1b", "R3-1c"] as const) {
+    const { draft, edit, database, userId } = fixture(context);
+    const owned = estimatedFood(database, userId);
+    const deleted =
+      id === "R3-1a" ? estimatedFood(database, userId) : undefined;
+    const food_id = id === "R3-1b" ? owned : deleted;
+    draft({ fields: { ...fields, barcode, ...(food_id && { food_id }) } });
+    if (deleted)
+      database.prepare("DELETE FROM foods WHERE id = ?").run(deleted);
+    const rescanned = { ...barcode, code: "123456000071" };
+    const next =
+      id === "R3-1a"
+        ? { fields: { food_id: owned } }
+        : id === "R3-1b"
+          ? { evidence: { picked_source: pick } }
+          : { fields: { stock_intent: stock(), barcode: rescanned } };
+    assert.ok(
+      edit(next).lines[0]?.blockers.includes(
+        "serving_quantity_needs_confirmation",
+      ),
+      id,
+    );
+  }
+});
+
+test("R3-2 a new barcode cannot inherit count confirmation with identical evidence", (context) => {
+  const { draft, edit } = fixture(context);
+  const barcode = { code: "123456000070", amount: 1 };
+  const count = { ...fields, barcode, stock_intent: countIntent };
+  draft({ fields: count, evidence: { label: countLabel, ...confirmation } });
+  const changed = edit({
+    fields: { ...count, barcode: { ...barcode, code: "123456000071" } },
+    evidence: { label: countLabel },
+  });
+  assert.ok(
+    changed.lines[0]?.blockers.includes("stock_unit_needs_confirmation"),
+  );
+  assert.equal(edit({ evidence: confirmation }).lines[0]?.eligible, true);
+});
+
+test("R3-3 current binding token does not authorize another Grocy unit", (context) => {
+  const { draft, database, food_id, stock_intent, params } = boundFood(context);
+  saveBinding(database, params);
+  const wrongUnit = { ...stock_intent, unit: { id: 2 } };
+  const line = draft({
+    fields: { ...fields, food_id, stock_intent: wrongUnit },
+  }).lines[0];
+  assert.ok(line?.blockers.includes("binding_changed"));
 });

@@ -95,17 +95,20 @@ test("batch routes refuse a mapped Access service credential and stay out of age
   const headers = auth.assertionHeader(
     await auth.signAccessToken({ sub: "", common_name: "example-agent" }),
   );
-  for (const action of ["read", "draft", ...ends]) {
+  for (const action of ["read", "draft", "remove", ...ends]) {
     const suffix = action === "read" ? "" : `/${action}`;
     const input =
-      action === "draft" ? newDraft : version({ id: 1, revision: 1 });
+      action === "draft"
+        ? newDraft
+        : { ...version({ id: 1, revision: 1 }), line: 1, line_revision: 1 };
     const response = await fixture.app.request(path + suffix, {
       headers,
       method: suffix ? "POST" : "GET",
       body: suffix ? JSON.stringify(input) : undefined,
     });
     await auth.rejection(response, 403, "forbidden");
-    const name = `${action}_grocery_batch`;
+    const name =
+      action === "remove" ? "remove_grocery_line" : `${action}_grocery_batch`;
     assert.ok(isGroceryOperation(name) && isPantryOperation(name), name);
     const lists = [
       registry.agentOperations,

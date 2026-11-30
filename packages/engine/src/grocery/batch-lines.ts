@@ -1,12 +1,11 @@
-import { isDeepStrictEqual } from "node:util";
-import {
-  fromStoredNutrition,
-  type StoredNutrition,
-  servingsFor,
-} from "@tare/nutrition";
+import { hash } from "node:crypto";
+import { fromStoredNutrition, servingsFor } from "@tare/nutrition";
 import { z } from "zod";
 import { ownedFoodInput } from "../foods/create.ts";
 import { numbersFrom } from "../logging/schemas.ts";
+import type { ReadBindingTokenResult } from "../queries/grocery/read-binding-token.ts";
+import type { SelectFoodResult } from "../queries/select-food.ts";
+import { groceryBarcode } from "./barcode.ts";
 import type { Draft, DraftSource } from "./batch-store.ts";
 import { groceryInput, touches } from "./flow.ts";
 
@@ -102,24 +101,16 @@ function lookupBlocker(lookup: NonNullable<Draft["lookup"]>) {
     : "lookup_needs_label";
 }
 
-export function lineReadiness(
-  line: Line,
-  {
-    today,
-    current,
-    owned,
-    conflicts,
-    overlaps,
-  }: {
-    today: string;
-    current: boolean;
-    owned: StoredNutrition | null;
-    conflicts: readonly string[];
-    overlaps: readonly string[];
-  },
+export const barcodeIdentity = ({ barcode, barcode_format }: Draft) =>
+  barcode
+    ? groceryBarcode(barcode.code, barcode_format ?? undefined).identity
+    : null;
+
+export function confirmationInputs(
+  { draft, provenance }: Pick<Line, "draft" | "provenance">,
+  owned: SelectFoodResult | null,
+  live: ReadBindingTokenResult | null,
 ) {
-  const { draft, provenance } = line;
-  const blockers = [...conflicts];
   const label = provenance.label === "label" ? draft.label : undefined;
   const manual =
     provenance.manual_nutrients === "browser"
@@ -129,7 +120,57 @@ export function lineReadiness(
     provenance.picked_source === "operator_pick"
       ? draft.picked_source
       : undefined;
-  const food = owned ?? label ?? manual ?? picked;
+  const food = draft.food_id ? owned : (label ?? manual ?? picked);
+  const intent = draft.stock_intent;
+  const bindingChanged =
+    !!intent &&
+    (intent.binding !== (live?.change_token ?? null) ||
+      (!!live &&
+        (live.status !== "valid" ||
+          !("id" in intent.product) ||
+          intent.product.id !== live.product_id ||
+          !("id" in intent.unit) ||
+          intent.unit.id !== live.stock_unit_id)));
+  if (!food?.serving_size || !food.serving_unit || !intent || bindingChanged)
+    return { food, fingerprint: null, bindingChanged };
+  const identity = [
+    draft.food_id,
+    food === picked ? picked.source_food_id : null,
+    draft.food_id || food === picked ? null : food.name,
+    food.serving_size,
+    food.serving_unit,
+    barcodeIdentity(draft),
+    { ...intent, location: undefined },
+    live?.stock_unit_id ?? null,
+  ];
+  return {
+    food,
+    fingerprint: hash("sha256", JSON.stringify(identity)),
+    bindingChanged,
+  };
+}
+
+export function lineReadiness(
+  line: Line,
+  context: {
+    today: string;
+    current: boolean;
+    owned: SelectFoodResult | null;
+    live: ReadBindingTokenResult | null;
+    conflicts: readonly string[];
+    overlaps: readonly string[];
+  },
+) {
+  const { today, current, owned, live, conflicts, overlaps } = context;
+  const { draft, provenance } = line;
+  const blockers = [...conflicts];
+  const { food, fingerprint, bindingChanged } = confirmationInputs(
+    line,
+    owned,
+    live,
+  );
+  if (bindingChanged && (line.state === "draft" || line.state === "ready"))
+    blockers.push("binding_changed");
   const ambiguous =
     !food &&
     ((draft.candidates?.length ?? 0) > 1 ||
@@ -163,11 +204,19 @@ export function lineReadiness(
   } = draft;
   if (!amount || provenance.amount === "suggestion")
     blockers.push("amount_needs_confirmation");
-  if (!ratio || provenance.quantity_per_serving === "suggestion")
-    blockers.push("serving_quantity_needs_confirmation");
+  const ratioConfirmed =
+    ratio &&
+    fingerprint !== null &&
+    provenance.quantity_per_serving === "browser" &&
+    draft.ratio_fingerprint === fingerprint;
+  if (!ratioConfirmed) blockers.push("serving_quantity_needs_confirmation");
   const basis =
     food?.serving_size && food.serving_unit
-      ? fromStoredNutrition({ ...food, ...numbersFrom(food) }).basis
+      ? fromStoredNutrition({
+          ...food,
+          ...numbersFrom(food),
+          provenance: "estimated",
+        }).basis
       : null;
   if (food && !basis) blockers.push("missing_serving_basis");
   if (!intent) blockers.push("missing_stock_intent");
@@ -179,14 +228,11 @@ export function lineReadiness(
     const confirmed =
       provenance.stock_confirmation === "browser" &&
       confirmation?.amount === amount &&
-      confirmation.unit === intent.stock_unit &&
       provenance.amount === "browser" &&
-      isDeepStrictEqual(confirmation.unit_target, intent.unit);
+      fingerprint !== null &&
+      draft.stock_fingerprint === fingerprint;
     if (countUnit && !confirmed) blockers.push("stock_unit_needs_confirmation");
-    if (
-      !conversion.ok &&
-      !(confirmed && ratio && provenance.quantity_per_serving === "browser")
-    )
+    if (!conversion.ok && !(confirmed && ratioConfirmed))
       blockers.push("unit_needs_browser_entry");
   }
   if (!draft.best_before_date) blockers.push("missing_best_before");
