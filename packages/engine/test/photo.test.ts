@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { loadConfig } from "../src/config.ts";
+import { createEgressPredicate } from "../src/pantry/egress.ts";
 import {
   createVisionEstimator,
   type VisionEstimator,
@@ -221,6 +222,40 @@ test("vendor transport cancels refusals and distinguishes malformed JSON", async
     });
     assert.equal(request.mock.callCount(), 1);
   }
+});
+
+test("vision egress blocks URLs, body text and replies through the mounted endpoint", async (context) => {
+  assert.ok(config.vision);
+  const vision = config.vision;
+  const key = vision.apiKey;
+  const parts = [{ text: "" }];
+  const candidate = { finishReason: "STOP", content: { parts } };
+  const candidates = [candidate];
+  const fetchReply = async () => Response.json({ candidates });
+  const request = context.mock.method(globalThis, "fetch", fetchReply);
+  const signal = new AbortController().signal;
+  for (const secret of [
+    "generativelanguage.googleapis.com",
+    png.toString("base64"),
+  ]) {
+    const unsafe = createEgressPredicate(secret);
+    const estimate = createVisionEstimator(vision, fetch, unsafe);
+    assert.equal(
+      (await estimate(png, "image/png", signal)).status,
+      "vision_failed",
+    );
+  }
+  assert.equal(request.mock.callCount(), 0);
+  const { app, signIn } = fixture(context, { config });
+  const headers = new Headers(requestedWith);
+  headers.set("Cookie", cookie(await signIn()));
+  headers.set("Content-Type", "image/png");
+  const send = () => app.request(path, { method: "POST", headers, body: png });
+  const text = JSON.stringify({ parts: [{ ...part, name: key }] });
+  parts[0] = { text };
+  await rejection(await send(), 503, "vision_invalid_response");
+  parts[0] = { text: text.replace(key, `\\u0066${key.slice(1)}`) };
+  await rejection(await send(), 503, "vision_invalid_response");
 });
 
 test("native adapters send one streamed image and require a completed response", async () => {

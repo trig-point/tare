@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
-import { loadConfig } from "../src/config.ts";
 import { writeTransaction } from "../src/db.ts";
 import { ownedFoodValues } from "../src/foods/create.ts";
-import { createGroceryService } from "../src/grocery/flow.ts";
+import {
+  createGroceryService,
+  groceryProposal,
+  groceryStatus,
+} from "../src/grocery/flow.ts";
 import { groceryOperations } from "../src/grocery/operations.ts";
 import * as store from "../src/grocery/store.ts";
 import { createGroceryClient } from "../src/grocy/grocery.ts";
+import { executeOperation } from "../src/operations/registry.ts";
 import {
   grocyLocators,
   guardPantryResponse,
@@ -17,6 +21,7 @@ import { createPantryService } from "../src/pantry/service.ts";
 import {
   accessConfig,
   assertionHeader,
+  dummyHash,
   mcpSession,
   signAccessToken,
 } from "./auth-support.ts";
@@ -50,7 +55,7 @@ const rice = {
 };
 
 /** Grocy rows answer exact `column=value` filters and grow on POST; every method is recorded. */
-async function setup(context: TestContext) {
+async function setup(context: TestContext, barcodeQueries?: string[]) {
   const tables: Record<string, Record<string, unknown>[]> = {
     quantity_units: [],
     locations: [],
@@ -126,11 +131,7 @@ async function setup(context: TestContext) {
     pantry: late("pantry"),
     stock: disabledStock,
     grocery: late("grocery"),
-    config: {
-      ...loadConfig({ DATABASE_URL: ":memory:" }),
-      ...accessConfig,
-      grocy: linked,
-    },
+    config: { ...accessConfig, grocy: linked },
   });
   const { database, admin } = harness;
   wired.pantry = createPantryService({
@@ -150,6 +151,9 @@ async function setup(context: TestContext) {
       ownerId: admin.user.id,
       fetch: (url, init) => {
         methods.push(init?.method ?? "GET");
+        const parsed = new URL(String(url));
+        if (parsed.pathname.endsWith("/product_barcodes"))
+          barcodeQueries?.push(...parsed.searchParams.getAll("query[]"));
         return fake.fetch(url, init);
       },
     }),
@@ -466,6 +470,53 @@ async function runner(context: TestContext) {
     binding,
   };
 }
+
+test("trusted UPC-E round trips through operations and overlaps equivalent UPC-A", async (context) => {
+  const queries: string[] = [];
+  const { database, admin, wired, grocyState, tables } = await setup(
+    context,
+    queries,
+  );
+  seed(tables);
+  const [propose, execute] = groceryOperations;
+  assert.ok(propose && execute);
+  const options = { trustedBarcodeFormat: "upc_e" } as const;
+  const identity = { person: admin.user, credential: "access" } as const;
+  const grocery = wired.grocery as ReturnType<typeof createGroceryService>;
+  const deps = {
+    database,
+    clock,
+    dummyHash,
+    verifyPassword: async () => false,
+    signInLimiter: { waiting: 0 },
+    config: accessConfig,
+    grocery,
+  };
+  const run = (op: typeof propose, input: unknown, trusted = false) =>
+    executeOperation(op, input, identity, deps, trusted ? options : undefined);
+  const planFor = async (input: unknown, trusted = false) =>
+    groceryProposal.parse((await run(propose, input, trusted)).body).plan;
+  const upca = { code: "042100005264", amount: 1 };
+  grocyState.loseAdd = true;
+  const open = await planFor({ ...reuse, barcode: upca });
+  await run(execute, { mutation_id: mutation(1), plan: open });
+  tables.product_barcodes?.pop();
+  queries.length = 0;
+  const barcode = { ...upca, code: "04252614" };
+  const product = { create: { name: "Other product" } };
+  const plan = await planFor({ ...reuse, product, barcode }, true);
+  assert.equal(plan?.barcode?.format, "upc_e");
+  assert.deepEqual(plan.overlaps, [mutation(1)]);
+  for (const code of [barcode.code, upca.code, `0${upca.code}`])
+    assert.ok(queries.includes(`barcode=${code}`));
+  const mutation_id = mutation(2);
+  const input = { mutation_id, plan };
+  await assert.rejects(run(execute, input, true), { code: "invalid_request" });
+  const legacyInput = { ...input, plan: { ...plan, barcode } };
+  grocyState.loseAdd = false;
+  const result = await run(execute, legacyInput, true);
+  assert.equal(groceryStatus.parse(result.body).request?.state, "completed");
+});
 
 test("execute_grocery sets up the rice plan once from empty Grocy and from reuse, and replays", async (context) => {
   const { propose, execute, member, tables, posts, binding, grocyState } =
