@@ -48,6 +48,15 @@ CREATE TRIGGER grocery_batch_request_ids_fresh BEFORE INSERT ON grocery_batch_re
 WHEN EXISTS (SELECT 1 FROM grocery_requests WHERE user_id = NEW.user_id AND mutation_id = NEW.mutation_id) BEGIN
   SELECT RAISE(ABORT, 'grocery request id already used');
 END;
+-- INSERT OR REPLACE deletes its conflicting row without firing the delete trigger.
+CREATE TRIGGER grocery_batch_request_ids_no_replace BEFORE INSERT ON grocery_batch_request_ids
+WHEN EXISTS (
+  SELECT 1 FROM grocery_batch_request_ids
+  WHERE (user_id = NEW.user_id AND mutation_id = NEW.mutation_id)
+    OR (batch_id = NEW.batch_id AND line_number = NEW.line_number AND retired = 0 AND NEW.retired = 0)
+) BEGIN
+  SELECT RAISE(ABORT, 'grocery batch request id is kept');
+END;
 CREATE TRIGGER grocery_batch_request_ids_kept BEFORE DELETE ON grocery_batch_request_ids BEGIN
   SELECT RAISE(ABORT, 'grocery batch request ids are kept');
 END;

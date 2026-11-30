@@ -934,7 +934,7 @@ export function createGroceryService({
     status: (userId: number, mutationId?: string) =>
       track(status(userId, mutationId)),
     execute,
-    adopt: (
+    adopt: async (
       userId: number,
       input: Parameters<typeof adopt>[1],
       fence?: BatchFence,

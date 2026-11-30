@@ -890,8 +890,6 @@ export function createPantryService({
     },
     reset(userId: number, replaced = false) {
       authorize(userId);
-      if (groceryInFlight?.())
-        throw new OperationError(409, "pantry_requests_unresolved");
       if (!config) return read(userId);
       const refused = writeTransaction(database, (scope) => {
         const database = scopeDatabase(scope);
@@ -899,7 +897,9 @@ export function createPantryService({
         if (!row) throw new Error("Pantry connection missing");
         if (!replaced && !row.reset_required && matches(row)) return false;
         // Requests from any owner or generation may have reached Grocy, so all of them block.
+        // An execute in flight blocks too, and a replaced reset still stops it from claiming.
         if (
+          groceryInFlight?.() ||
           countUnresolvedRequests(database)?.unresolved ||
           openGroceryCount(database)
         ) {

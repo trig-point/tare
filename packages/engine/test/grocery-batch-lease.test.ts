@@ -115,6 +115,23 @@ test("SQLite limits each owner to one active batch and 40 line numbers", (contex
   });
 });
 
+test("INSERT OR REPLACE cannot erase or reassign a reservation", (context) => {
+  const { database, owner, batch, mutationId } = setup(context);
+  const sql =
+    "INSERT OR REPLACE INTO grocery_batch_request_ids (user_id, mutation_id, batch_id, line_number) VALUES (?, ?, ?, 1)";
+  const refused = { code: "SQLITE_CONSTRAINT_TRIGGER" };
+  assert.throws(
+    () => database.prepare(sql).run(owner, mutationId, batch),
+    refused,
+  );
+  assert.throws(
+    () => database.prepare(sql).run(owner, randomUUID(), batch),
+    refused,
+  );
+  const ids = "SELECT mutation_id FROM grocery_batch_request_ids";
+  assert.deepEqual(database.prepare(ids).all(), [{ mutation_id: mutationId }]);
+});
+
 const reserved = { code: "grocery_batch_reserved" };
 const stockEvidence = { product_id: 7, stock_log_max: 41 };
 
@@ -280,6 +297,18 @@ test("the browser cannot execute a reserved ID, and reset sees execute before re
     assert.equal(store.openGroceryCount(database), 0);
     const refusal = await replace();
     assert.equal(refusal.status, 409);
+    assert.equal(readConnection(database)?.reset_required, 1);
+    const fence = { user_id: owner, batch_id: batch, token: randomUUID() };
+    const adopt = {
+      request_mutation_id: reservedId,
+      mutation_id: randomUUID(),
+      number: 1,
+      restore_nonce: plan.restore_nonce,
+      object_id: 7,
+    };
+    await assert.rejects(grocery.adopt(owner, adopt, fence), {
+      code: "grocery_busy",
+    });
   } finally {
     reply.resolve(Response.json({}, { status: 500 }));
     assert.equal((await pending).status, 503);

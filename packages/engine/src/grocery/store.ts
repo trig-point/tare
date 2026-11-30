@@ -325,8 +325,8 @@ export function finalizeGroceryStep(
 }
 
 /**
- * Replays a recorded decision before any state check, then requires the configured owner
- * and runs `act`. The hash covers fixed fields, so key order in the input never matters.
+ * Checks batch ownership, replays a recorded decision before any other state check, then
+ * requires the configured owner and runs `act`. The hash covers fixed fields, so key order in the input never matters.
  */
 function decide(
   database: Database,
