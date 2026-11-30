@@ -35,7 +35,7 @@ const barcodePatterns = {
   ean_8: /^\d{8}$/,
   upc_e: /^[01]\d{7}$/,
 } satisfies Record<BarcodeFormat, RegExp>;
-const fieldsSchema = z
+export const fieldsSchema = z
   .strictObject({
     name: groceryInput.shape.product.options[1].shape.create.shape.name.nullable(),
     amount: amount.nullable(),
