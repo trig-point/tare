@@ -52,6 +52,7 @@ function setup(context: TestContext) {
   const owner = person("example-owner");
   const member = person("example-member");
   const service = createPantryService({
+    groceryInFlight: () => false,
     database,
     config,
     ownerId: owner.id,

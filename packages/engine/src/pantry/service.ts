@@ -191,7 +191,7 @@ export function createPantryService({
     kick(): void;
     holds(requestId: string, number: number): boolean;
   };
-  groceryInFlight?: () => boolean;
+  groceryInFlight: () => boolean;
   report?: (code: string) => void;
   client?: Pick<
     ReturnType<typeof createGrocyClient>,
@@ -899,7 +899,7 @@ export function createPantryService({
         // Requests from any owner or generation may have reached Grocy, so all of them block.
         // An execute in flight blocks too, and a replaced reset still stops it from claiming.
         if (
-          groceryInFlight?.() ||
+          groceryInFlight() ||
           countUnresolvedRequests(database)?.unresolved ||
           openGroceryCount(database)
         ) {

@@ -64,7 +64,13 @@ function setup(context: TestContext) {
     Number(insertUser.run(name, clock.now().toISOString()).lastInsertRowid);
   const owner = addUser("example-owner");
   const member = addUser("example-member");
-  createPantryService({ database, config: grocy, ownerId: owner, clock });
+  createPantryService({
+    groceryInFlight: () => false,
+    database,
+    config: grocy,
+    ownerId: owner,
+    clock,
+  });
   const batch = addBatch(database, owner);
   const mutationId = randomUUID();
   reserve(database, owner, batch, "{}", mutationId);
@@ -117,114 +123,69 @@ test("SQLite limits each owner to one active batch and 40 line numbers", (contex
 
 test("no REPLACE form can erase, reassign or revive a reservation", (context) => {
   const { database, owner, batch, mutationId } = setup(context);
-  const retire =
-    "UPDATE grocery_batch_request_ids SET retired = 1 WHERE mutation_id = ?";
-  const insertId =
-    "INSERT OR REPLACE INTO grocery_batch_request_ids (user_id, mutation_id, batch_id, line_number, retired) VALUES (?, ?, ?, 1, ?)";
-  // Parent rows may be replaced; the foreign key still holds, so only the reservation must survive.
-  const parents = new Set(["parent line", "parent batch"]);
-  const forms: [string, (current: string) => unknown][] = [
+  const other = randomUUID();
+  const table = "grocery_batch_request_ids";
+  const replace = `INSERT OR REPLACE INTO ${table} (user_id, mutation_id, batch_id, line_number, retired) VALUES (?, ?, ?, 1, ?)`;
+  const retire = `UPDATE ${table} SET retired = 1 WHERE mutation_id = ?`;
+  const update = (set: string) =>
+    `UPDATE OR REPLACE ${table} SET ${set} WHERE mutation_id = ?`;
+  const rowid = `INSERT OR REPLACE INTO ${table} (rowid, user_id, mutation_id, batch_id, line_number) VALUES (1, ?, ?, ?, 1)`;
+  type Statement = [string, unknown[]];
+  const retireFirst: Statement = [retire, [mutationId]];
+  const refused: [string, Statement[], Statement][] = [
+    ["same id", [], [replace, [owner, mutationId, batch, 0]]],
+    ["other id", [], [replace, [owner, other, batch, 0]]],
+    ["NULL retired", [], [replace, [owner, other, batch, null]]],
+    ["retired id", [retireFirst], [replace, [owner, mutationId, batch, 1]]],
     [
-      "same id",
-      () => database.prepare(insertId).run(owner, mutationId, batch, 0),
+      "un-retire",
+      [retireFirst, [replace, [owner, other, batch, 0]]],
+      [update("retired = 0"), [mutationId]],
     ],
     [
-      "other id for the current line",
-      () => database.prepare(insertId).run(owner, randomUUID(), batch, 0),
+      "NULL through UPDATE",
+      [retireFirst],
+      [update("retired = NULL"), [mutationId]],
+    ],
+    ["rowid", [retireFirst], [rowid, [owner, other, batch]]],
+    ["DELETE", [], [`DELETE FROM ${table}`, []]],
+  ];
+  // A parent row may be replaced because its key still exists; the reservation must survive that too.
+  const parents: Statement[] = [
+    [
+      "INSERT OR REPLACE INTO grocery_batch_lines (batch_id, number, state) VALUES (?, 1, 'draft')",
+      [batch],
     ],
     [
-      "NULL retired",
-      () => database.prepare(insertId).run(owner, randomUUID(), batch, null),
-    ],
-    [
-      "retired id again",
-      (current) => {
-        database.prepare(retire).run(current);
-        return database.prepare(insertId).run(owner, current, batch, 1);
-      },
-    ],
-    [
-      "un-retire through UPDATE",
-      (current) => {
-        database.prepare(retire).run(current);
-        database.prepare(insertId).run(owner, randomUUID(), batch, 0);
-        return database
-          .prepare(
-            "UPDATE OR REPLACE grocery_batch_request_ids SET retired = 0 WHERE mutation_id = ?",
-          )
-          .run(current);
-      },
-    ],
-    [
-      "NULL retired through UPDATE",
-      (current) => {
-        database.prepare(retire).run(current);
-        return database
-          .prepare(
-            "UPDATE OR REPLACE grocery_batch_request_ids SET retired = NULL WHERE mutation_id = ?",
-          )
-          .run(current);
-      },
-    ],
-    [
-      "rowid",
-      (current) => {
-        database.prepare(retire).run(current);
-        return database
-          .prepare(
-            "INSERT OR REPLACE INTO grocery_batch_request_ids (rowid, user_id, mutation_id, batch_id, line_number) VALUES (1, ?, ?, ?, 1)",
-          )
-          .run(owner, randomUUID(), batch);
-      },
-    ],
-    [
-      "parent line",
-      () =>
-        database
-          .prepare(
-            "INSERT OR REPLACE INTO grocery_batch_lines (batch_id, number, state) VALUES (?, 1, 'draft')",
-          )
-          .run(batch),
-    ],
-    [
-      "parent batch",
-      () =>
-        database
-          .prepare(
-            "INSERT OR REPLACE INTO grocery_batches (id, user_id, state, generation, restore_nonce) VALUES (?, ?, 'active', 1, 'x')",
-          )
-          .run(batch, owner),
-    ],
-    [
-      "DELETE",
-      () => database.prepare("DELETE FROM grocery_batch_request_ids").run(),
+      "INSERT OR REPLACE INTO grocery_batches (id, user_id, state, generation, restore_nonce) VALUES (?, ?, 'active', 1, 'x')",
+      [batch, owner],
     ],
   ];
-  // These forms retire the original id before the refused statement, so it must stay retired.
-  const retiredFirst = new Set([
-    "retired id again",
-    "un-retire through UPDATE",
-    "NULL retired through UPDATE",
-    "rowid",
-  ]);
-  const read =
-    "SELECT retired FROM grocery_batch_request_ids WHERE mutation_id = ?";
-  for (const [name, attempt] of forms) {
+  const read = `SELECT retired FROM ${table} WHERE mutation_id = ?`;
+  const survives = (name: string, run: () => void, retired: number) => {
     database.prepare("SAVEPOINT form").run();
     try {
-      if (parents.has(name)) attempt(mutationId);
-      else assert.throws(() => attempt(mutationId), Error, name);
+      run();
       const kept = database.prepare(read).all(mutationId);
-      assert.deepEqual(
-        kept,
-        [{ retired: retiredFirst.has(name) ? 1 : 0 }],
-        name,
-      );
+      assert.deepEqual(kept, [{ retired }], name);
     } finally {
       database.prepare("ROLLBACK TO form").run();
       database.prepare("RELEASE form").run();
     }
-  }
+  };
+  const exec = ([sql, params]: Statement) =>
+    database.prepare(sql).run(...params);
+  for (const [name, before, [sql, params]] of refused)
+    survives(
+      name,
+      () => {
+        for (const statement of before) exec(statement);
+        assert.throws(() => exec([sql, params]), Error, name);
+      },
+      before.length ? 1 : 0,
+    );
+  for (const statement of parents)
+    survives(statement[0], () => exec(statement), 0);
 });
 
 const reserved = { code: "grocery_batch_reserved" };

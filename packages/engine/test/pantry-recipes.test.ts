@@ -77,6 +77,7 @@ function setupRecipes(context: TestContext) {
     fetch: grocy.fetch,
   });
   const options = {
+    groceryInFlight: () => false,
     database: setup.database,
     config,
     ownerId: setup.admin.id,

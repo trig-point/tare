@@ -65,6 +65,7 @@ function setup(context: TestContext) {
   });
   const client = createGrocyClient({ config, ownerId, fetch: grocy.fetch });
   const service = createPantryService({
+    groceryInFlight: () => false,
     database,
     config,
     ownerId,
