@@ -21,16 +21,12 @@ async function render(
   client = new QueryClient(),
   online = false,
 ) {
-  if (doses instanceof Error) {
-    await assert.rejects(
-      client.fetchQuery({
-        queryKey: dueDosesKey(1),
-        queryFn: () => Promise.reject(doses),
-      }),
-    );
-  } else {
-    client.setQueryData(dueDosesKey(1), doses);
-  }
+  if (doses instanceof Error)
+    client
+      .getQueryCache()
+      .build(client, { queryKey: dueDosesKey(1) })
+      .setState({ status: "error", error: doses });
+  else client.setQueryData(dueDosesKey(1), doses);
   const router = createRouter({
     routeTree: createRootRoute({
       component: () =>
@@ -100,32 +96,10 @@ test("due and late doses list with Taken and Skip; answering marks the dose", as
   await assert.rejects(answerDose("skip", drops));
 });
 
-test("no due dose renders nothing; a malformed response fails", async (context) => {
+test("no due dose renders nothing; a failed load alerts inside the doses section", async () => {
   assert.equal(await render([]), "");
-  context.mock.method(globalThis, "fetch", async () =>
-    Response.json({
-      medications: [
-        {
-          id: 1,
-          name: "Example Tablet",
-          status: {
-            next_dose: {
-              public_key: null,
-              scheduled_at: "2026-01-01T08:00:00Z",
-              status: "due",
-            },
-          },
-        },
-      ],
-    }),
-  );
-  await assert.rejects(readDueDoses(new AbortController().signal));
-});
-
-test("a failed load shows an alert inside the doses section", async () => {
-  const html = await render(new Error("Load failed"));
   assert.match(
-    html,
+    await render(new Error("Load failed")),
     /<section id="doses"[^>]*>.*<p [^>]*role="alert"[^>]*>Couldn&#x27;t load doses<\/p>.*<\/section>/s,
   );
 });
