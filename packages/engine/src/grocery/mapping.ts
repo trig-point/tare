@@ -492,8 +492,15 @@ export function createGroceryMappingService({
 
     const before = connectionSnapshot(userId);
     const evidence: Evidence[] = [];
+    const reads = [];
     for (const [mapping_key, [{ format, ...key }, ...aliases]] of grouped) {
-      const ignore = ignoredEvidence({ user_id: userId, mapping_key });
+      const params = { user_id: userId, mapping_key };
+      const ignore = ignoredEvidence(params);
+      reads.push({
+        params,
+        ignore: ignore.kind,
+        mappingId: mappingLatest(database, params)?.id,
+      });
       evidence.push(
         ignore.kind === "missing"
           ? await lookupMapping(
@@ -512,6 +519,15 @@ export function createGroceryMappingService({
       before?.resetRequired !== after?.resetRequired
     )
       return decideMappingEvidence([stale("generation_changed")]);
+    // A later barcode read can outlive changes to an earlier key.
+    if (
+      reads.some(
+        ({ params, ignore, mappingId }) =>
+          ignoredEvidence(params).kind !== ignore ||
+          mappingLatest(database, params)?.id !== mappingId,
+      )
+    )
+      return decideMappingEvidence([stale("mapping_changed")]);
     return decideMappingEvidence(evidence);
   }
 

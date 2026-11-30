@@ -126,5 +126,12 @@ export async function mappingHarness(
       barcodeAmount: null,
     };
   }
-  return { ...harness, grocery, userId, complete, barcodeRows };
+  return {
+    ...harness,
+    grocery,
+    userId,
+    complete,
+    barcodeRows,
+    hold: fake.hold,
+  };
 }

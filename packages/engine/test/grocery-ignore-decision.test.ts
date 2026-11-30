@@ -49,3 +49,23 @@ test("line decision holds for each plan input disagreement", async (context) => 
     stored,
   );
 });
+
+test("line decision holds when an ignore changes during a barcode read", async (context) => {
+  const { grocery, userId, complete, hold } = await mappingHarness(context);
+  const input = await complete();
+  grocery.saveMapping(userId, input);
+  grocery.saveMapping(userId, { ...input, key: canonical, barcodeAmount: 1 });
+  const paused = hold("/objects/product_barcodes");
+  const deciding = grocery.decideLine(userId, [scan, canonical]);
+  await paused.reached;
+  try {
+    grocery.ignoreKey(userId, storeKey);
+  } finally {
+    paused.release();
+  }
+  assert.deepEqual(await deciding, {
+    kind: "held",
+    reason: "stale",
+    staleReason: "mapping_changed",
+  });
+});
