@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { twoUsers } from "../../../packages/engine/test/support/two-users.ts";
 import { exampleSchedule } from "../../../packages/engine/test/support/workout-schedule.ts";
 import { ApiError } from "../src/api.ts";
-import { setInput } from "../src/health-api.ts";
+import { setInput, setRow } from "../src/health-api.ts";
 import { scheduledWorkoutKey } from "../src/today-api.ts";
 import {
   closeStaleGuide,
@@ -87,6 +87,7 @@ test("the planned load opens as a pin, pound or kilogram set", () => {
     ...{ duration_seconds: null, rir_low: null, rir_high: null, notes: null },
     client_set_id: null,
   };
+  assert.equal(setRow(stored).load_unit, "pin");
   const blank = { ...stored, load: null, load_unit: null };
   const block = { ...movement, name: stored.exercise };
   const pounds = prescribedSet({ ...block, load: "50 lb/hand" });

@@ -393,27 +393,23 @@ const pairs = (sessions: SelectActivitiesResult[]) =>
     .join(" ");
 
 test("a pin set is stored without conversion; an unknown unit is refused", async (context) => {
-  const { app, database, signIn } = fixture(context);
-  const headers = { ...requestedWith, Cookie: cookie(await signIn()) };
-  const log = async (load_unit: string) => {
-    const sets = [{ exercise: "Lat pulldown", reps: 10, load: 10, load_unit }];
-    const body = JSON.stringify({
-      timing: "date_only",
-      day,
-      kind: "strength",
-      sets,
+  const { admin, database } = await twoUsers(context, "fallback");
+  const log = (load_unit: string) =>
+    admin.request("/api/activities", {
+      method: "POST",
+      body: JSON.stringify({
+        ...{ timing: "date_only", day, kind: "strength" },
+        sets: [{ ...strengthSet, load_unit }],
+      }),
     });
-    return app.request("/api/activities", { headers, method: "POST", body });
-  };
   assert.equal((await log("stone")).status, 400);
-  const logged = await log("pin");
-  assert.equal(logged.status, 200);
-  assert.partialDeepStrictEqual((await logged.json()).sets, [
-    { load: 10, load_unit: "pin", load_kg: null },
+  const logged = await (await log("pin")).json();
+  assert.partialDeepStrictEqual(logged.sets, [
+    { load: 50, load_unit: "pin", load_kg: null },
   ]);
   assert.deepEqual(
     database.prepare("SELECT load_kg, load_unit FROM activity_sets").all(),
-    [{ load_kg: 10, load_unit: "pin" }],
+    [{ load_kg: 50, load_unit: "pin" }],
   );
 });
 
