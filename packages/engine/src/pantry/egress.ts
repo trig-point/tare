@@ -92,9 +92,12 @@ export function createEgressPredicate(
   const locations = locators
     .filter(Boolean)
     .map((locator) => locator.toLowerCase());
-  return (payload: string) =>
-    forms.some((secret) => payload.includes(secret)) ||
-    locations.some((locator) => payload.toLowerCase().includes(locator));
+  return (payload: string) => {
+    if (forms.some((secret) => payload.includes(secret))) return true;
+    if (!locations.length) return false;
+    const lower = payload.toLowerCase();
+    return locations.some((locator) => lower.includes(locator));
+  };
 }
 
 export function configuredEgressPredicate(

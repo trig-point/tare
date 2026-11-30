@@ -24,6 +24,7 @@ export interface OperationDependencies extends AppOptions {
 
 export interface OperationOptions extends VendorRequest {
   skipHomeAssistantRefresh?: boolean;
+  // Supplies barcode.format on propose and execute. Omit it from execute input because the public schema rejects it.
   trustedBarcodeFormat?: BarcodeFormat;
   collectLookup?: (result: OnlineLookupDetails | FindFoodLookupDetails) => void;
 }

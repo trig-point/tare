@@ -26,10 +26,23 @@ export function unsafeVendorUrl(
   includeOrigin = true,
 ) {
   if (!unsafe) return false;
-  return (
-    unsafe(includeOrigin ? url.href : `${url.pathname}${url.search}`) ||
-    [...url.searchParams.values()].some((value) => unsafe(value))
-  );
+  const rawPath = url.pathname;
+  if (unsafe(includeOrigin ? url.href : `${rawPath}${url.search}`)) return true;
+  const decodedPath = rawPath
+    .split("/")
+    .map((segment) => {
+      try {
+        return decodeURIComponent(segment);
+      } catch {
+        return segment;
+      }
+    })
+    .join("/");
+  if (unsafe(decodedPath)) return true;
+  for (const [key, value] of url.searchParams) {
+    if (unsafe(key) || unsafe(value)) return true;
+  }
+  return false;
 }
 
 export function discardBody(response: Response) {
