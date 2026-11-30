@@ -17,11 +17,16 @@ const { createMemoryHistory, createRootRoute, createRouter, RouterProvider } =
   await import("@tanstack/react-router");
 
 async function render(
-  doses: DueDose[],
+  doses: DueDose[] | Error,
   client = new QueryClient(),
   online = false,
 ) {
-  client.setQueryData(dueDosesKey(1), doses);
+  if (doses instanceof Error)
+    client
+      .getQueryCache()
+      .build(client, { queryKey: dueDosesKey(1) })
+      .setState({ status: "error", error: doses });
+  else client.setQueryData(dueDosesKey(1), doses);
   const router = createRouter({
     routeTree: createRootRoute({
       component: () =>
@@ -89,6 +94,14 @@ test("due and late doses list with Taken and Skip; answering marks the dose", as
   );
   assert.deepEqual(await readDueDoses(signal), []);
   await assert.rejects(answerDose("skip", drops));
+});
+
+test("no due dose renders nothing; a failed load alerts inside the doses section", async () => {
+  assert.equal(await render([]), "");
+  assert.match(
+    await render(new Error("Load failed")),
+    /<section id="doses"[^>]*>.*<p [^>]*role="alert"[^>]*>Couldn&#x27;t load doses<\/p>.*<\/section>/s,
+  );
 });
 
 test("dose taps start blocked and release after 700 ms", async (context) => {
