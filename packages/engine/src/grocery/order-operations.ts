@@ -75,7 +75,6 @@ function orderOperation<
       const user_id = operationPerson(context).id;
       if (resolveGrocyOwner(database, config.grocy) !== user_id)
         throw new OperationError(403, "forbidden");
-      const configuredUnsafe = configuredEgressPredicate(config);
       const body = await run(
         {
           database,
@@ -88,11 +87,9 @@ function orderOperation<
         {
           grocery: context.grocery,
           grocy: config.grocy,
-          options: {
-            ...context.execution,
-            unsafeEgress: (payload) =>
-              configuredUnsafe(payload) ||
-              !!context.execution?.unsafeEgress?.(payload),
+          // HTTP dispatch omits execution options and its egress predicate.
+          options: context.execution ?? {
+            unsafeEgress: configuredEgressPredicate(config),
           },
         },
       );

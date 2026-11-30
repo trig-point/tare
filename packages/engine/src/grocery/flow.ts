@@ -76,8 +76,7 @@ export const groceryPlan = legacyGroceryPlan.extend({
 });
 type Input = z.output<typeof groceryInput>;
 type Plan = z.output<typeof groceryPlan>;
-export const canonical = (plan: Plan) =>
-  JSON.stringify(groceryPlan.parse(plan));
+const canonical = (plan: Plan) => JSON.stringify(groceryPlan.parse(plan));
 export const addOf = (plan: Plan, locationId: number) => ({
   amount: plan.amount,
   best_before_date:
@@ -133,7 +132,7 @@ const created = (plan: Pick<Plan, "unit" | "location" | "product">) =>
     (kind) => "create" in plan[kind],
   );
 /** Steps follow the plan alone, so a replayed plan always numbers them the same way. */
-export const planSteps = (plan: Input): store.StepKind[] => [
+const planSteps = (plan: Input): store.StepKind[] => [
   ...created(plan),
   ...(plan.barcode ? (["barcode"] as const) : []),
   "stock_add",
@@ -253,7 +252,7 @@ export function createGroceryService({
     userId: number,
     input: Input,
     options?: OperationOptions,
-    linked?: "attached" | "mapped",
+    linked = false,
   ) {
     admit(userId);
     const row = readConnection(database);
@@ -326,12 +325,6 @@ export function createGroceryService({
       flag("product_tare", product.id);
     else if (!("id" in input.unit) || product.qu_id_stock !== input.unit.id)
       flag("unit_mismatch", product.qu_id_stock);
-    if (
-      linked === "mapped" &&
-      product &&
-      (!("id" in input.location) || input.location.id !== product.location_id)
-    )
-      flag("location_changed", product.location_id);
     const format = options?.trustedBarcodeFormat;
     let barcode =
       !linked && input.barcode
@@ -961,12 +954,9 @@ export function createGroceryService({
       track(mapping.decideLine(...args)),
     propose: (userId: number, input: Input, options?: OperationOptions) =>
       track(propose(userId, input, options)),
-    proposeLinked: (
-      userId: number,
-      input: Input,
-      intent: "attached" | "mapped",
-      options?: OperationOptions,
-    ) => track(propose(userId, input, options, intent)),
+    hasLineEvidence: mapping.hasLineEvidence,
+    proposeLinked: (userId: number, input: Input, options?: OperationOptions) =>
+      track(propose(userId, input, options, true)),
     status: (userId: number, mutationId?: string) =>
       track(status(userId, mutationId)),
     execute,

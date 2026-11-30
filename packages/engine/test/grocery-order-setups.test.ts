@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { writeTransaction } from "../src/db.ts";
+import { addOf } from "../src/grocery/flow.ts";
 import {
   bestBefore,
   orderAmount,
@@ -8,8 +10,10 @@ import {
   classifyLineBarcode,
   stageOutput,
 } from "../src/grocery/order-setups.ts";
+import { recoverGroceries } from "../src/grocery/store.ts";
 import { readOrderLines } from "../src/queries/grocery/read-order-lines.ts";
 import { readStagedSetup } from "../src/queries/grocery/read-staged-setup.ts";
+import { markBackup } from "../src/queries/pantry/mark-backup.ts";
 import {
   assertionHeader,
   mcpSession,
@@ -134,19 +138,35 @@ test("fallback stage and attach bind target revisions and reject a mismatched st
     "grocery_setup_changed",
   );
   const linked = grocery.proposeLinked;
-  grocery.proposeLinked = async (...args) => {
-    const result = await linked(...args);
-    assert.ok(result.plan);
-    assert.equal(result.plan.purchased_date, "2024-02-29");
-    assert.equal(result.plan.best_before_date, "2024-03-01");
-    return { ...result, plan: { ...result.plan, amount: 9 } };
-  };
-  check(
-    await post("/lines/attach", attach(2, staged.setup_hash)),
-    409,
-    "grocery_plan_mismatch",
-  );
-  assert.deepEqual(bound(), []);
+  for (const change of [
+    { plan: { amount: 9 } },
+    { plan: { purchased_date: "2024-02-28" } },
+    { plan: { best_before_date: "never" } },
+    { plan: { barcode: { code: "12345670", amount: 1 } } },
+    { steps: [] },
+    { steps: ["stock_add", "stock_add"] },
+  ] satisfies {
+    plan?: Partial<NonNullable<Awaited<ReturnType<typeof linked>>["plan"]>>;
+    steps?: Awaited<ReturnType<typeof linked>>["steps"];
+  }[]) {
+    grocery.proposeLinked = async (...args) => {
+      const result = await linked(...args);
+      assert.ok(result.plan);
+      assert.equal(result.plan.purchased_date, "2024-02-29");
+      assert.equal(result.plan.best_before_date, "2024-03-01");
+      return {
+        ...result,
+        plan: { ...result.plan, ...change.plan },
+        steps: change.steps ?? result.steps,
+      };
+    };
+    check(
+      await post("/lines/attach", attach(2, staged.setup_hash)),
+      409,
+      "grocery_plan_mismatch",
+    );
+    assert.deepEqual(bound(), []);
+  }
   grocery.proposeLinked = linked;
   assert.equal(
     check(await post("/lines/attach", attach(2, staged.setup_hash)), 200)
@@ -315,4 +335,150 @@ test("Access MCP stages, only browser scans or attaches, and reset fences a held
     400,
     "invalid_request",
   );
+});
+
+for (const race of ["ignore", "amend", "restore"] as const) {
+  test(`attach fences ${race} during a Grocy read`, async (context) => {
+    const { admin, database, hold, grocery, userId } = await mappingHarness(
+      context,
+      "access",
+      enabled,
+    );
+    const post = (suffix: string, body: unknown) =>
+      json(admin, root + suffix, body);
+    check(
+      await post("", { ...orderPayload, lines: [orderLine(0), orderLine(1)] }),
+      200,
+    );
+    const { setup_hash } = check(await post("/lines/setup", stage(1)), 200);
+    const paused = hold("/objects/products/1");
+    const pending = post("/lines/attach", attach(2, setup_hash));
+    try {
+      await paused.reached;
+      if (race === "ignore")
+        grocery.ignoreKey(userId, {
+          kind: "store",
+          issuer: identity.issuer,
+          productId: "sku-0",
+        });
+      if (race === "amend")
+        check(
+          await post("/amend", {
+            ...identity,
+            expected_revision: 2,
+            lines: [orderLine(1, "2")],
+          }),
+          200,
+        );
+      if (race === "restore")
+        writeTransaction(database, (scope) => {
+          markBackup(database);
+          recoverGroceries(scope, "2026-01-01T00:00:00Z");
+        });
+    } finally {
+      paused.release();
+    }
+    const reason = {
+      ignore: "grocery_not_pending",
+      amend: "grocery_order_changed",
+      restore: "grocery_connection_changed",
+    };
+    check(await pending, 409, reason[race]);
+    assert.deepEqual(
+      database.prepare("SELECT id FROM grocery_line_attachments").all(),
+      [],
+    );
+  });
+}
+
+test("stage rechecks evidence after decision and uses only current scanned keys", async (context) => {
+  const { admin, complete, database, grocery, userId } = await mappingHarness(
+    context,
+    "access",
+    enabled,
+  );
+  const post = (suffix: string, body: unknown) =>
+    json(admin, root + suffix, body);
+  check(await post("", orderPayload), 200);
+  check(await post("/lines/scan", scan(1)), 200);
+  const key = { kind: "barcode", code: "12345670" } as const;
+  const mapping = { ...(await complete()), key, barcodeAmount: 1 };
+  const reached = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const decide = grocery.decideLine;
+  grocery.decideLine = async (...args) => {
+    const decision = await decide(...args);
+    reached.resolve();
+    await release.promise;
+    return decision;
+  };
+  const pending = post("/lines/setup", stage(2));
+  try {
+    await reached.promise;
+    grocery.saveMapping(userId, mapping);
+  } finally {
+    release.resolve();
+  }
+  check(await pending, 409, "grocery_not_pending");
+  assert.deepEqual(
+    database.prepare("SELECT id FROM grocery_staged_setups").all(),
+    [],
+  );
+  grocery.decideLine = decide;
+  assert.equal((await decide(userId, [key])).kind, "mapped");
+  check(await post("/lines/setup", stage(2)), 409, "grocery_not_pending");
+  check(
+    await post("/amend", {
+      ...identity,
+      expected_revision: 2,
+      lines: [{ ...orderLine(0), issuer_product_id: "changed-sku" }],
+    }),
+    200,
+  );
+  check(await post("/lines/setup", stage(3)), 200);
+});
+
+test("attach handles missing delivery, never expiry and stored input egress", async (context) => {
+  const { admin, database, grocery } = await mappingHarness(
+    context,
+    "access",
+    enabled,
+  );
+  const linked = grocery.proposeLinked;
+  let reads = 0;
+  grocery.proposeLinked = async (...args) => {
+    reads++;
+    const proposal = await linked(...args);
+    assert.ok(proposal.plan);
+    assert.equal(addOf(proposal.plan, 3).best_before_date, "2999-12-31");
+    return proposal;
+  };
+  for (const scenario of ["zero", "undated", "never", "egress"] as const) {
+    const source_order_id = scenario;
+    const post = (suffix: string, body: object) =>
+      json(admin, root + suffix, { ...body, source_order_id });
+    check(
+      await post("", {
+        ...orderPayload,
+        delivered_at: scenario === "undated" ? null : orderPayload.delivered_at,
+        lines: [orderLine(0, scenario === "zero" ? "0" : "1")],
+      }),
+      200,
+    );
+    const { setup_hash } = check(await post("/lines/setup", stage(1)), 200);
+    if (scenario === "egress")
+      database
+        .prepare(
+          "UPDATE grocery_staged_setups SET input = json_set(input, '$.food.create.source', ?) WHERE input_hash = ?",
+        )
+        .run(grocy.apiKey, setup_hash);
+    const result = await post("/lines/attach", {
+      ...attach(2, setup_hash),
+      shelf_life_days: null,
+    });
+    if (scenario === "never") check(result, 200);
+    else if (scenario === "egress") check(result, 400, "invalid_request");
+    else check(result, 409, "grocery_plan_mismatch");
+  }
+  assert.equal(reads, 1);
 });

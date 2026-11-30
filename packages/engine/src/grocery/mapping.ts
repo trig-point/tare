@@ -469,6 +469,20 @@ export function createGroceryMappingService({
     return ignoredEvidence(ignoreParams(userId, key, choice));
   }
 
+  // Any stored evidence blocks an unmatched write, even if the mapping needs repair.
+  function hasLineEvidence(userId: number, keys: readonly LineKey[]) {
+    admit(userId);
+    return keys.some((key) => {
+      const params = {
+        user_id: userId,
+        mapping_key: mappingKey(key, key.format),
+      };
+      return (
+        !!readIgnoredKey(database, params) || !!mappingLatest(database, params)
+      );
+    });
+  }
+
   async function decideLine(
     userId: number,
     keys: readonly LineKey[],
@@ -539,5 +553,6 @@ export function createGroceryMappingService({
     unignoreKey,
     readIgnored,
     decideLine,
+    hasLineEvidence,
   };
 }

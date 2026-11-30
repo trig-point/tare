@@ -13,13 +13,7 @@ import { saveStagedSetup } from "../queries/grocery/save-staged-setup.ts";
 import { scanOrderLine } from "../queries/grocery/scan-order-line.ts";
 import { readConnection } from "../queries/pantry/read-connection.ts";
 import type { BarcodeFormat } from "./barcode.ts";
-import {
-  addOf,
-  type GroceryService,
-  groceryInput,
-  planSteps,
-  sha256,
-} from "./flow.ts";
+import { addOf, type GroceryService, groceryInput, sha256 } from "./flow.ts";
 import { barcodeFormat } from "./mapping.ts";
 import { strictBarcodeKey } from "./mapping-key.ts";
 import {
@@ -183,14 +177,18 @@ export async function stageSetup(
   );
   if (context.options.unsafeEgress?.(text))
     throw new OperationError(400, "invalid_request");
+  const keys = lineKeys(input, line);
   const decision = await grocery.decideLine(
     context.user_id,
-    lineKeys(input, line),
+    keys,
     context.options,
   );
   const setup_hash = sha256(text);
   const order = commitLine(context, input, line, pair, () => {
-    if (decision.kind !== "unmapped")
+    if (
+      decision.kind !== "unmapped" ||
+      grocery.hasLineEvidence(context.user_id, keys)
+    )
       throw new OperationError(409, "grocery_not_pending");
     deleteLineAttachment(context.database, { line_id: line.id });
     saveStagedSetup(context.database, {
@@ -236,9 +234,10 @@ export async function attachSetup(
   if (amount === null || !purchased_date || !expiry) throw mismatch();
   if (context.options.unsafeEgress?.(setup.input))
     throw new OperationError(400, "invalid_request");
+  const keys = lineKeys(input, line);
   const decision = await grocery.decideLine(
     context.user_id,
-    lineKeys(input, line),
+    keys,
     context.options,
   );
   const proposal =
@@ -252,7 +251,6 @@ export async function attachSetup(
             purchased_date,
             best_before_date: expiry,
           },
-          "attached",
           context.options,
         )
       : null;
@@ -268,17 +266,21 @@ export async function attachSetup(
       current.restore_nonce !== pair.restore_nonce
     )
       throw connectionChanged();
-    if (decision.kind !== "unmapped")
+    if (
+      decision.kind !== "unmapped" ||
+      grocery.hasLineEvidence(context.user_id, keys)
+    )
       throw new OperationError(409, "grocery_not_pending");
     const plan = proposal?.plan;
     if (
       !plan ||
-      planSteps(plan).filter((step) => step === "stock_add").length !== 1
+      proposal.steps.filter((step) => step === "stock_add").length !== 1 ||
+      plan.best_before_date !== expiry ||
+      plan.barcode !== null
     )
       throw mismatch();
     const add = addOf(plan, "id" in plan.location ? plan.location.id : 1);
     if (
-      add.amount !== amount ||
       add.purchased_date !== purchased_date ||
       !receiptMatches(add, "id" in plan.product ? plan.product.id : 1, scaled, [
         scaled,
