@@ -7,12 +7,15 @@ import {
   OperationError,
   type OperationOptions,
 } from "../operations/registry.ts";
+import { ignoreKey as insertIgnore } from "../queries/grocery/ignore-key.ts";
 import { mappingInsert } from "../queries/grocery/mapping-insert.ts";
 import {
   type MappingLatestResult,
   mappingLatest,
 } from "../queries/grocery/mapping-latest.ts";
 import { mappingReplay } from "../queries/grocery/mapping-replay.ts";
+import { readIgnoredKey } from "../queries/grocery/read-ignored-key.ts";
+import { unignoreKey as deleteIgnore } from "../queries/grocery/unignore-key.ts";
 import { readBinding } from "../queries/pantry/read-binding.ts";
 import { readConnection } from "../queries/pantry/read-connection.ts";
 import { type BarcodeFormat, groceryBarcode } from "./barcode.ts";
@@ -38,7 +41,7 @@ const storeKey = z.strictObject({
     .max(128)
     .refine((value) => value.trim().length > 0),
 });
-const keySchema = z.discriminatedUnion("kind", [barcodeKey, storeKey]);
+export const keySchema = z.discriminatedUnion("kind", [barcodeKey, storeKey]);
 const packText = z.string().max(240);
 const lookupSchema = z.discriminatedUnion("kind", [
   barcodeKey,
@@ -52,13 +55,21 @@ const detailsSchema = z.strictObject({
   packText,
   barcodeAmount: z.number().positive().nullable(),
 });
-const saveSchema = detailsSchema.extend({ requestMutationId: z.uuid() });
-const barcodeFormat = z.enum(["upc_e", "upc_a", "ean_8", "ean_13"]);
+export const saveSchema = detailsSchema.extend({ requestMutationId: z.uuid() });
+export const barcodeFormat = z.enum(["upc_e", "upc_a", "ean_8", "ean_13"]);
 const savedDetails = detailsSchema.extend({
   format: barcodeFormat.nullable(),
   planned: z
     .strictObject({ code: z.string(), format: barcodeFormat.nullable() })
     .nullable(),
+});
+export const mappedView = z.strictObject({
+  kind: z.literal("mapped"),
+  foodId: z.number(),
+  productId: z.number(),
+  stockUnitId: z.number(),
+  quantityPerServing: z.number(),
+  details: savedDetails,
 });
 type Mapping = MappingLatestResult;
 type Plan = z.output<typeof groceryPlan>;
@@ -114,33 +125,106 @@ const foundMapping = (mapping: Mapping) =>
     details: savedDetails.parse(JSON.parse(mapping.details)),
   }) as const;
 
+const formatPattern = {
+  upc_e: /^[01]\d{7}$/,
+  ean_8: /^\d{8}$/,
+  upc_a: /^\d{12}$/,
+  ean_13: /^\d{13}$/,
+} satisfies Record<BarcodeFormat, RegExp>;
+
+function validateFormatChoice(
+  key: z.output<typeof keySchema>,
+  choice?: BarcodeFormat,
+) {
+  if (
+    choice !== undefined &&
+    (key.kind !== "barcode" ||
+      !barcodeFormat.safeParse(choice).success ||
+      !formatPattern[choice].test(key.code))
+  )
+    throw new OperationError(400, "mapping_invalid");
+}
+
+type LineKey = Lookup & { format?: BarcodeFormat };
+type Evidence =
+  | ReturnType<typeof foundMapping>
+  | ReturnType<typeof stale>
+  | { kind: "ignored" | "missing" };
+const comparisonFields = [
+  "foodId",
+  "productId",
+  "stockUnitId",
+  "quantityPerServing",
+] as const;
+const detailFields = [
+  "stockPerUnitMicros",
+  "shelfLifeDays",
+  "storeUnit",
+] as const;
+const planDetail = (
+  details: z.output<typeof savedDetails>,
+  field: (typeof detailFields)[number],
+) =>
+  field === "storeUnit" ? normalizePack(details.storeUnit) : details[field];
+const held = (reason: "stale" | "keys_disagree" | "ignored_and_mapped") =>
+  ({ kind: "held", reason }) as const;
+
+export function decideMappingEvidence(evidence: readonly Evidence[]) {
+  const outdated = evidence.find((result) => result.kind === "stale");
+  if (outdated) return { ...held("stale"), staleReason: outdated.reason };
+  const mappings = evidence.filter((result) => result.kind === "mapped");
+  const [first] = mappings;
+  const ignored = evidence.some((result) => result.kind === "ignored");
+  if (!first) return { kind: ignored ? "ignored" : "unmapped" } as const;
+  if (ignored) return held("ignored_and_mapped");
+  if (
+    mappings.some(
+      (mapping) =>
+        comparisonFields.some((field) => mapping[field] !== first[field]) ||
+        detailFields.some(
+          (field) =>
+            planDetail(mapping.details, field) !==
+            planDetail(first.details, field),
+        ),
+    )
+  )
+    return held("keys_disagree");
+  return first;
+}
+
 export function createGroceryMappingService({
   database,
   client,
   admit,
   parsePlan,
+  clock,
   singleVariantVerified = () => false,
 }: {
   database: Database;
   client: Pick<ReturnType<typeof createGroceryClient>, "barcodeRows">;
   admit: (userId: number) => void;
   parsePlan: (text: string) => Plan;
+  clock: { now(): Date };
   singleVariantVerified?: (issuer: string, productId: string) => boolean;
 }) {
   function saveMapping(
     userId: number,
     input: Save,
     options?: OperationOptions,
+    browser?: { formatChoice?: BarcodeFormat },
   ) {
     admit(userId);
     const parsed = saveSchema.safeParse(input);
     if (!parsed.success) throw new OperationError(400, "mapping_invalid");
     const { requestMutationId, ...details } = parsed.data;
-    const format =
+    validateFormatChoice(details.key, browser?.formatChoice);
+    const internalFormat =
       details.key.kind === "barcode"
         ? options?.trustedBarcodeFormat
         : undefined;
-    const mapping_key = mappingKey(details.key, format);
+    const internalKey = browser
+      ? undefined
+      : mappingKey(details.key, internalFormat);
     if ((details.key.kind === "barcode") !== (details.barcodeAmount !== null))
       throw new OperationError(400, "mapping_invalid");
 
@@ -162,11 +246,21 @@ export function createGroceryMappingService({
         throw new OperationError(409, "grocery_connection_changed");
 
       const plan = parsePlan(request.plan);
+      const scan =
+        details.key.kind === "barcode" &&
+        plan.barcode?.code === details.key.code
+          ? plan.barcode.format
+          : undefined;
+      if (browser?.formatChoice && scan && browser.formatChoice !== scan)
+        throw new OperationError(400, "mapping_invalid");
+      const format = browser ? (scan ?? browser.formatChoice) : internalFormat;
+      const mapping_key = internalKey ?? mappingKey(details.key, format);
       const planned =
         details.key.kind === "barcode" &&
         plan.barcode &&
-        groceryBarcode(plan.barcode.code, plan.barcode.format).identity ===
-          groceryBarcode(details.key.code, format).identity
+        (plan.barcode.code === details.key.code ||
+          groceryBarcode(plan.barcode.code, plan.barcode.format).identity ===
+            groceryBarcode(details.key.code, format).identity)
           ? plan.barcode
           : null;
       const serialized = JSON.stringify({
@@ -227,6 +321,7 @@ export function createGroceryMappingService({
     userId: number,
     input: Lookup,
     options?: OperationOptions,
+    aliases: readonly LineKey[] = [],
   ) {
     admit(userId);
     const parsed = lookupSchema.safeParse(input);
@@ -257,7 +352,11 @@ export function createGroceryMappingService({
     if (key.kind === "store") {
       const scanned = normalizePack(key.packText);
       const stored = normalizePack(mapping.details.packText);
-      return scanned === stored &&
+      return aliases.every(
+        (alias) =>
+          alias.kind === "store" && normalizePack(alias.packText) === stored,
+      ) &&
+        scanned === stored &&
         (scanned || singleVariantVerified(key.issuer, key.productId))
         ? mapping
         : stale("pack_changed");
@@ -269,6 +368,11 @@ export function createGroceryMappingService({
       ...groceryBarcode(storedKey.code, mapping.details.format ?? undefined)
         .forms,
       ...groceryBarcode(key.code, format).forms,
+      ...aliases.flatMap((alias) =>
+        alias.kind === "barcode"
+          ? groceryBarcode(alias.code, alias.format).forms
+          : [],
+      ),
       ...(planned
         ? groceryBarcode(planned.code, planned.format ?? undefined).forms
         : []),
@@ -292,5 +396,148 @@ export function createGroceryMappingService({
     return barcodeChanged ? stale("barcode_changed") : mapping;
   }
 
-  return { saveMapping, lookupMapping };
+  function ignoreParams(
+    userId: number,
+    input: z.input<typeof keySchema>,
+    choice?: BarcodeFormat,
+  ) {
+    admit(userId);
+    const parsed = keySchema.safeParse(input);
+    if (!parsed.success) throw new OperationError(400, "mapping_invalid");
+    validateFormatChoice(parsed.data, choice);
+    return { user_id: userId, mapping_key: mappingKey(parsed.data, choice) };
+  }
+
+  function ignoreKey(
+    userId: number,
+    key: z.input<typeof keySchema>,
+    choice?: BarcodeFormat,
+  ) {
+    const params = ignoreParams(userId, key, choice);
+    return writeTransaction(database, () => {
+      const connection = readConnection(database);
+      if (!connection || connection.reset_required)
+        throw new OperationError(503, "pantry_reset_required");
+      if (connection.user_id !== userId)
+        throw new OperationError(409, "grocery_connection_changed");
+      insertIgnore(database, {
+        ...params,
+        generation: connection.generation,
+        restore_nonce: currentNonce(database),
+        created_at: clock.now().toISOString(),
+      });
+      return { key_state: "ignored" } as const;
+    });
+  }
+
+  function unignoreKey(
+    userId: number,
+    key: z.input<typeof keySchema>,
+    choice?: BarcodeFormat,
+  ) {
+    deleteIgnore(database, ignoreParams(userId, key, choice));
+    return { key_state: "active" } as const;
+  }
+
+  function connectionSnapshot(userId: number) {
+    const connection = readConnection(database);
+    return connection?.user_id === userId
+      ? {
+          generation: connection.generation,
+          nonce: currentNonce(database),
+          resetRequired: connection.reset_required,
+        }
+      : undefined;
+  }
+
+  function ignoredEvidence(params: Parameters<typeof readIgnoredKey>[1]) {
+    const row = readIgnoredKey(database, params);
+    if (!row) return { kind: "missing" } as const;
+    const current = connectionSnapshot(params.user_id);
+    return current?.generation === row.generation &&
+      current.nonce === row.restore_nonce &&
+      !current.resetRequired
+      ? ({ kind: "ignored" } as const)
+      : stale("generation_changed");
+  }
+
+  function readIgnored(
+    userId: number,
+    key: z.input<typeof keySchema>,
+    choice?: BarcodeFormat,
+  ) {
+    return ignoredEvidence(ignoreParams(userId, key, choice));
+  }
+
+  async function decideLine(
+    userId: number,
+    keys: readonly LineKey[],
+    options?: OperationOptions,
+  ) {
+    admit(userId);
+    if (!Array.isArray(keys) || keys.length < 1 || keys.length > 8)
+      throw new OperationError(400, "mapping_invalid");
+    const grouped = new Map<string, [LineKey, ...LineKey[]]>();
+    for (const lineKey of keys) {
+      if (!lineKey || typeof lineKey !== "object")
+        throw new OperationError(400, "mapping_invalid");
+      const { format, ...raw } = lineKey;
+      const checked = lookupSchema.safeParse(raw);
+      if (!checked.success) throw new OperationError(400, "mapping_invalid");
+      validateFormatChoice(checked.data, format);
+      const canonical = mappingKey(checked.data, format);
+      const group = grouped.get(canonical);
+      if (group) group.push({ ...checked.data, format });
+      else grouped.set(canonical, [{ ...checked.data, format }]);
+    }
+
+    const before = connectionSnapshot(userId);
+    const evidence: Evidence[] = [];
+    const reads = [];
+    for (const [mapping_key, [{ format, ...key }, ...aliases]] of grouped) {
+      const params = { user_id: userId, mapping_key };
+      const ignore = ignoredEvidence(params);
+      reads.push({
+        params,
+        ignore: ignore.kind,
+        mappingId: mappingLatest(database, params)?.id,
+      });
+      evidence.push(
+        ignore.kind === "missing"
+          ? await lookupMapping(
+              userId,
+              key,
+              { ...options, trustedBarcodeFormat: format },
+              aliases,
+            )
+          : ignore,
+      );
+    }
+    const after = connectionSnapshot(userId);
+    if (
+      before?.generation !== after?.generation ||
+      before?.nonce !== after?.nonce ||
+      before?.resetRequired !== after?.resetRequired
+    )
+      return decideMappingEvidence([stale("generation_changed")]);
+    // A later barcode read can outlive changes to an earlier key.
+    if (
+      reads.some(
+        ({ params, ignore, mappingId }) =>
+          ignoredEvidence(params).kind !== ignore ||
+          mappingLatest(database, params)?.id !== mappingId,
+      )
+    )
+      return decideMappingEvidence([stale("mapping_changed")]);
+    return decideMappingEvidence(evidence);
+  }
+
+  return {
+    saveMapping,
+    lookupMapping,
+    ignoreKey,
+    unignoreKey,
+    readIgnored,
+    decideLine,
+  };
 }

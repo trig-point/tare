@@ -19,6 +19,9 @@ const groceryOperations = [
   "discard_grocery_batch",
   "cancel_grocery_batch",
   "close_grocery_batch",
+  "save_grocery_mapping",
+  "ignore_grocery_key",
+  "unignore_grocery_key",
 ];
 export const isGroceryOperation = (name: string) =>
   groceryOperations.includes(name);
