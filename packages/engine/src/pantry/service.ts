@@ -8,6 +8,8 @@ import type { GrocyConfig } from "../grocy/config.ts";
 import { OperationError } from "../operations/registry.ts";
 import { cancelPendingRequests } from "../queries/pantry/cancel-pending-requests.ts";
 import { clearBindings } from "../queries/pantry/clear-bindings.ts";
+import { clearIgnoredKeys } from "../queries/pantry/clear-ignored-keys.ts";
+import { clearMappings } from "../queries/pantry/clear-mappings.ts";
 import { clearProducts } from "../queries/pantry/clear-products.ts";
 import { clearRecipeLinks } from "../queries/pantry/clear-recipe-links.ts";
 import { countUnresolvedRequests } from "../queries/pantry/count-unresolved-requests.ts";
@@ -911,6 +913,8 @@ export function createPantryService({
         clearProducts(database);
         clearBindings(database);
         clearRecipeLinks(database);
+        clearMappings(database);
+        clearIgnoredKeys(database);
         saveConnection(database, initial(row.generation + 1));
         return false;
       });
