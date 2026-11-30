@@ -138,6 +138,15 @@ test("draft provenance, atomic sticky refusal and optimistic revisions", (contex
     assert.throws(() => draft({ ...edit, fields: { name: text } }), {
       code: "grocery_text_refused",
     });
+  assert.throws(
+    () =>
+      draft({
+        ...edit,
+        unsafeText: (text) => text === "ABC123",
+        fields: { barcode: { code: "ABC123", amount: 1 } },
+      }),
+    { code: "grocery_text_refused" },
+  );
   assert.throws(() => draft({ ...edit, batchId: batch.id + 1 }), stale);
   assert.throws(() => draft({ ...edit, batchRevision: 0 }), stale);
   assert.throws(() => draft({ ...edit, lineRevision: 0 }), stale);
@@ -432,7 +441,7 @@ test("cancel marks a line with purchase evidence finished", (context) => {
   database.exec("UPDATE grocery_batch_lines SET state = 'ready'");
   database
     .prepare(
-      "UPDATE grocery_steps SET state = 'adopted', transaction_id = '123' WHERE request_id = ?",
+      "UPDATE grocery_steps SET state = 'confirmed', transaction_id = '123', product_id = 7, stock_log_max = 0 WHERE request_id = ?",
     )
     .run(requestId);
   database
