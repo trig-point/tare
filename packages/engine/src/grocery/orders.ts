@@ -47,7 +47,12 @@ const lineId = z
   .refine((value) => value.trim() !== "");
 const lineInput = z.strictObject({
   source_line_id: lineId,
-  name: z.string().min(1).max(120).refine(wellFormed),
+  name: z
+    .string()
+    .min(1)
+    .max(120)
+    .refine(wellFormed)
+    .refine((value) => value.trim() !== ""),
   issuer_product_id: z
     .string()
     .min(1)
@@ -162,15 +167,18 @@ function lineAdmission({ database, timezone }: OrderContext, times: Times) {
     );
   }
   const delivery = times.delivered_at;
+  const purchased_date =
+    delivery === null || day.safeParse(delivery).success
+      ? delivery
+      : wallTime(new Date(delivery), timezone).toISOString().slice(0, 10);
+  if (purchased_date !== null && !/^\d{4}-\d{2}-\d{2}$/.test(purchased_date))
+    throw new OperationError(400, "invalid_request");
   return {
     state:
       cutoff === null || (after(times.placed_at) && after(delivery))
         ? "open"
         : "held",
-    purchased_date:
-      delivery === null || day.safeParse(delivery).success
-        ? delivery
-        : wallTime(new Date(delivery), timezone).toISOString().slice(0, 10),
+    purchased_date,
   };
 }
 
