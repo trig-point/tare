@@ -936,12 +936,18 @@ export function createGroceryService({
     client,
     admit,
     singleVariantVerified,
+    clock,
     parsePlan: (text) => groceryPlan.parse(JSON.parse(text)),
   });
   return {
     saveMapping: mapping.saveMapping,
     lookupMapping: (...args: Parameters<typeof mapping.lookupMapping>) =>
       track(mapping.lookupMapping(...args)),
+    ignoreKey: mapping.ignoreKey,
+    unignoreKey: mapping.unignoreKey,
+    readIgnored: mapping.readIgnored,
+    decideLine: (...args: Parameters<typeof mapping.decideLine>) =>
+      track(mapping.decideLine(...args)),
     propose: (userId: number, input: Input, options?: OperationOptions) =>
       track(propose(userId, input, options)),
     status: (userId: number, mutationId?: string) =>

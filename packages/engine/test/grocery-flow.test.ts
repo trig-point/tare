@@ -996,7 +996,7 @@ test("saved grocery mappings replay, report live drift and stay fenced after res
   const count = database.prepare(
     "SELECT count(*) AS count FROM grocery_mappings",
   );
-  assert.deepEqual(count.get(), { count: 3 });
+  assert.deepEqual(count.get(), { count: 0 });
 });
 
 test("grocery mappings save and look up on a file database", async (context) => {
