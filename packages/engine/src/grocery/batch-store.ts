@@ -191,7 +191,8 @@ function mergeDraft(
   const draft = { ...previous?.draft, ...parsed.data };
   for (const key of keys) provenance[key] = writerSources[writer];
   if (
-    parsed.data.barcode === null &&
+    parsed.data.barcode !== undefined &&
+    parsed.data.barcode?.code !== previous?.draft.barcode?.code &&
     parsed.data.barcode_format === undefined &&
     draft.barcode_format
   ) {
