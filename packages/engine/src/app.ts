@@ -14,7 +14,7 @@ import { operations } from "./operations/index.ts";
 import { OperationError } from "./operations/registry.ts";
 import { mountOuraCallback } from "./oura/callback.ts";
 import { createOura } from "./oura/service.ts";
-import { pantryEgress } from "./pantry/egress.ts";
+import { configuredEgressPredicate, pantryEgress } from "./pantry/egress.ts";
 import { createPantryStock } from "./pantry/requests.ts";
 import {
   mountPhotoEstimate,
@@ -81,16 +81,19 @@ export function createApp(
     if (error instanceof OperationError) {
       for (const [name, value] of Object.entries(error.headers))
         context.header(name, value);
-      return context.json(
-        {
-          error: {
-            code: error.code,
-            ...(error.issues ? { issues: error.issues } : {}),
-            ...(error.part !== undefined ? { part: error.part } : {}),
-          },
+      const body = {
+        error: {
+          code: error.code,
+          ...(error.issues ? { issues: error.issues } : {}),
+          ...(error.part !== undefined ? { part: error.part } : {}),
         },
-        error.status,
-      );
+      };
+      if (
+        error.code === "pantry_response_withheld" &&
+        configuredEgressPredicate(options.config)(JSON.stringify(body))
+      )
+        return context.body(null, 503);
+      return context.json(body, error.status);
     }
     // Name only: messages can carry request data, which stays out of logs.
     const message = safeGrocyText(
