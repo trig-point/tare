@@ -180,6 +180,7 @@ export function createPantryService({
   clock,
   client = createGrocyClient({ config, ownerId }),
   dispatch,
+  groceryInFlight,
   report = () => {},
 }: {
   database: Database;
@@ -190,6 +191,7 @@ export function createPantryService({
     kick(): void;
     holds(requestId: string, number: number): boolean;
   };
+  groceryInFlight: () => boolean;
   report?: (code: string) => void;
   client?: Pick<
     ReturnType<typeof createGrocyClient>,
@@ -895,7 +897,9 @@ export function createPantryService({
         if (!row) throw new Error("Pantry connection missing");
         if (!replaced && !row.reset_required && matches(row)) return false;
         // Requests from any owner or generation may have reached Grocy, so all of them block.
+        // An execute in flight blocks too, and a replaced reset still stops it from claiming.
         if (
+          groceryInFlight() ||
           countUnresolvedRequests(database)?.unresolved ||
           openGroceryCount(database)
         ) {

@@ -38,6 +38,7 @@ for (const mode of ["fallback", "access"] as const)
     });
     let requests = 0;
     const service = createPantryService({
+      groceryInFlight: () => false,
       database: setup.database,
       config: connectionConfig,
       ownerId: setup.admin.user.id,

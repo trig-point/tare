@@ -24,6 +24,7 @@ import { readRequestById } from "../queries/grocery/read-request-by-id.ts";
 import { readConnection } from "../queries/pantry/read-connection.ts";
 import { selectFood } from "../queries/select-food.ts";
 import { groceryBarcode } from "./barcode.ts";
+import { assertGroceryRequestAccess, type BatchFence } from "./batch-lease.ts";
 import * as store from "./store.ts";
 
 const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -169,7 +170,7 @@ export function createGroceryService({
   const owner = ownerId ?? 0;
   let stopping = false;
   // One engine process per database: the mutex holds the admitted plan until its request is stored and run.
-  let active: { mutationId: string; hash: string } | null = null;
+  let active: { mutationId: string; hash?: string } | null = null;
   const tracked = new Set<Promise<unknown>>();
   function track<Value>(work: Promise<Value>) {
     tracked.add(work);
@@ -477,7 +478,7 @@ export function createGroceryService({
   const queueRefresh = () =>
     void refresh().catch(() => report("pantry_refresh_failed"));
 
-  function bind(mutationId: string) {
+  function bind(mutationId: string, fence?: BatchFence) {
     const found = store.readGrocery(database, owner, mutationId);
     if (found?.request.state !== "binding_pending") return null;
     const plan = groceryPlan.parse(JSON.parse(found.request.plan));
@@ -489,6 +490,7 @@ export function createGroceryService({
           userId: owner,
           mutationId: bindDecision(found.request.mutation_id),
           requestId: found.request.id,
+          fence,
           restoreNonce: store.currentNonce(database),
           expected: plan.binding_seen,
           binding: {
@@ -549,11 +551,13 @@ export function createGroceryService({
     mutationId: string,
     plan: Plan,
     options?: OperationOptions,
+    fence?: BatchFence,
   ) {
     while (true) {
       const found = store.readGrocery(database, owner, mutationId);
       if (!found) throw new Error("Grocery request missing");
-      if (found.request.state === "binding_pending") return bind(mutationId);
+      if (found.request.state === "binding_pending")
+        return bind(mutationId, fence);
       const next = found.steps.find(
         (step) => step.state !== "confirmed" && step.state !== "adopted",
       );
@@ -598,6 +602,7 @@ export function createGroceryService({
         { request_id: found.request.id, number: next.number },
         clock,
         add,
+        fence,
       );
       if (!claim) return "grocery_step_not_claimable";
       const result = await send(plan, kind, found.steps, options);
@@ -613,6 +618,7 @@ export function createGroceryService({
     userId: number,
     request: { mutation_id: string; plan: Plan },
     options?: OperationOptions,
+    fence?: BatchFence,
   ) {
     const format = options?.trustedBarcodeFormat;
     const { plan } = request;
@@ -626,6 +632,15 @@ export function createGroceryService({
     const mutationId = input.mutation_id.toLowerCase();
     const text = canonical(input.plan);
     const hash = sha256(text);
+    const reservation = assertGroceryRequestAccess(
+      database,
+      userId,
+      mutationId,
+      fence,
+      clock.now().getTime(),
+    );
+    if (reservation && reservation.plan !== text)
+      throw new OperationError(409, "grocery_plan_changed");
     const known = store.readGrocery(database, userId, mutationId);
     if (known && known.request.plan_hash !== hash)
       throw new OperationError(409, "grocery_conflict");
@@ -633,7 +648,7 @@ export function createGroceryService({
       return view(userId, mutationId);
     admit(userId);
     if (active)
-      throw active.mutationId !== mutationId
+      throw active.hash === undefined || active.mutationId !== mutationId
         ? new OperationError(409, "grocery_busy")
         : active.hash === hash
           ? new OperationError(409, "grocery_in_progress")
@@ -665,6 +680,8 @@ export function createGroceryService({
               userId,
               mutationId,
               plan: text,
+              fence,
+              generation: input.plan.generation,
               restoreNonce: input.plan.restore_nonce,
               steps: fresh.steps,
               food:
@@ -682,7 +699,7 @@ export function createGroceryService({
       return view(
         userId,
         mutationId,
-        await run(mutationId, input.plan, options),
+        await run(mutationId, input.plan, options, fence),
       );
     })().finally(() => {
       if (active === admitted) active = null;
@@ -770,6 +787,7 @@ export function createGroceryService({
       object_id?: number;
       transaction_id?: string;
     },
+    fence?: BatchFence,
   ) {
     if (
       (input.object_id === undefined) ===
@@ -782,8 +800,16 @@ export function createGroceryService({
       input.request_mutation_id,
     );
     if (!found) throw new OperationError(404, "grocery_not_found");
+    assertGroceryRequestAccess(
+      database,
+      userId,
+      found.request.mutation_id,
+      fence,
+      clock.now().getTime(),
+      "reconcile",
+    );
     const plan = groceryPlan.parse(JSON.parse(found.request.plan));
-    // A recorded decision replays before any live check, as the store does.
+    // Replays do not need a fresh vendor read.
     const decided = readDecision(database, {
       user_id: userId,
       mutation_id: input.mutation_id.toLowerCase(),
@@ -804,6 +830,7 @@ export function createGroceryService({
         userId,
         mutationId: input.mutation_id,
         requestId: found.request.id,
+        fence,
         number: input.number,
         restoreNonce: input.restore_nonce,
         proof,
@@ -814,7 +841,7 @@ export function createGroceryService({
       queueRefresh();
     const stopped =
       found.request.user_id === ownerId
-        ? bind(found.request.mutation_id)
+        ? bind(found.request.mutation_id, fence)
         : null;
     return view(userId, input.request_mutation_id, stopped);
   }
@@ -907,8 +934,24 @@ export function createGroceryService({
     status: (userId: number, mutationId?: string) =>
       track(status(userId, mutationId)),
     execute,
-    adopt: (userId: number, input: Parameters<typeof adopt>[1]) =>
-      track(adopt(userId, input)),
+    adopt: async (
+      userId: number,
+      input: Parameters<typeof adopt>[1],
+      fence?: BatchFence,
+    ) => {
+      if (!fence) return track(adopt(userId, input));
+      if (active) throw new OperationError(409, "grocery_busy");
+      const admitted = {
+        mutationId: input.request_mutation_id.toLowerCase(),
+      };
+      active = admitted;
+      return track(
+        adopt(userId, input, fence).finally(() => {
+          if (active === admitted) active = null;
+        }),
+      );
+    },
+    executeInFlight: () => active !== null,
     abandon,
     /** Refuses new work, then waits for every send to record its result before the database closes. */
     stop() {

@@ -40,7 +40,13 @@ function setup(context: TestContext, holds = () => false) {
     "INSERT INTO foods (user_id, name, provenance) VALUES (?, 'Synthetic soup', 'label')",
     owner,
   );
-  createPantryService({ database, config, ownerId: owner, clock });
+  createPantryService({
+    groceryInFlight: () => false,
+    database,
+    config,
+    ownerId: owner,
+    clock,
+  });
   insert(
     "INSERT INTO pantry_bindings VALUES (?, 1, 'food', ?, 7, 2, 0.5, 'valid', 'token')",
     owner,

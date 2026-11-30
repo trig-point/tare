@@ -31,6 +31,12 @@ import { setRequestState } from "../queries/grocery/set-request-state.ts";
 import { readConnection } from "../queries/pantry/read-connection.ts";
 import { selectFood } from "../queries/select-food.ts";
 
+import {
+  assertGroceryRequestAccess,
+  type BatchFence,
+  renewGroceryBatchLease,
+} from "./batch-lease.ts";
+
 type Clock = { now(): Date };
 export const stepOrder = [
   "unit",
@@ -109,7 +115,7 @@ function live(database: Database, request: GroceryRequest, nonce: string) {
 
 /**
  * Stores the confirmed plan, its numbered steps and the new or reused food in the caller's
- * transaction. A known UUID replays before any other check; a changed plan text conflicts.
+ * transaction. A known UUID replays only after its reservation is checked.
  */
 export function insertGroceryRequest(
   scope: WriteScope,
@@ -118,6 +124,8 @@ export function insertGroceryRequest(
     userId: number;
     mutationId: string;
     plan: string;
+    fence?: BatchFence;
+    generation?: number;
     restoreNonce: string;
     steps: readonly StepKind[];
     food: { food_id: number } | { values: OwnedFoodValues };
@@ -126,6 +134,15 @@ export function insertGroceryRequest(
 ) {
   const database = scopeDatabase(scope);
   const mutationId = input.mutationId.toLowerCase();
+  const reservation = assertGroceryRequestAccess(
+    database,
+    input.userId,
+    mutationId,
+    input.fence,
+    clock.now().getTime(),
+  );
+  if (reservation && reservation.plan !== input.plan)
+    throw new OperationError(409, "grocery_plan_changed");
   const planHash = createHash("sha256").update(input.plan).digest("hex");
   const prior = readGrocery(database, input.userId, mutationId);
   if (prior) {
@@ -139,6 +156,8 @@ export function insertGroceryRequest(
   const row = readConnection(database);
   if (!row || row.reset_required || row.user_id !== input.ownerId)
     throw new OperationError(503, "pantry_reset_required");
+  if (input.generation !== undefined && input.generation !== row.generation)
+    throw new OperationError(409, "grocery_plan_changed");
   if (input.restoreNonce !== currentNonce(database))
     throw new OperationError(409, "grocery_restored");
   const ranks = input.steps.map((kind) => stepOrder.indexOf(kind));
@@ -191,11 +210,22 @@ export function claimGroceryStep(
   step: { request_id: number; number: number },
   clock: Clock,
   add?: { product_id: number; stock_log_max: number },
+  fence?: BatchFence,
 ): StepClaim | null {
   return writeTransaction(database, (scope) => {
     const database = scopeDatabase(scope);
     const request = readRequestById(database, { id: step.request_id });
-    if (!request || !live(database, request, request.restore_nonce))
+    if (!request) return null;
+    const now = clock.now();
+    assertGroceryRequestAccess(
+      database,
+      request.user_id,
+      request.mutation_id,
+      fence,
+      now.getTime(),
+    );
+    if (!live(database, request, request.restore_nonce)) return null;
+    if (fence && !renewGroceryBatchLease(database, fence, now.getTime()))
       return null;
     const [claimed] = claimStep(
       database,
@@ -203,7 +233,7 @@ export function claimGroceryStep(
         claim_token: randomUUID(),
         product_id: add?.product_id ?? null,
         stock_log_max: add?.stock_log_max ?? null,
-        now: clock.now().toISOString(),
+        now: now.toISOString(),
       },
       step,
     );
@@ -295,8 +325,8 @@ export function finalizeGroceryStep(
 }
 
 /**
- * Replays a recorded decision before any state check, then requires the configured owner
- * and runs `act`. The hash covers fixed fields, so key order in the input never matters.
+ * Checks batch ownership, replays a recorded decision before any other state check, then
+ * requires the configured owner and runs `act`. The hash covers fixed fields, so key order in the input never matters.
  */
 function decide(
   database: Database,
@@ -307,6 +337,7 @@ function decide(
     requestId: number;
     stepNumber: number | null;
     kind: "adopt" | "abandon" | "bind";
+    fence?: BatchFence;
     fields: (string | number | null)[];
   },
   clock: Clock,
@@ -324,6 +355,19 @@ function decide(
   ]);
   return writeTransaction(database, (scope) => {
     const database = scopeDatabase(scope);
+    const request = readRequestById(database, { id: decision.requestId });
+    if (request) {
+      assertGroceryRequestAccess(
+        database,
+        request.user_id,
+        request.mutation_id,
+        decision.fence,
+        clock.now().getTime(),
+        "reconcile",
+      );
+      if (decision.fence && decision.userId !== request.user_id)
+        throw new OperationError(404, "grocery_not_found");
+    }
     const prior = readDecision(database, key);
     if (prior) {
       if (prior.decision_hash !== decisionHash)
@@ -334,7 +378,6 @@ function decide(
       throw new OperationError(503, "pantry_disabled");
     if (decision.userId !== decision.ownerId)
       throw new OperationError(403, "forbidden");
-    const request = readRequestById(database, { id: decision.requestId });
     if (!request) throw new OperationError(404, "grocery_not_found");
     const now = clock.now().toISOString();
     const state = act(database, request, now);
@@ -363,6 +406,7 @@ export function adoptGroceryStep(
     userId: number;
     mutationId: string;
     requestId: number;
+    fence?: BatchFence;
     number: number;
     restoreNonce: string;
     proof:
@@ -464,6 +508,7 @@ export function bindGrocery(
     userId: number;
     mutationId: string;
     requestId: number;
+    fence?: BatchFence;
     restoreNonce: string;
     expected: { change_token: string; status: string } | null;
     binding: {

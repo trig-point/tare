@@ -135,6 +135,7 @@ async function setup(context: TestContext, barcodeQueries?: string[]) {
   });
   const { database, admin } = harness;
   wired.pantry = createPantryService({
+    groceryInFlight: () => false,
     database,
     config: linked,
     ownerId: admin.user.id,

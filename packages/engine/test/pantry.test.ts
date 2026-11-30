@@ -47,6 +47,7 @@ function setupService(context: TestContext) {
     fetch: grocy.fetch,
   });
   const options = {
+    groceryInFlight: () => false,
     database: setup.database,
     config,
     ownerId: setup.admin.id,
@@ -115,7 +116,10 @@ test("identity changes latch until reset, no-op preserves and disabled never tou
     { config: { ...config, username: "replacement" } },
     { ownerId: admin.id + 1 },
   ]) {
-    const drifted = createPantryService({ ...options, ...changed });
+    const drifted = createPantryService({
+      ...options,
+      ...changed,
+    });
     const owner = changed.ownerId ?? admin.id;
     assert.equal((await drifted.refresh(owner)).state, "reset_required");
     const reverted = createPantryService(options);
@@ -161,7 +165,10 @@ for (const outcome of ["success", "failure"] as const)
         return successorStock.promise;
       },
     };
-    const service = createPantryService({ ...setup.options, client });
+    const service = createPantryService({
+      ...setup.options,
+      client,
+    });
     const reports: string[] = [];
     const runner = createJobRunner({
       ...setup.options,

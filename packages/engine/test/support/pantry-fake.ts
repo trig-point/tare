@@ -129,6 +129,7 @@ export async function pantryHarness(context: TestContext) {
   const ok = <Value>(value: Value) =>
     Promise.resolve({ status: "ok" as const, value });
   wired.pantry = createPantryService({
+    groceryInFlight: () => false,
     database,
     config: grocy,
     ownerId: admin.user.id,
