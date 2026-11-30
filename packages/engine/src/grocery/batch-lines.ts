@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   fromStoredNutrition,
   type StoredNutrition,
@@ -71,6 +72,7 @@ export const evidenceSchema = z
     stock_confirmation: z.strictObject({
       amount: groceryInput.shape.amount,
       unit: unitName,
+      unit_target: unit.optional(),
     }),
   })
   .partial();
@@ -140,15 +142,17 @@ export function lineReadiness(
       draft.lookup?.result === "needs_label")
   )
     blockers.push(lookupBlocker(draft.lookup));
-  const overrideKcal = provenance.kcal === "browser" && !owned;
+  const overrideKcal =
+    provenance.kcal === "browser" &&
+    draft.kcal != null &&
+    (!owned || draft.kcal === 0);
   const kcal = overrideKcal ? draft.kcal : food?.kcal;
   if (typeof kcal !== "number" || !Number.isFinite(kcal))
     blockers.push("missing_kcal");
   else if (
     kcal === 0 &&
     (overrideKcal ||
-      (food?.provenance !== "label" &&
-        !(owned && owned.provenance === "verified")))
+      (food?.provenance !== "label" && food?.provenance !== "verified"))
   )
     blockers.push("unverified_zero_kcal");
   const {
@@ -175,11 +179,13 @@ export function lineReadiness(
     const confirmed =
       provenance.stock_confirmation === "browser" &&
       confirmation?.amount === amount &&
-      confirmation.unit === intent.stock_unit;
+      confirmation.unit === intent.stock_unit &&
+      provenance.amount === "browser" &&
+      isDeepStrictEqual(confirmation.unit_target, intent.unit);
     if (countUnit && !confirmed) blockers.push("stock_unit_needs_confirmation");
     if (
       !conversion.ok &&
-      !(confirmed && provenance.quantity_per_serving === "browser")
+      !(confirmed && ratio && provenance.quantity_per_serving === "browser")
     )
       blockers.push("unit_needs_browser_entry");
   }
@@ -218,10 +224,13 @@ const target = (value: z.output<typeof unit | typeof location>) =>
 
 export function lineKeys(draft: Draft) {
   const intent = draft.stock_intent;
-  const product = draft.grocy_product_id
-    ? { id: draft.grocy_product_id }
-    : (intent?.product ??
-      (draft.name ? { create: { name: draft.name } } : undefined));
+  const product =
+    intent?.product ??
+    (draft.grocy_product_id
+      ? { id: draft.grocy_product_id }
+      : draft.name
+        ? { create: { name: draft.name } }
+        : undefined);
   return touches({
     food: draft.food_id ? { food_id: draft.food_id } : undefined,
     product,
@@ -256,12 +265,8 @@ export function linkingConflicts(draft: Draft, others: readonly Draft[]) {
       !(intent.binding && intent.binding === comparison.binding)
     )
       continue;
-    const product = draft.grocy_product_id
-      ? `id:${draft.grocy_product_id}`
-      : target(intent.product);
-    const otherProduct = other.grocy_product_id
-      ? `id:${other.grocy_product_id}`
-      : target(comparison.product);
+    const product = target(intent.product);
+    const otherProduct = target(comparison.product);
     if (product !== otherProduct) conflicts.add("product_conflict");
     if (
       target(intent.unit) !== target(comparison.unit) ||
