@@ -65,8 +65,8 @@ function setup(context: TestContext) {
         clock,
       ),
     );
-  const expire = () => {
-    now += 120_000;
+  const advance = (milliseconds: number) => {
+    now += milliseconds;
   };
   return {
     database,
@@ -76,7 +76,7 @@ function setup(context: TestContext) {
     mutationId,
     acquire,
     insert,
-    expire,
+    advance,
   };
 }
 
@@ -152,7 +152,7 @@ const reserved = { code: "grocery_batch_reserved" };
 const stockEvidence = { product_id: 7, stock_log_max: 41 };
 
 test("a claimed response is recorded after takeover and a stale fence cannot bind", (context) => {
-  const { database, owner, options, mutationId, acquire, insert, expire } =
+  const { database, owner, options, mutationId, acquire, insert, advance } =
     setup(context);
   const { clock } = options;
   createPantryService(options);
@@ -166,9 +166,12 @@ test("a claimed response is recorded after takeover and a stale fence cannot bin
   const claimStep = (fence?: BatchFence) =>
     store.claimGroceryStep(database, step, clock, stockEvidence, fence);
   assert.throws(() => claimStep(), reserved);
+  advance(60_000);
   const claim = claimStep(first);
   assert.ok(claim);
-  expire();
+  advance(90_000);
+  assert.equal(acquire(), null);
+  advance(60_000);
   const second = acquire();
   assert.ok(second);
   const value = { transactionId: "example-purchase", rows: [] };
@@ -194,6 +197,7 @@ test("a claimed response is recorded after takeover and a stale fence cannot bin
       "UPDATE grocery_batch_request_ids SET retired = 1 WHERE mutation_id = ?",
     )
     .run(mutationId);
+  assert.throws(() => insert(), reserved);
   assert.throws(() => insert(second), reserved);
   assert.equal(releaseGroceryBatchLease(database, second), true);
 });
