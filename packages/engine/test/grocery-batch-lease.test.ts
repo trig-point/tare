@@ -200,19 +200,30 @@ test("no REPLACE form can erase, reassign or revive a reservation", (context) =>
       () => database.prepare("DELETE FROM grocery_batch_request_ids").run(),
     ],
   ];
+  // These forms retire the original id before the refused statement, so it must stay retired.
+  const retiredFirst = new Set([
+    "retired id again",
+    "un-retire through UPDATE",
+    "NULL retired through UPDATE",
+    "rowid",
+  ]);
+  const read =
+    "SELECT retired FROM grocery_batch_request_ids WHERE mutation_id = ?";
   for (const [name, attempt] of forms) {
-    const savepoint = database.prepare("SAVEPOINT form");
-    savepoint.run();
-    if (parents.has(name)) attempt(mutationId);
-    else assert.throws(() => attempt(mutationId), Error, name);
-    database.prepare("ROLLBACK TO form").run();
-    database.prepare("RELEASE form").run();
-    const kept = database
-      .prepare(
-        "SELECT retired FROM grocery_batch_request_ids WHERE mutation_id = ?",
-      )
-      .all(mutationId);
-    assert.deepEqual(kept, [{ retired: 0 }], name);
+    database.prepare("SAVEPOINT form").run();
+    try {
+      if (parents.has(name)) attempt(mutationId);
+      else assert.throws(() => attempt(mutationId), Error, name);
+      const kept = database.prepare(read).all(mutationId);
+      assert.deepEqual(
+        kept,
+        [{ retired: retiredFirst.has(name) ? 1 : 0 }],
+        name,
+      );
+    } finally {
+      database.prepare("ROLLBACK TO form").run();
+      database.prepare("RELEASE form").run();
+    }
   }
 });
 
