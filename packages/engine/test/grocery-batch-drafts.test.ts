@@ -190,6 +190,8 @@ test("draft provenance, atomic sticky refusal and optimistic revisions", (contex
     fields: { grocy_product_id: null },
   });
   const next = { ...edit, ...version(cleared), lineRevision: 6 };
+  assert.equal(rematched.lines[0]?.draft.grocy_product_id, 8);
+  assert.equal(cleared.lines[0]?.draft.grocy_product_id, null);
   assert.equal(cleared.lines[0]?.provenance.grocy_product_id, "browser");
   assert.throws(
     () =>
@@ -200,6 +202,68 @@ test("draft provenance, atomic sticky refusal and optimistic revisions", (contex
     () => draft({ ...next, fields: { grocy_product_id: 9 } }),
     invalid,
   );
+  const rewrite = (previous: typeof cleared, fields: object) => {
+    const [stored] = previous.lines;
+    assert.ok(stored);
+    return draft({
+      ...edit,
+      ...version(previous),
+      lineRevision: stored.revision,
+      fields,
+    }).lines[0];
+  };
+  const code = { code: "01234565", amount: 1 };
+  assert.equal(
+    rewrite(cleared, { barcode: { ...code, amount: 2 } })?.barcode_format,
+    "upc_e",
+  );
+  const retyped = draft({
+    ...next,
+    batchRevision: read()?.revision ?? 0,
+    lineRevision: read()?.lines[0]?.revision ?? 0,
+    fields: { barcode: { code: "4006381333931", amount: 1 } },
+  });
+  assert.equal(retyped.lines[0]?.barcode_format, null);
+  assert.equal(retyped.lines[0]?.draft.barcode_format, null);
+});
+
+test("locked lines and stale or foreign end requests are refused", (context) => {
+  const { database, draft, owner, addUser, read } = setup(context);
+  const batch = draft();
+  const [line] = batch.lines;
+  assert.ok(line);
+  database.exec("UPDATE grocery_batch_lines SET state = 'ready'");
+  const before = read();
+  assert.throws(
+    () =>
+      draft({
+        ...version(batch),
+        line: 1,
+        lineRevision: line.revision,
+        fields: { amount: 1 },
+      }),
+    { code: "grocery_line_locked" },
+  );
+  const request = {
+    ...owner,
+    ...version(batch),
+    action: "cancel" as const,
+    clock,
+    executeInFlight: () => false,
+  };
+  assert.throws(
+    () => endGroceryBatch(database, { ...request, batchRevision: 99 }),
+    stale,
+  );
+  assert.throws(
+    () =>
+      endGroceryBatch(database, {
+        ...request,
+        userId: addUser("example-member"),
+      }),
+    { code: "grocery_not_found" },
+  );
+  assert.deepEqual(read(), before);
 });
 
 test("SQLite rejects a second active batch and the store caps lines at 40", (context) => {
