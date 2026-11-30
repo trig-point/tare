@@ -258,8 +258,9 @@ export function createGroceryMappingService({
       const planned =
         details.key.kind === "barcode" &&
         plan.barcode &&
-        groceryBarcode(plan.barcode.code, plan.barcode.format).identity ===
-          groceryBarcode(details.key.code, format).identity
+        (plan.barcode.code === details.key.code ||
+          groceryBarcode(plan.barcode.code, plan.barcode.format).identity ===
+            groceryBarcode(details.key.code, format).identity)
           ? plan.barcode
           : null;
       const serialized = JSON.stringify({

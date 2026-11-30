@@ -38,6 +38,7 @@ export async function mappingHarness(
   const { database, admin } = harness;
   const userId = admin.user.id;
   const barcodeRows: Record<string, unknown>[] = [];
+  let purchaseId = 41;
   const fake = grocyFetch({
     "/system/info": { grocy_version: { Version: "4.7.1" } },
     "/objects/quantity_units/:id": {
@@ -62,12 +63,26 @@ export async function mappingHarness(
     },
     "/objects/stock_log": [],
     "/stock/products/:id/add": ({ body }: { body: object }) => [
-      { ...body, id: 42, product_id: 1, transaction_id: "9000", undone: 0 },
+      {
+        ...body,
+        id: ++purchaseId,
+        product_id: 1,
+        transaction_id: String(purchaseId),
+        undone: 0,
+      },
     ],
-    "/objects/product_barcodes": ({ search }: { search: URLSearchParams }) =>
-      barcodeRows.filter(
-        (row) => search.get("query[]") === `barcode=${row.barcode}`,
-      ),
+    "/objects/product_barcodes": ({
+      body,
+      search,
+    }: {
+      body: unknown;
+      search: URLSearchParams;
+    }) =>
+      body
+        ? { created_object_id: 11 }
+        : barcodeRows.filter(
+            (row) => search.get("query[]") === `barcode=${row.barcode}`,
+          ),
   });
   const grocery = createGroceryService({
     database,
@@ -88,7 +103,9 @@ export async function mappingHarness(
     clock,
   });
 
-  async function complete() {
+  async function complete(
+    barcode: { code: string; amount: number } | null = null,
+  ) {
     const proposal = await grocery.propose(userId, {
       food: {
         create: {
@@ -103,7 +120,7 @@ export async function mappingHarness(
       unit: { id: 4 },
       location: { id: 3 },
       product: { id: 1 },
-      barcode: null,
+      barcode,
       amount: 2,
       purchased_date: "2026-01-01",
       best_before_date: "never",

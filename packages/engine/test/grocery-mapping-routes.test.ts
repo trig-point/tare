@@ -118,6 +118,17 @@ test("browser save on barcode reuse retains UPC-E drift evidence", async (contex
     barcode_format: "upc_e",
   };
   equal((await json(admin, root, input)).status, 200);
+  const planned = await complete({ code: raw.code, amount: 2 });
+  deepEqual(
+    await json(admin, root, {
+      ...input,
+      requestMutationId: planned.requestMutationId,
+    }),
+    {
+      status: 409,
+      body: { error: { code: "mapping_barcode_amount" } },
+    },
+  );
   barcodeRows.push({
     id: 12,
     barcode: raw.code,
