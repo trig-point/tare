@@ -25,6 +25,16 @@ import { grocy } from "./support/pantry-fake.ts";
 
 const clock = { now: () => new Date("2026-01-01T00:00:00Z") };
 const now = clock.now().getTime();
+const markExecuting =
+  "UPDATE grocery_batch_lines SET state = 'executing', plan = '{}'";
+const lineVersion = (batch: NonNullable<ReturnType<Fixture["read"]>>) => ({
+  ...version(batch),
+  line: 1,
+  lineRevision: batch.lines[0]?.revision,
+});
+const invalid = { code: "invalid_request" };
+const textRefused = { code: "grocery_text_refused" };
+const missing = { code: "grocery_not_found" };
 const stale = { code: "grocery_batch_changed" };
 const busy = { code: "grocery_batch_busy", status: 409 };
 const connectionChanged = { code: "grocery_connection_changed" };
@@ -52,7 +62,8 @@ function setup(context: TestContext) {
     clock,
     groceryInFlight: executeInFlight,
   });
-  const read = () => readGroceryBatch(database, owner).batch;
+  const read = (readerId = userId) =>
+    readGroceryBatch(database, { ...owner, userId: readerId }).batch;
   const draft = (
     options: Partial<Parameters<typeof upsertBatchLine>[1]> = {},
   ) =>
@@ -64,7 +75,7 @@ function setup(context: TestContext) {
       lineRevision: null,
       writer: "browser",
       fields: {},
-      unsafeText: () => false,
+      unsafeText: (text) => text === "ABC123",
       ...options,
     }).batch;
   const end = (
@@ -106,7 +117,7 @@ test("draft provenance, atomic sticky refusal and optimistic revisions", (contex
   const { draft, read } = setup(context);
   assert.equal(read(), null);
   const batch = draft({ fields: { name: "Example oats", kcal: 0 } });
-  const edit = { ...version(batch), line: 1, lineRevision: 1 };
+  const edit = lineVersion(batch);
   for (const name of ["Changed oats", "Example oats", null]) {
     assert.throws(
       () => draft({ ...edit, writer: "model", fields: { name, amount: 2 } }),
@@ -114,28 +125,42 @@ test("draft provenance, atomic sticky refusal and optimistic revisions", (contex
     );
     assert.deepEqual(read(), batch);
   }
-  assert.throws(() => draft({ ...edit, batchId: batch.id + 1 }), stale);
-  assert.throws(() => draft({ ...edit, batchRevision: 0 }), stale);
-  assert.throws(() => draft({ ...edit, lineRevision: 0 }), stale);
-  assert.throws(() => draft({ ...edit, line: 2, lineRevision: null }), stale);
+  for (const options of [
+    { writer: "wrapper", fields: { amount: 1 } },
+    { writer: "model", fields: { food_id: 1 } },
+    { fields: { grocy_product_id: 9 } },
+    { fields: { unknown: true } },
+    { fields: { name: undefined } },
+    { fields: { amount: -1 } },
+    { fields: { barcode_format: "upc_a" } },
+  ] as const)
+    assert.throws(() => draft({ ...edit, ...options }), invalid);
+  for (const fields of [
+    { name: "ABC123" },
+    { barcode: { code: "ABC123", amount: 1 } },
+  ])
+    assert.throws(() => draft({ ...edit, fields }), textRefused);
+  for (const overrides of [
+    { batchId: batch.id + 1 },
+    { batchRevision: 0 },
+    { lineRevision: 0 },
+    { line: 2, lineRevision: null },
+  ])
+    assert.throws(() => draft({ ...edit, ...overrides }), stale);
   assert.deepEqual(read(), batch);
   const suggested = draft({ ...edit, writer: "model", fields: { amount: 2 } });
-  const verified = draft({
-    ...edit,
-    batchRevision: suggested.revision,
-    lineRevision: 2,
-    writer: "wrapper",
-    fields: { grocy_product_id: 7 },
-  });
+  const match = (previous: typeof batch, productId: number) =>
+    draft({
+      ...lineVersion(previous),
+      writer: "wrapper",
+      fields: { grocy_product_id: productId },
+    });
+  const rematched = match(match(suggested, 7), 8);
+  assert.equal(rematched.lines[0]?.draft.grocy_product_id, 8);
+  const barcode = { code: "01234565", amount: 1 };
   const confirmed = draft({
-    ...edit,
-    batchRevision: verified.revision,
-    lineRevision: 3,
-    fields: {
-      amount: 3,
-      barcode: { code: "01234565", amount: 1 },
-      barcode_format: "upc_e",
-    },
+    ...lineVersion(rematched),
+    fields: { amount: 3, barcode, barcode_format: "upc_e" },
   });
   const [line] = confirmed.lines;
   assert.ok(line);
@@ -153,57 +178,39 @@ test("draft provenance, atomic sticky refusal and optimistic revisions", (contex
     Object.keys(line.provenance).sort(),
   );
   const cleared = draft({
-    ...version(confirmed),
-    line: 1,
-    lineRevision: line.revision,
+    ...lineVersion(confirmed),
     fields: { grocy_product_id: null },
   });
-  const next = { ...edit, ...version(cleared), lineRevision: 5 };
   assert.equal(cleared.lines[0]?.draft.grocy_product_id, null);
   assert.equal(cleared.lines[0]?.provenance.grocy_product_id, "browser");
-  assert.throws(
-    () =>
-      draft({ ...next, writer: "wrapper", fields: { grocy_product_id: 7 } }),
-    { code: "grocery_field_sticky", issues: ["grocy_product_id"] },
-  );
+  assert.throws(() => match(cleared, 8), {
+    code: "grocery_field_sticky",
+    issues: ["grocy_product_id"],
+  });
   const resized = draft({
-    ...next,
-    fields: { barcode: { code: "01234565", amount: 2 } },
+    ...lineVersion(cleared),
+    fields: { barcode: { ...barcode, amount: 2 } },
   });
   assert.equal(resized.lines[0]?.barcode_format, "upc_e");
-  const retyped = draft({
-    ...next,
-    ...version(resized),
-    lineRevision: 6,
+  const [retyped] = draft({
+    ...lineVersion(resized),
     fields: { barcode: { code: "4006381333931", amount: 1 } },
-  });
-  assert.equal(retyped.lines[0]?.draft.barcode_format, null);
+  }).lines;
+  assert.equal(retyped?.barcode_format, null);
+  assert.equal(retyped?.draft.barcode_format, null);
 });
 
 test("locked lines and stale or foreign end requests are refused", (context) => {
   const { database, draft, end, addUser, read } = setup(context);
   const batch = draft();
-  const [line] = batch.lines;
-  assert.ok(line);
   database.exec("UPDATE grocery_batch_lines SET state = 'ready'");
   const before = read();
-  assert.throws(
-    () =>
-      draft({
-        ...version(batch),
-        line: 1,
-        lineRevision: line.revision,
-        fields: { amount: 1 },
-      }),
-    { code: "grocery_line_locked" },
-  );
+  assert.throws(() => draft(lineVersion(batch)), {
+    code: "grocery_line_locked",
+  });
   assert.throws(() => end("cancel", batch, { batchRevision: 99 }), stale);
-  assert.throws(
-    () => end("cancel", batch, { userId: addUser("example-member") }),
-    {
-      code: "grocery_not_found",
-    },
-  );
+  const member = addUser("example-member");
+  assert.throws(() => end("cancel", batch, { userId: member }), missing);
   assert.deepEqual(read(), before);
 });
 
@@ -221,23 +228,15 @@ test("SQLite rejects a second active batch and the store caps lines at 40", (con
   end("discard");
   const next = draft();
   assert.notEqual(next.id, batch.id);
-  const replay = {
-    ...version(next),
-    batchId: batch.id,
-    line: 1,
-    lineRevision: 1,
-  };
+  const replay = { ...lineVersion(next), batchId: batch.id };
   assert.throws(() => draft(replay), stale);
 });
 
 test("batch writes require the configured owner and a current connection", (context) => {
   const { database, owner, addUser, draft, read, end, pantry } = setup(context);
   const member = addUser("example-member");
-  assert.throws(() => draft({ userId: member }), { code: "grocery_not_found" });
-  assert.throws(
-    () => readGroceryBatch(database, { ...owner, userId: member }),
-    { code: "grocery_not_found" },
-  );
+  assert.throws(() => draft({ userId: member }), missing);
+  assert.throws(() => read(member), missing);
   const batch = draft();
   pantry.reset(owner.userId, true);
   assert.throws(() => draft(version(batch)), connectionChanged);
@@ -327,19 +326,13 @@ test("cancel marks a line with purchase evidence finished", (context) => {
   const fixture = setup(context);
   const { database, draft, end, lease } = fixture;
   const batch = draft();
-  database.exec(
-    "UPDATE grocery_batch_lines SET state = 'executing', plan = '{}'",
-  );
-  const { requestId } = addRequest(fixture, batch.id, 1, lease(batch.id));
-  database
-    .prepare(
-      "UPDATE grocery_steps SET state = 'confirmed', transaction_id = '123', product_id = 7, stock_log_max = 0 WHERE request_id = ?",
-    )
-    .run(requestId);
-  database
-    .prepare("UPDATE grocery_requests SET state = 'abandoned' WHERE id = ?")
-    .run(requestId);
-  database.exec("UPDATE grocery_batch_lines SET state = 'ready'");
+  database.exec(markExecuting);
+  addRequest(fixture, batch.id, 1, lease(batch.id));
+  database.exec(`
+    UPDATE grocery_steps SET state = 'confirmed', transaction_id = '123', product_id = 7, stock_log_max = 0;
+    UPDATE grocery_requests SET state = 'abandoned';
+    UPDATE grocery_batch_lines SET state = 'ready';
+  `);
   assert.throws(() => end("discard", batch), { code: "grocery_batch_kept" });
   end("cancel", batch);
   const states = database.prepare("SELECT state FROM grocery_batch_lines");
@@ -349,20 +342,28 @@ test("cancel marks a line with purchase evidence finished", (context) => {
 test("close rolls back while sending, then recovery permits reset and keeps purchase evidence", (context) => {
   const fixture = setup(context);
   const { database, draft, end, read, owner, pantry } = fixture;
-  const { id: batchId } = draft(version(draft()));
-  database.exec(
-    "UPDATE grocery_batch_lines SET state = 'executing', plan = '{}'",
-  );
+  const batch = draft(version(draft()));
+  const batchId = batch.id;
+  const checkBusy = () => {
+    for (const action of ["discard", "cancel"] as const)
+      assert.throws(() => end(action), busy);
+  };
+  database.exec(markExecuting);
+  checkBusy();
   const fence = fixture.lease(batchId);
   const purchased = addRequest(fixture, batchId, 1, fence);
-  database.exec("UPDATE grocery_batch_request_ids SET retired = 1");
+  database.exec(`
+    UPDATE grocery_batch_request_ids SET retired = 1;
+    UPDATE grocery_batch_lines SET state = 'ready';
+    UPDATE grocery_steps SET state = 'adopted', transaction_id = '123';
+  `);
+  checkBusy();
   database.exec("UPDATE grocery_requests SET state = 'binding_pending'");
+  checkBusy();
+  database.exec(
+    "UPDATE grocery_batch_lines SET state = 'executing' WHERE number = 2",
+  );
   const sending = addRequest(fixture, batchId, 2, fence);
-  database
-    .prepare(
-      "UPDATE grocery_steps SET state = 'adopted', transaction_id = '123' WHERE request_id = ?",
-    )
-    .run(purchased.requestId);
   database
     .prepare(
       "UPDATE grocery_steps SET state = 'sending', claim_token = ?, product_id = 7, stock_log_max = 0 WHERE request_id = ?",
@@ -377,20 +378,21 @@ test("close rolls back while sending, then recovery permits reset and keeps purc
   assert.equal(purchased.read()?.request.state, "binding_pending");
   assert.equal(sending.read()?.steps[0]?.state, "sending");
   assert.equal(renewGroceryBatchLease(database, fence, now), true);
-
   recoverRequests(database, clock);
   assert.equal(sending.read()?.steps[0]?.state, "uncertain");
   assert.deepEqual(end("close"), { batch_id: batchId, state: "closed" });
   assert.equal(renewGroceryBatchLease(database, fence, now), false);
   replace();
   assert.equal(readConnection(database)?.generation, 2);
-  for (const request of [purchased, sending]) {
+  for (const request of [purchased, sending])
     assert.equal(request.read()?.request.state, "abandoned");
-  }
   assert.deepEqual(purchased.read()?.steps[0], step);
   assert.equal(sending.read()?.steps[0]?.state, "abandoned");
   const states = database.prepare(
     "SELECT state FROM grocery_batch_lines ORDER BY number",
   );
   assert.deepEqual(states.pluck().all(), ["finished", "cancelled"]);
+  const newer = fixture.lease(draft().id);
+  assert.deepEqual(end("close", batch), { batch_id: batchId, state: "closed" });
+  assert.equal(renewGroceryBatchLease(database, newer, now), true);
 });
