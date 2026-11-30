@@ -15,6 +15,7 @@ import {
   neverExpires,
   purchaseMatches,
 } from "../grocy/grocery.ts";
+import type { OperationOptions } from "../operations/registry.ts";
 import { OperationError } from "../operations/registry.ts";
 import { listSteps } from "../queries/grocery/list-steps.ts";
 import { readBindingToken } from "../queries/grocery/read-binding-token.ts";
@@ -22,6 +23,7 @@ import { readDecision } from "../queries/grocery/read-decision.ts";
 import { readRequestById } from "../queries/grocery/read-request-by-id.ts";
 import { readConnection } from "../queries/pantry/read-connection.ts";
 import { selectFood } from "../queries/select-food.ts";
+import { groceryBarcode } from "./barcode.ts";
 import * as store from "./store.ts";
 
 const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -55,12 +57,20 @@ export const groceryInput = z.strictObject({
 const bindingSeen = z
   .strictObject({ change_token: z.uuid(), status: z.string().max(40) })
   .nullable();
-export const groceryPlan = groceryInput.extend({
+export const legacyGroceryPlan = groceryInput.extend({
   food_seen: z.string().length(64).nullable(),
   generation: id,
   restore_nonce: z.string().regex(/^[0-9a-f]{32}$/),
   binding_seen: bindingSeen,
   overlaps: z.array(z.uuid()).max(100),
+});
+export const groceryPlan = legacyGroceryPlan.extend({
+  barcode: groceryInput.shape.barcode
+    .unwrap()
+    .extend({
+      format: z.enum(["ean_13", "upc_a", "ean_8", "upc_e"]).optional(),
+    })
+    .nullable(),
 });
 type Input = z.output<typeof groceryInput>;
 type Plan = z.output<typeof groceryPlan>;
@@ -115,14 +125,7 @@ const planSteps = (plan: Input): store.StepKind[] => [
   ...(plan.barcode ? (["barcode"] as const) : []),
   "stock_add",
 ];
-/** Grocy stores barcodes as raw text, but a UPC-A and its zero-padded EAN-13 are one code. */
-const barcodeForms = (code: string) =>
-  /^\d{12}$/.test(code)
-    ? [code, `0${code}`]
-    : /^0\d{12}$/.test(code)
-      ? [code, code.slice(1)]
-      : [code];
-const touches = (plan: Input, foodId?: number, productId?: number | null) =>
+const touches = (plan: Plan, foodId?: number, productId?: number | null) =>
   [
     `food:${"food_id" in plan.food ? plan.food.food_id : foodId}`,
     "id" in plan.product
@@ -130,7 +133,9 @@ const touches = (plan: Input, foodId?: number, productId?: number | null) =>
       : `name:${plan.product.create.name}`,
     productId ? `product:${productId}` : "",
     ...(plan.barcode
-      ? barcodeForms(plan.barcode.code).map((form) => `barcode:${form}`)
+      ? groceryBarcode(plan.barcode.code, plan.barcode.format).forms.map(
+          (form) => `barcode:${form}`,
+        )
       : []),
   ].filter((key) => key && !key.endsWith(":undefined"));
 
@@ -191,12 +196,12 @@ export function createGroceryService({
     if (value === null) throw new OperationError(503, "pantry_read_failed");
     return value;
   }
-  async function checkVersion() {
-    const result = await client.requireSupportedVersion(owner);
+  async function checkVersion(options?: OperationOptions) {
+    const result = await client.requireSupportedVersion(owner, options);
     if (result?.status === "ok") return null;
     return result && "reason" in result ? result.reason : "response_withheld";
   }
-  function overlaps(plan: Input, self: string | null) {
+  function overlaps(plan: Plan, self: string | null) {
     if (store.openGroceryCount(database) > 100)
       throw new OperationError(503, "grocery_overlaps_unbounded");
     const keys = new Set(touches(plan));
@@ -229,12 +234,16 @@ export function createGroceryService({
   }
 
   /** Read-only: every Grocy and local read the plan depends on, frozen into one value. */
-  async function propose(userId: number, input: Input) {
+  async function propose(
+    userId: number,
+    input: Input,
+    options?: OperationOptions,
+  ) {
     admit(userId);
     const row = readConnection(database);
     if (!row || row.reset_required || row.user_id !== ownerId)
       throw new OperationError(503, "pantry_reset_required");
-    const version = await checkVersion();
+    const version = await checkVersion(options);
     if (version) throw new OperationError(503, `grocy_${version}`.slice(0, 40));
     const issues: z.output<typeof issue>[] = [];
     const flag = (code: string, found: number | null = null) =>
@@ -255,8 +264,10 @@ export function createGroceryService({
     }
     const unit =
       "id" in input.unit
-        ? await maybe(client.unit(owner, input.unit.id))
-        : (await live(client.unitNamed(owner, input.unit.create.name)))[0];
+        ? await maybe(client.unit(owner, input.unit.id, options))
+        : (
+            await live(client.unitNamed(owner, input.unit.create.name, options))
+          )[0];
     if ("id" in input.unit ? unit?.active !== 1 : unit)
       flag(
         "id" in input.unit
@@ -268,9 +279,11 @@ export function createGroceryService({
       );
     const location =
       "id" in input.location
-        ? await maybe(client.location(owner, input.location.id))
+        ? await maybe(client.location(owner, input.location.id, options))
         : (
-            await live(client.locationNamed(owner, input.location.create.name))
+            await live(
+              client.locationNamed(owner, input.location.create.name, options),
+            )
           )[0];
     if ("id" in input.location ? location?.active !== 1 : location)
       flag(
@@ -283,9 +296,11 @@ export function createGroceryService({
       );
     const product =
       "id" in input.product
-        ? await maybe(client.product(owner, input.product.id))
+        ? await maybe(client.product(owner, input.product.id, options))
         : (
-            await live(client.productNamed(owner, input.product.create.name))
+            await live(
+              client.productNamed(owner, input.product.create.name, options),
+            )
           )[0];
     if (!("id" in input.product)) {
       if (product) flag("product_exists", product.id);
@@ -295,11 +310,16 @@ export function createGroceryService({
       flag("product_tare", product.id);
     else if (!("id" in input.unit) || product.qu_id_stock !== input.unit.id)
       flag("unit_mismatch", product.qu_id_stock);
-    let barcode = input.barcode;
+    const format = options?.trustedBarcodeFormat;
+    let barcode = input.barcode && {
+      code: input.barcode.code,
+      amount: input.barcode.amount,
+      ...(format === undefined ? {} : { format }),
+    };
     if (barcode) {
       const rows = [];
-      for (const form of barcodeForms(barcode.code))
-        rows.push(...(await live(client.barcodeRows(owner, form))));
+      for (const form of groceryBarcode(barcode.code, barcode.format).forms)
+        rows.push(...(await live(client.barcodeRows(owner, form, options))));
       const [taken] = rows;
       const onProduct =
         rows.length > 0 &&
@@ -486,33 +506,50 @@ export function createGroceryService({
     }
   }
 
-  async function send(plan: Plan, kind: store.StepKind, steps: Steps) {
+  async function send(
+    plan: Plan,
+    kind: store.StepKind,
+    steps: Steps,
+    options?: OperationOptions,
+  ) {
     const unitId = resolved(plan, steps, "unit");
     const locationId = resolved(plan, steps, "location");
     const productId = resolved(plan, steps, "product");
     if (kind === "unit" && "create" in plan.unit)
-      return client.createUnit(owner, plan.unit.create);
+      return client.createUnit(owner, plan.unit.create, options);
     if (kind === "location" && "create" in plan.location)
-      return client.createLocation(owner, plan.location.create);
+      return client.createLocation(owner, plan.location.create, options);
     if (kind === "product" && "create" in plan.product)
-      return client.createProduct(owner, {
-        name: plan.product.create.name,
-        location_id: locationId,
-        qu_id_stock: unitId,
-        default_best_before_days: defaultDays(plan),
-      });
+      return client.createProduct(
+        owner,
+        {
+          name: plan.product.create.name,
+          location_id: locationId,
+          qu_id_stock: unitId,
+          default_best_before_days: defaultDays(plan),
+        },
+        options,
+      );
     if (kind === "barcode" && plan.barcode)
-      return client.createBarcode(owner, {
-        product_id: productId,
-        barcode: plan.barcode.code,
-        qu_id: unitId,
-        amount: plan.barcode.amount,
-      });
-    return client.addStock(owner, productId, addOf(plan, locationId));
+      return client.createBarcode(
+        owner,
+        {
+          product_id: productId,
+          barcode: plan.barcode.code,
+          qu_id: unitId,
+          amount: plan.barcode.amount,
+        },
+        options,
+      );
+    return client.addStock(owner, productId, addOf(plan, locationId), options);
   }
 
   /** Sends each claimed step once and stops at the first step that is not confirmed. */
-  async function run(mutationId: string, plan: Plan) {
+  async function run(
+    mutationId: string,
+    plan: Plan,
+    options?: OperationOptions,
+  ) {
     while (true) {
       const found = store.readGrocery(database, owner, mutationId);
       if (!found) throw new Error("Grocery request missing");
@@ -523,16 +560,17 @@ export function createGroceryService({
       if (found.request.state !== "open" || next?.state !== "pending")
         return null;
       if (stopping) return "pantry_stopping";
-      const version = await checkVersion();
+      const version = await checkVersion(options);
       if (version) return version;
       const kind = next.kind as store.StepKind;
       let add: { product_id: number; stock_log_max: number } | undefined;
       if (kind === "stock_add") {
         const productId = resolved(plan, found.steps, "product");
-        const product = await client.product(owner, productId);
+        const product = await client.product(owner, productId, options);
         const location = await client.location(
           owner,
           resolved(plan, found.steps, "location"),
+          options,
         );
         const gone = (read: typeof product | typeof location) =>
           read?.status !== "ok" &&
@@ -548,7 +586,7 @@ export function createGroceryService({
           location.value.active !== 1
         )
           return "grocery_product_changed";
-        const max = await client.stockLogMax(owner, productId);
+        const max = await client.stockLogMax(owner, productId, options);
         if (max?.status !== "ok") return "pantry_read_failed";
         add = { product_id: productId, stock_log_max: max.value };
       }
@@ -562,7 +600,7 @@ export function createGroceryService({
         add,
       );
       if (!claim) return "grocery_step_not_claimable";
-      const result = await send(plan, kind, found.steps);
+      const result = await send(plan, kind, found.steps, options);
       if (!store.finalizeGroceryStep(database, claim, result, clock))
         return "grocery_claim_lost";
       if (result?.status !== "confirmed")
@@ -573,8 +611,18 @@ export function createGroceryService({
 
   async function execute(
     userId: number,
-    input: { mutation_id: string; plan: Plan },
+    request: { mutation_id: string; plan: Plan },
+    options?: OperationOptions,
   ) {
+    const format = options?.trustedBarcodeFormat;
+    const { plan } = request;
+    const input =
+      format && plan.barcode
+        ? {
+            ...request,
+            plan: { ...plan, barcode: { ...plan.barcode, format } },
+          }
+        : request;
     const mutationId = input.mutation_id.toLowerCase();
     const text = canonical(input.plan);
     const hash = sha256(text);
@@ -602,7 +650,10 @@ export function createGroceryService({
           overlaps: _overlaps,
           ...rest
         } = input.plan;
-        const fresh = await propose(userId, rest);
+        const fresh = await propose(userId, rest, {
+          ...options,
+          trustedBarcodeFormat: rest.barcode?.format,
+        });
         if (!fresh.plan || canonical(fresh.plan) !== text)
           throw new OperationError(409, "grocery_plan_changed");
         if (stopping) throw new OperationError(503, "pantry_stopping");
@@ -628,7 +679,11 @@ export function createGroceryService({
             throw new OperationError(409, "grocery_plan_changed");
         });
       }
-      return view(userId, mutationId, await run(mutationId, input.plan));
+      return view(
+        userId,
+        mutationId,
+        await run(mutationId, input.plan, options),
+      );
     })().finally(() => {
       if (active === admitted) active = null;
     });
@@ -847,7 +902,8 @@ export function createGroceryService({
     return view(userId, mutationId, null, candidates);
   }
   return {
-    propose: (userId: number, input: Input) => track(propose(userId, input)),
+    propose: (userId: number, input: Input, options?: OperationOptions) =>
+      track(propose(userId, input, options)),
     status: (userId: number, mutationId?: string) =>
       track(status(userId, mutationId)),
     execute,

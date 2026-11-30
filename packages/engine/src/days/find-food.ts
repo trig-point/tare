@@ -1,5 +1,6 @@
 import {
   fromStoredNutrition,
+  matchesIdentity,
   type NutritionRecord,
   resolveLookup,
 } from "@tare/nutrition";
@@ -10,6 +11,7 @@ import {
   foodChoiceFields,
 } from "../logging/eating-out.ts";
 import type { Reference } from "../logging/intake.ts";
+import type { OperationOptions } from "../operations/registry.ts";
 import { selectCachedFoodCandidates } from "../queries/select-cached-food-candidates.ts";
 import { selectOwnFoodCandidates } from "../queries/select-own-food-candidates.ts";
 
@@ -49,11 +51,21 @@ export const findFoodOutput = zod.strictObject({
   ),
 });
 
+type FoodChoice = zod.output<typeof findFoodOutput>["foods"][number];
+
+export interface FindFoodLookupDetails {
+  kind: "local";
+  rejected: 0;
+  ambiguous: readonly FoodChoice[];
+}
+
 export function findFood(
   database: Database,
   personId: number,
   input: zod.infer<typeof findFoodInput>,
+  options?: OperationOptions,
 ) {
+  options?.signal?.throwIfAborted();
   const references = new Map<
     NutritionRecord,
     { reference: Reference; provenance: zod.infer<typeof provenanceSchema> }
@@ -102,37 +114,56 @@ export function findFood(
       return record;
     },
   );
+  const key = {
+    kind: "name",
+    name: input.name,
+    brand: input.brand ?? null,
+  } as const;
   const resolved = resolveLookup(
     {
       kind: "automatic",
-      key: { kind: "name", name: input.name, brand: input.brand ?? null },
+      key,
       basis: "any",
     },
     { own, cache },
   );
+  function choice(record: NutritionRecord): FoodChoice {
+    if (!record.basis)
+      throw new Error("Lookup returned a food without a basis");
+    const stored = references.get(record);
+    if (!stored) throw new Error("Lookup returned an unknown food reference");
+    return {
+      ...stored,
+      ...foodChoiceEatingOut(
+        database,
+        personId,
+        stored.reference.kind === "food" ? stored.reference.id : null,
+        stored.reference.kind === "source_food" ? stored.reference.id : null,
+      ),
+      name: record.name,
+      brand: record.brand,
+      serving: record.basis,
+      nutrients: record.nutrients,
+    };
+  }
+  if (options?.collectLookup) {
+    const tier =
+      resolved.status === "miss" && resolved.reason === "ambiguous"
+        ? resolved.identityMatched.at(-1)
+        : undefined;
+    const candidates = tier === "own" ? own : tier === "cache" ? cache : [];
+    options.collectLookup({
+      kind: "local",
+      rejected: 0,
+      ambiguous: candidates.flatMap((record) =>
+        record.basis && matchesIdentity(key, record) ? [choice(record)] : [],
+      ),
+    });
+  }
   if (resolved.status === "miss")
     return {
       result: resolved.reason === "ambiguous" ? "ambiguous" : "no_match",
       foods: [],
     };
-  return {
-    result: "match",
-    foods: resolved.records.map((record) => {
-      const stored = references.get(record);
-      if (!stored) throw new Error("Lookup returned an unknown food reference");
-      return {
-        ...stored,
-        ...foodChoiceEatingOut(
-          database,
-          personId,
-          stored.reference.kind === "food" ? stored.reference.id : null,
-          stored.reference.kind === "source_food" ? stored.reference.id : null,
-        ),
-        name: record.name,
-        brand: record.brand,
-        serving: record.basis,
-        nutrients: record.nutrients,
-      };
-    }),
-  };
+  return { result: "match", foods: resolved.records.map(choice) };
 }

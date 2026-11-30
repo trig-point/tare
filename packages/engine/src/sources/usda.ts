@@ -7,6 +7,14 @@ import {
 } from "@tare/nutrition";
 import { z } from "zod";
 import type { Config } from "../config.ts";
+import {
+  countVendorCall,
+  discardBody,
+  readVendorJson,
+  unsafeVendorUrl,
+  type VendorRequest,
+  vendorSignal,
+} from "./vendor-request.ts";
 
 const DATA_TYPES = ["Foundation", "SR Legacy", "Branded"] as const;
 const API_URL = "https://api.nal.usda.gov/fdc/v1/";
@@ -149,6 +157,7 @@ export function createUsdaAdapter(
   async function lookup(
     path: string,
     query?: string,
+    call?: VendorRequest,
   ): Promise<UsdaCandidates & { rejected?: number }> {
     if (!apiKey) return { status: "skipped", reason: "missing_key" };
     const url = new URL(path, API_URL);
@@ -159,22 +168,27 @@ export function createUsdaAdapter(
         pageSize: "25",
       }).toString();
     }
+    call?.signal?.throwIfAborted();
+    if (unsafeVendorUrl(url, call?.unsafeEgress))
+      return { status: "error", reason: "invalid_request" };
     let response: Response;
     try {
+      countVendorCall(call, "usda");
       response = await request(url, {
         headers: { "X-Api-Key": apiKey },
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        redirect: "manual",
+        signal: vendorSignal(call, REQUEST_TIMEOUT_MS),
       });
     } catch {
       return { status: "error", reason: "network" };
     }
     if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined);
+      discardBody(response);
       return { status: "error", reason: "http", statusCode: response.status };
     }
     let body: unknown;
     try {
-      body = await response.json();
+      body = await readVendorJson(response);
     } catch (error) {
       const timedOut =
         error instanceof DOMException && error.name === "TimeoutError";
@@ -237,25 +251,28 @@ export function createUsdaAdapter(
     };
   }
 
-  function searchCandidates(query: string) {
+  function searchCandidates(query: string, call?: VendorRequest) {
     if (!query.trim())
       return Promise.resolve({
         status: "error",
         reason: "invalid_request",
       } as const);
-    return lookup("foods/search", query.trim());
+    return lookup("foods/search", query.trim(), call);
   }
 
   return {
-    search: (query: string) => records(searchCandidates(query)),
+    search: (query: string, call?: VendorRequest) =>
+      records(searchCandidates(query, call)),
     /** Like search, but keeps each record's USDA data type. */
-    searchCandidates: async (query: string): Promise<UsdaCandidates> =>
-      searchCandidates(query),
+    searchCandidates,
     /** Like fetchById, but keeps the data type and why a record was dropped. */
-    async fetchCandidate(fdcId: number): Promise<UsdaCandidates> {
+    async fetchCandidate(
+      fdcId: number,
+      call?: VendorRequest,
+    ): Promise<UsdaCandidates> {
       if (!Number.isSafeInteger(fdcId) || fdcId < 1)
         return { status: "error", reason: "invalid_request" };
-      return lookup(`food/${fdcId}`);
+      return lookup(`food/${fdcId}`, undefined, call);
     },
     configured: Boolean(apiKey),
     async fetchById(fdcId: string): Promise<UsdaResult> {

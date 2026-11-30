@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { VendorRequest } from "../sources/vendor-request.ts";
 import {
   createGrocyTransport,
   decimal,
@@ -158,18 +159,22 @@ export function createGroceryClient(dependencies: GrocyDependencies) {
     entity: Entity,
     schema: z.ZodType<Row>,
     id: number,
+    call?: VendorRequest,
   ) =>
     request(
       userId,
       `/objects/${entity}/${id}`,
       schema.refine((row) => row.id === id),
       isId(id),
+      undefined,
+      call,
     );
   const findUnique = <Schema extends z.ZodType>(
     userId: number,
     entity: Entity,
     schema: Schema,
     value: string,
+    call?: VendorRequest,
   ) =>
     request(
       userId,
@@ -187,12 +192,15 @@ export function createGroceryClient(dependencies: GrocyDependencies) {
           ),
         ),
       findable(value),
+      undefined,
+      call,
     );
   const create = (
     userId: number,
     entity: Entity,
     body: Record<string, unknown>,
     valid: boolean,
+    call?: VendorRequest,
   ) =>
     request(
       userId,
@@ -207,15 +215,19 @@ export function createGroceryClient(dependencies: GrocyDependencies) {
           `SQLSTATE[23000]: Integrity constraint violation: 19 UNIQUE constraint failed: ${entity}.${uniqueColumns[entity]}`,
         ]),
       },
+      call,
     );
 
-  const version = (userId: number) =>
+  const version = (userId: number, call?: VendorRequest) =>
     request(
       userId,
       "/system/info",
       z
         .object({ grocy_version: z.object({ Version: z.string() }) })
         .transform((info) => info.grocy_version.Version),
+      true,
+      undefined,
+      call,
     );
 
   return {
@@ -223,31 +235,38 @@ export function createGroceryClient(dependencies: GrocyDependencies) {
     /** Call before every write that could be sent; a mismatch is not_sent. */
     async requireSupportedVersion(
       userId: number,
+      call?: VendorRequest,
     ): Promise<GrocyResult<string> | undefined> {
-      const result = await version(userId);
+      const result = await version(userId, call);
       if (result?.status !== "ok" || result.value === supportedGrocyVersion)
         return result;
       return { status: "not_sent", reason: "unsupported_version" };
     },
-    unit: (userId: number, id: number) =>
-      byId(userId, "quantity_units", groceryUnitSchema, id),
-    location: (userId: number, id: number) =>
-      byId(userId, "locations", groceryLocationSchema, id),
-    product: (userId: number, id: number) =>
-      byId(userId, "products", groceryProductSchema, id),
-    barcode: (userId: number, id: number) =>
-      byId(userId, "product_barcodes", groceryBarcodeSchema, id),
-    unitNamed: (userId: number, name: string) =>
-      findUnique(userId, "quantity_units", groceryUnitSchema, name),
-    locationNamed: (userId: number, name: string) =>
-      findUnique(userId, "locations", groceryLocationSchema, name),
-    productNamed: (userId: number, name: string) =>
-      findUnique(userId, "products", groceryProductSchema, name),
+    unit: (userId: number, id: number, call?: VendorRequest) =>
+      byId(userId, "quantity_units", groceryUnitSchema, id, call),
+    location: (userId: number, id: number, call?: VendorRequest) =>
+      byId(userId, "locations", groceryLocationSchema, id, call),
+    product: (userId: number, id: number, call?: VendorRequest) =>
+      byId(userId, "products", groceryProductSchema, id, call),
+    barcode: (userId: number, id: number, call?: VendorRequest) =>
+      byId(userId, "product_barcodes", groceryBarcodeSchema, id, call),
+    unitNamed: (userId: number, name: string, call?: VendorRequest) =>
+      findUnique(userId, "quantity_units", groceryUnitSchema, name, call),
+    locationNamed: (userId: number, name: string, call?: VendorRequest) =>
+      findUnique(userId, "locations", groceryLocationSchema, name, call),
+    productNamed: (userId: number, name: string, call?: VendorRequest) =>
+      findUnique(userId, "products", groceryProductSchema, name, call),
     /** Exact raw text only; callers look up each padded form separately. */
-    barcodeRows: (userId: number, barcode: string) =>
-      findUnique(userId, "product_barcodes", groceryBarcodeSchema, barcode),
+    barcodeRows: (userId: number, barcode: string, call?: VendorRequest) =>
+      findUnique(
+        userId,
+        "product_barcodes",
+        groceryBarcodeSchema,
+        barcode,
+        call,
+      ),
     /** Highest stock_log id for the product, or 0 when it has no rows. */
-    stockLogMax: (userId: number, productId: number) =>
+    stockLogMax: (userId: number, productId: number, call?: VendorRequest) =>
       request(
         userId,
         `/objects/stock_log?${query([`product_id=${productId}`], "id:desc", 1)}`,
@@ -257,6 +276,8 @@ export function createGroceryClient(dependencies: GrocyDependencies) {
           .refine((rows) => rows.every((row) => row.product_id === productId))
           .transform((rows) => rows[0]?.id ?? 0),
         isId(productId),
+        undefined,
+        call,
       ),
     /** Purchase rows after a recorded maximum; complete is false when capped. */
     purchasesAfter: (
@@ -314,19 +335,29 @@ export function createGroceryClient(dependencies: GrocyDependencies) {
           ),
         transactionIdSchema.safeParse(transactionId).success,
       ),
-    createUnit: (userId: number, unit: { name: string; name_plural: string }) =>
+    createUnit: (
+      userId: number,
+      unit: { name: string; name_plural: string },
+      call?: VendorRequest,
+    ) =>
       create(
         userId,
         "quantity_units",
         { name: unit.name, name_plural: unit.name_plural },
         findable(unit.name) && findable(unit.name_plural),
+        call,
       ),
-    createLocation: (userId: number, location: { name: string }) =>
+    createLocation: (
+      userId: number,
+      location: { name: string },
+      call?: VendorRequest,
+    ) =>
       create(
         userId,
         "locations",
         { name: location.name },
         findable(location.name),
+        call,
       ),
     /** Purchase, consume and price units equal the stock unit; tare stays off. */
     createProduct: (
@@ -337,6 +368,7 @@ export function createGroceryClient(dependencies: GrocyDependencies) {
         qu_id_stock: number;
         default_best_before_days: number;
       },
+      call?: VendorRequest,
     ) =>
       create(
         userId,
@@ -357,6 +389,7 @@ export function createGroceryClient(dependencies: GrocyDependencies) {
           isId(product.qu_id_stock) &&
           Number.isSafeInteger(product.default_best_before_days) &&
           product.default_best_before_days >= -1,
+        call,
       ),
     createBarcode: (
       userId: number,
@@ -366,6 +399,7 @@ export function createGroceryClient(dependencies: GrocyDependencies) {
         qu_id: number;
         amount: number;
       },
+      call?: VendorRequest,
     ) =>
       create(
         userId,
@@ -381,6 +415,7 @@ export function createGroceryClient(dependencies: GrocyDependencies) {
           isId(barcode.product_id) &&
           isId(barcode.qu_id) &&
           isAmount(barcode.amount),
+        call,
       ),
     shoppingProduct: (userId: number, id: number) =>
       byId(userId, "products", shoppingProductSchema, id),
@@ -466,7 +501,12 @@ export function createGroceryClient(dependencies: GrocyDependencies) {
      * nothing with tare off. Grocy 4.7.1 does not check location_id when a
      * best_before_date is sent, so callers verify the location first.
      */
-    addStock: (userId: number, productId: number, add: AddStock) =>
+    addStock: (
+      userId: number,
+      productId: number,
+      add: AddStock,
+      call?: VendorRequest,
+    ) =>
       request(
         userId,
         `/stock/products/${productId}/add`,
@@ -495,6 +535,7 @@ export function createGroceryClient(dependencies: GrocyDependencies) {
           // Grocy 4.7.1 StockService.php:118 throws this before any write.
           refused: new Set(["Product does not exist or is inactive"]),
         },
+        call,
       ),
   };
 }

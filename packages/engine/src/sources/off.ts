@@ -7,6 +7,14 @@ import {
 import { RateLimiterMemory, RateLimiterRes } from "rate-limiter-flexible";
 import { z } from "zod";
 import { validateOffUserAgent } from "../config.ts";
+import {
+  countVendorCall,
+  discardBody,
+  readVendorJson,
+  unsafeVendorUrl,
+  type VendorRequest,
+  vendorSignal,
+} from "./vendor-request.ts";
 
 export type OffResult =
   | { status: "ok"; records: readonly NutritionRecord[]; rejected: number }
@@ -115,8 +123,12 @@ export function createOffAdapter(options: {
   async function request(
     kind: "product" | "search",
     url: URL,
+    call?: VendorRequest,
   ): Promise<OffResult> {
     if (!userAgent) return { status: "unconfigured" };
+    call?.signal?.throwIfAborted();
+    if (unsafeVendorUrl(url, call?.unsafeEgress))
+      return { status: "unavailable", reason: "invalid_response" };
     const limiter = limiters[kind];
     try {
       await limiter.consume("off");
@@ -126,13 +138,17 @@ export function createOffAdapter(options: {
     }
     let response: Response;
     try {
+      call?.signal?.throwIfAborted();
+      countVendorCall(call, "off");
       response = await fetchResponse(url, {
         headers: { "User-Agent": userAgent },
-        signal: AbortSignal.timeout(15_000),
+        redirect: "manual",
+        signal: vendorSignal(call, 15_000),
       });
     } catch {
       return { status: "unavailable", reason: "network" };
     }
+    if (!response.ok) discardBody(response);
     if (response.status === 429) {
       const retry = response.headers.get("Retry-After");
       const seconds = retry && /^\d+$/.test(retry) ? Number(retry) : null;
@@ -158,7 +174,7 @@ export function createOffAdapter(options: {
       };
     let body: unknown;
     try {
-      body = await response.json();
+      body = await readVendorJson(response);
     } catch {
       return { status: "unavailable", reason: "invalid_response" };
     }
@@ -194,13 +210,16 @@ export function createOffAdapter(options: {
   }
 
   return {
-    async lookupBarcode(code: string): Promise<OffResult> {
+    async lookupBarcode(
+      code: string,
+      call?: VendorRequest,
+    ): Promise<OffResult> {
       if (!userAgent) return { status: "unconfigured" };
       if (!/^\d{8,14}$/.test(code)) return { status: "invalid_input" };
       const barcode = normalizeBarcode(code);
       const url = new URL(`/api/v2/product/${barcode}.json`, origin);
       url.searchParams.set("fields", fields);
-      const result = await request("product", url);
+      const result = await request("product", url, call);
       return result.status === "ok"
         ? {
             ...result,
@@ -210,7 +229,11 @@ export function createOffAdapter(options: {
           }
         : result;
     },
-    async searchName(name: string, brand?: string | null): Promise<OffResult> {
+    async searchName(
+      name: string,
+      brand?: string | null,
+      call?: VendorRequest,
+    ): Promise<OffResult> {
       if (!userAgent) return { status: "unconfigured" };
       if (!name.trim()) return { status: "invalid_input" };
       const url = new URL("/cgi/search.pl", origin);
@@ -223,7 +246,7 @@ export function createOffAdapter(options: {
         fields,
       }))
         url.searchParams.set(key, value);
-      const result = await request("search", url);
+      const result = await request("search", url, call);
       return result.status === "ok"
         ? {
             ...result,

@@ -8,6 +8,7 @@ import {
   sessionAuth,
 } from "../auth/middleware.ts";
 import type { AppOptions } from "../auth/routes.ts";
+import { configuredEgressPredicate } from "../pantry/egress.ts";
 import {
   createVisionEstimator,
   type ImageType,
@@ -53,7 +54,12 @@ export function mountPhotoEstimate(
 ) {
   const estimate =
     deps.config.vision &&
-    (deps.vision ?? createVisionEstimator(deps.config.vision));
+    (deps.vision ??
+      createVisionEstimator(
+        deps.config.vision,
+        fetch,
+        configuredEgressPredicate(deps.config),
+      ));
   const limit = bodyLimit({
     maxSize: maxBytes,
     onError: (context) =>

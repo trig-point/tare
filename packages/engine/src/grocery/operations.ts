@@ -3,14 +3,15 @@ import {
   defineOperation,
   type OperationContext,
   OperationError,
+  type OperationOptions,
   operationPerson,
 } from "../operations/registry.ts";
 import {
   type GroceryService,
   groceryInput,
-  groceryPlan,
   groceryProposal,
   groceryStatus,
+  legacyGroceryPlan,
 } from "./flow.ts";
 
 const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -22,7 +23,12 @@ const operations: {
   description: string;
   input: z.ZodObject;
   output: z.ZodType;
-  run(service: GroceryService, userId: number, input: never): unknown;
+  run(
+    service: GroceryService,
+    userId: number,
+    input: never,
+    options?: OperationOptions,
+  ): unknown;
 }[] = [
   {
     name: "propose_grocery",
@@ -31,18 +37,26 @@ const operations: {
       "Plan adding a grocery to Grocy: reuse or create the unit, location, product and optional barcode, then add the purchase in the product's stock unit and bind the food. Reads only. Show the plan to the person; it runs only after they confirm it.",
     input: groceryInput,
     output: groceryProposal,
-    run: (service, userId, input: z.output<typeof groceryInput>) =>
-      service.propose(userId, input),
+    run: (
+      service,
+      userId,
+      input: z.output<typeof groceryInput>,
+      options?: OperationOptions,
+    ) => service.propose(userId, input, options),
   },
   {
     name: "execute_grocery",
     path: "/api/pantry/groceries",
     description:
       "Run a confirmed grocery plan exactly as proposed, with a new mutation_id. Each Grocy write is sent at most once; replaying the mutation_id resumes or returns the same request once the first call has finished. A step left uncertain stops the request until it is adopted or abandoned.",
-    input: z.strictObject({ mutation_id: z.uuid(), plan: groceryPlan }),
+    input: z.strictObject({ mutation_id: z.uuid(), plan: legacyGroceryPlan }),
     output: groceryStatus,
-    run: (service, userId, input: { mutation_id: string; plan: never }) =>
-      service.execute(userId, input),
+    run: (
+      service,
+      userId,
+      input: Parameters<GroceryService["execute"]>[1],
+      options,
+    ) => service.execute(userId, input, options),
   },
   {
     name: "adopt_grocery_step",
@@ -104,7 +118,12 @@ export const groceryOperations = operations.map((operation) =>
         );
       return {
         status: 200,
-        body: await operation.run(context.grocery, userId, input as never),
+        body: await operation.run(
+          context.grocery,
+          userId,
+          input as never,
+          context.execution,
+        ),
       };
     },
   }),

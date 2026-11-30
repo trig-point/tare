@@ -97,7 +97,12 @@ export const dayReadOperations = [
     handler(input, context) {
       return {
         status: 200,
-        body: findFood(context.database, operationPerson(context).id, input),
+        body: findFood(
+          context.database,
+          operationPerson(context).id,
+          input,
+          context.execution,
+        ),
       };
     },
   }),

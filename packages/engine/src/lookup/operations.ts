@@ -97,7 +97,12 @@ export const lookupOperations = [
         status: 200,
         body: await lookupChoiceView(
           context.database,
-          lookupBarcode(context.database, context.lookup, input.barcode),
+          lookupBarcode(
+            context.database,
+            context.lookup,
+            input.barcode,
+            context.execution,
+          ),
         ),
       };
     },
@@ -121,6 +126,7 @@ export const lookupOperations = [
             context.lookup,
             input.name,
             input.brand,
+            context.execution,
           ),
         ),
       };
@@ -154,7 +160,12 @@ export const lookupOperations = [
         status: 200,
         body: {
           candidates: await candidateCall(() =>
-            searchFoodCandidates(lookup, input.query, input.limit),
+            searchFoodCandidates(
+              lookup,
+              input.query,
+              input.limit,
+              context.execution,
+            ),
           ),
         },
       };
@@ -174,7 +185,12 @@ export const lookupOperations = [
       return {
         status: 200,
         body: await candidateCall(() =>
-          addSourceFood(context.database, lookup, input.fdc_id),
+          addSourceFood(
+            context.database,
+            lookup,
+            input.fdc_id,
+            context.execution,
+          ),
         ),
       };
     },

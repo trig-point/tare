@@ -1,6 +1,7 @@
 import { isIP } from "node:net";
 import type { MiddlewareHandler } from "hono";
 import type { AuthEnv } from "../auth/middleware.ts";
+import type { Config } from "../config.ts";
 import type { GrocyConfig } from "../grocy/config.ts";
 
 const groceryOperations = [
@@ -72,16 +73,46 @@ export function grocyLocators(url: string) {
   ].map((locator) => locator.toLowerCase());
 }
 
+export function createEgressPredicate(
+  key?: string,
+  locators: readonly string[] = [],
+  extraSecrets: readonly (string | undefined)[] = [],
+) {
+  const jsonEscape = (value: string) => JSON.stringify(value).slice(1, -1);
+  const forms = [key, ...extraSecrets].flatMap((secret) =>
+    secret
+      ? [
+          secret,
+          jsonEscape(secret),
+          jsonEscape(jsonEscape(secret)),
+          encodeURIComponent(secret.toWellFormed()),
+        ]
+      : [],
+  );
+  const locations = locators
+    .filter(Boolean)
+    .map((locator) => locator.toLowerCase());
+  return (payload: string) =>
+    forms.some((secret) => payload.includes(secret)) ||
+    locations.some((locator) => payload.toLowerCase().includes(locator));
+}
+
+export function configuredEgressPredicate(
+  config: Pick<Config, "grocy" | "orderModel" | "vision" | "usdaApiKey">,
+) {
+  return createEgressPredicate(
+    config.grocy?.apiKey,
+    config.grocy ? grocyLocators(config.grocy.url) : [],
+    [config.orderModel?.apiKey, config.vision?.apiKey, config.usdaApiKey],
+  );
+}
+
 export async function guardPantryResponse(
   response: Response,
   key: string,
   locators: string[] = [],
 ) {
-  const escaped = JSON.stringify(key).slice(1, -1);
-  const nested = JSON.stringify(escaped).slice(1, -1);
-  const unsafe = (payload: string) =>
-    [key, escaped, nested].some((secret) => payload.includes(secret)) ||
-    locators.some((locator) => payload.toLowerCase().includes(locator));
+  const unsafe = createEgressPredicate(key, locators);
   const headers = new Headers(response.headers);
   if (!response.body) return response;
   if (!headers.get("content-type")?.includes("text/event-stream")) {

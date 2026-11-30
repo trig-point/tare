@@ -1,4 +1,9 @@
 import { z } from "zod";
+import {
+  countVendorCall,
+  unsafeVendorUrl,
+  type VendorRequest,
+} from "../sources/vendor-request.ts";
 import type { GrocyConfig } from "./config.ts";
 
 export const decimal = z
@@ -171,6 +176,7 @@ export function createGrocyTransport({
     schema: Schema,
     valid = true,
     write?: GrocyWrite,
+    call?: VendorRequest,
   ): Promise<GrocyResult<z.output<Schema>> | undefined> {
     const before = write ? "not_sent" : "failed";
     const after = write ? "uncertain" : "failed";
@@ -178,6 +184,7 @@ export function createGrocyTransport({
     if (ownerId === null || userId !== ownerId)
       return failure(before, "not_owner");
     if (!valid) return failure(before, "invalid_input");
+    if (call?.signal?.aborted) return failure(before, "transport");
     const controller = new AbortController();
     let dispatched = false;
     let reason: Reason = "transport";
@@ -186,6 +193,13 @@ export function createGrocyTransport({
       controller.abort();
     }, 30_000);
     try {
+      const url = new URL(`${config.url}${path}`);
+      const payload = write && JSON.stringify(write.body);
+      if (
+        unsafeVendorUrl(url, call?.unsafeEgress, false) ||
+        (payload && call?.unsafeEgress?.(payload))
+      )
+        return failure(before, "invalid_input");
       const init: RequestInit & { duplex?: "half" } = {
         method: write ? (write.method ?? "POST") : "GET",
         headers: {
@@ -193,24 +207,30 @@ export function createGrocyTransport({
           "Content-Type": "application/json",
         },
         redirect: "manual",
-        signal: controller.signal,
+        signal:
+          !write && call?.signal
+            ? AbortSignal.any([controller.signal, call.signal])
+            : controller.signal,
         ...(write
           ? {
               duplex: "half",
               // A stream prevents Node fetch from replaying a write after HTTP 421.
               body: new ReadableStream<Uint8Array>({
                 start(controller) {
-                  controller.enqueue(
-                    new TextEncoder().encode(JSON.stringify(write.body)),
-                  );
+                  controller.enqueue(new TextEncoder().encode(payload));
                   controller.close();
                 },
               }),
             }
           : {}),
       };
+      countVendorCall(call, "grocy");
       dispatched = true;
-      const response = await fetchRequest(`${config.url}${path}`, init);
+      const response = await fetchRequest(url.href, init);
+      if (call?.signal?.aborted) {
+        void response.body?.cancel().catch(() => undefined);
+        return failure(after, "transport");
+      }
       const httpStatus = response.status;
       const httpReason =
         httpStatus === 401 || httpStatus === 403
@@ -250,6 +270,7 @@ export function createGrocyTransport({
       } finally {
         reader.releaseLock();
       }
+      if (call?.signal?.aborted) return failure(after, "transport");
       let body: unknown;
       try {
         body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
@@ -297,7 +318,7 @@ export function createGrocyClient(dependencies: GrocyDependencies) {
         grocyDetailsSchema,
         productIdValid(productId),
       ),
-    barcode: (userId: number, barcode: string) => {
+    barcode: (userId: number, barcode: string, call?: VendorRequest) => {
       let segment: string;
       try {
         segment = encodeURIComponent(barcode);
@@ -312,6 +333,8 @@ export function createGrocyClient(dependencies: GrocyDependencies) {
           barcode.length > 0 &&
           barcode !== "." &&
           barcode !== "..",
+        undefined,
+        call,
       );
     },
     catalog: (userId: number) =>
