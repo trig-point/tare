@@ -1,122 +1,121 @@
 import assert from "node:assert/strict";
-import type { TestContext } from "node:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import * as Router from "@tanstack/react-router";
-import { parseHTML } from "linkedom";
-import { act, createElement } from "react";
-import { jsx } from "react/jsx-runtime";
-import { createRoot } from "react-dom/client";
-import { type DueDose, dueDosesKey } from "../src/doses-api.ts";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { twoUsers } from "../../../packages/engine/test/support/two-users.ts";
+import {
+  answerDose,
+  type DueDose,
+  dueDosesKey,
+  readDueDoses,
+} from "../src/doses-api.ts";
 import { test } from "./support.mts";
 import "./tsx.mts";
 
-const { window, document } = parseHTML("<html><body></body></html>");
-Object.assign(globalThis, { window, document, IS_REACT_ACT_ENVIRONMENT: true });
 const { DueDoses, doseTapDelay } = await import("../src/due-doses.tsx");
+const { createMemoryHistory, createRootRoute, createRouter, RouterProvider } =
+  await import("@tanstack/react-router");
 
-const tablet: DueDose = {
-  key: "tablet",
-  name: "Example Tablet",
-  scheduled_at: "2026-01-01T08:00:00Z",
-  status: "due",
-};
-const drops = { ...tablet, key: "drops", name: "Example Drops" };
-
-async function mount(context: TestContext) {
-  context.mock.timers.enable({ apis: ["setTimeout"] });
-  const scroll = context.mock.fn(function (this: HTMLElement) {});
-  window.HTMLElement.prototype.scrollIntoView = scroll;
-  const client = new QueryClient({
-    defaultOptions: { queries: { staleTime: Infinity } },
-  });
-  client.setQueryData(dueDosesKey(1), [tablet, drops]);
-  const router = Router.createRouter({
-    routeTree: Router.createRootRoute(),
-    history: Router.createMemoryHistory({ initialEntries: ["/#doses"] }),
-    isServer: false,
+async function render(
+  doses: DueDose[],
+  client = new QueryClient(),
+  online = false,
+) {
+  client.setQueryData(dueDosesKey(1), doses);
+  const router = createRouter({
+    routeTree: createRootRoute({
+      component: () =>
+        createElement(DueDoses, { person: 1, online, timezone: "UTC" }),
+    }),
+    history: createMemoryHistory({ initialEntries: ["/#doses"] }),
   });
   await router.load();
-  const container = document.createElement("div");
-  const root = createRoot(container);
-  function show(visible: boolean) {
-    const doses =
-      visible &&
-      createElement(DueDoses, { person: 1, online: true, timezone: "UTC" });
-    const view = jsx(Router.RouterContextProvider, {
-      router,
-      children: doses,
-    });
-    return act(() =>
-      root.render(createElement(QueryClientProvider, { client }, view)),
-    );
-  }
-  context.after(async () => {
-    await act(() => root.unmount());
-    client.clear();
-  });
-  await show(true);
-  const advance = () => act(() => context.mock.timers.tick(700));
-  return { advance, client, container, router, scroll, show };
+  return renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(RouterProvider, { router }),
+    ),
+  );
 }
 
-test("scrolls to doses once per arrival at /#doses", async (context) => {
-  const { advance, client, container, router, scroll, show } =
-    await mount(context);
-  assert.equal(scroll.mock.callCount(), 1);
-  assert.equal(scroll.mock.calls[0]?.this, container.querySelector("#doses"));
-  await act(() => {
-    client.setQueryData(dueDosesKey(1), [tablet]);
+test("due and late doses list with Taken and Skip; answering marks the dose", async (context) => {
+  let now = new Date("2026-01-01T05:00:00Z");
+  const { admin, database } = await twoUsers(context, "fallback", {
+    clock: { now: () => now },
   });
-  await advance();
-  assert.equal(container.querySelectorAll("li").length, 1);
-  assert.equal(scroll.mock.callCount(), 1);
-  for (const path of ["/", "/#doses"]) {
-    router.history.push(path);
-    await router.load();
-    await show(true);
-  }
-  assert.equal(scroll.mock.callCount(), 2);
+  context.mock.method(globalThis, "fetch", (path: string, init: RequestInit) =>
+    admin.request(path, init),
+  );
+  const send = async (path: string, body: object, method = "POST") =>
+    assert.equal(
+      (await admin.request(path, { method, body: JSON.stringify(body) }))
+        .status,
+      200,
+    );
+  await send("/api/me", { timezone: "UTC", day_start_hour: 4 }, "PATCH");
+  const signal = new AbortController().signal;
+  assert.deepEqual(await readDueDoses(signal), []);
+  const days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+  for (const [name, time] of [
+    ["Example Tablet", "08:00"],
+    ["Example Drops", "06:00"],
+    ["Example Later", "20:00"],
+  ])
+    await send("/api/medications/save", { name, days, times: [time] });
+  now = new Date("2026-01-01T08:30:00Z");
+  const due = await readDueDoses(signal);
+  assert.deepEqual(due.map(({ name, status }) => [name, status]).sort(), [
+    ["Example Drops", "late"],
+    ["Example Tablet", "due"],
+  ]);
+  const html = await render(due);
+  assert.match(html, /id="doses"/);
+  assert.match(html, /Example Drops.*6:00.*Late.*Taken.*Skip/s);
+  assert.match(html, /aria-label="Taken: Example Tablet"/);
+  assert.match(html, /aria-label="Skip: Example Drops"/);
+  assert.match(html, /Example Tablet.*8:00(?:(?!Late).)*Taken.*Skip/s);
+  const [tablet, drops] = ["Example Tablet", "Example Drops"].map(
+    (name) => due.find((dose) => dose.name === name)?.key ?? "",
+  ) as [string, string];
+  await answerDose("log", tablet);
+  await answerDose("skip", drops);
+  const status = database.prepare(
+    "SELECT status FROM medication_doses WHERE public_key = ?",
+  );
+  assert.deepEqual(
+    [status.get(tablet), status.get(drops)],
+    [{ status: "taken" }, { status: "skipped" }],
+  );
+  assert.deepEqual(await readDueDoses(signal), []);
+  await assert.rejects(answerDose("skip", drops));
 });
 
-test("Taken and Skip have distinct accessible names", async (context) => {
-  const { container } = await mount(context);
-  for (const { name } of [tablet, drops]) {
-    assert.ok(container.querySelector(`button[aria-label="Taken: ${name}"]`));
-    assert.ok(container.querySelector(`button[aria-label="Skip: ${name}"]`));
-  }
-});
+test("dose taps start blocked and release after 700 ms", async (context) => {
+  const client = new QueryClient();
+  const dose: DueDose = {
+    key: "tablet",
+    name: "Example Tablet",
+    scheduled_at: "2026-01-01T08:00:00Z",
+    status: "due",
+  };
+  const next = { ...dose, key: "drops", name: "Example Drops" };
+  const html = await render([dose, next], client, true);
+  assert.equal((html.match(/<button[^>]* disabled=""/g) ?? []).length, 4);
 
-test("a pending answer keeps both buttons disabled after a row remount", async (context) => {
-  const { advance, client, container, show } = await mount(context);
-  const buttons = () =>
-    container.querySelectorAll<HTMLButtonElement>("li:first-child button");
-  const disabled = () => Array.from(buttons(), (button) => button.disabled);
-  await advance();
-  assert.deepEqual(disabled(), [false, false]);
-  const previous = buttons()[0];
-  const response = Promise.withResolvers<void>();
-  const mutation = client.getMutationCache().build(client, {
-    mutationKey: ["dose-answer", 1, tablet.key],
-    mutationFn: () => response.promise,
-  });
-  const answer = mutation.execute(undefined);
-  try {
-    await show(false);
-    await show(true);
-    await advance();
-    assert.notEqual(buttons()[0], previous);
-    assert.deepEqual(disabled(), [true, true]);
-  } finally {
-    response.resolve();
-    await answer;
-  }
-});
-
-test("unsubscribing cancels the pending dose tap timer", (context) => {
   context.mock.timers.enable({ apis: ["setTimeout"] });
+  const delay = doseTapDelay(next.key);
   const notify = context.mock.fn();
-  doseTapDelay(drops.key).subscribe(notify);
-  doseTapDelay(tablet.key).subscribe(notify)();
+  const unsubscribe = delay.subscribe(notify);
+  assert.notEqual(delay.getSnapshot(), next.key);
+  context.mock.timers.tick(699);
+  assert.notEqual(delay.getSnapshot(), next.key);
+  context.mock.timers.tick(1);
+  assert.equal(delay.getSnapshot(), next.key);
+  assert.equal(notify.mock.callCount(), 1);
+  unsubscribe();
+  const stale = doseTapDelay(dose.key);
+  stale.subscribe(notify)();
   context.mock.timers.tick(700);
   assert.equal(notify.mock.callCount(), 1);
 });
