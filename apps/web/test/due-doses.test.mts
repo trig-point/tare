@@ -48,7 +48,7 @@ async function render(
   );
 }
 
-test("due and late doses list with Taken and Skip, which answer them", async (context) => {
+test("due and late doses list with Taken and Skip; answering marks the dose", async (context) => {
   let now = new Date("2026-01-01T05:00:00Z");
   const { admin, database } = await twoUsers(context, "fallback", {
     clock: { now: () => now },
@@ -81,6 +81,8 @@ test("due and late doses list with Taken and Skip, which answer them", async (co
   const html = await render(due);
   assert.match(html, /id="doses"/);
   assert.match(html, /Example Drops.*6:00.*Late.*Taken.*Skip/s);
+  assert.match(html, /aria-label="Taken: Example Tablet"/);
+  assert.match(html, /aria-label="Skip: Example Drops"/);
   assert.match(html, /Example Tablet.*8:00(?:(?!Late).)*Taken.*Skip/s);
   const [tablet, drops] = ["Example Tablet", "Example Drops"].map(
     (name) => due.find((dose) => dose.name === name)?.key ?? "",
@@ -128,7 +130,7 @@ test("a failed load shows an alert inside the doses section", async () => {
   );
 });
 
-test("changed dose rows block taps for 700 ms", async (context) => {
+test("dose taps start blocked and release after 700 ms", async (context) => {
   const client = new QueryClient();
   const dose: DueDose = {
     key: "tablet",
@@ -137,9 +139,8 @@ test("changed dose rows block taps for 700 ms", async (context) => {
     status: "due",
   };
   const next = { ...dose, key: "drops", name: "Example Drops" };
-  await render([dose, next], client, true);
-  const changed = await render([next], client, true);
-  assert.equal((changed.match(/<button[^>]* disabled=""/g) ?? []).length, 2);
+  const html = await render([dose, next], client, true);
+  assert.equal((html.match(/<button[^>]* disabled=""/g) ?? []).length, 4);
 
   context.mock.timers.enable({ apis: ["setTimeout"] });
   const delay = doseTapDelay(next.key);
@@ -152,4 +153,8 @@ test("changed dose rows block taps for 700 ms", async (context) => {
   assert.equal(delay.getSnapshot(), next.key);
   assert.equal(notify.mock.callCount(), 1);
   unsubscribe();
+  const stale = doseTapDelay(dose.key);
+  stale.subscribe(notify)();
+  context.mock.timers.tick(700);
+  assert.equal(notify.mock.callCount(), 1);
 });
