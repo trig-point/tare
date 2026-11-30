@@ -6,8 +6,8 @@ import { OperationError } from "../src/operations/registry.ts";
 import { stockRequests } from "../src/pantry/availability.ts";
 import { createReconciliation } from "../src/pantry/reconcile.ts";
 import * as requests from "../src/pantry/requests.ts";
-import { createPantryService } from "../src/pantry/service.ts";
 import { test } from "./support/hang-ceiling.ts";
+import { createPantryService } from "./support/pantry-fake.ts";
 
 const config = {
   url: "http://grocy/api",
@@ -40,13 +40,7 @@ function setup(context: TestContext, holds = () => false) {
     "INSERT INTO foods (user_id, name, provenance) VALUES (?, 'Synthetic soup', 'label')",
     owner,
   );
-  createPantryService({
-    groceryInFlight: () => false,
-    database,
-    config,
-    ownerId: owner,
-    clock,
-  });
+  createPantryService({ database, config, ownerId: owner, clock });
   insert(
     "INSERT INTO pantry_bindings VALUES (?, 1, 'food', ?, 7, 2, 0.5, 'valid', 'token')",
     owner,

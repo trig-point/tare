@@ -8,9 +8,12 @@ import { createGrocyClient } from "../src/grocy/client.ts";
 import { insertIntake } from "../src/logging/intake.ts";
 import { createPantryDispatcher } from "../src/pantry/dispatch.ts";
 import { createPantryStock, recoverRequests } from "../src/pantry/requests.ts";
-import { createPantryService } from "../src/pantry/service.ts";
 import { test } from "./support/hang-ceiling.ts";
-import { grocy as config, grocyFetch } from "./support/pantry-fake.ts";
+import {
+  grocy as config,
+  createPantryService,
+  grocyFetch,
+} from "./support/pantry-fake.ts";
 
 const clock = { now: () => new Date("2026-01-01T00:00:00.000Z") };
 const unit = { id: 2, name: "can", name_plural: null };
@@ -65,7 +68,6 @@ function setup(context: TestContext) {
   });
   const client = createGrocyClient({ config, ownerId, fetch: grocy.fetch });
   const service = createPantryService({
-    groceryInFlight: () => false,
     database,
     config,
     ownerId,

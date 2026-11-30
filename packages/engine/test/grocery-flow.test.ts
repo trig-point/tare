@@ -17,7 +17,6 @@ import {
   guardPantryResponse,
   isGroceryOperation,
 } from "../src/pantry/egress.ts";
-import { createPantryService } from "../src/pantry/service.ts";
 import {
   accessConfig,
   assertionHeader,
@@ -26,7 +25,12 @@ import {
   signAccessToken,
 } from "./auth-support.ts";
 import { test } from "./support/hang-ceiling.ts";
-import { grocy, grocyFetch, json } from "./support/pantry-fake.ts";
+import {
+  createPantryService,
+  grocy,
+  grocyFetch,
+  json,
+} from "./support/pantry-fake.ts";
 import { disabledStock } from "./support/stock.ts";
 import { twoUsers } from "./support/two-users.ts";
 
@@ -135,7 +139,6 @@ async function setup(context: TestContext, barcodeQueries?: string[]) {
   });
   const { database, admin } = harness;
   wired.pantry = createPantryService({
-    groceryInFlight: () => false,
     database,
     config: linked,
     ownerId: admin.user.id,

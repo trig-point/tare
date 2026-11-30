@@ -8,8 +8,8 @@ import { openDatabase, writeTransaction } from "../src/db.ts";
 import * as store from "../src/grocery/store.ts";
 import { numbersFrom } from "../src/logging/schemas.ts";
 import { recoverRequests } from "../src/pantry/requests.ts";
-import { createPantryService } from "../src/pantry/service.ts";
 import { test } from "./support/hang-ceiling.ts";
+import { createPantryService } from "./support/pantry-fake.ts";
 
 const config = {
   url: "http://grocy/api",
@@ -46,7 +46,6 @@ function setup(context: TestContext, path?: string) {
   const owner = path ? 1 : person("example-owner");
   const member = path ? 2 : person("example-member");
   const service = createPantryService({
-    groceryInFlight: () => false,
     database,
     config,
     ownerId: owner,
