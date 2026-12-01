@@ -152,5 +152,6 @@ export async function mappingHarness(
     complete,
     barcodeRows,
     hold: fake.hold,
+    routes: fake.routes,
   };
 }
