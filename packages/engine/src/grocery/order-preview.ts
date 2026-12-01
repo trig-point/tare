@@ -98,7 +98,7 @@ const waiting = (
   reason: string,
   pending = false,
   setup_hash?: string,
-) => ({ match, reason, pending, setup_hash, plan: null });
+) => ({ match, reason, pending, setup_hash, plan: null, evidence: undefined });
 
 export async function deriveOrderLine(
   context: SetupContext,
@@ -183,7 +183,7 @@ export async function deriveOrderLine(
       if (options.unsafeEgress?.(staged.input))
         return waiting("attached", "invalid_request");
       setup = setupInput.parse(JSON.parse(staged.input));
-      setupHash = current.setup_hash;
+      setupHash = attachment.setup_hash;
       stock = attachment.stock_per_unit_micros;
       shelfLife = attachment.shelf_life_days;
     }
