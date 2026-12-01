@@ -62,7 +62,7 @@ const candidateStatus = {
   unsupported_food: 400,
 } as const;
 
-async function candidateCall<Result>(call: () => Promise<Result>) {
+export async function candidateCall<Result>(call: () => Promise<Result>) {
   try {
     return await call();
   } catch (error) {

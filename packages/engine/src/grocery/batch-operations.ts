@@ -17,7 +17,7 @@ import {
 const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const revision = z.number().int().nonnegative();
 const line = z.number().int().min(1).max(40);
-const batchOutput = z.strictObject({
+export const batchOutput = z.strictObject({
   batch: z
     .strictObject({
       id,
@@ -61,14 +61,14 @@ const endOutput = z.strictObject({
   state: z.enum(["discarded", "closed"]),
 });
 const path = "/api/pantry/groceries/batch";
-const browser = {
+export const browser = {
   modes: ["access", "fallback"] as ("access" | "fallback")[],
   callerClass: "browser" as const,
   admin: false,
   bodyLimit: 8_192,
 };
 
-function batchServices(context: OperationContext) {
+export function batchServices(context: OperationContext) {
   const config = context.config.grocy;
   if (!config) throw new OperationError(503, "pantry_disabled");
   if (!context.grocery) throw new OperationError(503, "pantry_unavailable");
@@ -81,7 +81,7 @@ function batchServices(context: OperationContext) {
   };
 }
 
-function batchResponse(
+export function batchResponse(
   { batch }: ReturnType<typeof readGroceryBatch>,
   unsafeText: ReturnType<typeof configuredEgressPredicate>,
 ) {
