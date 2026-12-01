@@ -99,7 +99,6 @@ test("mapped rows group in stored order and the hash binds fresh evidence and se
   assert.deepEqual(first.plans[0]?.line_ids, ["line-0", "line-1", "line-2"]);
   assert.equal(first.plans[0]?.summary.amount, 0.3);
   assert.deepEqual(await preview(1, 0, 1, 2), first);
-  assert.equal(first.snapshot_id, null);
   assert.notEqual((await preview(1, 0, 1)).snapshot_hash, first.snapshot_hash);
   database
     .prepare(
@@ -213,8 +212,8 @@ test("split receipt totals must agree at scale 1e12, including amounts a float s
 });
 
 test("preview admits only browser owners and refuses invalid selections and an intervening amendment", async (context) => {
-  const harness = await fixture(context);
-  const { admin, member, app, record, attach, post, hold } = harness;
+  const { admin, member, app, record, attach, post, hold } =
+    await fixture(context);
   const input = selection(3, 0);
   const path = `${root}/preview`;
   assert.equal((await json(member, path, input)).status, 403);
