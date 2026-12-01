@@ -12,6 +12,7 @@ import {
   sha256,
   touches,
 } from "./flow.ts";
+import { runGrocy } from "./grocy-reads.ts";
 import { exactGroupedReceipt, orderAmount } from "./order-amounts.ts";
 import {
   confirmedLinePlan,
@@ -71,7 +72,7 @@ export const listOrderOutput = z.strictObject({
 });
 
 type Pair = ReturnType<typeof connection>;
-const samePair = (left: Pair, right: Pair) =>
+export const samePair = (left: Pair, right: Pair) =>
   left.generation === right.generation &&
   left.restore_nonce === right.restore_nonce;
 type Match = z.output<typeof match>;
@@ -100,7 +101,7 @@ const waiting = (
   setup_hash?: string,
 ) => ({ match, reason, pending, setup_hash, plan: null, evidence: undefined });
 
-export async function deriveOrderLine(
+function* orderLineReads(
   context: SetupContext,
   grocery: GroceryService,
   key: OrderKey,
@@ -118,7 +119,7 @@ export async function deriveOrderLine(
   const keys = lineKeys(key, line);
   let classification: Match = "held";
   try {
-    const decision = await grocery.decideLine(user_id, keys, options);
+    const decision = yield* grocery.decideLineReads(user_id, keys, options);
     classification = decision.kind;
     if (decision.kind === "ignored") return waiting("ignored", "line_ignored");
     if (decision.kind === "held") return waiting("held", decision.reason);
@@ -132,7 +133,7 @@ export async function deriveOrderLine(
     let shelfLife: number | null;
     let setupHash: string | null = null;
     if (decision.kind === "mapped") {
-      const location = await grocery.productLocation(
+      const location = yield* grocery.productLocationReads(
         user_id,
         decision.productId,
         options,
@@ -190,7 +191,7 @@ export async function deriveOrderLine(
 
     const evidence = lineAmount(line, stock, shelfLife);
     if (!evidence) return waiting(classification, "amount_not_exact");
-    const proposal = await grocery.proposeLinked(
+    const proposal = yield* grocery.proposeLinkedReads(
       user_id,
       { ...setup, ...evidence.input },
       options,
@@ -235,6 +236,9 @@ export async function deriveOrderLine(
     throw error;
   }
 }
+
+const deriveOrderLine = (...args: Parameters<typeof orderLineReads>) =>
+  runGrocy(orderLineReads(...args));
 
 export async function listGroceryOrder(context: SetupContext, key: OrderKey) {
   const grocery = service(context);
@@ -362,7 +366,7 @@ function groupKey(plan: Plan) {
   ]);
 }
 
-export async function previewGroceryOrder(
+export function* previewReads(
   context: SetupContext,
   input: z.output<typeof previewOrderInput>,
 ) {
@@ -389,7 +393,7 @@ export async function previewGroceryOrder(
   const refused = new Map<string, string>();
   const evidence = [];
   for (const line of lines) {
-    const result = await deriveOrderLine(
+    const result = yield* orderLineReads(
       context,
       grocery,
       key,
@@ -448,13 +452,16 @@ export async function previewGroceryOrder(
     const reason = refused.get(source_line_id);
     return reason ? [{ source_line_id, reason }] : [];
   });
-  const plans = kept.map(({ plan, lines }) => {
-    return {
-      line_ids: lines.map(({ source_line_id }) => source_line_id),
-      plan_hash: sha256(canonical(plan)),
-      summary: summarize(plan),
-    };
-  });
+  const approved = kept.map(({ plan, lines }) => ({
+    line_ids: lines.map(({ source_line_id }) => source_line_id),
+    plan_hash: sha256(canonical(plan)),
+    plan,
+  }));
+  const plans = approved.map(({ line_ids, plan_hash, plan }) => ({
+    line_ids,
+    plan_hash,
+    summary: summarize(plan),
+  }));
   const scope = { order_id: order.id, order_revision: order.revision };
   const snapshot_hash = plans.length
     ? sha256(
@@ -472,16 +479,13 @@ export async function previewGroceryOrder(
         }),
       )
     : null;
-  if (!samePair(pair, connection(context)))
-    throw new OperationError(409, "grocery_connection_changed");
-  const current = readOrder(database, orderKey);
-  if (current?.id !== order.id || current.revision !== order.revision)
-    throw new OperationError(409, "grocery_order_changed");
   return {
-    snapshot_id: null,
-    snapshot_hash,
-    revision: order.revision,
-    waiting,
+    order,
+    pair,
+    selected,
+    kept: approved,
     plans,
+    waiting,
+    snapshot_hash,
   };
 }
