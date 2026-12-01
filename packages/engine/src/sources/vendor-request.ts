@@ -59,23 +59,34 @@ export function discardBody(response: Response) {
   void response.body?.cancel().catch(() => undefined);
 }
 
-export async function readVendorJson(response: Response): Promise<unknown> {
+export async function readVendorJson(
+  response: Response,
+  signal?: AbortSignal,
+): Promise<unknown> {
   const reader = response.body?.getReader();
   if (!reader) throw new Error("invalid_response");
+  const cancel = () => {
+    void reader.cancel().catch(() => undefined);
+  };
+  signal?.addEventListener("abort", cancel, { once: true });
   const chunks: Uint8Array[] = [];
   let bytes = 0;
   try {
+    if (signal?.aborted) cancel();
+    signal?.throwIfAborted();
     while (true) {
       const chunk = await reader.read();
+      signal?.throwIfAborted();
       if (chunk.done) break;
       bytes += chunk.value.byteLength;
       if (bytes > 1_000_000) {
-        void reader.cancel().catch(() => undefined);
+        cancel();
         throw new Error("invalid_response");
       }
       chunks.push(chunk.value);
     }
   } finally {
+    signal?.removeEventListener("abort", cancel);
     reader.releaseLock();
   }
   return JSON.parse(new TextDecoder().decode(Buffer.concat(chunks)));
