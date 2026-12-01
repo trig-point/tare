@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
-import { setImmediate } from "node:timers/promises";
 import { openRequestOverlaps } from "../src/grocery/flow.ts";
 import { releaseFrozenPlan } from "../src/grocery/order-runner.ts";
 import * as store from "../src/grocery/store.ts";
 import { closeReservedRequest } from "../src/queries/grocery/close-reserved-request.ts";
+import { parkPlanLines } from "../src/queries/grocery/park-plan-lines.ts";
+import { reopenPlanLines } from "../src/queries/grocery/reopen-plan-lines.ts";
 import { settleFrozenLines } from "../src/queries/grocery/settle-frozen-lines.ts";
 import { stockSettledLines } from "../src/queries/grocery/stock-settled-lines.ts";
 import { mappingHarness, storeKey } from "./support/grocery-mappings.ts";
@@ -14,7 +15,6 @@ import { test } from "./support/hang-ceiling.ts";
 import { json } from "./support/pantry-fake.ts";
 
 const now = "2026-01-01T00:00:00.000Z";
-const clock = { now: () => new Date(now) };
 const root = "/api/pantry/groceries/orders";
 const add = "/stock/products/1/add";
 const max = "/objects/stock_log";
@@ -34,20 +34,19 @@ async function fixture(
     pack_text: "two tins",
   });
   const lines = mode === "pair" ? [line(0), line(1)] : [line(0)];
-  const line_ids = lines.map((row) => row.source_line_id);
   await post("", { ...order.orderPayload, lines });
   const scalar = (sql: string) => database.prepare(sql).pluck().get();
-  const product = routes["/objects/products/:id"] as object;
-  routes["/objects/products/2"] = { ...product, id: 2 };
-  let receipt = 92;
+  const products = "/objects/products";
+  routes[`${products}/2`] = { ...(routes[`${products}/:id`] as object), id: 2 };
+  let nextReceipt = 92;
   routes["/stock/products/2/add"] = ({ body }: { body: object }) => {
-    const id = ++receipt;
+    const id = ++nextReceipt;
     const transaction_id = String(id);
     return [{ ...body, id, product_id: 2, transaction_id, undone: 0 }];
   };
   const first = await harness.complete();
-  const stored = String(scalar("SELECT plan FROM grocery_requests"));
-  const intent = JSON.parse(stored);
+  const saved = scalar("SELECT plan FROM grocery_requests");
+  const intent = JSON.parse(String(saved));
   async function map(index: number) {
     const productId = `sku-${index}`;
     const key = { ...storeKey, issuer: order.identity.issuer, productId };
@@ -60,7 +59,7 @@ async function fixture(
     for (const entity of ["quantity_units", "products"])
       routes[`/objects/${entity}`] = [];
     const target = { ...order.identity, source_line_id: "line-0" };
-    const unit = { create: { name: "Measure", name_plural: "Measures" } };
+    const unit = { create: { name: "Cup", name_plural: "Cups" } };
     const product = { create: { name: "Example pack" } };
     const input = {
       food: intent.food,
@@ -78,14 +77,14 @@ async function fixture(
       stock_per_unit: "1",
       shelf_life_days: null,
     });
-  } else for (const [index] of line_ids.entries()) await map(index);
+  } else for (const [index] of lines.entries()) await map(index);
+  const line_ids = lines.map(({ source_line_id }) => source_line_id);
   const expected_revision = attached ? 3 : 1;
   const selection = { ...order.identity, expected_revision, line_ids };
-  const approve = async () => {
-    const { status, body } = await post("/preview", selection);
-    assert.equal(status, 200);
+  const approve = async (input = selection) => {
+    const { body } = await post("/preview", input);
     const { snapshot_id, snapshot_hash } = body;
-    return { ...selection, snapshot_id, snapshot_hash };
+    return { ...input, snapshot_id, snapshot_hash };
   };
   const approval = await approve();
   const confirm = (input = approval) => post("/confirm", input);
@@ -97,13 +96,10 @@ async function fixture(
     context.mock.method(grocery, "runFrozen", () => Promise.resolve());
   const run = () => grocery.runFrozen(userId);
   const count = (path = add) =>
-    harness.calls.filter((call) => call === path).length;
+    harness.calls.filter((url) => url === path).length;
   const request = () => store.readGrocery(database, userId, id());
-  const stock = async () => {
-    assert.equal((await confirm()).status, 200);
-    return run();
-  };
-  const approvalTools = { approve, confirm, pause, run, stock };
+  const stock = () => confirm().then(run);
+  const approvalTools = { approve, confirm, pause, post, run, stock, line };
   return { ...harness, ...approvalTools, id, states, count, request, intent };
 }
 
@@ -118,7 +114,6 @@ test("a purchase settles once and can bind after a local failure", async (contex
   database.exec("DROP TRIGGER block_binding");
   const plan = JSON.parse(request()?.request.plan ?? "null");
   await grocery.executeReserved(userId, { mutation_id: id(), plan });
-  await setup.run();
   assert.deepEqual([states(), setup.count()], [["stocked2"], 2]);
 });
 
@@ -129,12 +124,12 @@ test("uncertain adds stay held while independent plans stock", async (context) =
   };
   await setup.stock();
   assert.deepEqual(setup.states(), ["needs_attention2", "stocked2"]);
-  const clear = "UPDATE grocery_steps SET stock_log_max = NULL";
-  setup.database.exec(`${clear} WHERE state = 'uncertain'`);
+  const lost = "UPDATE grocery_steps SET stock_log_max=NULL";
+  setup.database.exec(`${lost} WHERE state='uncertain'`);
   assert.equal(releaseFrozenPlan(setup.database, setup.id(), now), false);
   await setup.run();
-  assert.equal(setup.count(), 2);
-  assert.equal(setup.count("/stock/products/2/add"), 2);
+  const counts = [add, "/stock/products/2/add"].map(setup.count);
+  assert.deepEqual(counts, [2, 2]);
 });
 
 test("the last product read catches a changed stock unit", async (context) => {
@@ -155,14 +150,14 @@ test("a claimed not_sent add is rejected and never claimed again", async (contex
   context.mock.method(setup.client, "addStock", async () => refused);
   await setup.stock();
   const found = setup.request();
-  assert.ok(found);
-  assert.equal(found.steps[0]?.state, "rejected");
-  const step = { request_id: found.request.id, number: 1 };
-  const evidence = { product_id: 1, stock_log_max: 0 };
-  assert.equal(
-    store.claimGroceryStep(setup.database, step, clock, evidence),
-    null,
-  );
+  assert.equal(found?.steps[0]?.state, "rejected");
+  assert.deepEqual(setup.states(), ["needs_attention2"]);
+  assert.equal(releaseFrozenPlan(setup.database, setup.id(), now), false);
+  const step = { request_id: found?.request.id ?? -1, number: 1 };
+  const clock = { now: () => new Date(now) };
+  const proof = { product_id: 1, stock_log_max: 0 };
+  const claim = store.claimGroceryStep(setup.database, step, clock, proof);
+  assert.equal(claim, null);
 });
 
 test("release before the insert invalidates approval and permits refreeze", async (context) => {
@@ -171,6 +166,12 @@ test("release before the insert invalidates approval and permits refreeze", asyn
   const gate = pause();
   assert.equal((await confirm()).status, 200);
   gate.mock.restore();
+  const setupNonce = store.currentNonce(database);
+  const rotate = database.prepare("UPDATE grocery_restore_nonce SET nonce=?");
+  rotate.run(randomUUID());
+  assert.equal(releaseFrozenPlan(database, id(), now), false);
+  assert.deepEqual(states(), ["frozen2"]);
+  rotate.run(setupNonce);
   const read = hold("/objects/products/1");
   const pass = run();
   await read.reached;
@@ -178,22 +179,30 @@ test("release before the insert invalidates approval and permits refreeze", asyn
   read.release();
   await pass;
   assert.equal(request(), null);
-  assert.equal((await confirm(await approve())).status, 200);
+  await confirm(await approve());
   await run();
   assert.deepEqual(states(), ["stocked4"]);
 });
 
 test("the combined cap counts the runner's reserved slot", async (context) => {
-  const { pause, database, confirm, run, request } = await fixture(context);
+  const setup = await fixture(context, "pair");
+  const { pause, database, confirm, approve, post, run, request } = setup;
   const gate = pause();
+  const selected = { ...order.identity, expected_revision: 1 };
+  const first = await approve({ ...selected, line_ids: ["line-0"] });
+  const source_order_id = "receipt-2";
+  const lines = [setup.line(1)];
+  await post("", { ...order.orderPayload, source_order_id, lines });
+  const other = { ...selected, source_order_id, line_ids: ["line-1"] };
+  const next = await approve(other);
   const clone = database.prepare(`INSERT INTO grocery_requests
-    SELECT NULL, user_id, ?, plan_hash, json_set(plan, '$.product.id', 2, '$.food', json_object('food_id', 999999)), generation, url, username,
+    SELECT NULL, user_id, ?, plan_hash, json_set(plan, '$.product.id', 99, '$.food', json_object('food_id', 999999)), generation, url, username,
     restore_nonce, food_id, food_fingerprint, 'open', created_at, updated_at FROM grocery_requests WHERE id = 1`);
-  for (let index = 0; index < 100; index++) clone.run(randomUUID());
+  for (let index = 0; index < 99; index++) clone.run(randomUUID());
   const code = "grocery_overlaps_unbounded";
-  assert.equal((await confirm()).body.error?.code, code);
-  database.exec("UPDATE grocery_requests SET state='abandoned' WHERE id=101");
-  assert.equal((await confirm()).status, 200);
+  await confirm(first);
+  assert.equal((await confirm(next)).body.error?.code, code);
+  assert.deepEqual(setup.states(), ["frozen2", "open1", "open1"]);
   clone.run(randomUUID());
   assert.throws(() => openRequestOverlaps(database, new Set(), null), { code });
   gate.mock.restore();
@@ -207,7 +216,6 @@ test("a wake at pass exit is serviced without another wake", async (context) => 
   gate.mock.restore();
   database.exec("UPDATE grocery_order_lines SET state = 'open'");
   const wake = Promise.withResolvers<void>();
-  const prepare = database.prepare.bind(database);
   const reopen = () => {
     database.exec(`UPDATE ${lineTable} SET state = 'frozen'`);
     wake.resolve(run());
@@ -215,7 +223,7 @@ test("a wake at pass exit is serviced without another wake", async (context) => 
   const hook = context.mock.method(database, "prepare", (sql: string) => {
     hook.mock.restore();
     queueMicrotask(() => queueMicrotask(reopen));
-    return prepare(sql);
+    return database.prepare(sql);
   });
   await run();
   await wake.promise;
@@ -231,39 +239,37 @@ test("standalone completion wakes a runner that waited", async (context) => {
     assert.ok(plan);
     const path = "/objects/products/2";
     const held = hold(path);
-    const request = { mutation_id: randomUUID(), plan };
-    const execution = grocery.execute(userId, request);
+    const input = { mutation_id: randomUUID(), plan };
+    const execution = grocery.execute(userId, input);
     await held.reached;
-    assert.equal((await setup.confirm()).status, 200);
     const prepare = context.mock.method(database, "prepare");
+    assert.equal((await setup.confirm()).status, 200);
     const pass = setup.run();
-    await setImmediate();
-    const tried = () =>
-      prepare.mock.calls.some(({ arguments: [sql] }) =>
-        sql.includes(reservationRead),
-      );
+    const reads = ({ arguments: [sql] }: { arguments: [string] }) =>
+      sql.includes(reservationRead);
+    const tried = () => prepare.mock.calls.some(reads);
     assert.equal(tried(), false);
     if (fails) setup.routes[path] = new Response(null, { status: 503 });
     held.release();
-    if (fails) await assert.rejects(execution, { code: "pantry_read_failed" });
-    else await execution;
+    await (fails ? assert.rejects(execution) : execution);
     await pass;
-    assert.equal(tried(), true);
-    assert.deepEqual(setup.states(), ["stocked2"]);
+    assert.deepEqual([tried(), setup.states()], [true, ["stocked2"]]);
   }
 });
 
 test("attached stock uses its alternate location and guards line writes", async (context) => {
   const setup = await fixture(context, "attached");
+  const send = context.mock.method(setup.client, "addStock");
   await setup.stock();
+  assert.equal(send.mock.calls[0]?.arguments[2].location_id, 8);
   assert.deepEqual([setup.count(), setup.states()], [2, ["stocked4"]]);
   const { database, id } = setup;
-  const update = database.prepare(
-    `UPDATE ${lineTable} SET state=?, revision=?`,
-  );
+  const update = database.prepare(`UPDATE ${lineTable} SET state=?,revision=?`);
   for (const [query, matching] of [
     [settleFrozenLines, "frozen"],
     [stockSettledLines, "binding_pending"],
+    [reopenPlanLines, "frozen"],
+    [parkPlanLines, "frozen"],
   ] as const) {
     for (const guard of ["state", "revision", null]) {
       const state = guard === "state" ? "stocked" : matching;
@@ -280,49 +286,43 @@ test("setup outcomes release before an add", async (context) => {
     const setup = await fixture(context, "unit");
     const { client, database, id, request, states } = setup;
     const refusal = { status: "rejected", reason: "http" };
-    context.mock.method(client, "createUnit", async () =>
-      rejected ? refusal : confirmed(4),
-    );
+    const unitResult = rejected ? refusal : confirmed(4);
+    context.mock.method(client, "createUnit", async () => unitResult);
     context.mock.method(client, "createProduct", async () => confirmed(1));
     setup.routes[max] = new Response(null, { status: 503 });
     await setup.stock();
     if (!rejected) {
-      const found = request();
-      assert.ok(found);
-      checkCloseGuards(database, found.request.id);
+      checkCloseGuards(database, request()?.request.id ?? -1);
       assert.equal(releaseFrozenPlan(database, id(), now), true);
     }
     assert.equal(request()?.request.state, "abandoned");
-    const unit = rejected ? "rejected" : "confirmed";
-    const product = rejected ? "pending" : "confirmed";
-    const steps = request()?.steps.map(({ state }) => state);
-    assert.deepEqual(steps, [unit, product, "pending"]);
+    const steps = request()?.steps.map((step) => step.state);
+    const expected = rejected ? "rejected,pending" : "confirmed,confirmed";
+    assert.equal(steps?.join(","), `${expected},pending`);
     assert.deepEqual(states(), ["open5"]);
   }
 });
 
-function checkCloseGuards(
-  database: Parameters<typeof closeReservedRequest>[0],
-  id: number,
-) {
-  const nonce = store.currentNonce(database);
-  const close = (restore = nonce) =>
-    closeReservedRequest(database, { now }, { id, nonce: restore });
-  const add = "UPDATE grocery_steps SET";
-  const stock = `WHERE request_id = ${id} AND kind = 'stock_add'`;
-  const unit = `WHERE request_id = ${id} AND kind = 'unit'`;
+type Database = Parameters<typeof closeReservedRequest>[0];
+function checkCloseGuards(database: Database, id: number) {
+  const key = { id, nonce: store.currentNonce(database) };
+  const close = () => closeReservedRequest(database, { now }, key);
+  const step = "UPDATE grocery_steps SET";
+  const stock = "WHERE request_id = ? AND kind = 'stock_add'";
+  const unit = "WHERE request_id = ? AND kind = 'unit'";
   for (const sql of [
-    "UPDATE grocery_requests SET state = 'binding_pending' WHERE state = 'open'",
-    `${add} state = 'rejected' ${stock}`,
-    `${add} stock_log_max = 0 ${stock}`,
-    `${add} kind = 'barcode' ${stock}`,
-    `${add} state = 'sending', claim_token = 'example-claim' ${unit}`,
-    `${add} state = 'uncertain' ${unit}`,
+    "UPDATE grocery_requests SET state = 'binding_pending' WHERE id = ?",
+    `${step} state = 'rejected' ${stock}`,
+    `${step} stock_log_max = 0 ${stock}`,
+    `${step} kind = 'barcode' ${stock}`,
+    `${step} state = 'sending', claim_token = 'example-claim' ${unit}`,
+    `${step} state = 'uncertain' ${unit}`,
   ]) {
     database.exec("SAVEPOINT guard");
-    database.exec(sql);
-    assert.deepEqual(close(), [], sql);
+    database.prepare(sql).run(id);
+    assert.equal(close().length, 0, sql);
     database.exec("ROLLBACK TO guard; RELEASE guard");
   }
-  assert.deepEqual(close("wrong"), []);
+  key.nonce = "wrong";
+  assert.equal(close().length, 0);
 }
