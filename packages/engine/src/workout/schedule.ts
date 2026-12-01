@@ -24,6 +24,7 @@ export const movement = zod.strictObject({
   rir: text(40).optional(),
   rest_s: text(40).optional(),
   note: text(200).optional(),
+  superset: sessionKey.optional(),
 });
 const session = zod.strictObject({
   name: text(80),
@@ -83,7 +84,7 @@ export const scheduleDocument = zod
       if (!keys.has(key)) refuse(path, `unknown session ${key}`);
     };
     document.rotation.forEach((key, index) => known(key, ["rotation", index]));
-    for (const [name, entry] of Object.entries(document.sessions))
+    for (const [name, entry] of Object.entries(document.sessions)) {
       entry.alternates?.forEach((key, index) => {
         const path = ["sessions", name, "alternates", index];
         if (key === name) refuse(path, `${name} cannot be its own alternate`);
@@ -91,6 +92,36 @@ export const scheduleDocument = zod
           refuse(path, `duplicate alternate ${key}`);
         else known(key, path);
       });
+      const groups = new Map<
+        string,
+        { first: number; last: number; firstMovement: string }
+      >();
+      entry.movements.forEach(({ name: movementName, superset }, index) => {
+        if (superset === undefined) return;
+        const group = groups.get(superset);
+        if (!group)
+          groups.set(superset, {
+            first: index,
+            last: index,
+            firstMovement: movementName,
+          });
+        else {
+          if (group.last !== index - 1)
+            refuse(
+              ["sessions", name, "movements", index, "superset"],
+              `Superset ${superset} in session ${name} must be consecutive (movement ${movementName})`,
+            );
+          group.last = index;
+        }
+      });
+      for (const [superset, { first, last, firstMovement }] of groups) {
+        if (first === last)
+          refuse(
+            ["sessions", name, "movements", first, "superset"],
+            `Superset ${superset} in session ${name} needs at least two entries (movement ${firstMovement})`,
+          );
+      }
+    }
     if (document.next_session !== null)
       known(document.next_session, ["next_session"]);
     const dates = new Set<string>();

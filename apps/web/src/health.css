@@ -240,6 +240,7 @@
 }
 
 .guide-tile,
+.guide-superset,
 .guide-movement {
   padding: var(--spacing-3) var(--spacing-4);
   border: 1px solid var(--color-border);
@@ -286,6 +287,14 @@
   overflow: auto;
   overscroll-behavior: contain;
   min-height: 0;
+}
+.guide-superset {
+  display: grid;
+  gap: var(--spacing-2);
+}
+.guide-superset > .guide-movement {
+  border: 0;
+  padding: var(--spacing-2);
 }
 .guide-movement {
   display: grid;
