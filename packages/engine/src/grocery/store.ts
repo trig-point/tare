@@ -360,9 +360,10 @@ function decide(
     const database = scopeDatabase(scope);
     const request = readRequestById(database, { id: decision.requestId });
     const reservedDecision = isRunnerId(key.mutation_id);
+    const reservedRequest = !!request && isRunnerId(request.mutation_id);
     if (
-      (reservedDecision && decision.kind !== "bind") ||
-      (request && isRunnerId(request.mutation_id) && !reservedDecision)
+      reservedDecision !== reservedRequest ||
+      (reservedDecision && decision.kind !== "bind")
     )
       throw new OperationError(409, "grocery_reserved");
     if (request) {

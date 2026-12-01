@@ -15,7 +15,7 @@ import {
   legacyGroceryPlan,
 } from "../src/grocery/flow.ts";
 import { groceryOperations } from "../src/grocery/operations.ts";
-import { newRunnerId } from "../src/grocery/reserved-ids.ts";
+import { newRunnerId, runnerIdPattern } from "../src/grocery/reserved-ids.ts";
 import * as store from "../src/grocery/store.ts";
 import { createGroceryClient } from "../src/grocy/grocery.ts";
 import { executeOperation } from "../src/operations/registry.ts";
@@ -1179,7 +1179,7 @@ const reservedGrocery = { code: "grocery_reserved", status: 409 };
 
 test("reserved grocery ids are refused at every public entry", async (context) => {
   const harness = await runner(context);
-  const { admin, wired } = harness;
+  const { admin, database, wired } = harness;
   const service = wired.grocery as GroceryService;
   const userId = admin.user.id;
   const agent = await mcpSession(context, harness, userId);
@@ -1224,33 +1224,77 @@ test("reserved grocery ids are refused at every public entry", async (context) =
     assert.throws(() => service.abandon(userId, input), reservedGrocery);
   }
   assert.equal(harness.posts(), 0);
+  const result = await service.executeReserved(userId, request);
+  assert.equal(result.request?.state, "completed");
+  const rows = database
+    .prepare("SELECT decision, mutation_id FROM grocery_decisions")
+    .all();
+  const [bind] = rows as { decision: string; mutation_id: string }[];
+  assert.equal(rows.length, 1);
+  assert.equal(bind?.decision, "bind");
+  assert.match(bind.mutation_id, runnerIdPattern);
+  const replay = await service.executeReserved(userId, request);
+  assert.equal(replay.request?.state, "completed");
 });
 
-test("migration 0065 accepts a clean database and rejects a pre-existing runner id", async (context) => {
-  const { admin, database, propose, grocyState, wired } = await runner(context);
-  const forget = database.prepare(
-    "DELETE FROM schema_migrations WHERE name = ?",
-  );
-  forget.run("0065_grocery_reserved_id_assertion.sql");
-  grocyState.loseAdd = true;
-  const { plan } = (await propose(rice)).body;
-  const service = wired.grocery as GroceryService;
-  const request = { mutation_id: newRunnerId(), plan };
-  await service.executeReserved(admin.user.id, request);
-  assert.throws(
-    () => applyMigrations(database),
-    /CHECK constraint failed: ok = 1/,
-  );
+test("migration 0065 rejects collisions in all three tables", async (context) => {
+  for (const table of ["request", "decision", "batch"]) {
+    const { admin, database, propose, grocyState, wired } =
+      await runner(context);
+    const userId = admin.user.id;
+    const reserved = newRunnerId();
+    const service = wired.grocery as GroceryService;
+    const { plan } = (await propose(rice)).body;
+    database
+      .prepare("DELETE FROM schema_migrations WHERE name = ?")
+      .run("0065_grocery_reserved_id_assertion.sql");
+    if (table === "request") {
+      grocyState.loseAdd = true;
+      await service.executeReserved(userId, { mutation_id: reserved, plan });
+    } else if (table === "decision") {
+      await service.execute(userId, { mutation_id: mutation(1), plan });
+      database
+        .prepare(
+          "INSERT INTO grocery_decisions SELECT user_id, ?, ?, id, NULL, 'bind', 'completed', created_at FROM grocery_requests",
+        )
+        .run(reserved.toUpperCase(), "a".repeat(64));
+    } else {
+      database
+        .prepare(
+          "INSERT INTO grocery_batches (id, user_id, state, generation, restore_nonce) VALUES (1, ?, 'active', 1, ?)",
+        )
+        .run(userId, plan.restore_nonce);
+      database.exec(
+        "INSERT INTO grocery_batch_lines (batch_id, number, state) VALUES (1, 1, 'draft')",
+      );
+      database
+        .prepare(
+          "INSERT INTO grocery_batch_request_ids (user_id, mutation_id, batch_id, line_number) VALUES (?, ?, 1, 1)",
+        )
+        .run(userId, reserved);
+    }
+    assert.throws(
+      () => applyMigrations(database),
+      /CHECK constraint failed: ok = 1/,
+      table,
+    );
+  }
 });
 
 test("public status omits reserved requests while the store keeps them open", async (context) => {
   const harness = await runner(context);
-  const { admin, database, propose, status, grocyState, wired } = harness;
-  const { plan } = (await propose(rice)).body;
+  const { admin, database, propose, status, tables, grocyState, wired } =
+    harness;
+  seed(tables);
+  const { plan } = (await propose(reuse)).body;
   const userId = admin.user.id;
   const service = wired.grocery as GroceryService;
   grocyState.loseAdd = true;
-  await service.executeReserved(userId, { mutation_id: newRunnerId(), plan });
+  const reserved = newRunnerId();
+  await service.executeReserved(userId, { mutation_id: reserved, plan });
+  const next = (await propose(reuse)).body.plan;
+  assert.deepEqual(groceryPlan.parse(next).overlaps, [reserved]);
+  assert.equal(legacyGroceryPlan.safeParse(next).success, false);
   const agent = await mcpSession(context, harness, userId);
   assert.deepEqual((await status({})).body.open, []);
   const listing = await agent.callTool({ name: "read_grocery", arguments: {} });
@@ -1275,15 +1319,45 @@ test("reserved requests refuse a recorded decision before replay", async (contex
       "INSERT INTO grocery_decisions SELECT user_id, ?, ?, id, NULL, 'bind', 'completed', created_at FROM grocery_requests WHERE id = ?",
     )
     .run(input.mutationId, "a".repeat(64), requestId);
-  assert.throws(
-    () => store.abandonGrocery(database, input, clock),
-    reservedGrocery,
-  );
   const restoreNonce = plan.restore_nonce;
   const proof = { object_id: 1 };
-  const adopt = { ...input, number: 1, restoreNonce, proof };
-  assert.throws(
-    () => store.adoptGroceryStep(database, adopt, clock),
-    reservedGrocery,
-  );
+  const reservedDecision = { ...input, mutationId: reserved.toUpperCase() };
+  for (const decision of [input, reservedDecision]) {
+    const adopt = { ...decision, number: 1, restoreNonce, proof };
+    assert.throws(
+      () => store.abandonGrocery(database, decision, clock),
+      reservedGrocery,
+    );
+    assert.throws(
+      () => store.adoptGroceryStep(database, adopt, clock),
+      reservedGrocery,
+    );
+  }
+
+  const ordinary = {
+    ...reuse,
+    product: { create: { name: "Example oats" } },
+    barcode: null,
+  };
+  const unit = { id: 10 };
+  const { plan: ordinaryPlan } = (
+    await propose({ ...ordinary, unit, location: unit })
+  ).body;
+  await service.execute(userId, {
+    mutation_id: mutation(2),
+    plan: ordinaryPlan,
+  });
+  const ordinaryRequest = store.readGrocery(database, userId, mutation(2));
+  assert.ok(ordinaryRequest);
+  const binding = {
+    product_id: 11,
+    stock_unit_id: 10,
+    quantity_per_serving: 1,
+  };
+  const bind = { ...reservedDecision, restoreNonce, expected: null, binding };
+  for (const requestId of [ordinaryRequest.request.id, -1]) {
+    const decide = () =>
+      store.bindGrocery(database, { ...bind, requestId }, clock);
+    assert.throws(decide, reservedGrocery);
+  }
 });
