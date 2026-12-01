@@ -78,20 +78,6 @@ export function WorkoutGuideEntry({
   const today = schedule.data;
   const scheduled =
     today && today.day === day && today.movements.length ? today : null;
-  const alternateKey =
-    scheduled?.session === active?.session ? null : active?.session;
-  const alternate = useQuery({
-    ...liveRefresh,
-    queryKey: [...scheduledWorkoutKey(person), active?.day, alternateKey],
-    queryFn: ({ signal }) =>
-      readScheduledWorkout(signal, alternateKey ?? undefined),
-    enabled: online && active?.day === day && Boolean(alternateKey),
-  });
-  const current = alternateKey ? alternate.data : scheduled;
-  const workout =
-    active && current?.day === active.day && current.session === active.session
-      ? current
-      : active;
   if (!scheduled && !active)
     return schedule.isError ? (
       <output className="body-note">Couldn’t load workout</output>
@@ -109,20 +95,14 @@ export function WorkoutGuideEntry({
         choose.mutate({ workout, key, request: latest.current.request });
       }}
     >
-      {workout && (
-        <DialogContent
-          className="guide-screen"
-          aria-describedby={undefined}
-          showCloseButton={false}
-        >
-          <GuideSession
-            person={person}
-            workout={workout}
-            online={online}
-            refresh={refresh}
-            close={() => setActive(null)}
-          />
-        </DialogContent>
+      {active && (
+        <GuideSession
+          person={person}
+          workout={active}
+          online={online}
+          refresh={refresh}
+          close={() => setActive(null)}
+        />
       )}
     </GuideTile>
   );
@@ -181,7 +161,7 @@ export function GuideTile({
   );
 }
 
-export function GuideSession({
+function GuideSession({
   person,
   workout,
   online,
@@ -371,7 +351,11 @@ export function GuideSession({
     );
   };
   return (
-    <>
+    <DialogContent
+      className="guide-screen"
+      aria-describedby={undefined}
+      showCloseButton={false}
+    >
       <header className="body-head">
         <DialogTitle>{workout.name}</DialogTitle>
         {rest !== null && (
@@ -387,14 +371,14 @@ export function GuideSession({
         {!online && <p className="body-note">Offline</p>}
         {message && <p role="alert">{message}</p>}
         {movementBlocks(workout.movements).map((block) => {
-          const movements = block.map((movement, index) =>
-            renderMovement(movement, index === block.length - 1),
+          const movements = block.map(({ movement, startsRest }) =>
+            renderMovement(movement, startsRest),
           );
           return movements.length > 1 ? (
             <section
               key={movements[0]?.key}
               className="guide-superset"
-              aria-label={`Superset: ${block.map(({ name }) => name).join(" + ")}`}
+              aria-label={`Superset: ${block.map(({ movement }) => movement.name).join(" + ")}`}
             >
               {movements}
             </section>
@@ -451,7 +435,7 @@ export function GuideSession({
           </>
         )}
       </footer>
-    </>
+    </DialogContent>
   );
 }
 function RestTimer({ end, onEnd }: { end: number; onEnd: () => void }) {

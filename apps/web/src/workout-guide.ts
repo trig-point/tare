@@ -52,13 +52,19 @@ export function movementBlocks(movements: PlannedMovement[]) {
   for (const movement of movements) {
     const previous = blocks.at(-1);
     if (
+      previous &&
       movement.superset !== undefined &&
-      previous?.[0]?.superset === movement.superset
+      previous[0]?.superset === movement.superset
     )
       previous.push(movement);
     else blocks.push([movement]);
   }
-  return blocks;
+  return blocks.map((block) =>
+    block.map((movement, index) => ({
+      movement,
+      startsRest: index === block.length - 1,
+    })),
+  );
 }
 
 export async function readScheduledWorkout(

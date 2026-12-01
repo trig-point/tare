@@ -249,11 +249,33 @@ test("a malformed document or an unoffered session is refused over HTTP and MCP"
   }
 });
 
-test("superset keys require consecutive pairs within a session", () => {
+test("superset keys require at least two consecutive entries within each session", () => {
   const { sessions } = exampleSchedule();
   const base = sessions.legs_a.movements[0];
   const paired = { ...base, superset: "example_pair" };
   const malformed = { ...paired, superset: "Bad-Key" };
+  const pair = [paired, paired];
+  for (const [label, overrides] of [
+    ["pair", { legs_a: { ...sessions.legs_a, movements: pair } }],
+    ["three", { legs_a: { ...sessions.legs_a, movements: [...pair, paired] } }],
+    [
+      "same key in two sessions",
+      {
+        legs_a: { ...sessions.legs_a, movements: pair },
+        push_a: { ...sessions.push_a, movements: pair },
+      },
+    ],
+  ] as const) {
+    assert.equal(
+      scheduleDocument.safeParse(
+        exampleSchedule({
+          sessions: { ...sessions, ...overrides },
+        }),
+      ).success,
+      true,
+      label,
+    );
+  }
   for (const [label, movements, index] of [
     ["lone", [paired], 0],
     ["separated", [paired, base, paired], 2],

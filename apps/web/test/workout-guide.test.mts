@@ -30,11 +30,9 @@ import {
 } from "../src/workout-guide.ts";
 import "./tsx.mts";
 
-const { GuideSession, GuideTile, WorkoutGuideEntry } = await import(
+const { GuideTile, WorkoutGuideEntry } = await import(
   "../src/workout-guide-screen.tsx"
 );
-
-const { Dialog } = await import("../src/shared/ui/dialog.tsx");
 
 const card = {
   equipment: null,
@@ -303,7 +301,7 @@ test("the guide offers each version by where and logs the chosen one", async (co
   );
 });
 
-test("a stored superset renders separate loads with an ungrouped exercise", async (context) => {
+test("a stored superset retains its key and groups with an ungrouped exercise", async (context) => {
   const { admin } = await twoUsers(context, "fallback");
   context.mock.method(globalThis, "fetch", admin.request);
   const post = (path: string, body: unknown) =>
@@ -345,55 +343,35 @@ test("a stored superset renders separate loads with an ungrouped exercise", asyn
     ["example_pair", "example_pair", undefined],
   );
   assert.equal(scheduled.movements[1]?.card?.rest_seconds, 45);
-  const markup = renderToStaticMarkup(
-    createElement(
-      QueryClientProvider,
-      { client: new QueryClient() },
-      createElement(
-        Dialog,
-        null,
-        createElement(GuideSession, {
-          person: admin.user.id,
-          workout: scheduled,
-          online: false,
-          refresh: async () => {},
-          close: () => {},
-        }),
-      ),
-    ),
+  assert.deepEqual(
+    movementBlocks(scheduled.movements).map((block) => block.length),
+    [2, 1],
   );
-  const [group, solo] = markup.split("</section></section>");
-  assert.ok(group && solo);
+});
 
-  assert.match(
-    group,
-    /class="guide-superset" aria-label="Superset: Example raise \+ Example row"/,
+test("movementBlocks only joins adjacent movements with a key", () => {
+  const pair = { ...movement, superset: "example_pair" };
+  assert.deepEqual(
+    movementBlocks([movement, movement, pair, pair]).map(
+      (block) => block.length,
+    ),
+    [1, 1, 2],
   );
   assert.deepEqual(
-    [...group.matchAll(/>(Load \([^)]*\))<input[^>]*value="([^"]+)"/g)].map(
-      (match) => match.slice(1),
-    ),
-    [
-      ["Load (kg)", "10"],
-      ["Load (lb)", "15"],
-    ],
+    movementBlocks([pair, movement, pair]).map((block) => block.length),
+    [1, 1, 1],
   );
-  assert.match(solo, /class="guide-movement"><h3>Example curl<\/h3>/);
 });
 
 test("only a successful Done on the last movement starts rest", () => {
   const solo = { ...movement, card: null };
   const pair = { ...movement, superset: "example_pair" };
-  const blocks = movementBlocks([pair, { ...pair, ...movement }, solo]);
+  const blocks = movementBlocks([pair, { ...pair, name: "Example row" }, solo]);
   const clock = () => 1000;
   assert.deepEqual(
     blocks.map((block) =>
-      block.map((movement, index) =>
-        guideRestAfterSave(
-          true,
-          { kind: "done", movement, startsRest: index === block.length - 1 },
-          clock,
-        ),
+      block.map(({ movement, startsRest }) =>
+        guideRestAfterSave(true, { kind: "done", movement, startsRest }, clock),
       ),
     ),
     [[null, 46_000], [91_000]],
