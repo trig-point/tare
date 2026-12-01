@@ -89,6 +89,21 @@ test("confirmation refuses open requests and unrequested freezes", async (contex
   await refuse(input, stale);
   assert.equal(count(), 0);
   prepare("UPDATE grocery_order_previews SET plans = ?").run(preview);
+  const agent = await mcpSession(context, setup, setup.userId);
+  const claims = { sub: "", common_name: "example-agent" };
+  const headers = assertionHeader(await signAccessToken(claims));
+  const request = { method: "POST", headers, body: JSON.stringify(input) };
+  const service = await setup.app.request(path, request);
+  assert.equal(service.status, 403);
+  assert.equal((await service.json()).error.code, "forbidden");
+  const operation = "confirm_grocery_order";
+  assert.ok(
+    !(await agent.listTools()).tools.some(({ name }) => name === operation),
+  );
+  for (const mode of ["access", "fallback"] as const)
+    assert.ok(agentOperationsFor(mode).every(({ name }) => name !== operation));
+  assert.ok(isGroceryOperation(operation));
+
   const firstRead = setup.hold(productPath);
   const first = confirm(input);
   await firstRead.reached;
@@ -204,17 +219,4 @@ test("the default freeze flag refuses before any Grocy reads", async (context) =
   assert.equal(setup.calls.length, before);
   assert.deepEqual([count(), state()], [0, "active"]);
   assert.equal((await json(setup.member, path, input)).status, 403);
-  const claims = { sub: "", common_name: "example-agent" };
-  const headers = assertionHeader(await signAccessToken(claims));
-  const body = JSON.stringify(input);
-  const request = { method: "POST", headers, body };
-  const service = await setup.app.request(path, request);
-  assert.equal(service.status, 403);
-  const agent = await mcpSession(context, setup, setup.userId);
-  const operation = "confirm_grocery_order";
-  const { tools } = await agent.listTools();
-  assert.ok(tools.every(({ name }) => name !== operation));
-  for (const mode of ["access", "fallback"] as const)
-    assert.ok(agentOperationsFor(mode).every(({ name }) => name !== operation));
-  assert.ok(isGroceryOperation(operation));
 });
