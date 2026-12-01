@@ -467,13 +467,6 @@ test("grocery line routes are owner-only browser operations", async (context) =>
 const renamedName = "Renamed crisps";
 const serving = { name, kcal: 120, serving_unit: "g", serving_size: 100 };
 const label = { ...serving, provenance: "label", source: "Example label" };
-const emptyCandidates = {
-  status: "ok" as const,
-  foods: [],
-  malformed: 0,
-  noBasis: 0,
-};
-
 test("a rescan cannot promote kcal entered against a drifted pick", async (context) => {
   const { post, initial, database } = await setup(context);
   const scanned = (await post("scan", initial, barcode)).body.batch;
@@ -492,17 +485,13 @@ test("a rescan cannot promote kcal entered against a drifted pick", async (conte
   assert.ok(repicked.blockers.includes("missing_kcal"));
 });
 
-test("search preserves a USDA failure when the second request succeeds", async (context) => {
+test("search preserves a USDA failure when the second request fails differently", async (context) => {
   const { initial, post, lookup } = await setup(context);
-  context.mock.method(lookup.usda, "search", async () => ({
-    status: "error",
-    reason: "http",
-    statusCode: 429,
-  }));
-  context.mock.method(
-    lookup.usda,
-    "searchCandidates",
-    async () => emptyCandidates,
+  const failure = (statusCode: number) =>
+    ({ status: "error", reason: "http", statusCode }) as const;
+  context.mock.method(lookup.usda, "search", async () => failure(429));
+  context.mock.method(lookup.usda, "searchCandidates", async () =>
+    failure(503),
   );
   context.mock.method(lookup.off, "searchName", async () => miss);
   const { body } = await post("search", initial);
@@ -558,6 +547,26 @@ test("name search discards a late USDA candidate response before staging", async
   assert.equal((await pending).body.error.code, "grocery_batch_changed");
   assert.equal(consume.mock.callCount(), 0);
   assert.deepEqual(await request(), renamed);
+});
+
+test("a late exact OFF name match cannot populate the cache", async (context) => {
+  const { initial, post, lookup, database } = await setup(context);
+  const reply = await lookup.off.lookupBarcode(expanded);
+  const count = database.prepare("SELECT count(*) FROM source_foods").pluck();
+  const before = count.get();
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  context.mock.method(lookup.off, "searchName", async () => {
+    entered.resolve();
+    await release.promise;
+    return reply;
+  });
+  const pending = post("search", initial);
+  await entered.promise;
+  await post("rename", initial, { name: renamedName });
+  release.resolve();
+  await denied(pending, 409, "grocery_batch_changed");
+  assert.equal(count.get(), before);
 });
 
 test("only a label-backed owned food accepts zero kcal", async (context) => {

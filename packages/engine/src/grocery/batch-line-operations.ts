@@ -358,10 +358,11 @@ export const groceryBatchLineOperations = [
           }
         } catch (error) {
           if (!(error instanceof CandidateError)) throw error;
-          result.sources.usda =
-            error.code === "lookup_rate_limited"
-              ? "rate_limited"
-              : "unavailable";
+          if (result.sources.usda !== "rate_limited")
+            result.sources.usda =
+              error.code === "lookup_rate_limited"
+                ? "rate_limited"
+                : "unavailable";
         }
       }
       return line.stage(result, {}, candidates);
