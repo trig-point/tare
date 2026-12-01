@@ -356,7 +356,6 @@ export const groceryBatchLineOperations = [
                 name: evidenceName(candidateName),
               });
           }
-          result.sources.usda = "ok";
         } catch (error) {
           if (!(error instanceof CandidateError)) throw error;
           result.sources.usda =
@@ -393,19 +392,8 @@ export const groceryBatchLineOperations = [
         line.guard(JSON.stringify(draft));
         const owner = { id: draft.food_id, user_id: line.owner.userId };
         const food = editOwnedFood(scope, owner, { kcal: input.kcal });
-        if (input.kcal === 0) {
-          const source =
-            food.source_food_id &&
-            selectSourceFood(database, { id: food.source_food_id });
-          if (
-            food.provenance !== "label" &&
-            (!source ||
-              source.provenance !== "verified" ||
-              source.serving_size !== food.serving_size ||
-              source.serving_unit !== food.serving_unit)
-          )
-            throw new OperationError(400, "unverified_zero_kcal");
-        }
+        if (input.kcal === 0 && food.provenance !== "label")
+          throw new OperationError(400, "unverified_zero_kcal");
       });
       return line.commit(undefined);
     },
