@@ -7,7 +7,7 @@ import {
   ownedFoodInput,
   ownedFoodValues,
 } from "../foods/create.ts";
-import type { GrocyResult } from "../grocy/client.ts";
+import type { GrocyFailure, GrocyResult } from "../grocy/client.ts";
 import type { GrocyConfig } from "../grocy/config.ts";
 import {
   type createGroceryClient,
@@ -79,6 +79,30 @@ export const groceryPlan = legacyGroceryPlan.extend({
 });
 type Input = z.output<typeof groceryInput>;
 type Plan = z.output<typeof groceryPlan>;
+type BatchIntent = Pick<Plan, "unit" | "location" | "product" | "barcode">;
+
+export const normalizedGroceryName = (value: string) =>
+  value.trim().replace(/\s+/g, " ").toLowerCase();
+
+type BatchTarget = BatchIntent["unit" | "location" | "product"];
+
+function substitutedTargetChanged(
+  expected: BatchTarget | undefined,
+  input: BatchTarget,
+  actual: { name: string; name_plural?: string | null } | null | undefined,
+) {
+  if (!expected || !("create" in expected) || !("id" in input) || !actual)
+    return false;
+  const same = (left: string, right: string | null | undefined) =>
+    right != null &&
+    normalizedGroceryName(left) === normalizedGroceryName(right);
+  return (
+    !same(expected.create.name, actual.name) ||
+    ("name_plural" in expected.create &&
+      !same(expected.create.name_plural, actual.name_plural))
+  );
+}
+
 export const canonical = (plan: Plan) =>
   JSON.stringify(groceryPlan.parse(plan));
 export const addOf = (plan: Plan, locationId: number) => ({
@@ -218,6 +242,17 @@ const bindDecision = (mutationId: string) => {
   return isRunnerId(mutationId) ? `r${derived.slice(1)}` : derived;
 };
 
+export type GroceryRunStop =
+  | GrocyFailure["reason"]
+  | "response_withheld"
+  | "uncertain"
+  | "pantry_stopping"
+  | "pantry_read_failed"
+  | "grocery_plan_changed"
+  | "grocery_product_changed"
+  | "grocery_step_not_claimable"
+  | "grocery_claim_lost";
+
 export type GroceryService = ReturnType<typeof createGroceryService>;
 
 export function createGroceryService({
@@ -285,6 +320,8 @@ export function createGroceryService({
     options?: OperationOptions,
     linked = false,
     checkProductLocation = false,
+    batchIntent?: BatchIntent,
+    ownMutationId?: string,
   ) {
     admit(userId);
     const row = readConnection(database);
@@ -327,6 +364,8 @@ export function createGroceryService({
           : "unit_exists",
         "id" in input.unit ? input.unit.id : unit?.id,
       );
+    if (substitutedTargetChanged(batchIntent?.unit, unitInput, unit))
+      flag("unit_changed");
     const locationInput = input.location;
     const location =
       "id" in locationInput
@@ -347,6 +386,10 @@ export function createGroceryService({
           : "location_exists",
         "id" in input.location ? input.location.id : location?.id,
       );
+    if (
+      substitutedTargetChanged(batchIntent?.location, locationInput, location)
+    )
+      flag("location_changed");
     const productInput = input.product;
     const product =
       "id" in productInput
@@ -362,13 +405,25 @@ export function createGroceryService({
       flag(product ? "product_inactive" : "product_missing", input.product.id);
     else if (product.enable_tare_weight_handling === 1)
       flag("product_tare", product.id);
-    else if (!("id" in input.unit) || product.qu_id_stock !== input.unit.id)
-      flag("unit_mismatch", product.qu_id_stock);
-    else if (
-      checkProductLocation &&
-      (!("id" in input.location) || product.location_id !== input.location.id)
-    )
-      flag("product_changed", product.id);
+    else {
+      const unitMismatch =
+        !("id" in input.unit) || product.qu_id_stock !== input.unit.id;
+      // A stock-only batch reaches run's live check before it can claim a write.
+      const deferUnitCheck =
+        batchIntent &&
+        !input.barcode &&
+        "id" in input.unit &&
+        "id" in input.location;
+      if (unitMismatch && !deferUnitCheck)
+        flag("unit_mismatch", product.qu_id_stock);
+      else if (
+        checkProductLocation &&
+        (!("id" in input.location) || product.location_id !== input.location.id)
+      )
+        flag("product_changed", product.id);
+    }
+    if (substitutedTargetChanged(batchIntent?.product, productInput, product))
+      flag("product_changed");
     const format = options?.trustedBarcodeFormat;
     let barcode =
       !linked && input.barcode
@@ -440,7 +495,7 @@ export function createGroceryService({
       },
       overlaps: [],
     });
-    if (!linked) plan.overlaps = overlaps(plan, null);
+    if (!linked) plan.overlaps = overlaps(plan, ownMutationId ?? null);
     if (plan.overlaps.some(isRunnerId)) flag("reserved_overlap");
     return groceryProposal.parse({
       outcome: issues.length ? "blocked" : "plan",
@@ -723,12 +778,12 @@ export function createGroceryService({
     resumed: boolean,
     options?: OperationOptions,
     fence?: BatchFence,
-  ) {
+  ): Promise<GroceryRunStop | { bindingStop: string | null } | null> {
     while (true) {
       const found = store.readGrocery(database, owner, mutationId);
       if (!found) throw new Error("Grocery request missing");
       if (found.request.state === "binding_pending")
-        return bind(mutationId, fence);
+        return { bindingStop: bind(mutationId, fence) };
       const next = found.steps.find(
         (step) => step.state !== "confirmed" && step.state !== "adopted",
       );
@@ -794,7 +849,11 @@ export function createGroceryService({
     }
   }
 
-  type ExecutionRequest = { mutation_id: string; plan: Plan };
+  type ExecutionRequest = {
+    mutation_id: string;
+    plan: Plan;
+    batchIntent?: BatchIntent;
+  };
 
   async function execute(
     userId: number,
@@ -802,7 +861,7 @@ export function createGroceryService({
     options?: OperationOptions,
     fence?: BatchFence,
   ) {
-    refuseReserved(request.mutation_id);
+    if (!fence) refuseReserved(request.mutation_id);
     return executePlan(userId, request, options, fence);
   }
 
@@ -822,7 +881,7 @@ export function createGroceryService({
     options?: OperationOptions,
     fence?: BatchFence,
   ) {
-    const format = options?.trustedBarcodeFormat;
+    const format = fence ? undefined : options?.trustedBarcodeFormat;
     const { plan } = request;
     const input =
       format && plan.barcode
@@ -859,7 +918,7 @@ export function createGroceryService({
     const admitted = { mutationId, hash };
     active = admitted;
     const work = (async () => {
-      if (!known) {
+      if (!known || (fence && store.unclaimed(known))) {
         const {
           food_seen: _food,
           generation: _generation,
@@ -868,41 +927,61 @@ export function createGroceryService({
           overlaps: _overlaps,
           ...rest
         } = input.plan;
-        const fresh = await propose(userId, rest, {
-          ...options,
-          trustedBarcodeFormat: rest.barcode?.format,
-        });
+        const batchIntent = fence ? input.batchIntent : undefined;
+        const barcode = batchIntent?.barcode ?? rest.barcode;
+        const fresh = await propose(
+          userId,
+          { ...rest, barcode },
+          {
+            ...options,
+            trustedBarcodeFormat: barcode?.format,
+          },
+          false,
+          !!batchIntent &&
+            "create" in batchIntent.product &&
+            "id" in rest.product,
+          batchIntent,
+          mutationId,
+        );
         if (!fresh.plan || canonical(fresh.plan) !== text)
           throw new OperationError(409, "grocery_plan_changed");
         if (stopping) throw new OperationError(503, "pantry_stopping");
-        writeTransaction(database, (scope) => {
-          const stored = store.insertGroceryRequest(
-            scope,
-            {
-              ownerId,
-              userId,
-              mutationId,
-              plan: text,
-              fence,
-              generation: input.plan.generation,
-              restoreNonce: input.plan.restore_nonce,
-              steps: fresh.steps,
-              food:
-                "food_id" in input.plan.food
-                  ? input.plan.food
-                  : { values: ownedFoodValues(input.plan.food.create) },
-            },
-            clock,
-          );
-          // A reset or food edit during the re-proposal's Grocy reads rolls the insert back.
-          if (!frozen(scopeDatabase(scope), input.plan, stored.request))
-            throw new OperationError(409, "grocery_plan_changed");
-        });
+        if (!known)
+          writeTransaction(database, (scope) => {
+            const stored = store.insertGroceryRequest(
+              scope,
+              {
+                ownerId,
+                userId,
+                mutationId,
+                plan: text,
+                fence,
+                generation: input.plan.generation,
+                restoreNonce: input.plan.restore_nonce,
+                steps: fresh.steps,
+                food:
+                  "food_id" in input.plan.food
+                    ? input.plan.food
+                    : { values: ownedFoodValues(input.plan.food.create) },
+              },
+              clock,
+            );
+            // A reset or food edit during the re-proposal's Grocy reads rolls the insert back.
+            if (!frozen(scopeDatabase(scope), input.plan, stored.request))
+              throw new OperationError(409, "grocery_plan_changed");
+          });
       }
+      const stopped = await run(
+        mutationId,
+        input.plan,
+        !!known,
+        options,
+        fence,
+      );
       return view(
         userId,
         mutationId,
-        await run(mutationId, input.plan, !!known, options, fence),
+        stopped && typeof stopped === "object" ? stopped.bindingStop : stopped,
         null,
         readAs,
       );

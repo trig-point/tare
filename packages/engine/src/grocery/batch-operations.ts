@@ -7,6 +7,7 @@ import {
 } from "../operations/registry.ts";
 import { configuredEgressPredicate } from "../pantry/egress.ts";
 import { confirmGroceryBatch } from "./batch-confirm.ts";
+import { runGroceryBatchLine } from "./batch-runner.ts";
 import {
   endGroceryBatch,
   fieldsSchema,
@@ -100,6 +101,25 @@ export function batchResponse(
 }
 
 export const groceryBatchOperations = [
+  defineOperation({
+    ...browser,
+    name: "run_grocery_batch_line",
+    method: "POST",
+    path: `${path}/run`,
+    input: endInput.extend({ line }),
+    output: batchOutput,
+    async handler(input, context) {
+      const unsafeEgress = configuredEgressPredicate(context.config);
+      const snapshot = await runGroceryBatchLine(context.database, {
+        ...batchServices(context),
+        batchId: input.batch_id,
+        batchRevision: input.batch_revision,
+        line: input.line,
+        options: context.execution ?? { unsafeEgress },
+      });
+      return { status: 200, body: batchResponse(snapshot, unsafeEgress) };
+    },
+  }),
   defineOperation({
     ...browser,
     name: "confirm_grocery_batch",

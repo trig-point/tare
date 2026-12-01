@@ -7,7 +7,11 @@ import type { ReadBindingTokenResult } from "../queries/grocery/read-binding-tok
 import type { SelectFoodResult } from "../queries/select-food.ts";
 import { groceryBarcode } from "./barcode.ts";
 import type { Draft, DraftSource } from "./batch-store.ts";
-import { groceryInput, touches } from "./flow.ts";
+import {
+  groceryInput,
+  normalizedGroceryName as normalized,
+  touches,
+} from "./flow.ts";
 
 const { unit, location, product } = groceryInput.shape;
 const id = groceryInput.shape.food.options[0].shape.food_id;
@@ -311,8 +315,6 @@ export function lineReadiness(
   } as const;
 }
 
-const normalized = (value: string) =>
-  value.trim().replace(/\s+/g, " ").toLowerCase();
 const normalizedKey = (key: string) =>
   key.startsWith("name:") ? normalized(key) : key;
 const target = (value: z.output<typeof unit | typeof location>) =>
