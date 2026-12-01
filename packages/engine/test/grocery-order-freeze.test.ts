@@ -253,3 +253,35 @@ test("the reserved summary schema rejects private fields", () => {
   const plan = freeze.shape.plans.element.partial();
   assert.equal(plan.safeParse({ plan: "{}" }).success, false);
 });
+
+test("reserved read preserves the confirmed plan's line order", async (context) => {
+  const { requests } = await fixture(context, true);
+  const order = { ...identity, source_order_id: "grouped-order" };
+  const mappedLine = (index: number) => ({
+    ...orderLine(index, "1"),
+    issuer_product_id: "sku-0",
+    pack_text: "two tins",
+  });
+  await requests.post("", {
+    ...orderPayload,
+    ...order,
+    lines: [mappedLine(1), mappedLine(0)],
+  });
+  const selection = {
+    ...order,
+    expected_revision: 1,
+    line_ids: ["line-0", "line-1"],
+  };
+  const { body: preview } = await requests.post("/preview", selection);
+  const confirmed = await requests.confirm({
+    ...selection,
+    snapshot_id: preview.snapshot_id,
+    snapshot_hash: preview.snapshot_hash,
+  });
+  assert.equal(confirmed.status, 200);
+  const lineIds = confirmed.body.plans[0].line_ids;
+  assert.deepEqual(lineIds, ["line-1", "line-0"]);
+  const reserved = await requests.post("/reserved", order);
+  assert.equal(reserved.status, 200);
+  assert.deepEqual(reserved.body.freezes[0].plans[0].line_ids, lineIds);
+});

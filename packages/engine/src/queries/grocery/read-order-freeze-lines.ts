@@ -19,7 +19,7 @@ export function readOrderFreezeLines(
 	FROM grocery_freeze_lines AS frozen
 	JOIN grocery_order_lines AS line ON line.id = frozen.line_id
 	WHERE frozen.freeze_id IN (SELECT value FROM json_each(CAST(? AS TEXT)))
-	ORDER BY frozen.freeze_id, frozen.plan_number, line.source_line_id;
+	ORDER BY frozen.freeze_id, frozen.plan_number, line.id;
 	
 	`;
   const rows = db.prepare(sql).raw(true).all([params.freeze_ids]);
