@@ -71,7 +71,7 @@ export const listOrderOutput = z.strictObject({
 });
 
 type Pair = ReturnType<typeof connection>;
-const samePair = (left: Pair, right: Pair) =>
+export const samePair = (left: Pair, right: Pair) =>
   left.generation === right.generation &&
   left.restore_nonce === right.restore_nonce;
 type Match = z.output<typeof match>;
@@ -362,7 +362,7 @@ function groupKey(plan: Plan) {
   ]);
 }
 
-export async function previewGroceryOrder(
+export async function derivePreview(
   context: SetupContext,
   input: z.output<typeof previewOrderInput>,
 ) {
@@ -448,13 +448,16 @@ export async function previewGroceryOrder(
     const reason = refused.get(source_line_id);
     return reason ? [{ source_line_id, reason }] : [];
   });
-  const plans = kept.map(({ plan, lines }) => {
-    return {
-      line_ids: lines.map(({ source_line_id }) => source_line_id),
-      plan_hash: sha256(canonical(plan)),
-      summary: summarize(plan),
-    };
-  });
+  const approved = kept.map(({ plan, lines }) => ({
+    line_ids: lines.map(({ source_line_id }) => source_line_id),
+    plan_hash: sha256(canonical(plan)),
+    plan,
+  }));
+  const plans = approved.map(({ line_ids, plan_hash, plan }) => ({
+    line_ids,
+    plan_hash,
+    summary: summarize(plan),
+  }));
   const scope = { order_id: order.id, order_revision: order.revision };
   const snapshot_hash = plans.length
     ? sha256(
@@ -472,16 +475,13 @@ export async function previewGroceryOrder(
         }),
       )
     : null;
-  if (!samePair(pair, connection(context)))
-    throw new OperationError(409, "grocery_connection_changed");
-  const current = readOrder(database, orderKey);
-  if (current?.id !== order.id || current.revision !== order.revision)
-    throw new OperationError(409, "grocery_order_changed");
   return {
-    snapshot_id: null,
-    snapshot_hash,
-    revision: order.revision,
-    waiting,
+    order,
+    pair,
+    selected,
+    kept: approved,
     plans,
+    waiting,
+    snapshot_hash,
   };
 }

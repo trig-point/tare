@@ -11,6 +11,7 @@ import { clearBindings } from "../queries/pantry/clear-bindings.ts";
 import { clearIgnoredKeys } from "../queries/pantry/clear-ignored-keys.ts";
 import { clearLineAttachments } from "../queries/pantry/clear-line-attachments.ts";
 import { clearMappings } from "../queries/pantry/clear-mappings.ts";
+import { clearOrderPreviews } from "../queries/pantry/clear-order-previews.ts";
 import { clearProducts } from "../queries/pantry/clear-products.ts";
 import { clearRecipeLinks } from "../queries/pantry/clear-recipe-links.ts";
 import { clearStagedSetups } from "../queries/pantry/clear-staged-setups.ts";
@@ -919,6 +920,8 @@ export function createPantryService({
         clearIgnoredKeys(database);
         clearLineAttachments(database);
         clearStagedSetups(database);
+        // Readers re-check revision and connection identity. This only retires rows.
+        clearOrderPreviews(database);
         saveConnection(database, initial(row.generation + 1));
         return false;
       });
