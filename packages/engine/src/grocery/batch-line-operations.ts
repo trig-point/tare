@@ -421,6 +421,7 @@ export const groceryBatchLineOperations = [
     input: versions.extend(labelInput.shape),
     handler(input, context) {
       const line = batchLine(input, context, true);
+      line.guard(JSON.stringify(input));
       const {
         batch_id: _batchId,
         batch_revision: _batchRevision,
@@ -428,8 +429,6 @@ export const groceryBatchLineOperations = [
         line_revision: _revision,
         ...label
       } = input;
-      line.guard(label.name);
-      if (label.text !== undefined) line.guard(label.text);
       return line.commit({ label: { ...label, provenance: "label" } });
     },
   }),
@@ -440,6 +439,7 @@ export const groceryBatchLineOperations = [
     input: versions.extend(manualInput.shape),
     handler(input, context) {
       const line = batchLine(input, context, true);
+      line.guard(JSON.stringify(input));
       if (input.kcal === 0)
         throw new OperationError(400, "unverified_zero_kcal");
       const {
@@ -461,6 +461,7 @@ export const groceryBatchLineOperations = [
     input: versions.extend({ unit: stockUnitInput }),
     handler(input, context) {
       const line = batchLine(input, context, true);
+      line.guard(JSON.stringify(input));
       const { amount, stock_intent, food_id, picked_source } = line.draft;
       if (!stock_intent || amount == null) return invalid();
       if (picked_source && !food_id)
