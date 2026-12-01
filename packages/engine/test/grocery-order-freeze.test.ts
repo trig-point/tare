@@ -281,6 +281,17 @@ test("reserved reads return ordered, private snapshots for the owner", async (co
     state: "frozen",
     created_at: "2026-01-01T00:00:00.000Z",
   });
+  assert.deepEqual(
+    plans.map((plan: { number: number; line_ids: string[] }) => [
+      plan.number,
+      plan.line_ids,
+    ]),
+    [
+      [1, lineIds],
+      [2, ["line-2"]],
+    ],
+  );
+  assert.deepEqual(confirmed.body.plans[0].line_ids, lineIds);
   assert.deepEqual(plans[0], {
     ...confirmed.body.plans[0],
     line_ids: lineIds,
