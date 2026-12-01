@@ -251,33 +251,33 @@ test("USDA pick fetches an uncached choice once and reuses its row with USDA dis
   assert.equal(selection.status, 200);
   const selected = selection.body.batch;
   const snapshot = selected.lines[0];
-  assert.deepEqual(snapshot.draft.stock_confirmation, {
-    amount: 2,
-    unit: "g",
-    unit_target: { id: 1 },
-  });
-  const { stock_intent } = stocked.lines[0].draft;
-  assert.deepEqual(snapshot.draft.stock_intent, {
-    ...stock_intent,
-    stock_unit: unit.name,
-    unit: { id: unit.id },
-  });
-  const created = (await post("stock-unit", selected, { unit: { create } }))
-    .body.batch;
-  assert.deepEqual(created.lines[0].draft.stock_intent, {
-    ...stock_intent,
+  const target = { id: unit.id };
+  const evidence = { amount: 2, unit: unit.name, unit_target: target };
+  const intent = stocked.lines[0].draft.stock_intent;
+  assert.deepEqual(snapshot.draft.stock_confirmation, evidence);
+  const existingIntent = { ...intent, stock_unit: unit.name, unit: target };
+  assert.deepEqual(snapshot.draft.stock_intent, existingIntent);
+  assert.ok(!snapshot.blockers.includes("serving_basis_mismatch"));
+  const createdTarget = { create };
+  const created = await post("stock-unit", selected, { unit: createdTarget });
+  const { draft, blockers } = created.body.batch.lines[0];
+  const createdIntent = {
+    ...intent,
     stock_unit: create.name,
-    unit: { create },
+    unit: createdTarget,
+  };
+  assert.deepEqual(draft.stock_intent, createdIntent);
+  assert.deepEqual(draft.stock_confirmation, {
+    amount: 2,
+    unit: create.name,
+    unit_target: createdTarget,
   });
-  const confirmed = await post("draft", created, {
+  assert.ok(!blockers.includes("stock_unit_needs_confirmation"));
+  const confirmed = await post("draft", created.body.batch, {
     fields: { quantity_per_serving: 100 },
   });
-  assert.ok(!snapshot.blockers.includes("serving_basis_mismatch"));
-  assert.ok(
-    !confirmed.body.batch.lines[0].blockers.includes(
-      "serving_quantity_needs_confirmation",
-    ),
-  );
+  const ready = confirmed.body.batch.lines[0];
+  assert.ok(!ready.blockers.includes("serving_quantity_needs_confirmation"));
   database
     .prepare("UPDATE source_foods SET serving_size = ? WHERE source = 'usda'")
     .run(50);
