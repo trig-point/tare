@@ -86,13 +86,13 @@ export function lateTargetIsNew(question: Question) {
 export async function refreshAnswered(
   client: QueryClient,
   person: number,
-  weightLogged = false,
+  diaryChanged = false,
 ) {
   await Promise.all([
     client.invalidateQueries({ queryKey: questionsKey(person) }),
     client.invalidateQueries({ queryKey: ["find_food", person] }),
     client.invalidateQueries({ queryKey: planKey(person) }),
-    ...(weightLogged
+    ...(diaryChanged
       ? [
           client.invalidateQueries({ queryKey: todayKey(person) }),
           client.invalidateQueries({ queryKey: historyKey(person) }),

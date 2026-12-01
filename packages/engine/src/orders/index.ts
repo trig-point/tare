@@ -2,7 +2,10 @@ import type { Database } from "better-sqlite3";
 import type { Person } from "../auth/middleware.ts";
 import { scopeDatabase, type WriteScope } from "../db.ts";
 import { localDay } from "../logging/day.ts";
-import { askMealNutrition } from "../meal-nutrition/index.ts";
+import {
+  askMealNutrition,
+  mealNutritionState,
+} from "../meal-nutrition/index.ts";
 import { insertOrder } from "../queries/orders/insert-order.ts";
 import { insertOrderMeal } from "../queries/orders/insert-order-meal.ts";
 import { listMealCandidates } from "../queries/orders/list-meal-candidates.ts";
@@ -109,5 +112,12 @@ export function listMealsOnHand(
 ) {
   return listMealCandidates(database, { user_id: person.id })
     .filter((meal) => isDue(meal, person, now))
-    .map(({ delivered_at: _deliveredAt, ...meal }) => meal);
+    .map(({ delivered_at: _deliveredAt, service, ...meal }) => ({
+      ...meal,
+      nutrition_state:
+        mealNutritionState(database, person.id, { ...meal, service }).status ===
+        "known"
+          ? ("known" as const)
+          : ("unknown" as const),
+    }));
 }

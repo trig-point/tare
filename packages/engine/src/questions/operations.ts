@@ -11,6 +11,8 @@ import { listOpenQuestions } from "../queries/list-open-questions.ts";
 import { selectQuestion } from "../queries/select-question.ts";
 import { selectUser } from "../queries/select-user.ts";
 
+import { askEntryNutrition } from "./entry-nutrition.ts";
+
 function visibility(context: OperationContext) {
   const actorId = operationPerson(context).id;
   const browser =
@@ -60,6 +62,20 @@ export const questionOperations = [
           })),
         },
       };
+    },
+  }),
+  defineOperation({
+    ...queueOperation,
+    name: "ask_entry_nutrition",
+    description:
+      "Ask the owner for missing label nutrition on an intake entry.",
+    method: "POST",
+    path: "/api/questions/entry-nutrition",
+    bodyLimit: 8192,
+    input: zod.strictObject({ entry_id: zod.number().int().positive() }),
+    output: zod.strictObject({ id: zod.number().int() }),
+    handler(input, context) {
+      return askEntryNutrition(input.entry_id, context);
     },
   }),
   defineOperation({
