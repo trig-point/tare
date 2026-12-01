@@ -39,7 +39,7 @@ const descriptor = z.union([
   z.strictObject({ id: z.number().int().positive() }),
   z.strictObject({ name: z.string() }),
 ]);
-const hash = z.string().regex(/^[a-f0-9]{64}$/);
+export const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const summary = z.strictObject({
   food: descriptor,
   product: descriptor,
