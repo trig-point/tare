@@ -232,12 +232,12 @@ export function createVisionTransport(
             unsafeField = true;
           return value;
         });
-        if (
-          unsafeField ||
-          (!call.extraction && unsafeEgress?.(JSON.stringify(estimate)))
-        )
+        if (unsafeField || unsafeEgress?.(JSON.stringify(estimate)))
           return { status: "vision_invalid_response" };
-        return call.parse(estimate);
+        const result = call.parse(estimate);
+        if (call.extraction && unsafeEgress?.(JSON.stringify(result)))
+          return { status: "vision_invalid_response" };
+        return result;
       } catch (error) {
         if (
           !signal.aborted &&
