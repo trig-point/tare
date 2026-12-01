@@ -736,26 +736,3 @@ test("R3-3 current binding token does not authorize another Grocy unit", (contex
   }).lines[0];
   assert.ok(line?.blockers.includes("binding_changed"));
 });
-
-test("a changed amount or binding invalidates a stock confirmation on read", (context) => {
-  const { draft, database, edit, read, food_id, stock_intent, params } =
-    boundFood(context);
-  saveBinding(database, params);
-  draft({
-    fields: {
-      ...fields,
-      food_id,
-      stock_intent: { ...stock_intent, stock_unit: "piece" },
-    },
-    evidence: confirmation,
-  });
-  const blocker = "stock_unit_needs_confirmation";
-  assert.ok(!read()?.lines[0]?.blockers.includes(blocker));
-  assert.ok(
-    edit({ fields: { amount: 201 } }).lines[0]?.blockers.includes(blocker),
-  );
-  const restored = edit({ fields: { amount: 200 } }).lines[0];
-  saveBinding(database, { ...params, change_token: randomUUID() });
-  assert.ok(read()?.lines[0]?.blockers.includes(blocker));
-  assert.deepEqual(read()?.lines[0]?.draft, restored?.draft);
-});

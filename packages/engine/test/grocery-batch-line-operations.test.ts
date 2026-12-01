@@ -233,8 +233,8 @@ test("USDA pick fetches an uncached choice once and reuses its row with USDA dis
       quantity_per_serving: 100,
       kcal: 120,
       stock_intent: {
-        unit: { id: 1 },
-        stock_unit: "g",
+        unit: { id: 2 },
+        stock_unit: "kg",
         location: { id: 1 },
         product: { id: 1 },
         binding: null,
@@ -247,17 +247,37 @@ test("USDA pick fetches an uncached choice once and reuses its row with USDA dis
   ).body.batch;
   const create = { name: "box", name_plural: "boxes" };
   await invalid(post("stock-unit", stocked, { unit: { ...unit, create } }));
-  const confirmed = await post("stock-unit", stocked, { unit });
-  const snapshot = confirmed.body.batch.lines[0];
+  const selection = await post("stock-unit", stocked, { unit });
+  assert.equal(selection.status, 200);
+  const selected = selection.body.batch;
+  const snapshot = selected.lines[0];
   assert.deepEqual(snapshot.draft.stock_confirmation, {
     amount: 2,
     unit: "g",
     unit_target: { id: 1 },
   });
   const { stock_intent } = stocked.lines[0].draft;
-  assert.deepEqual(snapshot.draft.stock_intent, stock_intent);
+  assert.deepEqual(snapshot.draft.stock_intent, {
+    ...stock_intent,
+    stock_unit: unit.name,
+    unit: { id: unit.id },
+  });
+  const created = (await post("stock-unit", selected, { unit: { create } }))
+    .body.batch;
+  assert.deepEqual(created.lines[0].draft.stock_intent, {
+    ...stock_intent,
+    stock_unit: create.name,
+    unit: { create },
+  });
+  const confirmed = await post("draft", created, {
+    fields: { quantity_per_serving: 100 },
+  });
   assert.ok(!snapshot.blockers.includes("serving_basis_mismatch"));
-  assert.ok(!snapshot.blockers.includes("serving_quantity_needs_confirmation"));
+  assert.ok(
+    !confirmed.body.batch.lines[0].blockers.includes(
+      "serving_quantity_needs_confirmation",
+    ),
+  );
   database
     .prepare("UPDATE source_foods SET serving_size = ? WHERE source = 'usda'")
     .run(50);
@@ -641,8 +661,12 @@ test("label and manual nutrients enforce evidence and revision before replacing 
     ...serving,
     provenance: "estimated",
   });
-  const unsafe = { ...serving, text: grocy.apiKey, kcal_low: 20 };
-  await denied(post("label", typed, unsafe), 400, "grocery_text_refused");
+  for (const [route, fields] of [
+    ["label", { ...serving, source: grocy.apiKey, kcal_low: 20 }],
+    ["nutrients", { ...serving, name: grocy.apiKey, kcal: 0 }],
+    ["stock-unit", { unit: { ...unit, name: grocy.apiKey } }],
+  ] as const)
+    await denied(post(route, typed, fields), 400, "grocery_text_refused");
   await invalid(post("label", typed, label));
   await denied(
     post("nutrients", typed, { ...serving, kcal: 0 }),
@@ -653,14 +677,22 @@ test("label and manual nutrients enforce evidence and revision before replacing 
   for (const stale of [oldBatch, { ...typed, lines: initial.lines }])
     await denied(post("label", stale, serving), 409, "grocery_batch_changed");
   assert.deepEqual((await request()).body.batch, typed);
+  const manual = (await post("draft", typed, { fields: { kcal: 0 } })).body
+    .batch;
+  assert.ok(manual.lines[0].blockers.includes("unverified_zero_kcal"));
+  const updated = (await post("nutrients", manual, { ...serving, kcal: 130 }))
+    .body.batch;
+  assert.ok(!updated.lines[0].blockers.includes("unverified_zero_kcal"));
   const values = { ...serving, kcal: 0, text: "Example carton" };
-  const attached = (await post("label", typed, values)).body.batch;
+  const attached = (await post("label", updated, values)).body.batch;
   values.kcal = 130;
   assert.deepEqual((await request()).body.batch, attached);
-  assert.deepEqual(attached.lines[0].draft, {
-    name,
-    label: { ...values, kcal: 0, provenance: "label" },
+  assert.deepEqual(attached.lines[0].draft.label, {
+    ...values,
+    kcal: 0,
+    provenance: "label",
   });
+  assert.equal(attached.lines[0].draft.manual_nutrients, undefined);
   assert.ok(!attached.lines[0].blockers.includes("unverified_zero_kcal"));
   const edited = (await post("draft", attached, { fields: { kcal: 0 } })).body
     .batch;
