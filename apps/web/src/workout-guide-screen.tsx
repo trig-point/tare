@@ -19,6 +19,8 @@ import {
   followSet,
   guideChoices,
   guideClientId,
+  guideRestAfterSave,
+  movementBlocks,
   newGuideSet,
   openGuideChoice,
   opensShort,
@@ -27,7 +29,6 @@ import {
   prescribedSet,
   readGuideActivity,
   readScheduledWorkout,
-  restEnd,
   restSeconds,
   type SavedWorkout,
   type ScheduledWorkout,
@@ -199,6 +200,7 @@ function GuideSession({
         kind: "done";
         change: ReturnType<typeof newGuideSet>;
         movement: PlannedMovement;
+        startsRest: boolean;
       }
     | { kind: "undo"; id: string }
   );
@@ -227,11 +229,7 @@ function GuideSession({
       client.setQueryData(queryKey, result.activity);
       setFailed(null);
       setMessage(result.saved ? null : "Not saved");
-      setRest(
-        result.saved && action.kind === "done"
-          ? restEnd(action.movement, Date.now)
-          : null,
-      );
+      setRest(guideRestAfterSave(result.saved, action, Date.now));
     },
     onError: (error, action) => {
       if (closeStaleGuide(error, settle)) return;
@@ -300,6 +298,64 @@ function GuideSession({
     group.push(set);
     setsByExercise.set(set.exercise, group);
   }
+  const renderMovement = (movement: PlannedMovement, startsRest: boolean) => {
+    const exercise = prescribedSet(movement).exercise;
+    const offset = occurrences.get(exercise) ?? 0;
+    occurrences.set(exercise, offset + movement.sets);
+    const sets = setsByExercise.get(exercise) ?? [];
+    return (
+      <Movement
+        key={JSON.stringify([exercise, offset])}
+        movement={movement}
+        showRest={startsRest}
+      >
+        {Array.from({ length: movement.sets }, (_, setIndex) => {
+          const row = JSON.stringify([exercise, offset + setIndex]);
+          const position = offset + setIndex;
+          const marked = sets[position];
+          return (
+            <GuideSet
+              key={marked?.client_set_id ?? row}
+              number={setIndex + 1}
+              movement={movement}
+              fallbackUnit={fallbackUnit}
+              marked={marked}
+              next={position === sets.length}
+              previous={sets.at(-1)}
+              busy={
+                failed?.row === row
+                  ? busy || !online || activity.isFetching
+                  : blocked || failed !== null
+              }
+              failed={failed?.row === row}
+              retry={() => {
+                if (failed) save.mutate(failed);
+              }}
+              done={(input) =>
+                save.mutate({
+                  kind: "done",
+                  row,
+                  activity: saved ?? null,
+                  change: newGuideSet(setInput(input)),
+                  movement,
+                  startsRest,
+                })
+              }
+              undo={() => {
+                if (saved && marked?.client_set_id)
+                  save.mutate({
+                    kind: "undo",
+                    row,
+                    activity: saved,
+                    id: marked.client_set_id,
+                  });
+              }}
+            />
+          );
+        })}
+      </Movement>
+    );
+  };
   return (
     <DialogContent
       className="guide-screen"
@@ -320,60 +376,20 @@ function GuideSession({
         )}
         {!online && <p className="body-note">Offline</p>}
         {message && <p role="alert">{message}</p>}
-        {workout.movements.map((movement) => {
-          const exercise = prescribedSet(movement).exercise;
-          const offset = occurrences.get(exercise) ?? 0;
-          occurrences.set(exercise, offset + movement.sets);
-          const sets = setsByExercise.get(exercise) ?? [];
-          return (
-            <Movement
-              key={JSON.stringify([exercise, offset])}
-              movement={movement}
+        {movementBlocks(workout.movements).map((block) => {
+          const movements = block.map(({ movement, startsRest }) =>
+            renderMovement(movement, startsRest),
+          );
+          return movements.length > 1 ? (
+            <section
+              key={movements[0]?.key}
+              className="guide-superset"
+              aria-label={`Superset: ${block.map(({ movement }) => movement.name).join(" + ")}`}
             >
-              {Array.from({ length: movement.sets }, (_, setIndex) => {
-                const row = JSON.stringify([exercise, offset + setIndex]);
-                const position = offset + setIndex;
-                const marked = sets[position];
-                return (
-                  <GuideSet
-                    key={marked?.client_set_id ?? row}
-                    number={setIndex + 1}
-                    movement={movement}
-                    fallbackUnit={fallbackUnit}
-                    marked={marked}
-                    next={position === sets.length}
-                    previous={sets.at(-1)}
-                    busy={
-                      failed?.row === row
-                        ? busy || !online || activity.isFetching
-                        : blocked || failed !== null
-                    }
-                    failed={failed?.row === row}
-                    retry={() => {
-                      if (failed) save.mutate(failed);
-                    }}
-                    done={(input) =>
-                      save.mutate({
-                        kind: "done",
-                        row,
-                        activity: saved ?? null,
-                        change: newGuideSet(setInput(input)),
-                        movement,
-                      })
-                    }
-                    undo={() => {
-                      if (saved && marked?.client_set_id)
-                        save.mutate({
-                          kind: "undo",
-                          row,
-                          activity: saved,
-                          id: marked.client_set_id,
-                        });
-                    }}
-                  />
-                );
-              })}
-            </Movement>
+              {movements}
+            </section>
+          ) : (
+            movements[0]
           );
         })}
       </div>
@@ -461,9 +477,11 @@ function RestTimer({ end, onEnd }: { end: number; onEnd: () => void }) {
 
 function Movement({
   movement,
+  showRest,
   children,
 }: {
   movement: PlannedMovement;
+  showRest: boolean;
   children: ReactNode;
 }) {
   const [full, setFull] = useState(() => !opensShort(movement));
@@ -478,10 +496,14 @@ function Movement({
       </p>
       {card && (
         <>
-          <p className="body-note">
-            {card.equipment && `${card.equipment} · `}Rest{" "}
-            {Math.floor(rest / 60)}:{String(rest % 60).padStart(2, "0")}
-          </p>
+          {(card.equipment || showRest) && (
+            <p className="body-note">
+              {card.equipment}
+              {card.equipment && showRest && " · "}
+              {showRest &&
+                `Rest ${Math.floor(rest / 60)}:${String(rest % 60).padStart(2, "0")}`}
+            </p>
+          )}
           {full && (
             <>
               {(

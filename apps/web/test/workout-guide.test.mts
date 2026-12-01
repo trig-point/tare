@@ -12,6 +12,8 @@ import {
   closeStaleGuide,
   followSet,
   guideChoices,
+  guideRestAfterSave,
+  movementBlocks,
   newGuideSet,
   openGuideChoice,
   opensShort,
@@ -325,5 +327,92 @@ test("the guide offers each version by where and logs the chosen one", async (co
   assert.deepEqual(
     [logged.sets[0]?.exercise, saved?.client_id, logged.notes],
     ["Example squat", `guide:${chosen.day}:legs_a_home`, "Legs A home"],
+  );
+});
+
+test("a stored superset retains its key and groups with an ungrouped exercise", async (context) => {
+  const { admin } = await twoUsers(context, "fallback");
+  context.mock.method(globalThis, "fetch", admin.request);
+  const post = (path: string, body: unknown) =>
+    admin.request(path, { method: "POST", body: JSON.stringify(body) });
+  const old = exampleSchedule();
+  const stored = await post("/api/workout-schedule", old);
+  assert.equal(stored.status, 200);
+  const {
+    schedule: { updated },
+  } = await stored.json();
+  const paired = { sets: 1, reps: "8", superset: "example_pair" };
+  const movements = [
+    { ...paired, name: "Example raise", load: "10 kg" },
+    { ...paired, name: "Example row", load: "15 lb" },
+    { name: "Example curl", sets: 1, reps: "8" },
+  ];
+  assert.equal(
+    (await post("/api/movements", { name: "Example row", rest_seconds: 45 }))
+      .status,
+    200,
+  );
+  assert.equal(
+    (
+      await post("/api/workout-schedule", {
+        ...old,
+        updated,
+        sessions: {
+          ...old.sessions,
+          legs_a: { ...old.sessions.legs_a, movements },
+        },
+      })
+    ).status,
+    200,
+  );
+  const scheduled = await readScheduledWorkout();
+  assert.ok(scheduled);
+  assert.deepEqual(
+    scheduled.movements.map(({ superset }) => superset),
+    ["example_pair", "example_pair", undefined],
+  );
+  assert.equal(scheduled.movements[1]?.card?.rest_seconds, 45);
+  assert.deepEqual(
+    movementBlocks(scheduled.movements).map((block) => block.length),
+    [2, 1],
+  );
+});
+
+test("movementBlocks only joins adjacent movements with a key", () => {
+  const pair = { ...movement, superset: "example_pair" };
+  assert.deepEqual(
+    movementBlocks([movement, movement, pair, pair]).map(
+      (block) => block.length,
+    ),
+    [1, 1, 2],
+  );
+  const other = { ...movement, superset: "example_other" };
+  assert.deepEqual(
+    movementBlocks([pair, pair, other, other]).map((block) => block.length),
+    [2, 2],
+  );
+});
+
+test("only a successful Done on the last movement starts rest", () => {
+  const solo = { ...movement, card: null };
+  const pair = { ...movement, superset: "example_pair" };
+  const blocks = movementBlocks([pair, { ...pair, name: "Example row" }, solo]);
+  const clock = () => 1000;
+  assert.deepEqual(
+    blocks.map((block) =>
+      block.map(({ movement, startsRest }) =>
+        guideRestAfterSave(true, { kind: "done", movement, startsRest }, clock),
+      ),
+    ),
+    [[null, 46_000], [91_000]],
+  );
+  assert.equal(guideRestAfterSave(true, { kind: "undo" }, clock), null);
+  assert.equal(
+    guideRestAfterSave(
+      false,
+      { kind: "done", movement, startsRest: true },
+      clock,
+    ),
+    null,
   );
 });

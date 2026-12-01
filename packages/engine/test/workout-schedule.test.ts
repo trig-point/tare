@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
+import { scheduleDocument } from "../src/workout/schedule.ts";
 import { mcpSession } from "./auth-support.ts";
 import { test } from "./support/hang-ceiling.ts";
 import { twoUsers } from "./support/two-users.ts";
@@ -245,5 +246,58 @@ test("a malformed document or an unoffered session is refused over HTTP and MCP"
       `/api/workout-schedule/today/${key}`,
     );
     assert.equal((await response.json()).error.code, code, key);
+  }
+});
+
+test("superset keys require at least two consecutive entries within each session", () => {
+  const { sessions } = exampleSchedule();
+  const base = sessions.legs_a.movements[0];
+  assert.ok(base);
+  const paired = { ...base, superset: "example_pair" };
+  const malformed = { ...paired, superset: "Bad-Key" };
+  const pair = [paired, paired];
+  for (const [label, overrides] of [
+    ["pair", { legs_a: { ...sessions.legs_a, movements: pair } }],
+    ["three", { legs_a: { ...sessions.legs_a, movements: [...pair, paired] } }],
+    [
+      "same key in two sessions",
+      {
+        legs_a: { ...sessions.legs_a, movements: pair },
+        push_a: { ...sessions.push_a, movements: pair },
+      },
+    ],
+  ] as const) {
+    assert.equal(
+      scheduleDocument.safeParse(
+        exampleSchedule({
+          sessions: { ...sessions, ...overrides },
+        }),
+      ).success,
+      true,
+      label,
+    );
+  }
+  for (const [label, movements, index] of [
+    ["lone", [paired], 0],
+    ["separated", [paired, base, paired], 2],
+    ["malformed", [malformed, malformed], 0],
+  ] as const) {
+    const result = scheduleDocument.safeParse(
+      exampleSchedule({
+        sessions: { ...sessions, legs_a: { ...sessions.legs_a, movements } },
+      }),
+    );
+    const issue = result.error?.issues[0];
+    assert.ok(issue, label);
+    assert.deepEqual(
+      issue.path,
+      ["sessions", "legs_a", "movements", index, "superset"],
+      label,
+    );
+    if (label !== "malformed") {
+      assert.match(issue.message, /session legs_a/, label);
+      assert.ok(issue.message.includes(base.name), label);
+      assert.ok(issue.message.includes(paired.superset), label);
+    }
   }
 });
