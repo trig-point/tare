@@ -27,6 +27,8 @@ const groceryOperations = [
   "attach_grocery_setup",
   "detach_grocery_setup",
   "scan_grocery_order_line",
+  "scan_grocery_line",
+  "pick_grocery_line",
   "list_grocery_order",
 ];
 export const isGroceryOperation = (name: string) =>

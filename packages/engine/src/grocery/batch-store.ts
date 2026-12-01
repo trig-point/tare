@@ -25,6 +25,7 @@ import { updateBatchDraft } from "../queries/grocery/update-batch-draft.ts";
 import { updateBatchHeader } from "../queries/grocery/update-batch-header.ts";
 import { readConnection } from "../queries/pantry/read-connection.ts";
 import { selectFood } from "../queries/select-food.ts";
+import { selectSourceFood } from "../queries/select-source-food.ts";
 import type { BarcodeFormat } from "./barcode.ts";
 import {
   barcodeIdentity,
@@ -210,21 +211,35 @@ function snapshot(
       id: batch.id,
       revision: batch.revision,
       connection: current ? ("current" as const) : ("changed" as const),
-      lines: lines.map((line) => ({
-        ...line,
-        ...lineReadiness(line, {
-          today,
-          current,
-          ...resolve(line.draft),
-          conflicts: linkingConflicts(
-            line.draft,
-            active
-              .filter((other) => other !== line)
-              .map((other) => other.draft),
-          ),
-          overlaps: overlapsFor(line.draft),
-        }),
-      })),
+      lines: lines.map((line) => {
+        const { draft } = line;
+        const picked = draft.picked_source;
+        const source =
+          picked && selectSourceFood(database, { id: picked.source_food_id });
+        const basisChanged =
+          source &&
+          picked &&
+          (source.serving_size !== picked.serving_size ||
+            source.serving_unit !== picked.serving_unit);
+        const currentLine = basisChanged
+          ? { ...line, draft: { ...draft, picked_source: undefined } }
+          : line;
+        return {
+          ...line,
+          ...lineReadiness(currentLine, {
+            today,
+            current,
+            ...resolve(draft),
+            conflicts: linkingConflicts(
+              draft,
+              active
+                .filter((other) => other !== line)
+                .map((other) => other.draft),
+            ),
+            overlaps: overlapsFor(draft),
+          }),
+        };
+      }),
     },
   };
 }
@@ -449,7 +464,9 @@ export function upsertBatchLine(
       lineRevision: number | null;
       writer: Writer;
       fields: unknown;
-      evidence?: z.input<typeof evidenceSchema>;
+      evidence?:
+        | z.input<typeof evidenceSchema>
+        | ((draft: Draft) => z.input<typeof evidenceSchema>);
       remove?: boolean;
       unsafeText: (text: string) => boolean;
     },
@@ -526,7 +543,9 @@ export function upsertBatchLine(
       input.fields,
       input.unsafeText,
       today,
-      input.evidence,
+      typeof input.evidence === "function"
+        ? input.evidence(stored ? decodeLine(stored).draft : {})
+        : input.evidence,
     );
     let number = stored?.number ?? 1;
     if (!stored) {
