@@ -20,6 +20,7 @@ import {
   previewOrderInput,
   previewOrderOutput,
 } from "./order-preview.ts";
+import { readReservedGrocery, reservedOrderOutput } from "./order-reserved.ts";
 import {
   attachInput,
   attachSetup,
@@ -206,5 +207,14 @@ export const groceryOrderOperations = [
     "browser",
     undefined,
     confirmOrderOutput,
+  ),
+  orderOperation(
+    "read_reserved_grocery",
+    "/reserved",
+    listOrderInput,
+    readReservedGrocery,
+    "browser",
+    undefined,
+    reservedOrderOutput,
   ),
 ];
