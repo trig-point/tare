@@ -276,6 +276,19 @@ export async function listGroceryOrder(context: SetupContext, key: OrderKey) {
   const current = readOrder(database, orderKey);
   if (current?.id !== order.id || current.revision !== order.revision)
     throw new OperationError(409, "grocery_order_changed");
+  const currentLines = readOrderLines(database, { order_id: order.id });
+  if (
+    currentLines.length !== lines.length ||
+    lines.some(({ source_line_id, revision, state }, index) => {
+      const line = currentLines[index];
+      return (
+        line?.source_line_id !== source_line_id ||
+        line.revision !== revision ||
+        line.state !== state
+      );
+    })
+  )
+    throw new OperationError(409, "grocery_order_changed");
   return { revision: order.revision, lines };
 }
 

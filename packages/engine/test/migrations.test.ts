@@ -540,19 +540,25 @@ test("0055 tags archived menu history and leaves sign-off and calories intact", 
   assert.equal(new Date(activation).toISOString(), activation);
 });
 
-test("0061 adds a null restore cutoff and preserves the existing nonce", (context) => {
-  const database = new Database(":memory:");
+function upgrade(context: TestContext, through: number, file = ":memory:") {
   const folder = mkdtempSync(join(tmpdir(), "tare-grocery-orders-"));
+  const database = new Database(
+    file === ":memory:" ? file : join(folder, file),
+  );
   context.after(() => {
     database.close();
     rmSync(folder, { recursive: true, force: true });
   });
   for (const name of readdirSync(migrations).filter(
-    (name) => Number(name.split("_")[0]) <= 60,
+    (name) => Number(name.split("_")[0]) <= through,
   ))
     cpSync(new URL(name, migrations), join(folder, name));
-  const before = pathToFileURL(folder + sep);
-  applyMigrations(database, before);
+  applyMigrations(database, pathToFileURL(folder + sep));
+  return database;
+}
+
+test("0061 adds a null restore cutoff and preserves the existing nonce", (context) => {
+  const database = upgrade(context, 60);
   database.exec(
     "UPDATE grocery_restore_nonce SET nonce = 'example-0060-nonce'",
   );
@@ -564,4 +570,24 @@ test("0061 adds a null restore cutoff and preserves the existing nonce", (contex
     nonce: "example-0060-nonce",
     restored_at: null,
   });
+});
+test("0066 upgrades a file database and preserves the order", (context) => {
+  const database = upgrade(context, 65, "upgrade.sqlite");
+  database.exec(`
+    INSERT INTO users (username, timezone, created_at) VALUES ('example-person', 'UTC', '2026-01-01T00:00:00.000Z');
+    INSERT INTO grocery_orders (user_id, issuer, source_order_id, payload_hash, created_at, updated_at)
+    SELECT id, 'doordash', 'example-order', 'example-hash', created_at, created_at FROM users;
+  `);
+  applyMigrations(database);
+  const row = database.prepare("SELECT source_order_id FROM grocery_orders");
+  assert.deepEqual(row.pluck().all(), ["example-order"]);
+  const tables = `SELECT name FROM sqlite_schema WHERE name GLOB 'grocery_freeze*'
+    AND type = 'table' ORDER BY name`;
+  const names = ["_lines", "_plans", "s"];
+  const matches = database.prepare(tables).pluck().all();
+  assert.deepEqual(
+    matches,
+    names.map((suffix) => `grocery_freeze${suffix}`),
+  );
+  assert.deepEqual(database.pragma("foreign_key_check"), []);
 });

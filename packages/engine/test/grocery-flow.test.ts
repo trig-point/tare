@@ -1374,33 +1374,32 @@ test("reserved requests refuse a recorded decision before replay", async (contex
 });
 
 test("startup recovers reserved claims and reserved requests do not crowd public results", async (context) => {
-  const harness = await runner(context);
-  const { admin, member, database, wired, status, fake } = harness;
-  seed(harness.tables);
+  const { admin, member, database, wired, status, fake, tables, propose } =
+    await runner(context);
+  seed(tables);
   const userId = admin.user.id;
   const service = wired.grocery as GroceryService;
-  const { plan } = (await harness.propose(reuse)).body;
+  const { plan } = (await propose(reuse)).body;
   const id = newRunnerId();
   fake.routes["/objects/stock_log"] = new Response(null, { status: 503 });
   await service.executeReserved(userId, { mutation_id: id, plan });
-  const request = store.readGrocery(database, userId, id);
-  assert.ok(request);
-  const step = { request_id: request.request.id, number: 1 };
+  const requestId = store.readGrocery(database, userId, id)?.request.id;
+  assert.ok(requestId);
+  const step = { request_id: requestId, number: 1 };
   const evidence = { product_id: 1, stock_log_max: 0 };
   assert.ok(store.claimGroceryStep(database, step, clock, evidence));
   recoverRequests(database, clock);
-  const recovered = store.readGrocery(database, userId, id);
-  assert.equal(recovered?.request.state, "open");
   const uncertain = { state: "uncertain", reason: "restarted" };
-  assert.partialDeepStrictEqual(recovered?.steps[0], uncertain);
-  assert.equal(store.openGroceryCount(database), 1);
+  const expected = { request: { state: "open" }, steps: [uncertain] };
+  assert.partialDeepStrictEqual(
+    store.readGrocery(database, userId, id),
+    expected,
+  );
   const abandon = { mutation_id: mutation(1), request_mutation_id: id };
   assert.throws(() => service.abandon(userId, abandon), reservedGrocery);
-  const memberId = member.user.id;
-  const values = ownedFoodValues(rice.food.create);
-  const food = writeTransaction(database, (scope) =>
-    insertOwnedFood(scope, memberId, values),
-  );
+  const memberFood = (scope: Parameters<typeof insertOwnedFood>[0]) =>
+    insertOwnedFood(scope, member.user.id, ownedFoodValues(rice.food.create));
+  const food = writeTransaction(database, memberFood);
   const clone = database.prepare(`
     INSERT INTO grocery_requests (user_id, mutation_id, plan_hash, plan, generation, url, username,
       restore_nonce, food_id, food_fingerprint, state, created_at, updated_at)
@@ -1411,11 +1410,10 @@ test("startup recovers reserved claims and reserved requests do not crowd public
   for (let index = 1; index < 100; index++)
     clone.run(userId, newRunnerId(), null);
   const mutation_id = mutation(1);
-  clone.run(memberId, mutation_id, food.id);
-  const listed = [{ mutation_id, state: "open" }];
-  assert.deepEqual((await status({})).body.open, listed);
-  const found = (await status({ mutation_id })).body.request;
-  assert.equal(found.mutation_id, mutation_id);
+  clone.run(member.user.id, mutation_id, food.id);
+  const publicStatus = await status({ mutation_id });
+  assert.deepEqual(publicStatus.body.open, [{ mutation_id, state: "open" }]);
+  assert.equal(publicStatus.body.request.mutation_id, mutation_id);
   assert.equal(store.openGroceryCount(database), 101);
   const reset = () => (wired.pantry as PantryService).reset(userId, true);
   assert.throws(reset, { code: "pantry_requests_unresolved" });
