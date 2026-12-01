@@ -8,6 +8,7 @@ import { openDatabase, writeTransaction } from "../src/db.ts";
 import { ownedFoodValues } from "../src/foods/create.ts";
 import {
   createGroceryService,
+  type GroceryService,
   groceryPlan,
   groceryProposal,
   groceryStatus,
@@ -276,7 +277,7 @@ test("propose_grocery plans from empty Grocy and from reuse with no write, and b
 });
 
 test("grocery reads list overlaps, bindings and live purchase candidates", async (context) => {
-  const { admin, database, tables } = await setup(context);
+  const { admin, database, tables, wired } = await setup(context);
   seed(tables);
   const propose = (body: unknown) =>
     json(admin, "/api/pantry/groceries/proposal", body);
@@ -300,6 +301,16 @@ test("grocery reads list overlaps, bindings and live purchase candidates", async
   };
   const mutationId = "00000000-0000-4000-8000-000000000001";
   const request = await open(reuse, mutationId);
+  const { plan: linked } = await (
+    wired.grocery as GroceryService
+  ).proposeLinked(admin.user.id, {
+    ...reuse,
+    barcode: { code: "12345670", amount: 1 },
+  });
+  assert.ok(linked);
+  assert.equal(linked.barcode, null);
+  assert.deepEqual(linked.overlaps, []);
+
   const claim = store.claimGroceryStep(
     database,
     { request_id: request.id, number: 1 },

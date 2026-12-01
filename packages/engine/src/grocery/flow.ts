@@ -76,6 +76,16 @@ export const groceryPlan = legacyGroceryPlan.extend({
 });
 type Input = z.output<typeof groceryInput>;
 type Plan = z.output<typeof groceryPlan>;
+const canonical = (plan: Plan) => JSON.stringify(groceryPlan.parse(plan));
+export const addOf = (plan: Plan, locationId: number) => ({
+  amount: plan.amount,
+  best_before_date:
+    plan.best_before_date === "never"
+      ? neverExpires.bestBeforeDate
+      : plan.best_before_date,
+  purchased_date: plan.purchased_date,
+  location_id: locationId,
+});
 const issue = z.strictObject({ code: z.string(), id: id.nullable() });
 const step = z.strictObject({
   number: id,
@@ -141,7 +151,7 @@ const touches = (plan: Plan, foodId?: number, productId?: number | null) =>
       : []),
   ].filter((key) => key && !key.endsWith(":undefined"));
 
-const sha256 = (text: string) =>
+export const sha256 = (text: string) =>
   createHash("sha256").update(text).digest("hex");
 /** A stable UUID for the request's own binding decision, so a retried bind replays. */
 const bindDecision = (mutationId: string) =>
@@ -242,6 +252,7 @@ export function createGroceryService({
     userId: number,
     input: Input,
     options?: OperationOptions,
+    linked = false,
   ) {
     admit(userId);
     const row = readConnection(database);
@@ -315,11 +326,14 @@ export function createGroceryService({
     else if (!("id" in input.unit) || product.qu_id_stock !== input.unit.id)
       flag("unit_mismatch", product.qu_id_stock);
     const format = options?.trustedBarcodeFormat;
-    let barcode = input.barcode && {
-      code: input.barcode.code,
-      amount: input.barcode.amount,
-      ...(format === undefined ? {} : { format }),
-    };
+    let barcode =
+      !linked && input.barcode
+        ? {
+            code: input.barcode.code,
+            amount: input.barcode.amount,
+            ...(format === undefined ? {} : { format }),
+          }
+        : null;
     if (barcode) {
       const rows = [];
       for (const form of groceryBarcode(barcode.code, barcode.format).forms)
@@ -378,7 +392,7 @@ export function createGroceryService({
       },
       overlaps: [],
     });
-    plan.overlaps = overlaps(plan, null);
+    if (!linked) plan.overlaps = overlaps(plan, null);
     return groceryProposal.parse({
       outcome: issues.length ? "blocked" : "plan",
       plan: issues.length ? null : plan,
@@ -437,7 +451,6 @@ export function createGroceryService({
     });
   }
 
-  const canonical = (plan: Plan) => JSON.stringify(groceryPlan.parse(plan));
   type Steps = NonNullable<ReturnType<typeof store.readGrocery>>["steps"];
   const resolved = (
     plan: Plan,
@@ -449,15 +462,6 @@ export function createGroceryService({
       ? reuse.id
       : (steps.find((step) => step.kind === kind)?.object_id ?? 0);
   };
-  const addOf = (plan: Plan, locationId: number) => ({
-    amount: plan.amount,
-    best_before_date:
-      plan.best_before_date === "never"
-        ? neverExpires.bestBeforeDate
-        : plan.best_before_date,
-    purchased_date: plan.purchased_date,
-    location_id: locationId,
-  });
   const defaultDays = (plan: Plan) =>
     plan.best_before_date === "never" ? neverExpires.defaultDays : 0;
   /** The generation, a reused food's serving and nutrients, and the binding are still what the plan froze. */
@@ -950,6 +954,9 @@ export function createGroceryService({
       track(mapping.decideLine(...args)),
     propose: (userId: number, input: Input, options?: OperationOptions) =>
       track(propose(userId, input, options)),
+    hasLineEvidence: mapping.hasLineEvidence,
+    proposeLinked: (userId: number, input: Input, options?: OperationOptions) =>
+      track(propose(userId, input, options, true)),
     status: (userId: number, mutationId?: string) =>
       track(status(userId, mutationId)),
     execute,
