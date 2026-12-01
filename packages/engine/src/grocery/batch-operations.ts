@@ -112,7 +112,9 @@ export const groceryBatchOperations = [
         ...batchServices(context),
         batchId: input.batch_id,
         batchRevision: input.batch_revision,
-        options: context.execution,
+        options: context.execution ?? {
+          unsafeEgress: configuredEgressPredicate(context.config),
+        },
       });
       return {
         status: 200,

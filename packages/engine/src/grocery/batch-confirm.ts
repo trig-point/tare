@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import type { Database } from "better-sqlite3";
 import { scopeDatabase, writeTransaction } from "../db.ts";
 import { ownedFoodValues } from "../foods/create.ts";
@@ -24,6 +23,8 @@ import {
   groceryPlan,
 } from "./flow.ts";
 import { type GrocyMemo, replayGrocy, runGrocy } from "./grocy-reads.ts";
+
+import { newRunnerId } from "./reserved-ids.ts";
 
 type BatchInput = Parameters<typeof readGroceryBatch>[1] & {
   grocery: GroceryService;
@@ -97,8 +98,11 @@ function* freezeReads(database: Database, input: BatchInput) {
               serving_size: food.serving_size,
               serving_unit: food.serving_unit,
               kcal,
+              ...(overrideKcal ? { kcal_low: null, kcal_high: null } : {}),
               provenance:
-                food.provenance === "label" && !overrideKcal
+                (food.provenance === "label" ||
+                  food.provenance === "verified") &&
+                !overrideKcal
                   ? "label"
                   : "estimated",
             }),
@@ -163,7 +167,7 @@ export async function confirmGroceryBatch(
       reserveBatchLine(database, {
         ...key,
         line_number: number,
-        mutation_id: randomUUID(),
+        mutation_id: newRunnerId(),
       });
     }
     updateBatchHeader(database, { state: "active" }, key);

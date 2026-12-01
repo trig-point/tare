@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
 import { createGroceryService } from "../src/grocery/flow.ts";
+import { newRunnerId, runnerIdPattern } from "../src/grocery/reserved-ids.ts";
 import { createGroceryClient } from "../src/grocy/grocery.ts";
 import { addSourceFood } from "../src/lookup/index.ts";
 import {
@@ -41,7 +42,11 @@ const product = {
   nutrition_data_per: "100g",
   nutriments: { "energy-kcal_100g": 120 },
 };
-type Batch = { id: number; revision: number; lines: { revision: number }[] };
+type Batch = {
+  id: number;
+  revision: number;
+  lines: { number: number; revision: number }[];
+};
 const version = (batch: Batch) => ({
   batch_id: batch.id,
   batch_revision: batch.revision,
@@ -132,6 +137,9 @@ async function setup(
     post,
     initial: batch,
     vendor,
+    confirm: (batch: Batch) => request("/confirm", version(batch)),
+    refuse: (batch: Batch, code = "grocery_batch_not_ready") =>
+      denied(request("/confirm", version(batch)), 409, code),
   };
 }
 
@@ -747,9 +755,14 @@ test("label and manual nutrients enforce evidence and revision before replacing 
 
 type Harness = Awaited<ReturnType<typeof setup>>;
 
-async function readyLine({ request }: Harness, batch: Batch, number: number) {
+async function readyLine(
+  { request, database, lookup }: Harness,
+  batch: Batch,
+  number: number,
+  picked = false,
+) {
   let current = batch;
-  if (!batch.lines[number - 1]) {
+  if (!batch.lines.some((line) => line.number === number)) {
     const added = await request("/draft", {
       ...version(batch),
       line: null,
@@ -762,17 +775,43 @@ async function readyLine({ request }: Harness, batch: Batch, number: number) {
     request(route, {
       ...version(current),
       line: number,
-      line_revision: current.lines[number - 1]?.revision,
+      line_revision: current.lines.find((line) => line.number === number)
+        ?.revision,
       ...fields,
     });
   const scanned = await post("/draft", current, {
     fields: { barcode: { code: "EXAMPLE8", amount: 1 } },
   });
-  const fed = await post("/nutrients", scanned.body.batch, serving);
+  if (picked) {
+    stageUsda(database);
+    Object.assign(
+      lookup.usda,
+      createUsdaAdapter(
+        { usdaApiKey: "fixture-key" },
+        {
+          fetch: async () =>
+            Response.json({
+              ...usdaFood,
+              foodNutrients: [
+                { nutrientId: 1008, value: 120, unitName: "KCAL" },
+              ],
+            }),
+        },
+      ),
+    );
+  }
+  const fed = picked
+    ? await post("/pick", scanned.body.batch, { choice })
+    : await post("/label", scanned.body.batch, {
+        ...labelValues,
+        kcal_low: 110,
+        kcal_high: 120,
+      });
+  assert.equal(fed.status, 200);
   const drafted = await post("/draft", fed.body.batch, {
     fields: {
       amount: 100,
-      kcal: 125,
+      ...(picked ? {} : { kcal: 125 }),
       best_before_date: "never",
       quantity_per_serving: 100,
       stock_intent: {
@@ -785,16 +824,18 @@ async function readyLine({ request }: Harness, batch: Batch, number: number) {
     },
   });
   assert.equal(
-    drafted.body.batch.lines[number - 1].eligible,
+    drafted.body.batch.lines.find(
+      (line: { number: number }) => line.number === number,
+    ).eligible,
     true,
-    JSON.stringify(drafted.body.batch.lines[number - 1].blockers),
+    JSON.stringify(drafted.body.batch.lines),
   );
   return drafted.body.batch as Batch;
 }
 
 test("confirm freezes all eligible drafts atomically", async (context) => {
   const harness = await setup(context);
-  const { database, request, initial, vendor } = harness;
+  const { database, request, initial, vendor, confirm, refuse } = harness;
   const first = await readyLine(harness, initial, 1);
   const blocked = (
     await request("/draft", {
@@ -807,29 +848,18 @@ test("confirm freezes all eligible drafts atomically", async (context) => {
   const reservations = database.prepare(
     "SELECT * FROM grocery_batch_request_ids",
   );
-  await denied(
-    request("/confirm", version(blocked)),
-    409,
-    "grocery_batch_not_ready",
-  );
+  await refuse(blocked);
   assert.deepEqual(reservations.all(), []);
   assert.deepEqual((await request()).body.batch, blocked);
   const ready = await readyLine(harness, blocked, 2);
-  await denied(
-    request("/confirm", version(first)),
-    409,
-    "grocery_batch_changed",
-  );
+  await refuse(first, "grocery_batch_changed");
   database.exec("UPDATE pantry_connection SET reset_required = 1");
-  await denied(
-    request("/confirm", version(ready)),
-    409,
-    "grocery_batch_not_ready",
-  );
+  await refuse(ready);
   database.exec("UPDATE pantry_connection SET reset_required = 0");
   const held = vendor.hold("/objects/products");
-  const confirming = request("/confirm", version(ready));
-  await held.reached;
+  const confirming = confirm(ready);
+  const firstResult = await Promise.race([held.reached, confirming]);
+  assert.equal(firstResult, undefined, JSON.stringify(firstResult));
   database.exec(
     "UPDATE grocery_batch_lines SET draft = json_remove(draft, '$.amount') WHERE number = 2",
   );
@@ -837,14 +867,16 @@ test("confirm freezes all eligible drafts atomically", async (context) => {
   await denied(confirming, 409, "grocery_batch_not_ready");
   assert.deepEqual(reservations.all(), []);
   const repaired = await readyLine(harness, ready, 2);
-  const confirmed = await request("/confirm", version(repaired));
+  const confirmed = await confirm(repaired);
   assert.equal(confirmed.status, 200);
   assert.equal(confirmed.body.batch.revision, repaired.revision + 1);
   const lines = database
     .prepare(`
     SELECT state, revision, plan = confirmed_plan AS frozen,
            json_extract(plan, '$.barcode.code') AS barcode,
-           json_extract(plan, '$.food.create.kcal') AS kcal, predecessors
+           json_extract(plan, '$.food.create.kcal') AS kcal,
+           json_type(plan, '$.food.create.kcal_low') AS low,
+           json_type(plan, '$.food.create.kcal_high') AS high, predecessors
     FROM grocery_batch_lines ORDER BY number
   `)
     .all();
@@ -856,6 +888,8 @@ test("confirm freezes all eligible drafts atomically", async (context) => {
       frozen: 1,
       barcode: "EXAMPLE8",
       kcal: 125,
+      low: "null",
+      high: "null",
       predecessors: index ? "[1]" : "[]",
     })),
   );
@@ -865,28 +899,20 @@ test("confirm freezes all eligible drafts atomically", async (context) => {
     [],
   );
   assert.ok(vendor.calls.every((path) => !path.startsWith("/stock/")));
-  await denied(
-    request("/confirm", version(confirmed.body.batch)),
-    409,
-    "grocery_batch_not_ready",
-  );
+  await refuse(confirmed.body.batch);
 });
 
 test("confirm refuses a held batch and reserves ids from external grocery writes", async (context) => {
   const harness = await setup(context);
-  const { database, request, initial, admin } = harness;
+  const { database, initial, admin, confirm, refuse } = harness;
   const ready = await readyLine(harness, initial, 1);
-  const frozen = await request("/confirm", version(ready));
+  const frozen = await confirm(ready);
   assert.equal(frozen.status, 200);
   const next = await readyLine(harness, frozen.body.batch, 2);
   database.exec(
     "UPDATE grocery_batch_lines SET restore_hold = 1 WHERE number = 1",
   );
-  await denied(
-    request("/confirm", version(next)),
-    409,
-    "grocery_batch_not_ready",
-  );
+  await refuse(next);
   assert.deepEqual(
     database
       .prepare("SELECT state FROM grocery_batch_lines ORDER BY number")
@@ -899,6 +925,7 @@ test("confirm refuses a held batch and reserves ids from external grocery writes
       "SELECT mutation_id, plan FROM grocery_batch_request_ids JOIN grocery_batch_lines ON grocery_batch_request_ids.batch_id = grocery_batch_lines.batch_id AND line_number = number",
     )
     .get() as { mutation_id: string; plan: string };
+  assert.match(reserved.mutation_id, runnerIdPattern);
   const plan = JSON.parse(reserved.plan);
   const external = "/api/pantry/groceries";
   const decision = {
@@ -920,8 +947,93 @@ test("confirm refuses a held batch and reserves ids from external grocery writes
   ] as const) {
     await denied(
       json(admin, `${external}${suffix}`, body),
-      409,
-      "grocery_batch_reserved",
+      400,
+      "invalid_request",
     );
   }
+});
+
+test("confirm keeps a configured secret out of Grocy reads", async (context) => {
+  const harness = await setup(context);
+  const { confirm, initial, vendor, config } = harness;
+  const ready = await readyLine(harness, initial, 1);
+  config.usdaApiKey = name;
+  await confirm(ready);
+  assert.ok(!vendor.calls.includes("/objects/products"));
+});
+
+test("confirm keeps verified USDA provenance", async (context) => {
+  const harness = await setup(context);
+  const { confirm, initial, database } = harness;
+  const ready = await readyLine(harness, initial, 1, true);
+  assert.equal((await confirm(ready)).status, 200);
+  const provenance = database.prepare(
+    "SELECT json_extract(plan, '$.food.create.provenance') FROM grocery_batch_lines",
+  );
+  assert.equal(provenance.pluck().get(), "label");
+});
+
+test("confirm refuses a changed plan that stays eligible", async (context) => {
+  const harness = await setup(context);
+  const { confirm, initial, database, vendor } = harness;
+  const ready = await readyLine(harness, initial, 1);
+  const held = vendor.hold("/objects/products");
+  const confirming = confirm(ready);
+  await held.reached;
+  database.exec(
+    "UPDATE grocery_batch_lines SET draft = json_set(draft, '$.amount', 50)",
+  );
+  held.release();
+  await denied(confirming, 409, "grocery_snapshot_stale");
+  assert.deepEqual(
+    database.prepare("SELECT mutation_id FROM grocery_batch_request_ids").all(),
+    [],
+  );
+});
+
+test("confirm links to a ready predecessor and refuses a backward link", async (context) => {
+  const harness = await setup(context);
+  const { request, confirm, refuse, initial, database } = harness;
+  const first = await readyLine(harness, initial, 1);
+  const frozen = await confirm(first);
+  assert.equal(frozen.status, 200);
+  const second = await readyLine(harness, frozen.body.batch, 2);
+  assert.equal((await confirm(second)).status, 200);
+  assert.equal(
+    database
+      .prepare("SELECT predecessors FROM grocery_batch_lines WHERE number = 2")
+      .pluck()
+      .get(),
+    "[1]",
+  );
+  database.exec(
+    "UPDATE grocery_batch_lines SET state = 'draft' WHERE number = 1",
+  );
+  const batch = (await request()).body.batch;
+  await refuse(batch);
+});
+
+test("confirm rolls back earlier writes on reservation collision", async (context) => {
+  const harness = await setup(context);
+  const { request, confirm, initial, database, admin } = harness;
+  const ready = await readyLine(
+    harness,
+    await readyLine(harness, initial, 1),
+    2,
+  );
+  const collision = newRunnerId();
+  database
+    .prepare(
+      "INSERT INTO grocery_batch_request_ids (user_id, batch_id, line_number, mutation_id) VALUES (?, ?, 2, ?)",
+    )
+    .run(admin.user.id, ready.id, collision);
+  assert.equal((await confirm(ready)).status, 500);
+  assert.deepEqual((await request()).body.batch, ready);
+  assert.deepEqual(
+    database
+      .prepare("SELECT mutation_id FROM grocery_batch_request_ids")
+      .pluck()
+      .all(),
+    [collision],
+  );
 });
