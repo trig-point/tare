@@ -1299,19 +1299,15 @@ test("public status omits reserved requests while the store keeps them open", as
     plan: null,
     issues: [{ code: "reserved_overlap", id: null }],
   };
-  assert.partialDeepStrictEqual((await propose(reuse)).body, blocked);
+  const http = (await propose(reuse)).body;
   const agent = await mcpSession(context, harness, userId);
   assert.deepEqual((await status({})).body.open, []);
-  const proposal = await agent.callTool({
-    name: "propose_grocery",
-    arguments: reuse,
-  });
-  assert.partialDeepStrictEqual(
-    groceryProposal.parse(proposal.structuredContent),
-    blocked,
-  );
-  for (const body of [(await propose(reuse)).body, proposal.structuredContent])
+  const call = { name: "propose_grocery", arguments: reuse };
+  const { structuredContent } = await agent.callTool(call);
+  for (const body of [http, structuredContent]) {
+    assert.partialDeepStrictEqual(groceryProposal.parse(body), blocked);
     assert.doesNotMatch(JSON.stringify(body), new RegExp(reserved));
+  }
   const listing = await agent.callTool({ name: "read_grocery", arguments: {} });
   assert.deepEqual(groceryStatus.parse(listing.structuredContent).open, []);
   assert.equal(store.openGroceryCount(database), 1);
@@ -1377,27 +1373,33 @@ test("reserved requests refuse a recorded decision before replay", async (contex
   }
 });
 
-test("reserved requests do not crowd the public list or owner lookup", async (context) => {
-  const {
-    admin,
-    member,
-    database,
-    propose,
-    status,
-    tables,
-    grocyState,
-    wired,
-  } = await runner(context);
-  seed(tables);
+test("startup recovers reserved claims and reserved requests do not crowd public results", async (context) => {
+  const harness = await runner(context);
+  const { admin, member, database, wired, status, fake } = harness;
+  seed(harness.tables);
+  const userId = admin.user.id;
   const service = wired.grocery as GroceryService;
-  const { plan } = (await propose(reuse)).body;
-  grocyState.loseAdd = true;
-  await service.executeReserved(admin.user.id, {
-    mutation_id: newRunnerId(),
-    plan,
-  });
-  const memberFood = writeTransaction(database, (scope) =>
-    insertOwnedFood(scope, member.user.id, ownedFoodValues(rice.food.create)),
+  const { plan } = (await harness.propose(reuse)).body;
+  const id = newRunnerId();
+  fake.routes["/objects/stock_log"] = new Response(null, { status: 503 });
+  await service.executeReserved(userId, { mutation_id: id, plan });
+  const request = store.readGrocery(database, userId, id);
+  assert.ok(request);
+  const step = { request_id: request.request.id, number: 1 };
+  const evidence = { product_id: 1, stock_log_max: 0 };
+  assert.ok(store.claimGroceryStep(database, step, clock, evidence));
+  recoverRequests(database, clock);
+  const recovered = store.readGrocery(database, userId, id);
+  assert.equal(recovered?.request.state, "open");
+  const uncertain = { state: "uncertain", reason: "restarted" };
+  assert.partialDeepStrictEqual(recovered?.steps[0], uncertain);
+  assert.equal(store.openGroceryCount(database), 1);
+  const abandon = { mutation_id: mutation(1), request_mutation_id: id };
+  assert.throws(() => service.abandon(userId, abandon), reservedGrocery);
+  const memberId = member.user.id;
+  const values = ownedFoodValues(rice.food.create);
+  const food = writeTransaction(database, (scope) =>
+    insertOwnedFood(scope, memberId, values),
   );
   const clone = database.prepare(`
     INSERT INTO grocery_requests (user_id, mutation_id, plan_hash, plan, generation, url, username,
@@ -1407,56 +1409,14 @@ test("reserved requests do not crowd the public list or owner lookup", async (co
     FROM grocery_requests WHERE id = 1
   `);
   for (let index = 1; index < 100; index++)
-    clone.run(admin.user.id, newRunnerId(), null);
+    clone.run(userId, newRunnerId(), null);
   const mutation_id = mutation(1);
-  clone.run(member.user.id, mutation_id, memberFood.id);
-  assert.deepEqual((await status({})).body.open, [
-    { mutation_id, state: "open" },
-  ]);
-  assert.equal(
-    (await status({ mutation_id })).body.request.mutation_id,
-    mutation_id,
-  );
+  clone.run(memberId, mutation_id, food.id);
+  const listed = [{ mutation_id, state: "open" }];
+  assert.deepEqual((await status({})).body.open, listed);
+  const found = (await status({ mutation_id })).body.request;
+  assert.equal(found.mutation_id, mutation_id);
   assert.equal(store.openGroceryCount(database), 101);
-  assert.throws(
-    () => (wired.pantry as PantryService).reset(admin.user.id, true),
-    { code: "pantry_requests_unresolved" },
-  );
-});
-
-test("startup recovers a claimed runner step as uncertain and keeps the request open", async (context) => {
-  const { admin, database, propose, tables, fake, wired } =
-    await runner(context);
-  seed(tables);
-  const service = wired.grocery as GroceryService;
-  const { plan } = (await propose(reuse)).body;
-  const mutation_id = newRunnerId();
-  fake.routes["/objects/stock_log"] = new Response(null, { status: 503 });
-  await service.executeReserved(admin.user.id, { mutation_id, plan });
-  const lookup = () => store.readGrocery(database, admin.user.id, mutation_id);
-  const request = lookup();
-  assert.ok(request);
-  assert.ok(
-    store.claimGroceryStep(
-      database,
-      { request_id: request.request.id, number: 1 },
-      clock,
-      { product_id: 1, stock_log_max: 0 },
-    ),
-  );
-  recoverRequests(database, clock);
-  assert.partialDeepStrictEqual(lookup()?.steps[0], {
-    state: "uncertain",
-    reason: "restarted",
-  });
-  assert.equal(lookup()?.request.state, "open");
-  assert.equal(store.openGroceryCount(database), 1);
-  assert.throws(
-    () =>
-      service.abandon(admin.user.id, {
-        mutation_id: mutation(1),
-        request_mutation_id: mutation_id,
-      }),
-    reservedGrocery,
-  );
+  const reset = () => (wired.pantry as PantryService).reset(userId, true);
+  assert.throws(reset, { code: "pantry_requests_unresolved" });
 });
