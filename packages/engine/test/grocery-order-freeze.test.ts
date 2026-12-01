@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
 import { sha256 } from "../src/grocery/flow.ts";
 import { confirmOrderOutput } from "../src/grocery/order-freeze.ts";
+import { reservedOrderOutput } from "../src/grocery/order-reserved.ts";
 import { linkedFreezeShipped } from "../src/grocery/orders.ts";
 import { runnerIdPattern } from "../src/grocery/reserved-ids.ts";
 import { agentOperationsFor } from "../src/operations/index.ts";
@@ -24,6 +25,7 @@ import { json } from "./support/pantry-fake.ts";
 
 const root = "/api/pantry/groceries/orders";
 const confirmPath = `${root}/confirm`;
+const reservedPath = `${root}/reserved`;
 const productPath = "/objects/products/1";
 const stale = "grocery_snapshot_stale";
 async function fixture(context: TestContext, flag?: boolean) {
@@ -68,16 +70,25 @@ test("confirmation refuses open requests and unrequested freezes", async (contex
   const claims = { sub: "", common_name: "example-agent" };
   const headers = assertionHeader(await signAccessToken(claims));
   const agent = await mcpSession(context, setup, setup.userId);
-  const request = { method: "POST", headers, body: JSON.stringify(input) };
-  const service = await setup.app.request(confirmPath, request);
+  const servicePost = (path: string, body: unknown) =>
+    setup.app.request(path, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+    });
+  const service = await servicePost(confirmPath, input);
   assert.equal(service.status, 403);
   assert.equal((await service.json()).error.code, "forbidden");
-  const operation = "confirm_grocery_order";
-  const hasConfirm = ({ name }: { name: string }) => name === operation;
-  assert.ok(!(await agent.listTools()).tools.some(hasConfirm));
-  assert.ok(!agentOperationsFor("access").some(hasConfirm));
-  assert.ok(!agentOperationsFor("fallback").some(hasConfirm));
-  assert.ok(isGroceryOperation(operation));
+  assert.equal((await servicePost(reservedPath, identity)).status, 403);
+  assert.equal((await json(setup.member, reservedPath, identity)).status, 403);
+  const tools = (await agent.listTools()).tools;
+  for (const operation of ["confirm_grocery_order", "read_reserved_grocery"]) {
+    const hasOperation = ({ name }: { name: string }) => name === operation;
+    assert.ok(!tools.some(hasOperation), operation);
+    assert.ok(!agentOperationsFor("access").some(hasOperation), operation);
+    assert.ok(!agentOperationsFor("fallback").some(hasOperation), operation);
+    assert.ok(isGroceryOperation(operation), operation);
+  }
   const heldList = hold(productPath);
   const listing = post("/read", identity);
   await heldList.reached;
@@ -173,4 +184,72 @@ test("the default freeze flag refuses before any Grocy reads", async (context) =
     (await json(setup.member, confirmPath, setup.input)).status,
     403,
   );
+});
+
+test("the owner reads recent freezes and their runner requests", async (context) => {
+  const { grocery, input, requests, sql, userId } = await fixture(
+    context,
+    true,
+  );
+  const read = async () => {
+    const reply = await requests.post("/reserved", identity);
+    assert.equal(reply.status, 200);
+    return reply.body.freezes;
+  };
+  assert.deepEqual(await read(), []);
+  const missing = await requests.post("/reserved", {
+    ...identity,
+    source_order_id: "missing",
+  });
+  assert.equal(missing.status, 404);
+  assert.equal(missing.body.error?.code, "grocery_not_found");
+  const confirmed = await requests.confirm(input);
+  assert.equal(confirmed.status, 200);
+  sql.exec(`WITH RECURSIVE sequence(number) AS (
+    VALUES (1) UNION ALL SELECT number + 1 FROM sequence WHERE number < 60
+  )
+  INSERT INTO grocery_order_previews
+    SELECT NULL, order_id, order_revision, selected, snapshot_hash, plans, waiting,
+      generation, restore_nonce, state, created_at FROM grocery_order_previews, sequence;
+  INSERT INTO grocery_freezes
+    SELECT NULL, user_id, preview.order_id, preview.order_revision, preview.id,
+      preview.snapshot_hash, preview.generation, preview.restore_nonce, 'released', '2025-12-31T00:00:00.000Z'
+    FROM grocery_order_previews AS preview CROSS JOIN grocery_freezes WHERE preview.id > 1;`);
+  const before = await read();
+  const { freeze_id, plans } = confirmed.body;
+  assert.deepEqual(
+    before.map((freeze: { freeze_id: number }) => freeze.freeze_id),
+    [freeze_id, ...Array.from({ length: 59 }, (_, index) => 61 - index)],
+  );
+  const runner_id = String(
+    sql.scalar("SELECT runner_id FROM grocery_freeze_plans"),
+  );
+  assert.deepEqual(before[0], {
+    freeze_id,
+    order_revision: 1,
+    state: "frozen",
+    created_at: "2026-01-01T00:00:00.000Z",
+    plans: [{ ...plans[0], runner_id, request: null }],
+  });
+  const stored = JSON.parse(
+    String(sql.scalar("SELECT plan FROM grocery_freeze_plans")),
+  );
+  await grocery.executeReserved(userId, {
+    mutation_id: runner_id,
+    plan: stored,
+  });
+  const [after] = await read();
+  assert.deepEqual(after.plans[0].request, {
+    state: "completed",
+    steps: [{ number: 1, kind: "stock_add", state: "confirmed" }],
+  });
+});
+
+test("the reserved summary schema rejects private fields", () => {
+  const freeze = reservedOrderOutput.shape.freezes.element;
+  for (const fields of [{ generation: 1 }, { restore_nonce: "example" }]) {
+    assert.equal(freeze.partial().safeParse(fields).success, false);
+  }
+  const plan = freeze.shape.plans.element.partial();
+  assert.equal(plan.safeParse({ plan: "{}" }).success, false);
 });
