@@ -10,6 +10,7 @@ import {
   endGroceryBatch,
   fieldsSchema,
   readGroceryBatch,
+  storedDraftSchema,
   upsertBatchLine,
 } from "./batch-store.ts";
 
@@ -34,7 +35,11 @@ const batchOutput = z.strictObject({
             "cancelled",
           ]),
           revision,
-          draft: z.record(z.string(), z.unknown()),
+          draft: storedDraftSchema,
+          lifecycle: z.enum(["unresolved", "ambiguous", "ready"]),
+          blockers: z.array(z.string()),
+          purchased_date: z.iso.date(),
+          eligible: z.boolean(),
           provenance: z.record(z.string(), z.string()),
           barcode_format: z.string().nullable(),
           restore_hold: z.number().int().min(0).max(1),
@@ -70,6 +75,8 @@ function batchServices(context: OperationContext) {
   return {
     config,
     grocery: context.grocery,
+    clock: context.clock,
+    timezone: context.config.timezone,
     userId: operationPerson(context).id,
   };
 }
@@ -112,29 +119,40 @@ export const groceryBatchOperations = [
       };
     },
   }),
-  defineOperation({
-    ...browser,
-    name: "draft_grocery_batch",
-    method: "POST",
-    path: `${path}/draft`,
-    input: draftInput,
-    output: batchOutput,
-    handler(input, context) {
-      const owner = batchServices(context);
-      const unsafeText = configuredEgressPredicate(context.config);
-      const snapshot = upsertBatchLine(context.database, {
-        ...owner,
-        batchId: input.batch_id,
-        batchRevision: input.batch_revision,
-        line: input.line,
-        lineRevision: input.line_revision,
-        writer: "browser",
-        fields: input.fields,
-        unsafeText,
-      });
-      return { status: 200, body: batchResponse(snapshot, unsafeText) };
-    },
-  }),
+  ...(["draft", "remove"] as const).map((action) =>
+    defineOperation({
+      ...browser,
+      name: action === "draft" ? "draft_grocery_batch" : "remove_grocery_line",
+      method: "POST",
+      path: `${path}/${action}`,
+      input:
+        action === "draft"
+          ? draftInput
+          : draftInput.omit({ fields: true }).extend({
+              batch_id: id,
+              batch_revision: revision,
+              line,
+              line_revision: revision,
+            }),
+      output: batchOutput,
+      handler(input, context) {
+        const owner = batchServices(context);
+        const unsafeText = configuredEgressPredicate(context.config);
+        const snapshot = upsertBatchLine(context.database, {
+          ...owner,
+          batchId: input.batch_id,
+          batchRevision: input.batch_revision,
+          line: input.line,
+          lineRevision: input.line_revision,
+          writer: "browser",
+          fields: "fields" in input ? input.fields : {},
+          remove: action === "remove",
+          unsafeText,
+        });
+        return { status: 200, body: batchResponse(snapshot, unsafeText) };
+      },
+    }),
+  ),
   ...(["discard", "cancel", "close"] as const).map((action) =>
     defineOperation({
       ...browser,

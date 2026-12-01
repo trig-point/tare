@@ -19,6 +19,7 @@ const groceryOperations = [
   "discard_grocery_batch",
   "cancel_grocery_batch",
   "close_grocery_batch",
+  "remove_grocery_line",
   "save_grocery_mapping",
   "ignore_grocery_key",
   "unignore_grocery_key",

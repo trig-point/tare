@@ -69,12 +69,18 @@ for (const mode of ["access", "fallback"] as const)
   test(`batch routes enforce owner and availability in ${mode}`, async (context) => {
     const fixture = await setup(context, mode);
     const unavailable = await setup(context, mode, false);
+    const initial = await fixture.draft();
+    const removal = { ...version(initial), line: 1, line_revision: 1 };
+    assert.deepEqual(
+      await json(fixture.member, `${path}/remove`, removal),
+      error(404, "grocery_not_found"),
+    );
     const denied = await json(fixture.member, path);
     assert.deepEqual(denied, error(404, "grocery_not_found"));
     const missing = await unavailable.request();
     assert.deepEqual(missing, error(503, "pantry_unavailable"));
     for (const action of ends) {
-      const batch = await fixture.draft();
+      const batch = action === ends[0] ? initial : await fixture.draft();
       const state = action === "discard" ? "discarded" : "closed";
       const ended = await fixture.request(`/${action}`, version(batch));
       const body = { batch_id: batch.id, state };
@@ -95,17 +101,20 @@ test("batch routes refuse a mapped Access service credential and stay out of age
   const headers = auth.assertionHeader(
     await auth.signAccessToken({ sub: "", common_name: "example-agent" }),
   );
-  for (const action of ["read", "draft", ...ends]) {
+  for (const action of ["read", "draft", "remove", ...ends]) {
     const suffix = action === "read" ? "" : `/${action}`;
     const input =
-      action === "draft" ? newDraft : version({ id: 1, revision: 1 });
+      action === "draft"
+        ? newDraft
+        : { ...version({ id: 1, revision: 1 }), line: 1, line_revision: 1 };
     const response = await fixture.app.request(path + suffix, {
       headers,
       method: suffix ? "POST" : "GET",
       body: suffix ? JSON.stringify(input) : undefined,
     });
     await auth.rejection(response, 403, "forbidden");
-    const name = `${action}_grocery_batch`;
+    const name =
+      action === "remove" ? "remove_grocery_line" : `${action}_grocery_batch`;
     assert.ok(isGroceryOperation(name) && isPantryOperation(name), name);
     const lists = [
       registry.agentOperations,
@@ -180,4 +189,21 @@ test("close rolls back an earlier abandon while sending, then permits a replaced
   assert.equal(read(first)?.steps[0]?.transaction_id, "123");
   assert.equal((await reset()).status, 200);
   assert.equal(readConnection(database)?.generation, 2);
+});
+
+test("owner can remove a draft after retrying with the current line revision", async (context) => {
+  const fixture = await setup(context, "access");
+  const batch = await fixture.draft();
+  const removal = { ...version(batch), line: 1, line_revision: 0 };
+  assert.deepEqual(
+    await fixture.request("/remove", removal),
+    error(409, "grocery_batch_changed"),
+  );
+  const removed = await fixture.request("/remove", {
+    ...removal,
+    line_revision: batch.lines[0].revision,
+  });
+  assert.equal(removed.status, 200);
+  assert.deepEqual(removed.body.batch.lines, []);
+  assert.equal(removed.body.batch.revision, batch.revision + 1);
 });

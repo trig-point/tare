@@ -137,12 +137,22 @@ const planSteps = (plan: Input): store.StepKind[] => [
   ...(plan.barcode ? (["barcode"] as const) : []),
   "stock_add",
 ];
-const touches = (plan: Plan, foodId?: number, productId?: number | null) =>
+export const touches = (
+  plan: {
+    food?: Plan["food"];
+    product?: Plan["product"];
+    barcode?: Plan["barcode"];
+  },
+  foodId?: number,
+  productId?: number | null,
+) =>
   [
-    `food:${"food_id" in plan.food ? plan.food.food_id : foodId}`,
-    "id" in plan.product
-      ? `product:${plan.product.id}`
-      : `name:${plan.product.create.name}`,
+    `food:${plan.food && "food_id" in plan.food ? plan.food.food_id : foodId}`,
+    plan.product
+      ? "id" in plan.product
+        ? `product:${plan.product.id}`
+        : `name:${plan.product.create.name}`
+      : "",
     productId ? `product:${productId}` : "",
     ...(plan.barcode
       ? groceryBarcode(plan.barcode.code, plan.barcode.format).forms.map(
@@ -150,6 +160,41 @@ const touches = (plan: Plan, foodId?: number, productId?: number | null) =>
         )
       : []),
   ].filter((key) => key && !key.endsWith(":undefined"));
+
+export function openRequestOverlaps(
+  database: Database,
+  keys: ReadonlySet<string>,
+  self: string | null,
+) {
+  if (store.openGroceryCount(database) > 100)
+    throw new OperationError(503, "grocery_overlaps_unbounded");
+  return store
+    .openGroceries(database, 100)
+    .filter((row) => row.mutation_id !== self)
+    .filter((row) => {
+      const found = readRequestById(database, { id: row.id });
+      if (!found) return false;
+      let stored: unknown;
+      try {
+        stored = JSON.parse(found.plan);
+      } catch {
+        stored = null;
+      }
+      const other = groceryPlan.safeParse(stored);
+      const productStep = listSteps(database, {
+        request_id: found.id,
+      }).find((step) => step.kind === "product");
+      // An unreadable plan cannot prove it is unrelated.
+      return (
+        !other.success ||
+        touches(other.data, found.food_id, productStep?.object_id).some((key) =>
+          keys.has(key),
+        )
+      );
+    })
+    .map((row) => row.mutation_id)
+    .sort();
+}
 
 export const sha256 = (text: string) =>
   createHash("sha256").update(text).digest("hex");
@@ -216,35 +261,7 @@ export function createGroceryService({
     return result && "reason" in result ? result.reason : "response_withheld";
   }
   function overlaps(plan: Plan, self: string | null) {
-    if (store.openGroceryCount(database) > 100)
-      throw new OperationError(503, "grocery_overlaps_unbounded");
-    const keys = new Set(touches(plan));
-    return store
-      .openGroceries(database, 100)
-      .filter((row) => row.mutation_id !== self)
-      .filter((row) => {
-        const found = readRequestById(database, { id: row.id });
-        if (!found) return false;
-        let stored: unknown;
-        try {
-          stored = JSON.parse(found.plan);
-        } catch {
-          stored = null;
-        }
-        const other = groceryPlan.safeParse(stored);
-        const productStep = listSteps(database, {
-          request_id: found.id,
-        }).find((step) => step.kind === "product");
-        // An unreadable plan cannot prove it is unrelated.
-        return (
-          !other.success ||
-          touches(other.data, found.food_id, productStep?.object_id).some(
-            (key) => keys.has(key),
-          )
-        );
-      })
-      .map((row) => row.mutation_id)
-      .sort();
+    return openRequestOverlaps(database, new Set(touches(plan)), self);
   }
 
   /** Read-only: every Grocy and local read the plan depends on, frozen into one value. */

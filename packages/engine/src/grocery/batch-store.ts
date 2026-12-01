@@ -1,8 +1,12 @@
+import { isDeepStrictEqual } from "node:util";
 import type { Database } from "better-sqlite3";
 import { z } from "zod";
+import { wallTime } from "../calendar/time.ts";
 import { scopeDatabase, writeTransaction } from "../db.ts";
 import { ownedFoodInput } from "../foods/create.ts";
 import { type GrocyConfig, resolveGrocyOwner } from "../grocy/config.ts";
+import { systemClock } from "../home-assistant/publisher.ts";
+import { numbersFrom, validateNumbers } from "../logging/schemas.ts";
 import { OperationError } from "../operations/registry.ts";
 import { abandonRequest } from "../queries/grocery/abandon-request.ts";
 import { abandonSteps } from "../queries/grocery/abandon-steps.ts";
@@ -12,14 +16,27 @@ import { insertBatch } from "../queries/grocery/insert-batch.ts";
 import { insertBatchLine } from "../queries/grocery/insert-batch-line.ts";
 import { listBatchLines } from "../queries/grocery/list-batch-lines.ts";
 import { listBatchReservations } from "../queries/grocery/list-batch-reservations.ts";
+import { readBindingToken } from "../queries/grocery/read-binding-token.ts";
+import { removeBatchLine } from "../queries/grocery/remove-batch-line.ts";
 import { revokeBatchLease } from "../queries/grocery/revoke-batch-lease.ts";
 import { selectBatch } from "../queries/grocery/select-batch.ts";
 import { selectOwnerBatch } from "../queries/grocery/select-owner-batch.ts";
 import { updateBatchDraft } from "../queries/grocery/update-batch-draft.ts";
 import { updateBatchHeader } from "../queries/grocery/update-batch-header.ts";
 import { readConnection } from "../queries/pantry/read-connection.ts";
+import { selectFood } from "../queries/select-food.ts";
 import type { BarcodeFormat } from "./barcode.ts";
-import { groceryInput } from "./flow.ts";
+import {
+  barcodeIdentity,
+  confirmationInputs,
+  dateBlocker,
+  evidenceSchema,
+  lineKeys,
+  lineReadiness,
+  linkingConflicts,
+  stockIntentSchema,
+} from "./batch-lines.ts";
+import { groceryInput, openRequestOverlaps } from "./flow.ts";
 import { currentNonce } from "./store.ts";
 
 const {
@@ -48,11 +65,22 @@ export const fieldsSchema = z
       .nullable(),
     food_id: groceryInput.shape.food.options[0].shape.food_id.nullable(),
     kcal: ownedFoodInput.shape.kcal.unwrap().nullable(),
+    stock_intent: stockIntentSchema.nullable(),
     grocy_product_id: groceryInput.shape.product.options[0].shape.id.nullable(),
   })
   .partial();
 
-type Draft = z.output<typeof fieldsSchema>;
+const fingerprint = z
+  .string()
+  .regex(/^[a-f0-9]{64}$/)
+  .optional();
+export const storedDraftSchema = fieldsSchema.extend({
+  ...evidenceSchema.shape,
+  kcal_fingerprint: fingerprint,
+  ratio_fingerprint: fingerprint,
+  stock_fingerprint: fingerprint,
+});
+export type Draft = z.output<typeof storedDraftSchema>;
 type Field = keyof Draft;
 export type DraftSource =
   | "owned_food"
@@ -70,6 +98,16 @@ const suggestionFields = new Set<Field>([
   "best_before_date",
   "quantity_per_serving",
 ]);
+const evidenceSources = {
+  raw_name: "owned_food",
+  candidates: "operator_pick",
+  lookup: "operator_pick",
+  picked_source: "operator_pick",
+  label: "label",
+  manual_nutrients: "browser",
+  stock_confirmation: "browser",
+} as const satisfies Record<keyof z.output<typeof evidenceSchema>, DraftSource>;
+
 const writerSources = {
   browser: "browser",
   model: "suggestion",
@@ -77,6 +115,9 @@ const writerSources = {
 } as const;
 
 type Owner = { userId: number; config: GrocyConfig };
+type Timing = { clock?: Clock; timezone?: string };
+const todayFor = ({ clock = systemClock, timezone = "UTC" }: Timing) =>
+  wallTime(clock.now(), timezone).toISOString().slice(0, 10);
 type BatchVersion = { batchId: number; batchRevision: number };
 type Clock = { now(): Date };
 type Batch = NonNullable<ReturnType<typeof selectBatch>>;
@@ -119,18 +160,76 @@ function decodeLine(line: Line) {
   };
 }
 
-function snapshot(database: Database, batch: Batch, current: boolean) {
+function resolveFood(database: Database, { user_id, generation }: Batch) {
+  const scope = { user_id, generation };
+  const read = (id: number) => {
+    const owned = selectFood(database, { id, user_id });
+    return {
+      owned,
+      live: owned && readBindingToken(database, { ...scope, reference_id: id }),
+    };
+  };
+  const cache = new Map<number, ReturnType<typeof read>>();
+  return ({ food_id }: Draft) => {
+    if (!food_id) return { owned: null, live: null };
+    const resolved = cache.get(food_id) ?? read(food_id);
+    cache.set(food_id, resolved);
+    return resolved;
+  };
+}
+
+function snapshot(
+  database: Database,
+  batch: Batch,
+  current: boolean,
+  today: string,
+) {
+  const lines = listBatchLines(database, { batch_id: batch.id }).map(
+    decodeLine,
+  );
+  const active = lines.filter(
+    ({ state }) => state === "draft" || state === "ready",
+  );
+  const overlapsFor = (draft: Draft) => {
+    const keys = lineKeys(draft);
+    if (!keys.length) return [];
+    try {
+      return openRequestOverlaps(database, new Set(keys), null);
+    } catch (error) {
+      if (
+        error instanceof OperationError &&
+        error.code === "grocery_overlaps_unbounded"
+      )
+        return ["unbounded"];
+      throw error;
+    }
+  };
+  const resolve = resolveFood(database, batch);
   return {
     batch: {
       id: batch.id,
       revision: batch.revision,
       connection: current ? ("current" as const) : ("changed" as const),
-      lines: listBatchLines(database, { batch_id: batch.id }).map(decodeLine),
+      lines: lines.map((line) => ({
+        ...line,
+        ...lineReadiness(line, {
+          today,
+          current,
+          ...resolve(line.draft),
+          conflicts: linkingConflicts(
+            line.draft,
+            active
+              .filter((other) => other !== line)
+              .map((other) => other.draft),
+          ),
+          overlaps: overlapsFor(line.draft),
+        }),
+      })),
     },
   };
 }
 
-export function readGroceryBatch(database: Database, input: Owner) {
+export function readGroceryBatch(database: Database, input: Owner & Timing) {
   const [batch] = selectOwnerBatch(database, owner(database, input));
   return batch
     ? snapshot(
@@ -141,6 +240,7 @@ export function readGroceryBatch(database: Database, input: Owner) {
           connection(database, input)?.generation,
           currentNonce(database),
         ),
+        todayFor(input),
       )
     : { batch: null };
 }
@@ -157,15 +257,24 @@ function containsUnsafeText(
   );
 }
 
+const nutritionFields = ["label", "manual_nutrients", "picked_source"] as const;
+const foodFields = ["food_id", ...nutritionFields] as const;
+
 function mergeDraft(
+  resolve: ReturnType<typeof resolveFood>,
   stored: Line | undefined,
   writer: Writer,
   fields: unknown,
   unsafeText: (text: string) => boolean,
+  today: string,
+  evidence: unknown,
 ) {
   const parsed = fieldsSchema.safeParse(fields);
   if (!parsed.success) throw new OperationError(400, "invalid_request");
-  const keys = Object.keys(parsed.data) as Field[];
+  const internal = evidenceSchema.safeParse(evidence ?? {});
+  if (!internal.success || (evidence !== undefined && writer !== "browser"))
+    throw new OperationError(400, "invalid_request");
+  const keys = Object.keys(parsed.data) as (keyof typeof parsed.data)[];
   if (keys.some((key) => parsed.data[key] === undefined))
     throw new OperationError(400, "invalid_request");
   const refused = (key: Field) =>
@@ -199,6 +308,122 @@ function mergeDraft(
     draft.barcode_format = null;
     provenance.barcode_format = "browser";
   }
+  const barcodeChanged =
+    barcodeIdentity(draft) !== barcodeIdentity(previous?.draft ?? {});
+  const lookupChanged =
+    (parsed.data.name !== undefined &&
+      parsed.data.name !== previous?.draft.name) ||
+    barcodeChanged ||
+    internal.data.lookup !== undefined;
+  if (
+    lookupChanged &&
+    writer !== "browser" &&
+    (previous?.draft.lookup ||
+      previous?.draft.candidates ||
+      previous?.draft.picked_source)
+  )
+    throw new OperationError(409, "grocery_field_sticky", {}, ["name"]);
+  const { stock_confirmation } = internal.data;
+  const sources = nutritionFields.filter(
+    (key) => internal.data[key] !== undefined,
+  );
+  if (sources.length + Number(parsed.data.food_id != null) > 1)
+    throw new OperationError(400, "invalid_request");
+  const [nutritionKey] = sources;
+  const nutrition = nutritionKey && internal.data[nutritionKey];
+  if (nutrition) validateNumbers(numbersFrom(nutrition));
+  const previousSource = foodFields.find((key) => previous?.draft[key] != null);
+  const foodSource =
+    parsed.data.food_id != null ? "food_id" : (nutritionKey ?? previousSource);
+
+  const clear = (key: Field) => {
+    delete draft[key];
+    delete provenance[key];
+  };
+  if (lookupChanged)
+    for (const key of ["lookup", "candidates", "picked_source"] as const)
+      clear(key);
+  if (barcodeChanged) {
+    for (const key of ["label", "manual_nutrients", "raw_name"] as const)
+      clear(key);
+    if (previous?.draft.barcode) {
+      clear("grocy_product_id");
+      if (parsed.data.stock_intent === undefined) clear("stock_intent");
+    }
+    if (parsed.data.food_id === undefined) clear("food_id");
+  }
+  Object.assign(draft, internal.data);
+  for (const key of foodFields) {
+    if (key === foodSource && draft[key] != null) continue;
+    if (writer === "browser") clear(key);
+    else if (draft[key] != null)
+      throw new OperationError(409, "grocery_field_sticky", {}, [key]);
+  }
+
+  if (
+    writer !== "browser" &&
+    previous?.draft.stock_confirmation &&
+    draft.amount !== previous.draft.amount
+  )
+    throw new OperationError(409, "grocery_field_sticky", {}, [
+      "stock_confirmation",
+    ]);
+  for (const key of Object.keys(
+    internal.data,
+  ) as (keyof typeof internal.data)[]) {
+    if (internal.data[key] === undefined)
+      throw new OperationError(400, "invalid_request");
+    provenance[key] = evidenceSources[key];
+  }
+  if (
+    stock_confirmation &&
+    (provenance.amount !== "browser" ||
+      stock_confirmation.amount !== draft.amount ||
+      stock_confirmation.unit !== draft.stock_intent?.stock_unit ||
+      (stock_confirmation.unit_target &&
+        !isDeepStrictEqual(
+          stock_confirmation.unit_target,
+          draft.stock_intent?.unit,
+        )))
+  )
+    throw new OperationError(400, "invalid_request");
+  const promoteKcal =
+    !previousSource &&
+    foodSource &&
+    !barcodeChanged &&
+    provenance.kcal === "browser" &&
+    draft.kcal != null;
+  if (
+    writer === "browser" &&
+    (parsed.data.quantity_per_serving !== undefined ||
+      stock_confirmation ||
+      parsed.data.kcal !== undefined ||
+      promoteKcal)
+  ) {
+    const { owned, live } = resolve(draft);
+    const { fingerprint, kcalFingerprint, scanKcalFingerprint } =
+      confirmationInputs({ draft, provenance }, owned, live);
+    if (parsed.data.kcal !== undefined)
+      draft.kcal_fingerprint =
+        parsed.data.kcal === null ? undefined : kcalFingerprint;
+    else if (
+      promoteKcal &&
+      scanKcalFingerprint &&
+      draft.kcal_fingerprint === scanKcalFingerprint
+    )
+      draft.kcal_fingerprint = kcalFingerprint;
+    if (stock_confirmation) draft.stock_fingerprint = fingerprint ?? undefined;
+    if (parsed.data.quantity_per_serving !== undefined)
+      draft.ratio_fingerprint =
+        (draft.quantity_per_serving && fingerprint) || undefined;
+  }
+  if (
+    writer === "browser" &&
+    (parsed.data.purchased_date !== undefined ||
+      parsed.data.best_before_date !== undefined) &&
+    dateBlocker(draft, today)
+  )
+    throw new OperationError(400, "invalid_request");
   const format = draft.barcode_format;
   if (
     format &&
@@ -216,16 +441,27 @@ function mergeDraft(
 
 export function upsertBatchLine(
   database: Database,
-  input: Owner & {
-    batchId: number | null;
-    batchRevision: number | null;
-    line: number | null;
-    lineRevision: number | null;
-    writer: Writer;
-    fields: unknown;
-    unsafeText: (text: string) => boolean;
-  },
+  input: Owner &
+    Timing & {
+      batchId: number | null;
+      batchRevision: number | null;
+      line: number | null;
+      lineRevision: number | null;
+      writer: Writer;
+      fields: unknown;
+      evidence?: z.input<typeof evidenceSchema>;
+      remove?: boolean;
+      unsafeText: (text: string) => boolean;
+    },
 ) {
+  if (
+    input.remove &&
+    (input.writer !== "browser" ||
+      input.batchId === null ||
+      input.line === null)
+  )
+    throw new OperationError(400, "invalid_request");
+  const today = todayFor(input);
   return writeTransaction(database, (scope) => {
     const database = scopeDatabase(scope);
     const identity = owner(database, input);
@@ -268,11 +504,29 @@ export function upsertBatchLine(
       changed();
     if (stored && stored.state !== "draft")
       throw new OperationError(409, "grocery_line_locked");
+    if (input.remove) {
+      if (
+        input.line === null ||
+        !removeBatchLine(database, { batch_id: batch.id, number: input.line })
+          .length
+      )
+        throw new OperationError(409, "grocery_line_locked");
+      updateBatchHeader(database, { state: "active" }, key);
+      return snapshot(
+        database,
+        { ...batch, revision: batch.revision + 1 },
+        true,
+        today,
+      );
+    }
     const values = mergeDraft(
+      resolveFood(database, batch),
       stored,
       input.writer,
       input.fields,
       input.unsafeText,
+      today,
+      input.evidence,
     );
     let number = stored?.number ?? 1;
     if (!stored) {
@@ -286,7 +540,12 @@ export function upsertBatchLine(
     }
     updateBatchDraft(database, values, { batch_id: batch.id, number });
     updateBatchHeader(database, { state: "active" }, key);
-    return snapshot(database, { ...batch, revision: batch.revision + 1 }, true);
+    return snapshot(
+      database,
+      { ...batch, revision: batch.revision + 1 },
+      true,
+      today,
+    );
   });
 }
 

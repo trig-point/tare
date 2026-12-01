@@ -243,6 +243,37 @@ const editFoodInput = zod
   .refine((input) => Object.keys(input).length > 1)
   .meta({ minProperties: 2 });
 
+export function editOwnedFood(
+  scope: WriteScope,
+  owner: Parameters<typeof selectFood>[1],
+  fields: Omit<zod.output<typeof editFoodInput>, "id">,
+) {
+  const database = scopeDatabase(scope);
+  const food = selectFood(database, owner);
+  if (!food) throw new OperationError(404, "food_not_found");
+  const regularMeal = selectRegularMealFood(database, owner);
+  if (regularMeal)
+    throw new OperationError(409, "food_is_regular_meal", {}, [
+      regularMeal.archived_at === null
+        ? "This food belongs to a regular meal; correct it with save_regular_meal."
+        : "This food belongs to an archived regular meal and can't be edited.",
+    ]);
+  const { id: _id, ...stored } = viewOfFood(food);
+  const merged = { ...stored, ...fields };
+  const parsed = ownedFoodInput.safeParse(merged);
+  if (!parsed.success) throw new OperationError(400, "invalid_request");
+  const { name, source, numbers, row } = validateFood(
+    ownedFoodValues(parsed.data),
+  );
+  const [updated] = updateOwnedFood(
+    database,
+    { ...numbers, provenance: row.provenance, name, source },
+    owner,
+  );
+  if (!updated) throw new Error("Food update returned no row");
+  return updated;
+}
+
 const editFood = defineOperation({
   name: "edit_food",
   description:
@@ -264,29 +295,7 @@ const editFood = defineOperation({
     if (!Number.isSafeInteger(owner.id))
       throw new OperationError(404, "food_not_found");
     return writeTransaction(context.database, (scope) => {
-      const database = scopeDatabase(scope);
-      const food = selectFood(database, owner);
-      if (!food) throw new OperationError(404, "food_not_found");
-      const regularMeal = selectRegularMealFood(database, owner);
-      if (regularMeal)
-        throw new OperationError(409, "food_is_regular_meal", {}, [
-          regularMeal.archived_at === null
-            ? "This food belongs to a regular meal; correct it with save_regular_meal."
-            : "This food belongs to an archived regular meal and can't be edited.",
-        ]);
-      const { id: _id, ...stored } = viewOfFood(food);
-      const merged = { ...stored, ...fields };
-      const parsed = ownedFoodInput.safeParse(merged);
-      if (!parsed.success) throw new OperationError(400, "invalid_request");
-      const { name, source, numbers, row } = validateFood(
-        ownedFoodValues(parsed.data),
-      );
-      const [updated] = updateOwnedFood(
-        database,
-        { ...numbers, provenance: row.provenance, name, source },
-        owner,
-      );
-      if (!updated) throw new Error("Food update returned no row");
+      const updated = editOwnedFood(scope, owner, fields);
       return { status: 200, body: { food: updated, created: false } };
     });
   },
