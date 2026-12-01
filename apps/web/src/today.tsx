@@ -174,6 +174,7 @@ export function Today({
             key={person.id}
             person={person.id}
             day={today.data?.day}
+            units={units}
             online={online}
             refresh={() => refreshToday(client, person.id)}
           />

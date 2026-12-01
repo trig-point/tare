@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { Dialog } from "radix-ui";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { twoUsers } from "../../../packages/engine/test/support/two-users.ts";
@@ -28,7 +29,7 @@ import {
 } from "../src/workout-guide.ts";
 import "./tsx.mts";
 
-const { GuideTile, WorkoutGuideEntry } = await import(
+const { GuideSession, GuideTile, WorkoutGuideEntry } = await import(
   "../src/workout-guide-screen.tsx"
 );
 
@@ -59,6 +60,11 @@ const input = setInput(prescribedSet(movement));
 test("the planned load opens as a pin, pound or kilogram set", () => {
   for (const [load, expected] of [
     ["pin 10", ["10", "pin"]],
+    ["pin10", ["10", "pin"]],
+    ["pin, find in-session", ["", "pin"]],
+    ["Pin", ["", "pin"]],
+    ["pin", ["", "pin"]],
+    [" pinned cable ", ["", "kg"]],
     ["10 lb", ["10", "lb"]],
     ["50 lb per hand", ["50", "lb"]],
     ["50 lb/hand", ["50", "lb"]],
@@ -75,7 +81,7 @@ test("the planned load opens as a pin, pound or kilogram set", () => {
       load,
     })),
   };
-  const unit = sessionLoadUnit(session);
+  const unit = sessionLoadUnit(session, "kg");
   assert.deepEqual(
     session.movements.map((planned) => prescribedSet(planned, unit).load_unit),
     ["lb", "pin", "lb", "lb"],
@@ -95,6 +101,44 @@ test("the planned load opens as a pin, pound or kilogram set", () => {
   const warmup = { ...stored, load: 25, load_unit: "kg" as const };
   const working = followSet(pounds, warmup, 1);
   assert.deepEqual([working.load, working.load_unit], ["50", "lb"]);
+});
+
+test("unitless sessions use the profile unit and explicit loads take precedence", () => {
+  const loads = ["find in-session", "bodyweight", "", "30", "pin"];
+  const session = {
+    ...workout,
+    movements: loads.map((load) => ({ ...movement, load })),
+  };
+  const pounds = { ...movement, load: "10 lb" };
+  const kilos = { ...movement, load: "10 kg" };
+  const tie = { ...workout, movements: [pounds, kilos] };
+  for (const unit of ["lb", "kg"] as const) {
+    assert.equal(sessionLoadUnit(session, unit), unit);
+    assert.equal(sessionLoadUnit(tie, unit), "kg");
+    assert.equal(prescribedSet(pounds, unit).load_unit, "lb");
+    assert.equal(prescribedSet(kilos, unit).load_unit, "kg");
+  }
+});
+
+test("guide renders the profile unit for an unreadable load", () => {
+  const client = new QueryClient();
+  const props = {
+    person: 1,
+    workout,
+    online: false,
+    refresh: async () => {},
+    close: () => {},
+  };
+  for (const units of ["imperial", "metric"] as const) {
+    const session = createElement(GuideSession, { ...props, units });
+    const dialog = createElement(Dialog.Root, { open: true }, session);
+    const provider = createElement(QueryClientProvider, { client }, dialog);
+    assert.ok(
+      renderToStaticMarkup(provider).includes(
+        units === "imperial" ? "Load (lb)" : "Load (kg)",
+      ),
+    );
+  }
 });
 
 test("Done uses the card rest or 90 seconds and opens short at three sessions", () => {
