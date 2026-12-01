@@ -252,6 +252,7 @@ test("a malformed document or an unoffered session is refused over HTTP and MCP"
 test("superset keys require at least two consecutive entries within each session", () => {
   const { sessions } = exampleSchedule();
   const base = sessions.legs_a.movements[0];
+  assert.ok(base);
   const paired = { ...base, superset: "example_pair" };
   const malformed = { ...paired, superset: "Bad-Key" };
   const pair = [paired, paired];
@@ -286,11 +287,17 @@ test("superset keys require at least two consecutive entries within each session
         sessions: { ...sessions, legs_a: { ...sessions.legs_a, movements } },
       }),
     );
-    assert.equal(result.success, false, label);
+    const issue = result.error?.issues[0];
+    assert.ok(issue, label);
     assert.deepEqual(
-      result.error?.issues[0]?.path,
+      issue.path,
       ["sessions", "legs_a", "movements", index, "superset"],
       label,
     );
+    if (label !== "malformed") {
+      assert.match(issue.message, /session legs_a/, label);
+      assert.ok(issue.message.includes(base.name), label);
+      assert.ok(issue.message.includes(paired.superset), label);
+    }
   }
 });

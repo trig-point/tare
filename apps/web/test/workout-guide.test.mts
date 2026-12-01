@@ -357,9 +357,10 @@ test("movementBlocks only joins adjacent movements with a key", () => {
     ),
     [1, 1, 2],
   );
+  const other = { ...movement, superset: "example_other" };
   assert.deepEqual(
-    movementBlocks([pair, movement, pair]).map((block) => block.length),
-    [1, 1, 1],
+    movementBlocks([pair, pair, other, other]).map((block) => block.length),
+    [2, 2],
   );
 });
 

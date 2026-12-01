@@ -92,25 +92,33 @@ export const scheduleDocument = zod
           refuse(path, `duplicate alternate ${key}`);
         else known(key, path);
       });
-      const groups = new Map<string, { first: number; last: number }>();
-      entry.movements.forEach(({ superset }, index) => {
+      const groups = new Map<
+        string,
+        { first: number; last: number; firstMovement: string }
+      >();
+      entry.movements.forEach(({ name: movementName, superset }, index) => {
         if (superset === undefined) return;
         const group = groups.get(superset);
-        if (!group) groups.set(superset, { first: index, last: index });
+        if (!group)
+          groups.set(superset, {
+            first: index,
+            last: index,
+            firstMovement: movementName,
+          });
         else {
           if (group.last !== index - 1)
             refuse(
               ["sessions", name, "movements", index, "superset"],
-              "Superset entries must be consecutive",
+              `Superset ${superset} in session ${name} must be consecutive (movement ${movementName})`,
             );
           group.last = index;
         }
       });
-      for (const { first, last } of groups.values()) {
+      for (const [superset, { first, last, firstMovement }] of groups) {
         if (first === last)
           refuse(
             ["sessions", name, "movements", first, "superset"],
-            "A superset needs at least two entries",
+            `Superset ${superset} in session ${name} needs at least two entries (movement ${firstMovement})`,
           );
       }
     }
