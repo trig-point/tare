@@ -15,6 +15,8 @@ const groceryOperations = [
   "ignore_grocery_order_line",
   "unignore_grocery_order_line",
   "read_grocery_batch",
+  "confirm_grocery_batch",
+
   "draft_grocery_batch",
   "discard_grocery_batch",
   "cancel_grocery_batch",

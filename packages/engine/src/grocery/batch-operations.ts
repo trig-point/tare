@@ -6,6 +6,7 @@ import {
   operationPerson,
 } from "../operations/registry.ts";
 import { configuredEgressPredicate } from "../pantry/egress.ts";
+import { confirmGroceryBatch } from "./batch-confirm.ts";
 import {
   endGroceryBatch,
   fieldsSchema,
@@ -99,6 +100,29 @@ export function batchResponse(
 }
 
 export const groceryBatchOperations = [
+  defineOperation({
+    ...browser,
+    name: "confirm_grocery_batch",
+    method: "POST",
+    path: `${path}/confirm`,
+    input: endInput,
+    output: batchOutput,
+    async handler(input, context) {
+      const snapshot = await confirmGroceryBatch(context.database, {
+        ...batchServices(context),
+        batchId: input.batch_id,
+        batchRevision: input.batch_revision,
+        options: context.execution,
+      });
+      return {
+        status: 200,
+        body: batchResponse(
+          snapshot,
+          configuredEgressPredicate(context.config),
+        ),
+      };
+    },
+  }),
   defineOperation({
     ...browser,
     name: "read_grocery_batch",

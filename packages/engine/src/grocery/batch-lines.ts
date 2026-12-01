@@ -169,7 +169,19 @@ export function confirmationInputs(
         (draft.picked_source && provenance.picked_source === "operator_pick")
       ? undefined
       : scanKcalFingerprint;
-  const kcalInputs = { kcalFingerprint, scanKcalFingerprint };
+  const overrideKcal =
+    provenance.kcal === "browser" &&
+    draft.kcal != null &&
+    draft.kcal_fingerprint !== undefined &&
+    draft.kcal_fingerprint === kcalFingerprint &&
+    (!owned || draft.kcal === 0);
+  const kcal = overrideKcal ? draft.kcal : food?.kcal;
+  const kcalInputs = {
+    kcalFingerprint,
+    scanKcalFingerprint,
+    overrideKcal,
+    kcal,
+  };
   if (!food?.serving_size || !food.serving_unit || !intent || bindingChanged)
     return { food, fingerprint: null, bindingChanged, ...kcalInputs };
   const identity = [
@@ -201,7 +213,7 @@ export function lineReadiness(
   const { today, current, owned, live, conflicts, overlaps } = context;
   const { draft, provenance } = line;
   const blockers = [...conflicts];
-  const { food, fingerprint, bindingChanged, kcalFingerprint } =
+  const { food, fingerprint, bindingChanged, overrideKcal, kcal } =
     confirmationInputs(line, owned, live, context.pickedBasis);
   if (bindingChanged && (line.state === "draft" || line.state === "ready"))
     blockers.push("binding_changed");
@@ -226,13 +238,6 @@ export function lineReadiness(
       draft.lookup?.result === "needs_label")
   )
     blockers.push(lookupBlocker(draft.lookup));
-  const overrideKcal =
-    provenance.kcal === "browser" &&
-    draft.kcal != null &&
-    draft.kcal_fingerprint !== undefined &&
-    draft.kcal_fingerprint === kcalFingerprint &&
-    (!owned || draft.kcal === 0);
-  const kcal = overrideKcal ? draft.kcal : food?.kcal;
   if (typeof kcal !== "number" || !Number.isFinite(kcal))
     blockers.push("missing_kcal");
   else if (
@@ -384,4 +389,15 @@ export function linkingConflicts(draft: Draft, others: readonly Draft[]) {
       conflicts.add("created_product_location_conflict");
   }
   return [...conflicts];
+}
+
+export function predecessorKeys(draft: Draft) {
+  const keys = lineKeys(draft).map(normalizedKey);
+  const intent = draft.stock_intent;
+  if (!intent) return keys;
+  if (intent.binding) keys.push(`binding:${intent.binding}`);
+  if ("create" in intent.unit) keys.push(`unit:${target(intent.unit)}`);
+  if ("create" in intent.location)
+    keys.push(`location:${target(intent.location)}`);
+  return keys;
 }

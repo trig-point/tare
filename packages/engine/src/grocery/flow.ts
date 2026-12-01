@@ -1051,6 +1051,14 @@ export function createGroceryService({
   ) {
     refuseReserved(input.request_mutation_id);
     refuseReserved(input.mutation_id);
+    assertGroceryRequestAccess(
+      database,
+      userId,
+      input.request_mutation_id,
+      undefined,
+      clock.now().getTime(),
+      "reconcile",
+    );
     const decided = readDecision(database, {
       user_id: userId,
       mutation_id: input.mutation_id.toLowerCase(),
@@ -1152,6 +1160,7 @@ export function createGroceryService({
       track(propose(userId, input, options)),
     hasLineEvidence: mapping.hasLineEvidence,
     productLocationReads,
+    proposalReads,
     proposeLinkedReads: (
       userId: number,
       input: Input,
@@ -1175,7 +1184,17 @@ export function createGroceryService({
     ) => {
       refuseReserved(input.request_mutation_id);
       refuseReserved(input.mutation_id);
-      if (!fence) return track(adopt(userId, input));
+      if (!fence) {
+        assertGroceryRequestAccess(
+          database,
+          userId,
+          input.request_mutation_id,
+          undefined,
+          clock.now().getTime(),
+          "reconcile",
+        );
+        return track(adopt(userId, input));
+      }
       if (active) throw new OperationError(409, "grocery_busy");
       const admitted = {
         mutationId: input.request_mutation_id.toLowerCase(),
