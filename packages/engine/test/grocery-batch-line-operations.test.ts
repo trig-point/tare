@@ -1013,7 +1013,6 @@ function stockVendor({ vendor }: Harness, other?: string) {
     request.body
       ? { created_object_id: request.body.name === other ? 8 : 7 }
       : [];
-
   if (other)
     vendor.routes["/objects/products/8"] = { ...product, id: 8, name: other };
   vendor.routes["/objects/product_barcodes"] = ({ body }: { body: object }) => {
@@ -1042,7 +1041,6 @@ function ok(response: Awaited<ReturnType<typeof json>>) {
 }
 const currentBatch = async (harness: Harness) =>
   (await harness.request()).body.batch;
-
 const createFood = async ({ admin }: Harness) =>
   (
     await json(admin, "/api/foods", {
@@ -1087,7 +1085,6 @@ const barcodeRow = {
 };
 const posts = ({ vendor }: Harness) =>
   vendor.methods.filter((method) => method === "POST").length;
-
 const run = (harness: Harness, batch: Batch, line = 1) =>
   harness.request("/run", { ...version(batch), line });
 const scalar = ({ database }: Harness, sql: string) =>
@@ -1143,6 +1140,7 @@ test("runner sends one line and refuses concurrent and repeated runs", async (co
     hold.release();
   }
   const active = ok(await pending);
+  assert.equal(clear.mock.callCount(), 1);
   assert.equal(scalar(harness, "SELECT count(*) FROM grocery_batch_leases"), 0);
   const states = active.lines.map(({ state }: { state: string }) => state);
   assert.deepEqual(states, ["finished", "ready"]);
@@ -1159,6 +1157,8 @@ test("runner substitutes recorded predecessor IDs and refuses other drift", asyn
     await refuseRun(harness, batch, "grocery_line_waiting", 2);
     batch = ok(await run(harness, batch));
     if (scenario === "quantity drift") {
+      const quantity = "SELECT quantity_per_serving FROM pantry_bindings";
+      assert.equal(scalar(harness, quantity), 100);
       const fields = {
         ...foodDraft,
         food_id: scalar(harness, "SELECT food_id FROM grocery_requests"),
@@ -1178,7 +1178,6 @@ test("runner substitutes recorded predecessor IDs and refuses other drift", asyn
         await run(harness, ok(await harness.confirm(draft.body.batch)), 3),
       );
       await refuseRun(harness, batch, "grocery_plan_changed", 2);
-      const quantity = "SELECT quantity_per_serving FROM pantry_bindings";
       assert.equal(scalar(harness, quantity), 200);
       assert.deepEqual(adds, [7, 7]);
       continue;
@@ -1211,7 +1210,8 @@ test("runner refuses a changed live stock unit and can retry the unsent request"
   await denied(run(harness, batch), 503, "pantry_read_failed");
   harness.vendor.routes[route] = product;
   batch = await currentBatch(harness);
-  const hold = harness.vendor.hold("/objects/products/7");
+  assert.equal(batch.lines[0].state, "executing");
+  const hold = harness.vendor.hold(route);
   const reading = run(harness, batch);
   assert.equal(await Promise.race([hold.reached, reading]), undefined);
   const edit = (kcal: number) =>
@@ -1258,6 +1258,8 @@ test("unknown grocery stops never finish the line", async (context) => {
   for (const [stopped, code, mode] of [
     ["future_stop", "unknown_stop", "return"],
     ["grocy_unsupported_version", "grocy_unsupported_version", "return"],
+    ["timeout", "timeout", "return"],
+    ["unsupported_version", "unsupported_version", "return"],
     ["response_withheld", "response_withheld", "return"],
     [null, "grocery_line_locked", "return"],
     ["future_stop", "grocery_batch_reserved", "lose fence"],
@@ -1456,11 +1458,8 @@ test("retry refuses a confirmed step or pending step with a reason", async (cont
     harness.config.usdaApiKey = undefined;
     vendor.routes[stockLog] = [];
     const writes = posts(harness);
-    await refuseRun(
-      harness,
-      await currentBatch(harness),
-      "grocery_line_locked",
-    );
+    const current = await currentBatch(harness);
+    await refuseRun(harness, current, "grocery_line_locked");
     assert.equal(posts(harness), writes, stop);
   }
 });
@@ -1477,6 +1476,8 @@ test("settlement refuses a line when its finish write is skipped", async (contex
     scalar(harness, "SELECT state FROM grocery_requests"),
     "completed",
   );
+  harness.database.exec("DROP TRIGGER skip_finish");
+  await refuseRun(harness, await currentBatch(harness), "grocery_line_locked");
 });
 
 test("linked successors keep distinct food and barcode intent", async (context) => {
