@@ -7,6 +7,7 @@ export type SelectOpenEntryQuestionParams = {
 
 export type SelectOpenEntryQuestionResult = {
   id: number;
+  answer_schema: string;
 };
 
 export function selectOpenEntryQuestion(
@@ -14,7 +15,7 @@ export function selectOpenEntryQuestion(
   params: SelectOpenEntryQuestionParams,
 ): SelectOpenEntryQuestionResult | null {
   const sql = `
-	SELECT id FROM questions
+	SELECT id, answer_schema FROM questions
 	WHERE user_id = ? AND kind = 'entry_nutrition'
 	  AND subject_ref = ? AND status = 'open'
 	LIMIT 1;
@@ -31,6 +32,7 @@ export function selectOpenEntryQuestion(
 function mapArrayToSelectOpenEntryQuestionResult(data: any) {
   const result: SelectOpenEntryQuestionResult = {
     id: data[0],
+    answer_schema: data[1],
   };
   return result;
 }

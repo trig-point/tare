@@ -87,13 +87,19 @@ test("MCP logs and edits intake and weights", async (context) => {
   const logged = await call("log_food", {
     client_id: "mcp",
     name: "Example soup",
+    eating_out: true,
     kcal: 120,
   });
-  assert.equal(logged.created, true);
+  assert.partialDeepStrictEqual(logged, {
+    created: true,
+    entry: { eating_out: 1 },
+  });
   const asked = await call("ask_entry_nutrition", {
     entry_id: logged.entry.id,
   });
-  assert.equal((await call("list_questions", {})).questions[0].id, asked.id);
+  const [question] = (await call("list_questions", {})).questions;
+  assert.equal(question.id, asked.id);
+  assert.match(question.prompt, /whole-meal/);
   assert.deepEqual(
     await call("ask_entry_nutrition", { entry_id: logged.entry.id }),
     asked,
@@ -137,6 +143,7 @@ test("MCP logs and edits intake and weights", async (context) => {
     provenance: "label",
     source: answer.source,
     kcal_basis: "label",
+    eating_out: 0,
   });
   assert.deepEqual(await call("delete_intake", { id: logged.entry.id }), {
     deleted: true,

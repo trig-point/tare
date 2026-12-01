@@ -13,6 +13,7 @@ import {
   OperationError,
   operationPerson,
 } from "../operations/registry.ts";
+import { answerQuestion } from "../queries/answer-question.ts";
 import {
   type SelectIntakeEntryResult,
   selectIntakeEntry,
@@ -22,7 +23,13 @@ import { updateIntake } from "../queries/update-intake.ts";
 import { createQuestion, type QuestionKind } from "./kinds.ts";
 
 const subject = zod.tuple([zod.number().int(), zod.string(), zod.string()]);
-const answerMode = zod.object({ whole_meal: zod.boolean() });
+const answerMode = zod.object({
+  calorie_state: zod.enum(["missing", "zero", "positive"]).optional(),
+});
+
+function calorieState({ kcal }: SelectIntakeEntryResult) {
+  return kcal === null ? "missing" : kcal === 0 ? "zero" : "positive";
+}
 const entrySubject = (entry: SelectIntakeEntryResult) =>
   JSON.stringify([entry.id, entry.client_id, entry.created_at]);
 
@@ -51,16 +58,16 @@ export function entryNutritionKind(
         return { status: "superseded" };
       if (complete(entry)) return { status: "applied" };
 
-      const { whole_meal } = answerMode.parse(
+      const { calorie_state } = answerMode.parse(
         JSON.parse(question.answer_schema),
       );
+      const state = calorieState(entry);
+      if (calorie_state !== state) return { status: "superseded" };
       const answer = nutritionLabel.parse(input);
       const { kcal } = entry;
-      const needsScale = kcal !== null && kcal > 0;
-      if (whole_meal !== needsScale) return { status: "superseded" };
-      if (needsScale && answer.kcal === 0)
+      if (state === "positive" && answer.kcal === 0)
         throw new OperationError(400, "invalid_answer");
-      const ratio = needsScale ? kcal / answer.kcal : 1;
+      const ratio = state === "positive" ? (kcal as number) / answer.kcal : 1;
       const updated = {
         ...entry,
         kcal: kcal ?? answer.kcal,
@@ -113,24 +120,37 @@ export function askEntryNutrition(entryId: number, context: OperationContext) {
       user_id: userId,
       subject_ref: subjectRef,
     });
-    if (existing) return { status: 200 as const, body: existing };
+    const state = calorieState(entry);
+    if (existing) {
+      const { calorie_state } = answerMode.parse(
+        JSON.parse(existing.answer_schema),
+      );
+      if (calorie_state === state)
+        return { status: 200 as const, body: { id: existing.id } };
+      const closed = answerQuestion(
+        database,
+        { answer: null, answered_at: clock.now().toISOString() },
+        { actor_id: userId, actor_is_admin_browser: 0, id: existing.id },
+      );
+      if (closed.length !== 1) throw new Error("Could not close question");
+    }
 
-    const wholeMeal = entry.kcal !== null && entry.kcal > 0;
     const question = createQuestion(
       database,
       {
         userId,
         kind: "entry_nutrition",
         subjectRef,
-        prompt: wholeMeal
-          ? `Enter whole-meal label values for ${entry.name} (${entry.day}).`
-          : `Enter label values for the portion of ${entry.name} you ate (${entry.day}).`,
+        prompt:
+          state === "positive"
+            ? `Enter whole-meal label values for ${entry.name} (${entry.day}).`
+            : `Enter label values for the portion of ${entry.name} you ate (${entry.day}).`,
         answerSchema: {
           ...zod.toJSONSchema(nutritionLabel, {
             target: "draft-7",
             io: "input",
           }),
-          whole_meal: wholeMeal,
+          calorie_state: state,
         },
       },
       clock,
