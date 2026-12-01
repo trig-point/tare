@@ -317,27 +317,29 @@ export function createGroceryService({
     }
     pass = track(
       (async () => {
-        do {
-          runAgain = false;
-          await runFrozenPass(
-            database,
-            userId,
-            waitForActive,
-            async (...args) => {
-              runningId = args[1].mutation_id;
-              try {
-                return await executeReserved(...args);
-              } finally {
-                runningId = null;
-              }
-            },
-            groceryPlan.safeParse,
-            () => clock.now().toISOString(),
-          );
-        } while (runAgain && !stopping);
-      })().finally(() => {
-        pass = null;
-      }),
+        try {
+          do {
+            runAgain = false;
+            await runFrozenPass(
+              database,
+              userId,
+              waitForActive,
+              async (...args) => {
+                runningId = args[1].mutation_id;
+                try {
+                  return await executeReserved(...args);
+                } finally {
+                  runningId = null;
+                }
+              },
+              groceryPlan.safeParse,
+              () => clock.now().toISOString(),
+            );
+          } while (runAgain && !stopping);
+        } finally {
+          pass = null;
+        }
+      })(),
     );
     return pass;
   }
@@ -869,8 +871,7 @@ export function createGroceryService({
           product.value.active !== 1 ||
           product.value.enable_tare_weight_handling === 1 ||
           product.value.qu_id_stock !== resolved(plan, found.steps, "unit") ||
-          location.value.active !== 1 ||
-          (linked && product.value.location_id !== locationId)
+          location.value.active !== 1
         )
           return "grocery_product_changed";
         add = { product_id: productId, stock_log_max: max.value };
