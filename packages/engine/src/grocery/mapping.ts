@@ -20,6 +20,7 @@ import { readBinding } from "../queries/pantry/read-binding.ts";
 import { readConnection } from "../queries/pantry/read-connection.ts";
 import { type BarcodeFormat, groceryBarcode } from "./barcode.ts";
 import type { groceryPlan } from "./flow.ts";
+import { grocyRead, runGrocy } from "./grocy-reads.ts";
 import { strictBarcodeKey } from "./mapping-key.ts";
 import { currentNonce, readGrocery } from "./store.ts";
 
@@ -334,7 +335,7 @@ export function createGroceryMappingService({
     });
   }
 
-  async function lookupMapping(
+  function* lookupMappingReads(
     userId: number,
     input: Lookup,
     options?: OperationOptions,
@@ -396,7 +397,9 @@ export function createGroceryMappingService({
     ]);
     let barcodeChanged = false;
     for (const form of forms) {
-      const result = await client.barcodeRows(userId, form, options);
+      const result = yield* grocyRead(["mapping-barcode", form], () =>
+        client.barcodeRows(userId, form, options),
+      );
       if (result?.status !== "ok")
         throw new OperationError(503, "pantry_read_failed");
       barcodeChanged ||= result.value.some(
@@ -500,7 +503,7 @@ export function createGroceryMappingService({
     });
   }
 
-  async function decideLine(
+  function* decideLineReads(
     userId: number,
     keys: readonly LineKey[],
     options?: OperationOptions,
@@ -535,7 +538,7 @@ export function createGroceryMappingService({
       });
       evidence.push(
         ignore.kind === "missing"
-          ? await lookupMapping(
+          ? yield* lookupMappingReads(
               userId,
               key,
               { ...options, trustedBarcodeFormat: format },
@@ -565,11 +568,12 @@ export function createGroceryMappingService({
 
   return {
     saveMapping,
-    lookupMapping,
+    lookupMapping: (...args: Parameters<typeof lookupMappingReads>) =>
+      runGrocy(lookupMappingReads(...args)),
     ignoreKey,
     unignoreKey,
     readIgnored,
-    decideLine,
+    decideLineReads,
     hasLineEvidence,
   };
 }

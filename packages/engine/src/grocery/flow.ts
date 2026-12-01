@@ -25,6 +25,7 @@ import { readConnection } from "../queries/pantry/read-connection.ts";
 import { selectFood } from "../queries/select-food.ts";
 import { groceryBarcode } from "./barcode.ts";
 import { assertGroceryRequestAccess, type BatchFence } from "./batch-lease.ts";
+import { grocyRead, runGrocy } from "./grocy-reads.ts";
 import { createGroceryMappingService } from "./mapping.ts";
 import * as store from "./store.ts";
 
@@ -266,7 +267,7 @@ export function createGroceryService({
   }
 
   /** Read-only: every Grocy and local read the plan depends on, frozen into one value. */
-  async function propose(
+  function* proposalReads(
     userId: number,
     input: Input,
     options?: OperationOptions,
@@ -277,7 +278,7 @@ export function createGroceryService({
     const row = readConnection(database);
     if (!row || row.reset_required || row.user_id !== ownerId)
       throw new OperationError(503, "pantry_reset_required");
-    const version = await checkVersion(options);
+    const version = yield* grocyRead(["version"], () => checkVersion(options));
     if (version) throw new OperationError(503, `grocy_${version}`.slice(0, 40));
     const issues: z.output<typeof issue>[] = [];
     const flag = (code: string, found: number | null = null) =>
@@ -296,12 +297,15 @@ export function createGroceryService({
       checkOwnedFood(database, ownedFoodValues(input.food.create));
       food = input.food.create;
     }
+    const unitInput = input.unit;
     const unit =
-      "id" in input.unit
-        ? await maybe(client.unit(owner, input.unit.id, options))
-        : (
-            await live(client.unitNamed(owner, input.unit.create.name, options))
-          )[0];
+      "id" in unitInput
+        ? yield* grocyRead(["unit", unitInput.id], () =>
+            maybe(client.unit(owner, unitInput.id, options)),
+          )
+        : (yield* grocyRead(["unit-name", unitInput.create.name], () =>
+            live(client.unitNamed(owner, unitInput.create.name, options)),
+          ))[0];
     if ("id" in input.unit ? unit?.active !== 1 : unit)
       flag(
         "id" in input.unit
@@ -311,14 +315,17 @@ export function createGroceryService({
           : "unit_exists",
         "id" in input.unit ? input.unit.id : unit?.id,
       );
+    const locationInput = input.location;
     const location =
-      "id" in input.location
-        ? await maybe(client.location(owner, input.location.id, options))
-        : (
-            await live(
-              client.locationNamed(owner, input.location.create.name, options),
-            )
-          )[0];
+      "id" in locationInput
+        ? yield* grocyRead(["location", locationInput.id], () =>
+            maybe(client.location(owner, locationInput.id, options)),
+          )
+        : (yield* grocyRead(["location-name", locationInput.create.name], () =>
+            live(
+              client.locationNamed(owner, locationInput.create.name, options),
+            ),
+          ))[0];
     if ("id" in input.location ? location?.active !== 1 : location)
       flag(
         "id" in input.location
@@ -328,14 +335,15 @@ export function createGroceryService({
           : "location_exists",
         "id" in input.location ? input.location.id : location?.id,
       );
+    const productInput = input.product;
     const product =
-      "id" in input.product
-        ? await maybe(client.product(owner, input.product.id, options))
-        : (
-            await live(
-              client.productNamed(owner, input.product.create.name, options),
-            )
-          )[0];
+      "id" in productInput
+        ? yield* grocyRead(["product", productInput.id], () =>
+            maybe(client.product(owner, productInput.id, options)),
+          )
+        : (yield* grocyRead(["product-name", productInput.create.name], () =>
+            live(client.productNamed(owner, productInput.create.name, options)),
+          ))[0];
     if (!("id" in input.product)) {
       if (product) flag("product_exists", product.id);
     } else if (product?.active !== 1)
@@ -361,7 +369,11 @@ export function createGroceryService({
     if (barcode) {
       const rows = [];
       for (const form of groceryBarcode(barcode.code, barcode.format).forms)
-        rows.push(...(await live(client.barcodeRows(owner, form, options))));
+        rows.push(
+          ...(yield* grocyRead(["proposal-barcode", form], () =>
+            live(client.barcodeRows(owner, form, options)),
+          )),
+        );
       const [taken] = rows;
       const onProduct =
         rows.length > 0 &&
@@ -429,6 +441,21 @@ export function createGroceryService({
         kcal: food.kcal,
       },
     });
+  }
+
+  const propose = (...args: Parameters<typeof proposalReads>) =>
+    runGrocy(proposalReads(...args));
+
+  function* productLocationReads(
+    userId: number,
+    productId: number,
+    options: OperationOptions,
+  ) {
+    admit(userId);
+    const product = yield* grocyRead(["product", productId], () =>
+      maybe(client.product(owner, productId, options)),
+    );
+    return product?.location_id ?? null;
   }
 
   /** The caller's own request; the configured owner also reaches any listed open request. */
@@ -1082,22 +1109,19 @@ export function createGroceryService({
     ignoreKey: mapping.ignoreKey,
     unignoreKey: mapping.unignoreKey,
     readIgnored: mapping.readIgnored,
-    decideLine: (...args: Parameters<typeof mapping.decideLine>) =>
-      track(mapping.decideLine(...args)),
+    decideLine: (...args: Parameters<typeof mapping.decideLineReads>) =>
+      track(runGrocy(mapping.decideLineReads(...args))),
+    decideLineReads: mapping.decideLineReads,
     propose: (userId: number, input: Input, options?: OperationOptions) =>
       track(propose(userId, input, options)),
     hasLineEvidence: mapping.hasLineEvidence,
-    async productLocation(
+    productLocationReads,
+    proposeLinkedReads: (
       userId: number,
-      productId: number,
-      options: OperationOptions,
-    ) {
-      admit(userId);
-      const product = await track(
-        maybe(client.product(owner, productId, options)),
-      );
-      return product?.location_id ?? null;
-    },
+      input: Input,
+      options?: OperationOptions,
+      checkProductLocation = false,
+    ) => proposalReads(userId, input, options, true, checkProductLocation),
     proposeLinked: (
       userId: number,
       input: Input,

@@ -12,7 +12,7 @@ import {
   sha256,
   touches,
 } from "./flow.ts";
-import { lineDecisionInputs } from "./mapping.ts";
+import { runGrocy } from "./grocy-reads.ts";
 import { exactGroupedReceipt, orderAmount } from "./order-amounts.ts";
 import {
   confirmedLinePlan,
@@ -101,7 +101,7 @@ const waiting = (
   setup_hash?: string,
 ) => ({ match, reason, pending, setup_hash, plan: null, evidence: undefined });
 
-export async function deriveOrderLine(
+function* orderLineReads(
   context: SetupContext,
   grocery: GroceryService,
   key: OrderKey,
@@ -119,7 +119,7 @@ export async function deriveOrderLine(
   const keys = lineKeys(key, line);
   let classification: Match = "held";
   try {
-    const decision = await grocery.decideLine(user_id, keys, options);
+    const decision = yield* grocery.decideLineReads(user_id, keys, options);
     classification = decision.kind;
     if (decision.kind === "ignored") return waiting("ignored", "line_ignored");
     if (decision.kind === "held") return waiting("held", decision.reason);
@@ -133,7 +133,7 @@ export async function deriveOrderLine(
     let shelfLife: number | null;
     let setupHash: string | null = null;
     if (decision.kind === "mapped") {
-      const location = await grocery.productLocation(
+      const location = yield* grocery.productLocationReads(
         user_id,
         decision.productId,
         options,
@@ -191,7 +191,7 @@ export async function deriveOrderLine(
 
     const evidence = lineAmount(line, stock, shelfLife);
     if (!evidence) return waiting(classification, "amount_not_exact");
-    const proposal = await grocery.proposeLinked(
+    const proposal = yield* grocery.proposeLinkedReads(
       user_id,
       { ...setup, ...evidence.input },
       options,
@@ -236,6 +236,9 @@ export async function deriveOrderLine(
     throw error;
   }
 }
+
+const deriveOrderLine = (...args: Parameters<typeof orderLineReads>) =>
+  runGrocy(orderLineReads(...args));
 
 export async function listGroceryOrder(context: SetupContext, key: OrderKey) {
   const grocery = service(context);
@@ -363,7 +366,7 @@ function groupKey(plan: Plan) {
   ]);
 }
 
-export async function derivePreview(
+export function* previewReads(
   context: SetupContext,
   input: z.output<typeof previewOrderInput>,
 ) {
@@ -385,16 +388,12 @@ export async function derivePreview(
     throw new OperationError(404, "grocery_not_found");
 
   const pair = connection(context);
-  const decisionKeys = lines.flatMap((line) => lineKeys(key, line));
-  const readDecisionFingerprint = () =>
-    sha256(JSON.stringify(lineDecisionInputs(database, user_id, decisionKeys)));
-  const decisionFingerprint = readDecisionFingerprint();
   const groups = new Map<string, Candidate>();
   const candidates: Candidate[] = [];
   const refused = new Map<string, string>();
   const evidence = [];
   for (const line of lines) {
-    const result = await deriveOrderLine(
+    const result = yield* orderLineReads(
       context,
       grocery,
       key,
@@ -484,11 +483,12 @@ export async function derivePreview(
     order,
     pair,
     selected,
-    decisionFingerprint,
-    readDecisionFingerprint,
     kept: approved,
     plans,
     waiting,
     snapshot_hash,
   };
 }
+
+export const derivePreview = (...args: Parameters<typeof previewReads>) =>
+  runGrocy(previewReads(...args));
