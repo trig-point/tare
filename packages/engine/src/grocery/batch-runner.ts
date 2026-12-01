@@ -151,12 +151,13 @@ function substitute(
     const replace = <Field extends keyof Plan>(
       field: Field,
       value: Plan[Field],
+      predecessorLine = number,
     ) => {
       substitutions.push({
         field,
         from: plan[field],
         to: value,
-        predecessor_line: number,
+        predecessor_line: predecessorLine,
       });
       plan[field] = value;
     };
@@ -200,12 +201,15 @@ function substitute(
     const { food_id, food_fingerprint } = recorded.request;
     const latest = completed.findLast(
       ({ recorded }) => recorded.request.food_id === food_id,
-    )?.recorded;
+    );
     const binding = groceryBinding(database, recorded.request);
     if (
       !latest ||
       !binding ||
-      binding.change_token !== batchBindingToken(latest.request.mutation_id) ||
+      binding.change_token !==
+        batchBindingToken(latest.recorded.request.mutation_id) ||
+      parsed(latest.recorded.request.plan).quantity_per_serving !==
+        confirmed.quantity_per_serving ||
       binding.status !== "valid" ||
       binding.product_id !== plan.product.id ||
       binding.stock_unit_id !==
@@ -214,13 +218,17 @@ function substitute(
     )
       throw changed();
     if ("create" in plan.food) {
-      replace("food", { food_id });
+      replace("food", { food_id }, latest.number);
       replace("food_seen", food_fingerprint);
     }
-    replace("binding_seen", {
-      change_token: binding.change_token,
-      status: binding.status,
-    });
+    replace(
+      "binding_seen",
+      {
+        change_token: binding.change_token,
+        status: binding.status,
+      },
+      latest.number,
+    );
   }
   return { plan, substitutions: JSON.stringify(substitutions) };
 }
