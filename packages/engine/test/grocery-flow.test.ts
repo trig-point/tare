@@ -1292,11 +1292,24 @@ test("public status omits reserved requests while the store keeps them open", as
   grocyState.loseAdd = true;
   const reserved = newRunnerId();
   await service.executeReserved(userId, { mutation_id: reserved, plan });
-  const next = (await propose(reuse)).body.plan;
-  assert.deepEqual(groceryPlan.parse(next).overlaps, [reserved]);
-  assert.equal(legacyGroceryPlan.safeParse(next).success, false);
+  const blocked = {
+    outcome: "blocked",
+    plan: null,
+    issues: [{ code: "reserved_overlap", id: null }],
+  };
+  assert.partialDeepStrictEqual((await propose(reuse)).body, blocked);
   const agent = await mcpSession(context, harness, userId);
   assert.deepEqual((await status({})).body.open, []);
+  const proposal = await agent.callTool({
+    name: "propose_grocery",
+    arguments: reuse,
+  });
+  assert.partialDeepStrictEqual(
+    groceryProposal.parse(proposal.structuredContent),
+    blocked,
+  );
+  for (const body of [(await propose(reuse)).body, proposal.structuredContent])
+    assert.doesNotMatch(JSON.stringify(body), new RegExp(reserved));
   const listing = await agent.callTool({ name: "read_grocery", arguments: {} });
   assert.deepEqual(groceryStatus.parse(listing.structuredContent).open, []);
   assert.equal(store.openGroceryCount(database), 1);
