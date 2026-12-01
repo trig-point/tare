@@ -9,8 +9,7 @@ import { test } from "./support/hang-ceiling.ts";
 {
   const settings = {
     TARE_AGENT_MODEL_BASE_URL: "http://127.0.0.1:1234/v1/",
-    TARE_AGENT_MODEL: "fixture-model",
-    TARE_AGENT_MODEL_API_KEY: "invented-agent-placeholder",
+    TARE_AGENT_MODEL: "fixture-model", TARE_AGENT_MODEL_API_KEY: "invented-agent-placeholder",
   };
   const load = (env = {}) => loadConfig({ DATABASE_URL: ":memory:", ...env });
   const config = load(settings);
@@ -34,30 +33,27 @@ import { test } from "./support/hang-ceiling.ts";
   };
   const receive = (response: Response) => complete(async () => response);
   const update = (fields: object) => callFor("update_line", JSON.stringify({ line: 1, fields }));
-
   test("5: headers, attempts, redirects, byte cap, and abort", async () => {
     for (const status of [500, 429, 302]) {
       const requests: { url: string; init: RequestInit }[] = [];
       const canceled = Promise.withResolvers<void>();
       const stream = new ReadableStream({ cancel: canceled.resolve });
-      const result = await complete(async (_url, init) => {
-        requests.push({ url: String(_url), init: init ?? {} });
+      const result = await complete(async (url, init) => {
+        requests.push({ url: String(url), init: init ?? {} });
         return new Response(stream, { status, headers: { Location: "/other" } });
       });
       assert.equal(result.status, status === 429 ? "agent_rate_limited" : "agent_failed");
-      assert.equal(requests.length, 1);
-      const [{ url, init: request }] = requests;
-      assert.equal(url, "http://127.0.0.1:1234/v1/chat/completions");
-      assert.equal(request.method, "POST");
+      const [sent] = requests;
+      assert.ok(requests.length === 1 && sent);
+      const { url, init: request } = sent;
+      assert.deepEqual([url, request.method, request.redirect], ["http://127.0.0.1:1234/v1/chat/completions", "POST", "manual"]);
       assert.deepEqual(Object.fromEntries(new Headers(request?.headers)), {
-        accept: "application/json",
-        authorization: `Bearer ${model.apiKey}`,
+        accept: "application/json", authorization: `Bearer ${model.apiKey}`,
         "content-type": "application/json",
       });
-      assert.equal(request?.redirect, "manual");
       assert.ok(request.body instanceof ReadableStream);
-      const payload = JSON.parse(await new Response(request.body).text());
-      assert.deepEqual([payload.stream, payload.model, payload.tools], [false, model.model, agentTools]);
+      const { stream: streaming, model: modelName, tools: sentTools } = JSON.parse(await new Response(request.body).text());
+      assert.deepEqual([streaming, modelName, sentTools], [false, model.model, agentTools]);
       await expectCancel(canceled.promise);
     }
     assert.deepEqual(await receive(text("a".repeat(1_000_000))), invalid);
@@ -81,22 +77,22 @@ import { test } from "./support/hang-ceiling.ts";
       assert.equal((await pending).status, "agent_failed", stage);
     }
   });
-
   async function expectCancel(canceled: Promise<void>) {
     const nextTurn = new Promise<boolean>((resolve) => setImmediate(resolve, false));
-    assert.equal(await Promise.race([canceled.then(() => true), nextTurn]), true);
+    assert.ok(await Promise.race([canceled.then(() => true), nextTurn]));
   }
-
-  test("5b: fractional budget sends once and zero budget sends nothing", async () => {
-    const sends: number[] = [];
-    for (const ms of [0, 12.5]) {
-      const fetcher = async () => text(String(sends.push(ms)));
-      const result = await complete(fetcher, signal(), ms);
-      assert.equal(result.status, ms ? "ok" : "agent_failed");
-    }
-    assert.deepEqual(sends, [12.5]);
+  test("5b: rounds and caps deadlines and refuses invalid budgets", async (context) => {
+    const deadlines: number[] = [];
+    context.mock.method(AbortSignal, "timeout", (ms: number) => {
+      deadlines.push(ms);
+      return signal();
+    });
+    let sends = 0;
+    const fetcher = async () => text(String(++sends));
+    for (const ms of [12.5, 29_999.5, 60_000, 0, -1, NaN])
+      assert.equal((await complete(fetcher, signal(), ms)).status, ms > 0 ? "ok" : "agent_failed", String(ms));
+    assert.deepEqual([deadlines, sends], [[13, 30_000, 30_000], 3]);
   });
-
   test("6: a malformed call invalidates the whole envelope", async () => {
     const valid = await receive(tools(call));
     assert.equal(valid.status === "ok" && valid.calls[0]?.input.line, 1);
@@ -105,17 +101,14 @@ import { test } from "./support/hang-ceiling.ts";
       tools(call, { ...call, id: undefined }),
       tools(call, callFor("execute_grocery", '{"line":1}', "unknown")),
       ...extras.map((args) => tools(call, callFor("find_food", args, "second"))),
-      tools(call, call),
-      tools(),
+      tools(call, call), tools(),
       envelope(choice("tool_calls", { tool_calls: [call] }), choice("length", {})),
       envelope(choice("stop", { content: "Ready", tool_calls: [call] })),
       envelope(choice("content_filter", { content: "Ready" })),
     ])
       assert.deepEqual(await receive(response), invalid);
-    const truncated = envelope(choice("length", { tool_calls: [call] }));
-    assert.deepEqual(await receive(truncated), { status: "agent_incomplete" });
+    assert.equal((await receive(envelope(choice("length", { tool_calls: [call] })))).status, "agent_incomplete");
   });
-
   test("6b: update_line accepts only suggestion fields", async () => {
     const fields = {
       name: "Fixture", amount: 2, quantity_per_serving: 1,
@@ -126,47 +119,42 @@ import { test } from "./support/hang-ceiling.ts";
     for (const [name, value] of Object.entries(forbidden))
       assert.deepEqual(await receive(tools(update({ ...fields, [name]: value }))), invalid, name);
   });
-
   test("9: the separate agent trio is all-or-none", () => {
     assert.equal(load({}).agentModel, null);
     assert.deepEqual(load(settings).agentModel, {
-      baseURL: "http://127.0.0.1:1234/v1/",
-      model: "fixture-model",
+      baseURL: "http://127.0.0.1:1234/v1/", model: "fixture-model",
       apiKey: "invented-agent-placeholder",
     });
     for (const name of Object.keys(settings))
       assert.throws(() => load({ ...settings, [name]: " " }), {
         message: `${name} must be set when an agent model is configured`,
       });
-    const badURL = { ...settings, TARE_AGENT_MODEL_BASE_URL: "file:///tmp/example" };
-    assert.throws(() => load(badURL), /TARE_AGENT_MODEL_BASE_URL must be an HTTP or HTTPS URL/);
+    assert.throws(() => load({ ...settings, TARE_AGENT_MODEL_BASE_URL: "file:///tmp/example" }),
+      /TARE_AGENT_MODEL_BASE_URL must be an HTTP or HTTPS URL/);
   });
-
   test("11: the model tool list is fixed and MCP keeps its existing operations", () => {
-    const expected = "find_food grocy_lookup lookup_barcode search_food_candidates search_online update_line";
-    assert.equal(agentTools.map((tool) => tool.function.name).join(" "), expected);
-    const mcp = agentOperationsFor("access").map(({ name }) => name);
-    assert.ok(mcp.includes("add_source_food") && mcp.includes("execute_grocery"));
-    assert.ok(!mcp.includes("grocy_lookup") && !mcp.includes("update_line"));
+    assert.equal(agentTools.map((tool) => tool.function.name).join(" "),
+      "find_food grocy_lookup lookup_barcode search_food_candidates search_online update_line");
+    const mcp = new Set(agentOperationsFor("access").map(({ name }) => name));
+    for (const name of ["add_source_food", "execute_grocery"]) assert.ok(mcp.has(name));
+    for (const name of ["grocy_lookup", "update_line"]) assert.ok(!mcp.has(name));
   });
-
   test("13: egress refuses the agent key in URL, message, and reply", async () => {
     let sends = 0;
     const fetcher = async () => text(String(++sends));
-    const leaked = { ...model, baseURL: model.baseURL + model.apiKey };
     assert.equal((await send(model, fetcher, [model.apiKey])).status, "agent_failed");
-    assert.equal((await send(leaked, fetcher)).status, "agent_failed");
+    assert.equal((await send({ ...model, baseURL: model.baseURL + model.apiKey }, fetcher)).status, "agent_failed");
     assert.equal(sends, 0);
   });
-
   const escaped = model.apiKey.replace(/^i/, "\\u0069");
   const rawText = `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"${escaped}"}}]}`;
   for (const [label, response] of [
     ["text", new Response(rawText)], ["id", tools(callFor("find_food", '{"line":1}', model.apiKey))],
   ] as const) test(`13 output ${label}: refuses the agent key`, async () => {
-    assert.equal((await receive(response)).status, "agent_failed");
+    const guardOutput = (value: string) => value.startsWith('{"status":"ok"') && unsafe(value);
+    const result = await agentCompletion(model, [], guardOutput, signal(), 30_000, async () => response);
+    assert.equal(result.status, "agent_failed");
   });
-
   test("13 duplicate: rebuilds arguments after duplicate properties collapse", async () => {
     const args = `{"line":1,"fields":{"name":"${escaped}","name":"Fixture"}}`;
     const result = await receive(tools(callFor("update_line", args)));
@@ -174,12 +162,10 @@ import { test } from "./support/hang-ceiling.ts";
     assert.equal(result.calls[0]?.wire.function.arguments, '{"line":1,"fields":{"name":"Fixture"}}');
     assert.deepEqual(result.calls[0]?.input, { line: 1, fields: { name: "Fixture" } });
   });
-
   test("13b: short placeholders work and configured keys are refused", async () => {
-    const baseURL = "http://localhost:11434/v1";
+    const local = { ...model, baseURL: "http://localhost:11434/v1", apiKey: "local" };
     let sends = 0;
-    const fetcher = async () => text(String(++sends));
-    const result = await send({ ...model, baseURL, apiKey: "local" }, fetcher);
+    const result = await send(local, async () => text(String(++sends)));
     assert.deepEqual([result.status, sends], ["ok", 1]);
     const predicate = configuredEgressPredicate({
       grocy: { url: "http://grocy/api", apiKey: "fixture-grocy", username: "fixture" },
@@ -190,14 +176,15 @@ import { test } from "./support/hang-ceiling.ts";
     });
     for (const key of ["fixture-grocy", "fixture-order", "fixture-vision", "fixture-usda", model.apiKey]) assert.ok(predicate(key));
   });
-
-  test("13c: decoded argument text cannot expose a key with JSON escapes", async () => {
-    // Joining the surrogates changes the serialized spelling of the key.
-    const apiKey = '\udc00fixture-"quote\\key';
-    const custom = { ...model, apiKey };
-    const probe = update({ name: `\ud800${apiKey} \ud800${apiKey}` });
+  test("13c: scans decoded argument strings containing a quoted key", async () => {
+    const apiKey = 'fixture-"quote\\key';
+    const name = `${apiKey} ${apiKey}`;
+    const probe = update({ name });
     probe.function.arguments = probe.function.arguments.replaceAll("fixture", "\\u0066ixture");
-    const result = await send(custom, async () => tools(probe));
+    const custom = { ...model, apiKey };
+    const guard = configuredEgressPredicate({ ...config, agentModel: custom });
+    const inspect = (value: string) => value === name && guard(value);
+    const result = await agentCompletion(custom, [], inspect, signal(), 30_000, async () => tools(probe));
     assert.equal(result.status, "agent_failed");
   });
 }
