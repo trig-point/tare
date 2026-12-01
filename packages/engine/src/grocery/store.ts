@@ -112,7 +112,6 @@ export function readGrocery(
     : null;
 }
 
-/** Minimal blocker rows for the reset screen, including a previous owner's or generation's. */
 export function unclaimed(
   request: NonNullable<ReturnType<typeof readGrocery>>,
 ) {
@@ -125,6 +124,7 @@ export function unclaimed(
   );
 }
 
+/** Minimal blocker rows for the reset screen, including a previous owner's or generation's. */
 export const openGroceries = (database: Database, limit = 50) =>
   listOpen(database, { limit });
 
