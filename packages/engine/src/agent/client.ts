@@ -69,7 +69,7 @@ export async function agentCompletion(
   | { status: ClientFailure }
   | { status: "ok"; reply: string; calls: AgentCall[] }
 > {
-  if (signal.aborted || remaining <= 0) return { status: "agent_failed" };
+  if (signal.aborted || !(remaining > 0)) return { status: "agent_failed" };
   const url = new URL(`${config.baseURL.replace(/\/+$/, "")}/chat/completions`);
   const body = JSON.stringify({
     model: config.model,
@@ -129,40 +129,44 @@ export async function agentCompletion(
         tool_calls: z.array(callSchema).optional(),
       })
       .parse(choice.message);
-    if (message.content && unsafe(message.content))
-      return { status: "agent_failed" };
-    if (
+    const calls: AgentCall[] = [];
+    const textReply =
       choice.finish_reason === "stop" &&
       !message.tool_calls &&
-      typeof message.content === "string"
+      typeof message.content === "string";
+    if (
+      !textReply &&
+      (choice.finish_reason !== "tool_calls" || !message.tool_calls?.length)
     )
-      return { status: "ok", reply: message.content, calls: [] };
-    if (choice.finish_reason !== "tool_calls" || !message.tool_calls?.length)
       return { status: "agent_invalid_response" };
-    const calls: AgentCall[] = [];
     const ids = new Set<string>();
-    for (const wire of message.tool_calls) {
+    for (const {
+      id,
+      function: { name, arguments: rawArgs },
+    } of message.tool_calls ?? []) {
       let unsafeField = false;
-      const args: unknown = JSON.parse(
-        wire.function.arguments,
-        (key, value: unknown) => {
-          if (unsafe(key) || (typeof value === "string" && unsafe(value)))
-            unsafeField = true;
-          return value;
-        },
-      );
-      if (
-        unsafeField ||
-        unsafe(wire.id) ||
-        unsafe(wire.function.arguments) ||
-        unsafe(JSON.stringify(args))
-      )
-        return { status: "agent_failed" };
-      if (ids.has(wire.id)) return { status: "agent_invalid_response" };
-      ids.add(wire.id);
-      calls.push({ wire, input: schemas[wire.function.name].parse(args) });
+      const args: unknown = JSON.parse(rawArgs, (key, value: unknown) => {
+        if (unsafe(key) || (typeof value === "string" && unsafe(value)))
+          unsafeField = true;
+        return value;
+      });
+      if (unsafeField) return { status: "agent_failed" };
+      if (ids.has(id)) return { status: "agent_invalid_response" };
+      ids.add(id);
+      const input = schemas[name].parse(args);
+      const wire = {
+        id,
+        type: "function" as const,
+        function: { name, arguments: JSON.stringify(input) },
+      };
+      calls.push({ wire, input });
     }
-    return { status: "ok", reply: message.content ?? "", calls };
+    const result = {
+      status: "ok" as const,
+      reply: message.content ?? "",
+      calls,
+    };
+    return unsafe(JSON.stringify(result)) ? { status: "agent_failed" } : result;
   } catch (error) {
     discardBody(response);
     const invalid =

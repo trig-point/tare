@@ -19,16 +19,11 @@ import { test } from "./support/hang-ceiling.ts";
   const unsafe = configuredEgressPredicate(config);
   const invalid = { status: "agent_invalid_response" };
   const signal = () => new AbortController().signal;
-  const callFor = (name = "find_food", args = '{"line":1}', id = "tool") => ({
-    id,
-    type: "function",
-    function: { name, arguments: args },
-  });
+  const callFor = (name = "find_food", args = '{"line":1}', id = "tool") =>
+    ({ id, type: "function", function: { name, arguments: args } });
   const call = callFor();
-  const choice = (finish_reason: string, message: object) => ({
-    finish_reason,
-    message: { role: "assistant", ...message },
-  });
+  const choice = (finish_reason: string, message: object) =>
+    ({ finish_reason, message: { role: "assistant", ...message } });
   const envelope = (...choices: unknown[]) => Response.json({ choices });
   const text = (content = "Ready") => envelope(choice("stop", { content }));
   const tools = (...tool_calls: unknown[]) => envelope(choice("tool_calls", { tool_calls }));
@@ -42,16 +37,18 @@ import { test } from "./support/hang-ceiling.ts";
 
   test("5: headers, attempts, redirects, byte cap, and abort", async () => {
     for (const status of [500, 429, 302]) {
-      const requests: RequestInit[] = [];
+      const requests: { url: string; init: RequestInit }[] = [];
       const canceled = Promise.withResolvers<void>();
       const stream = new ReadableStream({ cancel: canceled.resolve });
       const result = await complete(async (_url, init) => {
-        requests.push(init ?? {});
+        requests.push({ url: String(_url), init: init ?? {} });
         return new Response(stream, { status, headers: { Location: "/other" } });
       });
       assert.equal(result.status, status === 429 ? "agent_rate_limited" : "agent_failed");
       assert.equal(requests.length, 1);
-      const [request] = requests;
+      const [{ url, init: request }] = requests;
+      assert.equal(url, "http://127.0.0.1:1234/v1/chat/completions");
+      assert.equal(request.method, "POST");
       assert.deepEqual(Object.fromEntries(new Headers(request?.headers)), {
         accept: "application/json",
         authorization: `Bearer ${model.apiKey}`,
@@ -60,7 +57,7 @@ import { test } from "./support/hang-ceiling.ts";
       assert.equal(request?.redirect, "manual");
       assert.ok(request.body instanceof ReadableStream);
       const payload = JSON.parse(await new Response(request.body).text());
-      assert.equal(payload.stream, false);
+      assert.deepEqual([payload.stream, payload.model, payload.tools], [false, model.model, agentTools]);
       await expectCancel(canceled.promise);
     }
     assert.deepEqual(await receive(text("a".repeat(1_000_000))), invalid);
@@ -106,7 +103,7 @@ import { test } from "./support/hang-ceiling.ts";
     const extras = ["{", '{"line":1,"name":"raw search"}', "null", "[]"];
     for (const response of [
       tools(call, { ...call, id: undefined }),
-      tools(call, callFor("execute_grocery")),
+      tools(call, callFor("execute_grocery", '{"line":1}', "unknown")),
       ...extras.map((args) => tools(call, callFor("find_food", args, "second"))),
       tools(call, call),
       tools(),
@@ -125,13 +122,8 @@ import { test } from "./support/hang-ceiling.ts";
       purchased_date: "2026-01-01", best_before_date: "2026-01-02",
     };
     assert.equal((await receive(tools(update(fields)))).status, "ok");
-    for (const [name, value] of Object.entries({
-      kcal: 100,
-      barcode: null,
-      food_id: 1,
-      stock_intent: null,
-      grocy_product_id: 1,
-    }))
+    const forbidden = { kcal: 100, barcode: null, food_id: 1, stock_intent: null, grocy_product_id: 1 };
+    for (const [name, value] of Object.entries(forbidden))
       assert.deepEqual(await receive(tools(update({ ...fields, [name]: value }))), invalid, name);
   });
 
@@ -165,9 +157,22 @@ import { test } from "./support/hang-ceiling.ts";
     assert.equal((await send(model, fetcher, [model.apiKey])).status, "agent_failed");
     assert.equal((await send(leaked, fetcher)).status, "agent_failed");
     assert.equal(sends, 0);
-    assert.equal((await receive(text(model.apiKey))).status, "agent_failed");
-    const args = `{"line":1,"fields":{"name":"\\u0069${model.apiKey.slice(1)}"}}`;
-    assert.equal((await receive(tools(callFor("update_line", args)))).status, "agent_failed");
+  });
+
+  const escaped = model.apiKey.replace(/^i/, "\\u0069");
+  const rawText = `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"${escaped}"}}]}`;
+  for (const [label, response] of [
+    ["text", new Response(rawText)], ["id", tools(callFor("find_food", '{"line":1}', model.apiKey))],
+  ] as const) test(`13 output ${label}: refuses the agent key`, async () => {
+    assert.equal((await receive(response)).status, "agent_failed");
+  });
+
+  test("13 duplicate: rebuilds arguments after duplicate properties collapse", async () => {
+    const args = `{"line":1,"fields":{"name":"${escaped}","name":"Fixture"}}`;
+    const result = await receive(tools(callFor("update_line", args)));
+    assert.ok(result.status === "ok");
+    assert.equal(result.calls[0]?.wire.function.arguments, '{"line":1,"fields":{"name":"Fixture"}}');
+    assert.deepEqual(result.calls[0]?.input, { line: 1, fields: { name: "Fixture" } });
   });
 
   test("13b: short placeholders work and configured keys are refused", async () => {
