@@ -7,6 +7,7 @@ import { releaseFrozenPlan } from "../src/grocery/order-runner.ts";
 import * as store from "../src/grocery/store.ts";
 import { closeReservedRequest } from "../src/queries/grocery/close-reserved-request.ts";
 import { parkPlanLines } from "../src/queries/grocery/park-plan-lines.ts";
+import { reopenLineAttachment } from "../src/queries/grocery/reopen-line-attachment.ts";
 import { reopenPlanLines } from "../src/queries/grocery/reopen-plan-lines.ts";
 import { settleFrozenLines } from "../src/queries/grocery/settle-frozen-lines.ts";
 import { stockSettledLines } from "../src/queries/grocery/stock-settled-lines.ts";
@@ -328,12 +329,53 @@ function checkCloseGuards(database: Database, id: number) {
   }
   key.nonce = "wrong";
   assert.equal(close().length, 0);
+
+  const read = database.prepare<[], Parameters<typeof reopenLineAttachment>[2]>(
+    "SELECT *, line_revision_seen AS attached_revision FROM grocery_line_attachments",
+  );
+  const row = read.get();
+  assert.ok(row);
+  const ids = {
+    unit_id: null,
+    location_id: null,
+    product_id: null,
+    food_id: null,
+  };
+  const reopen = (attachment: typeof row) =>
+    reopenLineAttachment(
+      database,
+      { ...ids, reopened_revision: row.attached_revision + 1 },
+      attachment,
+    ).changes;
+  for (const mismatch of [
+    { line_id: -1 },
+    { attached_revision: -1 },
+    { generation: -1 },
+    { restore_nonce: "wrong" },
+  ]) {
+    assert.equal(reopen({ ...row, ...mismatch }), 0, JSON.stringify(mismatch));
+    assert.deepEqual(read.get(), row);
+  }
+  database.exec("SAVEPOINT guard");
+  assert.equal(reopen(row), 1);
+  database.exec("ROLLBACK TO guard; RELEASE guard");
 }
 
 for (const mode of ["product", "dependencies"] as const) {
   test(`release reuses ${mode === "product" ? "product and food" : "unit and location"}`, async (context) => {
-    const { routes, database, stock, states, approve, confirm, run, admin } =
-      await fixture(context, "attached", mode);
+    const {
+      routes,
+      database,
+      stock,
+      states,
+      approve,
+      confirm,
+      run,
+      admin,
+      post,
+      count,
+      userId,
+    } = await fixture(context, "attached", mode);
     const creates = new Map<string, number>();
     for (const [entity, id] of [
       ["products", 1],
@@ -368,6 +410,41 @@ for (const mode of ["product", "dependencies"] as const) {
     if (mode === "dependencies") {
       const reset = "/api/pantry/connection/reset";
       assert.ok((await approve()).snapshot_id);
+      for (const [path, reason] of [
+        [product, "product_changed"],
+        ["/objects/quantity_units/4", "unit_changed"],
+        ["/objects/locations/8", "location_changed"],
+      ] as const) {
+        const object = routes[path] as object;
+        routes[path] = { ...object, name: "Renamed in Grocy" };
+        const { body } = await post("/preview", {
+          ...order.identity,
+          expected_revision: 3,
+          line_ids: ["line-0"],
+        });
+        routes[path] = object;
+        assert.deepEqual(body.waiting, [{ source_line_id: "line-0", reason }]);
+        assert.equal(body.snapshot_id, null);
+      }
+      assert.equal(count(), 1);
+      assert.deepEqual(states(), ["open5"]);
+      routes[max] = new Response(null, { status: 503 });
+      assert.equal((await confirm(await approve())).status, 200);
+      await run();
+      const runner = database
+        .prepare<[], string>(
+          "SELECT runner_id FROM grocery_freeze_plans ORDER BY freeze_id DESC LIMIT 1",
+        )
+        .pluck()
+        .get();
+      assert.ok(runner);
+      const request = store.readGrocery(database, userId, runner);
+      assert.deepEqual(
+        request?.steps.map(({ state }) => state),
+        ["pending"],
+      );
+      assert.equal(releaseFrozenPlan(database, runner, now), true);
+      assert.deepEqual(ids.all(), [expected]);
       assert.equal((await json(admin, reset, { replaced: true })).status, 200);
       assert.deepEqual(ids.all(), []);
       return;
@@ -396,4 +473,9 @@ test("migration 0068 preserves a 0067 attachment", async (context) => {
   applyMigrations(database);
   const newFields = Object.fromEntries(columns.map((column) => [column, null]));
   assert.deepEqual(read.get(), { ...before, ...newFields });
+  for (const column of columns)
+    assert.throws(
+      () => database.exec(`UPDATE grocery_line_attachments SET ${column} = 0`),
+      /CHECK/,
+    );
 });
