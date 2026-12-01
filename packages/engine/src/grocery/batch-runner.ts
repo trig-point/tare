@@ -24,7 +24,12 @@ import {
   groceryPlan,
   normalizedGroceryName as normalize,
 } from "./flow.ts";
-import { type GroceryStepState, groceryBinding, readGrocery } from "./store.ts";
+import {
+  type GroceryStepState,
+  groceryBinding,
+  readGrocery,
+  unclaimed,
+} from "./store.ts";
 
 type Plan = z.output<typeof groceryPlan>;
 type Input = Parameters<typeof readVersionedBatch>[1] & {
@@ -77,14 +82,15 @@ const stopStates = {
 } satisfies Record<Exclude<GroceryRunStop, VendorStop>, "executing"> &
   Record<string, "executing">;
 
+const recordedStops = new Map(Object.entries(stopStates));
+
 function stopState(code: string) {
-  if (Object.hasOwn(stopStates, code))
-    return stopStates[code as keyof typeof stopStates];
   if (
     vendorStops.has(code) ||
     (code.startsWith("grocy_") && vendorStops.has(code.slice(6)))
   )
     return "executing";
+  return recordedStops.get(code);
 }
 const stepStates = {
   pending: "executing",
@@ -96,10 +102,7 @@ const stepStates = {
   adopted: "finished",
 } as const satisfies Record<GroceryStepState, "executing" | "finished">;
 
-export function batchLineOutcome(
-  stopped: string | null,
-  request?: Recorded | null,
-) {
+function batchLineOutcome(stopped: string | null, request?: Recorded | null) {
   if (stopped !== null) {
     const state = stopState(stopped);
     return {
@@ -111,9 +114,7 @@ export function batchLineOutcome(
   return {
     state:
       request?.request.state === "completed" && stock
-        ? Object.hasOwn(stepStates, stock.state)
-          ? stepStates[stock.state as keyof typeof stepStates]
-          : "executing"
+        ? stepStates[stock.state as keyof typeof stepStates]
         : "executing",
     stop: null,
   } as const;
@@ -207,8 +208,8 @@ function substitute(
       binding.change_token !== batchBindingToken(latest.request.mutation_id) ||
       binding.status !== "valid" ||
       binding.product_id !== plan.product.id ||
-      !("id" in plan.unit) ||
-      binding.stock_unit_id !== plan.unit.id ||
+      binding.stock_unit_id !==
+        ("id" in plan.unit ? plan.unit.id : undefined) ||
       (confirmed.food_seen !== null && confirmed.food_seen !== food_fingerprint)
     )
       throw changed();
@@ -262,13 +263,7 @@ export async function runGroceryBatchLine(database: Database, input: Input) {
       const mutationId = target.mutation_id;
       const request = readGrocery(reader, input.userId, mutationId);
       if (
-        line.state === "executing"
-          ? request?.request.state !== "open" ||
-            !request.steps.length ||
-            request.steps.some(
-              ({ state, reason }) => state !== "pending" || reason !== null,
-            )
-          : !!request
+        line.state === "executing" ? request && !unclaimed(request) : !!request
       )
         throw locked();
       const ids = z
@@ -303,7 +298,7 @@ export async function runGroceryBatchLine(database: Database, input: Input) {
       if (
         line.state === "ready"
           ? target.plan !== canonical(confirmed)
-          : target.plan !== text
+          : request && target.plan !== text
       )
         throw changed();
       const barcode = groceryPlan.shape.barcode.parse(
@@ -328,7 +323,8 @@ export async function runGroceryBatchLine(database: Database, input: Input) {
       try {
         if (renewGroceryBatchLease(database, fence, now())) return;
       } catch {
-        // The step claim and settlement still check the fence.
+        // A transient database error can clear before the next tick.
+        return;
       }
       clearInterval(heartbeat);
     }, leaseMilliseconds / 3);

@@ -3,9 +3,9 @@ import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
 import {
   acquireGroceryBatchLease,
+  leaseMilliseconds,
   releaseGroceryBatchLease,
 } from "../src/grocery/batch-lease.ts";
-import { batchLineOutcome } from "../src/grocery/batch-runner.ts";
 import { createGroceryService, groceryPlan } from "../src/grocery/flow.ts";
 import { newRunnerId, runnerIdPattern } from "../src/grocery/reserved-ids.ts";
 import { readGrocery } from "../src/grocery/store.ts";
@@ -1061,10 +1061,15 @@ test("runner sends one line and refuses concurrent and repeated runs", async (co
   releaseGroceryBatchLease(database, lease);
 
   const scheduled = Promise.withResolvers<() => void>();
-  context.mock.method(globalThis, "setInterval", (renew: () => void) => {
-    scheduled.resolve(renew);
-    return { unref() {} };
-  });
+  context.mock.method(
+    globalThis,
+    "setInterval",
+    (renew: () => void, delay: number) => {
+      assert.equal(delay, leaseMilliseconds / 3);
+      scheduled.resolve(renew);
+      return { unref() {} };
+    },
+  );
   const clear = context.mock.method(globalThis, "clearInterval");
   const hold = harness.vendor.hold("/objects/products");
   const pending = run(harness, batch);
@@ -1074,18 +1079,32 @@ test("runner sends one line and refuses concurrent and repeated runs", async (co
     const before = scalar(harness, expiration);
     const clears = clear.mock.callCount();
     harness.setNow(new Date(clock.now().getTime() + 1_000).toISOString());
-    (await scheduled.promise)();
+    const transient = context.mock.method(database, "prepare", () => {
+      throw new Error("transient renew");
+    });
+    const tick = await scheduled.promise;
+    tick();
+    transient.mock.restore();
+    assert.equal(
+      clear.mock.callCount(),
+      clears,
+      "heartbeat survives thrown renew",
+    );
+    tick();
     assert.ok(Number(scalar(harness, expiration)) > Number(before));
     assert.equal(clear.mock.callCount(), clears);
   } finally {
     hold.release();
   }
   const response = await pending;
+  assert.equal(scalar(harness, "SELECT count(*) FROM grocery_batch_leases"), 0);
+  assert.equal(clear.mock.callCount(), 1);
   assert.equal(response.status, 200, JSON.stringify(response.body));
   assert.deepEqual(
     response.body.batch.lines.map(({ state }: { state: string }) => state),
     ["finished", "ready"],
   );
+  assert.equal(response.body.batch.revision, batch.revision + 2);
   await refuseRun(harness, response.body.batch, "grocery_line_locked");
   harness.database.exec(
     "UPDATE grocery_batch_lines SET state = 'draft' WHERE number = 2",
@@ -1122,6 +1141,9 @@ test("runner substitutes recorded predecessor IDs and refuses other drift", asyn
     await refuseRun(harness, first.body.batch, "grocery_plan_changed", 2);
   }
   patchLine.run("[1]", plan);
+  database.exec(
+    `INSERT INTO grocery_batch_lines (batch_id, number, state) VALUES (${batch.id}, 3, 'cancelled')`,
+  );
   const second = await run(harness, first.body.batch, 2);
   assert.equal(second.status, 200, JSON.stringify(second.body));
   assert.equal(second.body.batch, null);
@@ -1185,25 +1207,31 @@ test("runner refuses a held line before execute", async (context) => {
 });
 
 test("unknown grocery stops never finish the line", async (context) => {
-  assert.deepEqual(batchLineOutcome("constructor"), {
-    state: "executing",
-    stop: "unknown_stop",
-  });
-  assert.deepEqual(batchLineOutcome("grocy_unsupported_version"), {
-    state: "executing",
-    stop: "grocy_unsupported_version",
-  });
   const harness = await setup(context);
-  const batch = await frozenBatch(harness, 1);
-  context.mock.method(harness.grocery, "execute", async () => {
-    throw new OperationError(409, "future_stop");
-  });
-  const { status, body } = await run(harness, batch);
-  assert.equal(status, 409);
-  assert.deepEqual(body.error, {
-    code: "unknown_stop",
-    issues: ["future_stop"],
-  });
+  await frozenBatch(harness, 1);
+  for (const [stopped, code, mode] of [
+    ["future_stop", "unknown_stop", "return"],
+    ["grocy_unsupported_version", "grocy_unsupported_version", "return"],
+    [null, "grocery_line_locked", "return"],
+    ["future_stop", "grocery_batch_reserved", "lose fence"],
+    ["future_stop", "unknown_stop", "throw"],
+  ] as const) {
+    const mock = context.mock.method(harness.grocery, "execute", async () => {
+      if (mode === "lose fence")
+        harness.database.exec("DELETE FROM grocery_batch_leases");
+      if (mode === "throw") throw new OperationError(409, stopped ?? "");
+      return { request: { stopped } };
+    });
+    const current = (await harness.request()).body.batch;
+    const { status, body } = await run(harness, current);
+    assert.equal(status, 409);
+    assert.deepEqual(
+      body.error,
+      code === "unknown_stop" ? { code, issues: [stopped] } : { code },
+      mode,
+    );
+    mock.mock.restore();
+  }
 });
 
 test("the grocery service refuses unfenced access to the runner's request", async (context) => {
@@ -1211,21 +1239,37 @@ test("the grocery service refuses unfenced access to the runner's request", asyn
   stockVendor(harness);
   const batch = await frozenBatch(harness, 1);
   const { grocery, database, admin } = harness;
-  const execute = grocery.execute;
-  context.mock.method(
-    grocery,
-    "execute",
-    async (...args: Parameters<typeof execute>) => {
-      const result = await execute(...args);
-      database.exec("DELETE FROM grocery_batch_leases");
-      return result;
-    },
+  const interval = Promise.withResolvers<() => void>();
+  context.mock.method(globalThis, "setInterval", (tick: () => void) => {
+    interval.resolve(tick);
+    return { unref() {} };
+  });
+  const clear = context.mock.method(globalThis, "clearInterval");
+  const hold = harness.vendor.hold("/stock/products/7/add");
+  const pending = run(harness, batch);
+  assert.equal(await Promise.race([hold.reached, pending]), undefined);
+  database.exec("DELETE FROM grocery_batch_leases");
+  (await interval.promise)();
+  const cleared = clear.mock.callCount();
+  hold.release();
+  assert.equal(cleared, 1, "false renew clears heartbeat");
+  await denied(pending, 409, "grocery_batch_reserved");
+  assert.equal(clear.mock.callCount(), 2, "finally clears heartbeat");
+  await refuseRun(
+    harness,
+    (await harness.request()).body.batch,
+    "grocery_line_locked",
   );
-  await refuseRun(harness, batch, "grocery_batch_reserved");
   const [reserved] = reservationIds(harness).map(String);
   const actor = admin.user.id;
   const saved = readGrocery(database, actor, reserved ?? "");
-  assert.equal(saved?.request.state, "completed");
+  assert.equal(saved?.request.state, "binding_pending");
+  assert.equal(saved?.steps.at(-1)?.state, "confirmed");
+  assert.equal(scalar(harness, "SELECT count(*) FROM pantry_bindings"), 0);
+  assert.equal(
+    harness.vendor.calls.filter((path) => path.endsWith("/add")).length,
+    1,
+  );
   assert.ok(saved);
   const { mutation_id: mutationId, plan: text } = saved.request;
   const plan = groceryPlan.parse(JSON.parse(text));
@@ -1258,4 +1302,260 @@ test("a draft conflicting with an executing line cannot be confirmed", async (co
     quantity_per_serving: 10,
   });
   await harness.refuse(draft);
+});
+
+test("retry after transient pre-request read failure", async (context) => {
+  const harness = await setup(context);
+  const { adds } = stockVendor(harness);
+  const batch = await frozenBatch(harness, 1);
+  const route = "/objects/products";
+  const original = harness.vendor.routes[route];
+  harness.vendor.routes[route] = Response.json({}, { status: 500 });
+  await denied(run(harness, batch), 503, "pantry_read_failed");
+  assert.equal(scalar(harness, "SELECT count(*) FROM grocery_requests"), 0);
+  assert.deepEqual(adds, []);
+  const current = (await harness.request()).body.batch;
+  assert.equal(current.lines[0].state, "executing");
+  harness.vendor.routes[route] = original;
+  assert.equal(
+    (await run(harness, current)).status,
+    200,
+    "retry without request",
+  );
+  assert.deepEqual(adds, [7]);
+});
+
+test("retry linked successor after its barcode or stock unit changes", async (context) => {
+  const harness = await setup(context);
+  const { adds, product } = stockVendor(harness);
+  const batch = await frozenBatch(harness, 2);
+  const first = await run(harness, batch);
+  const current = async () => (await harness.request()).body.batch;
+  product.qu_id_stock = 2;
+  await refuseRun(harness, first.body.batch, "grocery_plan_changed", 2);
+  assert.equal(scalar(harness, "SELECT count(*) FROM grocery_requests"), 1);
+  product.qu_id_stock = 1;
+
+  const log = "/objects/stock_log";
+  harness.vendor.routes[log] = Response.json({}, { status: 500 });
+  await refuseRun(harness, await current(), "pantry_read_failed", 2);
+  assert.equal(
+    scalar(harness, "SELECT count(*) FROM grocery_requests"),
+    2,
+    "restored unit permits retry",
+  );
+  harness.vendor.routes[log] = [];
+  const [liveBarcode] = harness.vendor.routes["/objects/product_barcodes"] as {
+    amount: number;
+  }[];
+  assert.ok(liveBarcode);
+  liveBarcode.amount = 2;
+  await refuseRun(harness, await current(), "grocery_plan_changed", 2);
+  assert.deepEqual(adds, [7], "changed live barcode must prevent stock write");
+  liveBarcode.amount = 1;
+  assert.equal((await run(harness, await current(), 2)).status, 200);
+  assert.deepEqual(adds, [7, 7]);
+});
+
+test("substitution guards reject drift before sending", async (context) => {
+  const harness = await setup(context);
+  const { database, vendor, grocery } = harness;
+  const { adds, product } = stockVendor(harness);
+  const quantity = { id: 1, name: "Gram", name_plural: "Grams", active: 1 };
+  const shelf = { id: 1, name: "Shelf", active: 1 };
+  for (const [entity, record] of [
+    ["quantity_units", quantity],
+    ["locations", shelf],
+  ] as const) {
+    vendor.routes[`/objects/${entity}`] = ({ body }: { body: unknown }) =>
+      body ? { created_object_id: 1 } : [];
+    vendor.routes[`/objects/${entity}/1`] = record;
+  }
+  const fields = {
+    stock_intent: {
+      unit: {
+        create: { name: quantity.name, name_plural: quantity.name_plural },
+      },
+      stock_unit: "g",
+      location: { create: { name: shelf.name } },
+      product: { create: { name } },
+      binding: null,
+    },
+  };
+  const draft = await readyLine(
+    harness,
+    await readyLine(harness, harness.initial, 1, false, fields),
+    2,
+    false,
+    fields,
+  );
+  const frozen = await harness.confirm(draft);
+  assert.equal(frozen.status, 200, JSON.stringify(frozen.body));
+  const executeLine = grocery.execute;
+  const format = context.mock.method(
+    grocery,
+    "execute",
+    (...[actor, request, options, fence]: Parameters<typeof executeLine>) =>
+      executeLine(
+        actor,
+        request,
+        { ...options, trustedBarcodeFormat: "ean_13" },
+        fence,
+      ),
+  );
+  const first = await run(harness, frozen.body.batch);
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  format.mock.restore();
+  let current = first.body.batch;
+  const where = "WHERE number = 2";
+  const plan = groceryPlan.parse(
+    JSON.parse(
+      String(
+        scalar(
+          harness,
+          `SELECT confirmed_plan FROM grocery_batch_lines ${where}`,
+        ),
+      ),
+    ),
+  );
+  const patch = database.prepare(
+    `UPDATE grocery_batch_lines SET confirmed_plan = :plan, plan = :plan ${where}`,
+  );
+  const execute = context.mock.method(grocery, "execute");
+  for (const [label, changes] of [
+    [
+      "unit plural",
+      { unit: { create: { name: "Gram", name_plural: "Different" } } },
+    ],
+    ["barcode amount", { barcode: { code: "EXAMPLE8", amount: 2 } }],
+    [
+      "unit still create",
+      { unit: { create: { name: "Other", name_plural: "Others" } } },
+    ],
+    ["food fingerprint", { food_seen: "0".repeat(64) }],
+  ] as const) {
+    patch.run({ plan: JSON.stringify({ ...plan, ...changes }) });
+    await refuseRun(harness, current, "grocery_plan_changed", 2);
+    assert.equal(execute.mock.callCount(), 0, label);
+  }
+  patch.run({ plan: JSON.stringify(plan) });
+  for (const [field, changed, original] of [
+    ["status", "unit_mismatch", "valid"],
+    ["product_id", 8, 7],
+    ["stock_unit_id", 2, 1],
+  ] as const) {
+    const update = database.prepare(`UPDATE pantry_bindings SET ${field} = ?`);
+    update.run(changed);
+    await refuseRun(harness, current, "grocery_plan_changed", 2);
+    assert.equal(execute.mock.callCount(), 0, field);
+    update.run(original);
+  }
+  const receipt = database.prepare(
+    "UPDATE grocery_steps SET state = ? WHERE kind = ?",
+  );
+  database.exec(
+    "DROP TRIGGER grocery_requests_final; UPDATE grocery_requests SET state = 'binding_pending'",
+  );
+  await refuseRun(harness, current, "grocery_line_waiting", 2);
+  database.exec("UPDATE grocery_requests SET state = 'completed'");
+  receipt.run("pending", "stock_add");
+  await refuseRun(harness, current, "grocery_line_waiting", 2);
+  receipt.run("confirmed", "stock_add");
+  receipt.run("pending", "barcode");
+  await refuseRun(harness, current, "grocery_plan_changed", 2);
+  receipt.run("confirmed", "barcode");
+  current = (await harness.request()).body.batch;
+  for (const [target, field, value] of [
+    [quantity, "name", "Changed"],
+    [quantity, "name_plural", "Changed"],
+    [shelf, "name", "Changed"],
+    [product, "name", "Changed"],
+    [product, "location_id", 2],
+  ] as const) {
+    const row = target as Record<string, unknown>;
+    const previous = row[field];
+    row[field] = value;
+    await refuseRun(harness, current, "grocery_plan_changed", 2);
+    assert.deepEqual(adds, [7], field);
+    row[field] = previous;
+    current = (await harness.request()).body.batch;
+  }
+  assert.equal((await run(harness, current, 2)).status, 200);
+  assert.deepEqual(adds, [7, 7]);
+  const saved = String(
+    scalar(harness, `SELECT plan FROM grocery_batch_lines ${where}`),
+  );
+  assert.deepEqual(
+    [JSON.parse(saved).unit, JSON.parse(saved).location],
+    [{ id: 1 }, { id: 1 }],
+  );
+});
+
+test("request admission rejects claimed, inconsistent, and missing rows", async (context) => {
+  const harness = await setup(context);
+  const { database, vendor, grocery } = harness;
+  stockVendor(harness);
+  const batch = await frozenBatch(harness, 2);
+  assert.equal((await run(harness, batch)).status, 200);
+  const current = async () => (await harness.request()).body.batch;
+  vendor.routes["/objects/stock_log"] = Response.json({}, { status: 500 });
+  await refuseRun(harness, await current(), "pantry_read_failed", 2);
+  const active = await current();
+  const execute = context.mock.method(grocery, "execute");
+  database.exec("DROP TRIGGER grocery_requests_final");
+  const steps = "grocery_steps WHERE request_id = 2";
+  const change = async (
+    table: string,
+    key: string,
+    field: string,
+    value: unknown,
+    restore: unknown,
+  ) => {
+    const update = database.prepare(
+      `UPDATE ${table} SET ${field} = ? WHERE ${key} = 2`,
+    );
+    update.run(value);
+    await refuseRun(
+      harness,
+      active,
+      field === "plan" ? "grocery_plan_changed" : "grocery_line_locked",
+      2,
+    );
+    assert.equal(execute.mock.callCount(), 0, `${field}=${value}`);
+    update.run(restore);
+  };
+  await change("grocery_steps", "request_id", "state", "uncertain", "pending");
+  await change("grocery_steps", "request_id", "reason", "timeout", null);
+  for (const state of ["completed", "binding_pending"])
+    await change("grocery_requests", "id", "state", state, "open");
+  await change("grocery_batch_lines", "number", "state", "ready", "executing");
+  await change(
+    "grocery_batch_lines",
+    "number",
+    "plan",
+    "{}",
+    scalar(harness, "SELECT plan FROM grocery_batch_lines WHERE number = 2"),
+  );
+  database.exec(
+    `CREATE TEMP TABLE saved_steps AS SELECT * FROM ${steps}; DELETE FROM ${steps}`,
+  );
+  await refuseRun(harness, active, "grocery_line_locked", 2);
+  database.exec("INSERT INTO grocery_steps SELECT * FROM saved_steps");
+  execute.mock.restore();
+  vendor.routes["/objects/stock_log"] = [];
+  database.exec(
+    "CREATE TRIGGER skip_finish BEFORE UPDATE OF state ON grocery_batch_lines WHEN NEW.state = 'finished' BEGIN SELECT RAISE(IGNORE); END",
+  );
+  await refuseRun(harness, active, "grocery_line_locked", 2);
+  assert.equal(
+    scalar(harness, "SELECT state FROM grocery_requests WHERE id = 2"),
+    "completed",
+  );
+  const rejected = context.mock.method(grocery, "execute");
+  const refreshed = await current();
+  database.exec(
+    "UPDATE grocery_batch_request_ids SET retired = 1 WHERE line_number = 2",
+  );
+  await refuseRun(harness, refreshed, "grocery_line_locked", 2);
+  assert.equal(rejected.mock.callCount(), 0);
 });

@@ -321,6 +321,7 @@ export function createGroceryService({
     linked = false,
     checkProductLocation = false,
     batchIntent?: BatchIntent,
+    ownMutationId?: string,
   ) {
     admit(userId);
     const row = readConnection(database);
@@ -494,7 +495,7 @@ export function createGroceryService({
       },
       overlaps: [],
     });
-    if (!linked) plan.overlaps = overlaps(plan, null);
+    if (!linked) plan.overlaps = overlaps(plan, ownMutationId ?? null);
     if (plan.overlaps.some(isRunnerId)) flag("reserved_overlap");
     return groceryProposal.parse({
       outcome: issues.length ? "blocked" : "plan",
@@ -917,7 +918,7 @@ export function createGroceryService({
     const admitted = { mutationId, hash };
     active = admitted;
     const work = (async () => {
-      if (!known) {
+      if (!known || (fence && store.unclaimed(known))) {
         const {
           food_seen: _food,
           generation: _generation,
@@ -940,33 +941,35 @@ export function createGroceryService({
             "create" in batchIntent.product &&
             "id" in rest.product,
           batchIntent,
+          mutationId,
         );
         if (!fresh.plan || canonical(fresh.plan) !== text)
           throw new OperationError(409, "grocery_plan_changed");
         if (stopping) throw new OperationError(503, "pantry_stopping");
-        writeTransaction(database, (scope) => {
-          const stored = store.insertGroceryRequest(
-            scope,
-            {
-              ownerId,
-              userId,
-              mutationId,
-              plan: text,
-              fence,
-              generation: input.plan.generation,
-              restoreNonce: input.plan.restore_nonce,
-              steps: fresh.steps,
-              food:
-                "food_id" in input.plan.food
-                  ? input.plan.food
-                  : { values: ownedFoodValues(input.plan.food.create) },
-            },
-            clock,
-          );
-          // A reset or food edit during the re-proposal's Grocy reads rolls the insert back.
-          if (!frozen(scopeDatabase(scope), input.plan, stored.request))
-            throw new OperationError(409, "grocery_plan_changed");
-        });
+        if (!known)
+          writeTransaction(database, (scope) => {
+            const stored = store.insertGroceryRequest(
+              scope,
+              {
+                ownerId,
+                userId,
+                mutationId,
+                plan: text,
+                fence,
+                generation: input.plan.generation,
+                restoreNonce: input.plan.restore_nonce,
+                steps: fresh.steps,
+                food:
+                  "food_id" in input.plan.food
+                    ? input.plan.food
+                    : { values: ownedFoodValues(input.plan.food.create) },
+              },
+              clock,
+            );
+            // A reset or food edit during the re-proposal's Grocy reads rolls the insert back.
+            if (!frozen(scopeDatabase(scope), input.plan, stored.request))
+              throw new OperationError(409, "grocery_plan_changed");
+          });
       }
       const stopped = await run(
         mutationId,

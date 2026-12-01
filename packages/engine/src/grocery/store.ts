@@ -113,6 +113,18 @@ export function readGrocery(
 }
 
 /** Minimal blocker rows for the reset screen, including a previous owner's or generation's. */
+export function unclaimed(
+  request: NonNullable<ReturnType<typeof readGrocery>>,
+) {
+  return (
+    request.request.state === "open" &&
+    request.steps.length > 0 &&
+    request.steps.every(
+      ({ state, reason }) => state === "pending" && reason === null,
+    )
+  );
+}
+
 export const openGroceries = (database: Database, limit = 50) =>
   listOpen(database, { limit });
 
