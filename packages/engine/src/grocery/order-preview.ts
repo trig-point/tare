@@ -5,7 +5,14 @@ import { readLineAttachment } from "../queries/grocery/read-line-attachment.ts";
 import { readOrder } from "../queries/grocery/read-order.ts";
 import { readOrderLines } from "../queries/grocery/read-order-lines.ts";
 import { readStagedSetup } from "../queries/grocery/read-staged-setup.ts";
-import { canonical, type GroceryService, sha256 } from "./flow.ts";
+import {
+  addOf,
+  canonical,
+  type GroceryService,
+  sha256,
+  touches,
+} from "./flow.ts";
+import { exactGroupedReceipt, orderAmount } from "./order-amounts.ts";
 import {
   confirmedLinePlan,
   connection,
@@ -17,6 +24,7 @@ import {
 } from "./order-setups.ts";
 import {
   groceryOrderOutput,
+  ignoreGroceryOrderInput,
   recordGroceryOrderInput,
   type StoredLine,
 } from "./orders.ts";
@@ -90,7 +98,7 @@ const waiting = (
   reason: string,
   pending = false,
   setup_hash?: string,
-) => ({ match, reason, pending, setup_hash, plan: null });
+) => ({ match, reason, pending, setup_hash, plan: null, evidence: undefined });
 
 export async function deriveOrderLine(
   context: SetupContext,
@@ -122,6 +130,7 @@ export async function deriveOrderLine(
     let setup: z.output<typeof setupInput>;
     let stock: number;
     let shelfLife: number | null;
+    let setupHash: string | null = null;
     if (decision.kind === "mapped") {
       const location = await grocery.productLocation(
         user_id,
@@ -174,6 +183,7 @@ export async function deriveOrderLine(
       if (options.unsafeEgress?.(staged.input))
         return waiting("attached", "invalid_request");
       setup = setupInput.parse(JSON.parse(staged.input));
+      setupHash = attachment.setup_hash;
       stock = attachment.stock_per_unit_micros;
       shelfLife = attachment.shelf_life_days;
     }
@@ -200,6 +210,14 @@ export async function deriveOrderLine(
       pending: false,
       setup_hash: undefined,
       plan,
+      evidence: {
+        source_line_id: line.source_line_id,
+        revision: line.revision,
+        setup_hash: setupHash,
+        stock_per_unit_micros: stock,
+        shelf_life_days: shelfLife,
+        scaled: evidence.scaled,
+      },
     };
   } catch (error) {
     if (error instanceof OperationError) {
@@ -227,7 +245,7 @@ export async function listGroceryOrder(context: SetupContext, key: OrderKey) {
   const pair = connection(context);
   const lines: z.output<typeof lineOutput>[] = [];
   for (const line of readOrderLines(database, { order_id: order.id })) {
-    const { plan, ...result } = await deriveOrderLine(
+    const { plan, match, reason, pending, setup_hash } = await deriveOrderLine(
       context,
       grocery,
       key,
@@ -239,7 +257,10 @@ export async function listGroceryOrder(context: SetupContext, key: OrderKey) {
       source_line_id: line.source_line_id,
       revision: line.revision,
       state: lineOutput.shape.state.parse(line.state),
-      ...result,
+      match,
+      reason,
+      pending,
+      setup_hash,
       ...(plan && {
         summary: summarize(plan),
         plan_hash: sha256(canonical(plan)),
@@ -252,4 +273,215 @@ export async function listGroceryOrder(context: SetupContext, key: OrderKey) {
   if (current?.id !== order.id || current.revision !== order.revision)
     throw new OperationError(409, "grocery_order_changed");
   return { revision: order.revision, lines };
+}
+
+const sourceLineId = ignoreGroceryOrderInput.shape.source_line_id;
+export const previewOrderInput = listOrderInput.extend({
+  expected_revision: ignoreGroceryOrderInput.shape.expected_revision,
+  line_ids: z
+    .array(sourceLineId)
+    .min(1)
+    .max(60)
+    .refine((ids) => new Set(ids).size === ids.length),
+});
+const membership = {
+  line_ids: z.array(sourceLineId),
+  plan_hash: hash,
+};
+const waitingLine = z.strictObject({
+  source_line_id: sourceLineId,
+  reason: z.string(),
+});
+export const previewOrderOutput = z.strictObject({
+  snapshot_id: z.number().int().positive().nullable(),
+  snapshot_hash: hash.nullable(),
+  revision: groceryOrderOutput.shape.revision,
+  plans: z.array(z.strictObject({ ...membership, summary })),
+  waiting: z.array(waitingLine),
+});
+
+type Evidence = NonNullable<
+  Awaited<ReturnType<typeof deriveOrderLine>>["evidence"]
+>;
+type WaitingLine = z.output<typeof waitingLine>;
+type Candidate = {
+  plan: Plan;
+  lines: Evidence[];
+  keys: Set<string>;
+};
+
+function groupAmount(plan: Plan, lines: Evidence[]) {
+  const split = lines.map(({ scaled }) => scaled);
+  const total = split.reduce((sum, scaled) => sum + scaled, 0n);
+  const amount = orderAmount(total);
+  if (amount === null) return null;
+  const grouped = { ...plan, amount };
+  const location = "id" in plan.location ? plan.location.id : 1;
+  const product = "id" in plan.product ? plan.product.id : 1;
+  return exactGroupedReceipt(addOf(grouped, location), product, total, split)
+    ? grouped
+    : null;
+}
+
+function siblingReason(plan: Plan, keys: Set<string>, kept: Candidate[]) {
+  for (const kind of ["unit", "location", "product"] as const) {
+    const descriptor = plan[kind];
+    if (
+      "create" in descriptor &&
+      kept.some(({ plan: earlier }) => {
+        const other = earlier[kind];
+        return (
+          "create" in other && other.create.name === descriptor.create.name
+        );
+      })
+    )
+      return "sibling_create_name";
+  }
+  const { food } = plan;
+  if (
+    "food_id" in food &&
+    kept.some(
+      ({ plan: earlier }) =>
+        "food_id" in earlier.food && earlier.food.food_id === food.food_id,
+    )
+  )
+    return "second_plan_for_food";
+  if (kept.some((earlier) => [...keys].some((key) => earlier.keys.has(key))))
+    return "sibling_overlap";
+}
+
+function groupKey(plan: Plan) {
+  return JSON.stringify([
+    plan.food,
+    plan.product,
+    plan.unit,
+    plan.location,
+    plan.purchased_date,
+    plan.best_before_date,
+    plan.quantity_per_serving,
+  ]);
+}
+
+export async function previewGroceryOrder(
+  context: SetupContext,
+  input: z.output<typeof previewOrderInput>,
+) {
+  const grocery = service(context);
+  const { database, user_id } = context;
+  const { issuer, source_order_id } = input;
+  const key = { issuer, source_order_id };
+  const orderKey = { ...key, user_id };
+  const order = readOrder(database, orderKey);
+  if (!order) throw new OperationError(404, "grocery_not_found");
+  if (input.expected_revision !== order.revision)
+    throw new OperationError(409, "grocery_order_changed");
+  const selected = [...input.line_ids].sort();
+  const ids = new Set(selected);
+  const lines = readOrderLines(database, { order_id: order.id }).filter(
+    (line) => ids.has(line.source_line_id),
+  );
+  if (lines.length !== ids.size)
+    throw new OperationError(404, "grocery_not_found");
+
+  const pair = connection(context);
+  const groups = new Map<string, Candidate>();
+  const candidates: Candidate[] = [];
+  const refused = new Map<string, string>();
+  const evidence = [];
+  for (const line of lines) {
+    const result = await deriveOrderLine(
+      context,
+      grocery,
+      key,
+      line,
+      order.revision,
+      pair,
+    );
+    evidence.push(
+      result.evidence
+        ? { ...result.evidence, scaled: result.evidence.scaled.toString() }
+        : {
+            source_line_id: line.source_line_id,
+            revision: line.revision,
+            setup_hash: result.setup_hash ?? null,
+          },
+    );
+    if (!result.plan) {
+      refused.set(line.source_line_id, result.reason);
+      continue;
+    }
+    const { plan } = result;
+    const keys = [
+      ...touches(plan),
+      ...lineKeys(key, line).flatMap((entry) =>
+        entry.kind === "barcode"
+          ? touches({ barcode: { ...entry, amount: plan.amount } })
+          : [],
+      ),
+    ];
+    const signature = result.match === "mapped" ? groupKey(plan) : null;
+    const existing = signature === null ? undefined : groups.get(signature);
+    if (existing) {
+      existing.lines.push(result.evidence);
+      for (const overlap of keys) existing.keys.add(overlap);
+    } else {
+      const candidate = { plan, lines: [result.evidence], keys: new Set(keys) };
+      candidates.push(candidate);
+      if (signature !== null) groups.set(signature, candidate);
+    }
+  }
+  const kept: Candidate[] = [];
+  for (const candidate of candidates) {
+    const plan =
+      candidate.lines.length === 1
+        ? candidate.plan
+        : groupAmount(candidate.plan, candidate.lines);
+    const reason = plan
+      ? siblingReason(plan, candidate.keys, kept)
+      : "amount_not_exact";
+    if (reason) {
+      for (const line of candidate.lines)
+        refused.set(line.source_line_id, reason);
+    } else if (plan) kept.push({ ...candidate, plan });
+  }
+  const waiting: WaitingLine[] = lines.flatMap(({ source_line_id }) => {
+    const reason = refused.get(source_line_id);
+    return reason ? [{ source_line_id, reason }] : [];
+  });
+  const plans = kept.map(({ plan, lines }) => {
+    return {
+      line_ids: lines.map(({ source_line_id }) => source_line_id),
+      plan_hash: sha256(canonical(plan)),
+      summary: summarize(plan),
+    };
+  });
+  const scope = { order_id: order.id, order_revision: order.revision };
+  const snapshot_hash = plans.length
+    ? sha256(
+        JSON.stringify({
+          ...scope,
+          ...key,
+          ...pair,
+          selected,
+          plans: plans.map(({ line_ids, plan_hash }) => ({
+            line_ids,
+            plan_hash,
+          })),
+          waiting,
+          evidence,
+        }),
+      )
+    : null;
+  if (!samePair(pair, connection(context)))
+    throw new OperationError(409, "grocery_connection_changed");
+  const current = readOrder(database, orderKey);
+  if (current?.id !== order.id || current.revision !== order.revision)
+    throw new OperationError(409, "grocery_order_changed");
+  return {
+    snapshot_id: null,
+    snapshot_hash,
+    revision: order.revision,
+    waiting,
+    plans,
+  };
 }

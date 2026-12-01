@@ -33,6 +33,7 @@ const groceryOperations = [
   "search_grocery_line",
   "rename_grocery_line",
   "edit_grocery_line_food_kcal",
+  "preview_grocery_order",
 ];
 export const isGroceryOperation = (name: string) =>
   groceryOperations.includes(name);

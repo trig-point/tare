@@ -12,6 +12,8 @@ import {
   closeStaleGuide,
   followSet,
   guideChoices,
+  guideRestAfterSave,
+  movementBlocks,
   newGuideSet,
   openGuideChoice,
   opensShort,
@@ -59,6 +61,12 @@ const input = setInput(prescribedSet(movement));
 test("the planned load opens as a pin, pound or kilogram set", () => {
   for (const [load, expected] of [
     ["pin 10", ["10", "pin"]],
+    ["pin10", ["10", "pin"]],
+    ["pin 10-12", ["", "kg"]],
+    ["pin, find in-session", ["", "pin"]],
+    ["Pin", ["", "pin"]],
+    ["pin", ["", "pin"]],
+    [" pinned cable ", ["", "kg"]],
     ["10 lb", ["10", "lb"]],
     ["50 lb per hand", ["50", "lb"]],
     ["50 lb/hand", ["50", "lb"]],
@@ -75,12 +83,12 @@ test("the planned load opens as a pin, pound or kilogram set", () => {
       load,
     })),
   };
-  const unit = sessionLoadUnit(session);
+  const unit = sessionLoadUnit(session, "kg");
   assert.deepEqual(
     session.movements.map((planned) => prescribedSet(planned, unit).load_unit),
     ["lb", "pin", "lb", "lb"],
   );
-  assert.equal(sessionLoadUnit({ ...workout, movements: [] }), "kg");
+  assert.equal(sessionLoadUnit({ ...workout, movements: [] }, "kg"), "kg");
   const stored = {
     ...{ set_index: 1, exercise: "Lat pulldown", set_type: "working" },
     ...{ reps: 10, load: 10, load_unit: "pin", load_kg: null },
@@ -95,6 +103,28 @@ test("the planned load opens as a pin, pound or kilogram set", () => {
   const warmup = { ...stored, load: 25, load_unit: "kg" as const };
   const working = followSet(pounds, warmup, 1);
   assert.deepEqual([working.load, working.load_unit], ["50", "lb"]);
+});
+
+test("unitless sessions use the profile unit and explicit loads take precedence", () => {
+  const loads = ["find in-session", "bodyweight", "30", "pin"];
+  const session = {
+    ...workout,
+    movements: loads.map((load) => ({ ...movement, load })),
+  };
+  const pounds = { ...movement, load: "10 lb" };
+  const kilos = { ...movement, load: "10 kg" };
+  assert.equal(sessionLoadUnit({ ...workout, movements: [kilos] }, "lb"), "kg");
+  assert.equal(
+    sessionLoadUnit({ ...workout, movements: [pounds] }, "kg"),
+    "lb",
+  );
+  const tie = { ...workout, movements: [pounds, kilos] };
+  for (const unit of ["lb", "kg"] as const) {
+    assert.equal(sessionLoadUnit(session, unit), unit);
+    assert.equal(sessionLoadUnit(tie, unit), "kg");
+    assert.equal(prescribedSet(pounds, unit).load_unit, "lb");
+    assert.equal(prescribedSet(kilos, unit).load_unit, "kg");
+  }
 });
 
 test("Done uses the card rest or 90 seconds and opens short at three sessions", () => {
@@ -250,6 +280,7 @@ test("the guide offers each version by where and logs the chosen one", async (co
   const entry = createElement(WorkoutGuideEntry, {
     person: admin.user.id,
     day: scheduled.day,
+    units: "metric",
     online: true,
     refresh: async () => {},
   });
@@ -296,5 +327,92 @@ test("the guide offers each version by where and logs the chosen one", async (co
   assert.deepEqual(
     [logged.sets[0]?.exercise, saved?.client_id, logged.notes],
     ["Example squat", `guide:${chosen.day}:legs_a_home`, "Legs A home"],
+  );
+});
+
+test("a stored superset retains its key and groups with an ungrouped exercise", async (context) => {
+  const { admin } = await twoUsers(context, "fallback");
+  context.mock.method(globalThis, "fetch", admin.request);
+  const post = (path: string, body: unknown) =>
+    admin.request(path, { method: "POST", body: JSON.stringify(body) });
+  const old = exampleSchedule();
+  const stored = await post("/api/workout-schedule", old);
+  assert.equal(stored.status, 200);
+  const {
+    schedule: { updated },
+  } = await stored.json();
+  const paired = { sets: 1, reps: "8", superset: "example_pair" };
+  const movements = [
+    { ...paired, name: "Example raise", load: "10 kg" },
+    { ...paired, name: "Example row", load: "15 lb" },
+    { name: "Example curl", sets: 1, reps: "8" },
+  ];
+  assert.equal(
+    (await post("/api/movements", { name: "Example row", rest_seconds: 45 }))
+      .status,
+    200,
+  );
+  assert.equal(
+    (
+      await post("/api/workout-schedule", {
+        ...old,
+        updated,
+        sessions: {
+          ...old.sessions,
+          legs_a: { ...old.sessions.legs_a, movements },
+        },
+      })
+    ).status,
+    200,
+  );
+  const scheduled = await readScheduledWorkout();
+  assert.ok(scheduled);
+  assert.deepEqual(
+    scheduled.movements.map(({ superset }) => superset),
+    ["example_pair", "example_pair", undefined],
+  );
+  assert.equal(scheduled.movements[1]?.card?.rest_seconds, 45);
+  assert.deepEqual(
+    movementBlocks(scheduled.movements).map((block) => block.length),
+    [2, 1],
+  );
+});
+
+test("movementBlocks only joins adjacent movements with a key", () => {
+  const pair = { ...movement, superset: "example_pair" };
+  assert.deepEqual(
+    movementBlocks([movement, movement, pair, pair]).map(
+      (block) => block.length,
+    ),
+    [1, 1, 2],
+  );
+  const other = { ...movement, superset: "example_other" };
+  assert.deepEqual(
+    movementBlocks([pair, pair, other, other]).map((block) => block.length),
+    [2, 2],
+  );
+});
+
+test("only a successful Done on the last movement starts rest", () => {
+  const solo = { ...movement, card: null };
+  const pair = { ...movement, superset: "example_pair" };
+  const blocks = movementBlocks([pair, { ...pair, name: "Example row" }, solo]);
+  const clock = () => 1000;
+  assert.deepEqual(
+    blocks.map((block) =>
+      block.map(({ movement, startsRest }) =>
+        guideRestAfterSave(true, { kind: "done", movement, startsRest }, clock),
+      ),
+    ),
+    [[null, 46_000], [91_000]],
+  );
+  assert.equal(guideRestAfterSave(true, { kind: "undo" }, clock), null);
+  assert.equal(
+    guideRestAfterSave(
+      false,
+      { kind: "done", movement, startsRest: true },
+      clock,
+    ),
+    null,
   );
 });

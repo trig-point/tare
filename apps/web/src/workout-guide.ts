@@ -30,6 +30,7 @@ const movement = z.object({
   sets: z.number().int().min(1).max(20),
   reps: z.string(),
   load: z.string().optional(),
+  superset: z.string().optional(),
   card: card.nullable(),
 });
 const today = z.object({
@@ -45,6 +46,26 @@ const today = z.object({
 });
 export type ScheduledWorkout = z.infer<typeof today>;
 export type PlannedMovement = z.infer<typeof movement>;
+
+export function movementBlocks(movements: PlannedMovement[]) {
+  const blocks: PlannedMovement[][] = [];
+  for (const movement of movements) {
+    const previous = blocks.at(-1);
+    if (
+      previous &&
+      movement.superset !== undefined &&
+      previous[0]?.superset === movement.superset
+    )
+      previous.push(movement);
+    else blocks.push([movement]);
+  }
+  return blocks.map((block) =>
+    block.map((movement, index) => ({
+      movement,
+      startsRest: index === block.length - 1,
+    })),
+  );
+}
 
 export async function readScheduledWorkout(
   signal?: AbortSignal,
@@ -81,18 +102,28 @@ const plannedLoad =
   /^(?:(pin)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(?:(kg|lb)\s*(?:per\s+hand|\/\s*hand|each)?|(pin))?)$/i;
 
 function readLoad(text: string | undefined) {
-  const match = plannedLoad.exec(text?.trim() ?? "");
+  const trimmed = text?.trim() ?? "";
+  const match = plannedLoad.exec(trimmed);
   const load = match?.[2] ?? match?.[3];
-  return load ? { load, unit: match?.[1] ?? match?.[4] ?? match?.[5] } : null;
+  if (load) return { load, unit: match?.[1] ?? match?.[4] ?? match?.[5] };
+  if (/^pin(?!\p{L})/iu.test(trimmed) && !/\d/.test(trimmed))
+    return { load: "", unit: "pin" };
+  return null;
 }
 
-export function sessionLoadUnit(workout: ScheduledWorkout): LoadUnit {
+export function sessionLoadUnit(
+  workout: ScheduledWorkout,
+  preferred: "kg" | "lb",
+): "kg" | "lb" {
   const units = workout.movements.map((movement) =>
     readLoad(movement.load)?.unit?.toLowerCase(),
   );
   const count = (unit: LoadUnit) =>
     units.filter((read) => read === unit).length;
-  return count("lb") > count("kg") ? "lb" : "kg";
+  const pounds = count("lb");
+  const kilograms = count("kg");
+  if (pounds + kilograms === 0) return preferred;
+  return pounds > kilograms ? "lb" : "kg";
 }
 
 export function prescribedSet(
@@ -141,6 +172,18 @@ export function guideClientId(workout: ScheduledWorkout) {
 
 export function restEnd(movement: PlannedMovement, clock: () => number) {
   return clock() + (movement.card?.rest_seconds ?? DEFAULT_REST_SECONDS) * 1000;
+}
+
+export function guideRestAfterSave(
+  saved: boolean,
+  action:
+    | { kind: "done"; movement: PlannedMovement; startsRest: boolean }
+    | { kind: "undo" },
+  clock: () => number,
+) {
+  return saved && action.kind === "done" && action.startsRest
+    ? restEnd(action.movement, clock)
+    : null;
 }
 
 const setsSchema = z.array(activitySetSchema);
