@@ -9,6 +9,11 @@ import {
 } from "../operations/registry.ts";
 import { configuredEgressPredicate } from "../pantry/egress.ts";
 import {
+  listGroceryOrder,
+  listOrderInput,
+  listOrderOutput,
+} from "./order-preview.ts";
+import {
   attachInput,
   attachSetup,
   detachSetup,
@@ -162,5 +167,15 @@ export const groceryOrderOperations = [
     (context, input, dependencies) =>
       scanLine({ ...context, ...dependencies }, input),
     "browser",
+  ),
+  orderOperation(
+    "list_grocery_order",
+    "/read",
+    listOrderInput,
+    (context, input, dependencies) =>
+      listGroceryOrder({ ...context, ...dependencies }, input),
+    "browser_and_agent",
+    undefined,
+    listOrderOutput,
   ),
 ];

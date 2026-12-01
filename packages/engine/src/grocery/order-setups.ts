@@ -35,7 +35,7 @@ import {
 } from "./orders.ts";
 import { currentNonce } from "./store.ts";
 
-const setupInput = groceryInput.pick({
+export const setupInput = groceryInput.pick({
   food: true,
   unit: true,
   location: true,
@@ -61,7 +61,7 @@ export const scanInput = ignoreGroceryOrderInput.extend({
 });
 
 type LineInput = z.output<typeof ignoreGroceryOrderInput>;
-type SetupContext = OrderContext & {
+export type SetupContext = OrderContext & {
   grocy: GrocyConfig;
   grocery?: GroceryService;
   options: OperationOptions;
@@ -73,7 +73,7 @@ const orderChanged = () => new OperationError(409, "grocery_order_changed");
 const missing = () => new OperationError(404, "grocery_setup_missing");
 const mismatch = () => new OperationError(409, "grocery_plan_mismatch");
 
-function connection(context: SetupContext) {
+export function connection(context: SetupContext) {
   const row = readConnection(context.database);
   if (
     !row ||
@@ -105,7 +105,7 @@ export function classifyLineBarcode(raw: string, format?: BarcodeFormat) {
     : result;
 }
 
-function lineKeys(input: LineInput, line: StoredLine) {
+export function lineKeys(input: Pick<LineInput, "issuer">, line: StoredLine) {
   const keys: Parameters<GroceryService["decideLine"]>[1][number][] = [
     {
       kind: "store",
@@ -132,7 +132,7 @@ function lineKeys(input: LineInput, line: StoredLine) {
   return keys;
 }
 
-function service(context: SetupContext) {
+export function service(context: SetupContext) {
   if (!context.grocery) throw new OperationError(503, "pantry_unavailable");
   return context.grocery;
 }
@@ -213,6 +213,46 @@ export async function stageSetup(
   return { ...order, setup_hash };
 }
 
+export function lineAmount(
+  line: StoredLine,
+  stock: number,
+  shelfLife: number | null,
+) {
+  const { purchased_date } = line;
+  const scaled = scaledLineAmount(line.delivered_micros, stock);
+  const amount = orderAmount(scaled);
+  const expiry = purchased_date && bestBefore(purchased_date, shelfLife);
+  if (amount === null || !purchased_date || !expiry) return null;
+  return {
+    scaled,
+    input: { barcode: null, amount, purchased_date, best_before_date: expiry },
+  };
+}
+
+export function confirmedLinePlan(
+  proposal: Awaited<ReturnType<GroceryService["proposeLinked"]>>,
+  evidence: NonNullable<ReturnType<typeof lineAmount>>,
+) {
+  const { plan } = proposal;
+  if (
+    !plan ||
+    proposal.steps.filter((step) => step === "stock_add").length !== 1 ||
+    plan.best_before_date !== evidence.input.best_before_date ||
+    plan.barcode !== null
+  )
+    return null;
+  const add = addOf(plan, "id" in plan.location ? plan.location.id : 1);
+  return add.purchased_date === evidence.input.purchased_date &&
+    receiptMatches(
+      add,
+      "id" in plan.product ? plan.product.id : 1,
+      evidence.scaled,
+      [evidence.scaled],
+    )
+    ? plan
+    : null;
+}
+
 export async function attachSetup(
   context: SetupContext,
   input: z.output<typeof attachInput>,
@@ -231,12 +271,12 @@ export async function attachSetup(
     throw connectionChanged();
   if (setup.order_revision_seen !== input.expected_revision)
     throw orderChanged();
-  const { purchased_date } = line;
-  const scaled = scaledLineAmount(line.delivered_micros, input.stock_per_unit);
-  const amount = orderAmount(scaled);
-  const expiry =
-    purchased_date && bestBefore(purchased_date, input.shelf_life_days);
-  if (amount === null || !purchased_date || !expiry) throw mismatch();
+  const evidence = lineAmount(
+    line,
+    input.stock_per_unit,
+    input.shelf_life_days,
+  );
+  if (!evidence) throw mismatch();
   if (context.options.unsafeEgress?.(setup.input))
     throw new OperationError(400, "invalid_request");
   const keys = lineKeys(input, line);
@@ -251,10 +291,7 @@ export async function attachSetup(
           context.user_id,
           {
             ...setupInput.parse(JSON.parse(setup.input)),
-            barcode: null,
-            amount,
-            purchased_date,
-            best_before_date: expiry,
+            ...evidence.input,
           },
           context.options,
         )
@@ -265,22 +302,7 @@ export async function attachSetup(
       grocery.hasLineEvidence(context.user_id, keys)
     )
       throw new OperationError(409, "grocery_not_pending");
-    const plan = proposal?.plan;
-    if (
-      !plan ||
-      proposal.steps.filter((step) => step === "stock_add").length !== 1 ||
-      plan.best_before_date !== expiry ||
-      plan.barcode !== null
-    )
-      throw mismatch();
-    const add = addOf(plan, "id" in plan.location ? plan.location.id : 1);
-    if (
-      add.purchased_date !== purchased_date ||
-      !receiptMatches(add, "id" in plan.product ? plan.product.id : 1, scaled, [
-        scaled,
-      ])
-    )
-      throw mismatch();
+    if (!proposal || !confirmedLinePlan(proposal, evidence)) throw mismatch();
     insertLineAttachment(context.database, {
       ...pair,
       line_id: line.id,
