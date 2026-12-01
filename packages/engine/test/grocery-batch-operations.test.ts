@@ -350,6 +350,11 @@ test("restore holds sendable lines before clearing the marker and reconciliation
     return `${state}:${restore_hold}`;
   });
   assert.deepEqual(outcomes, ["finished:0", "executing:1", "cancelled:0"]);
+  for (const index of [0, 3])
+    assert.equal(
+      counter(purchased.lines[index].revision),
+      counter(held.lines[index].revision) + 1,
+    );
   assert.equal(counter(purchased.revision), counter(held.revision) + 2);
   config.usdaApiKey = "Fixture pantry oats";
   database
@@ -414,4 +419,11 @@ test("restore rejects revisions from live edits and successive restores of the s
     await request("/reconcile", { ...earlier, ...version(again) }),
     stale,
   );
+  assert.equal((await request("/close", version(again))).status, 200);
+  const fresh = await draft();
+  const renamed = await request("/rename", {
+    ...input(fresh),
+    name: "Example oats",
+  });
+  assert.equal(renamed.body.batch?.lines[0].draft.name, "Example oats");
 });
