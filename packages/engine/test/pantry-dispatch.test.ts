@@ -302,7 +302,9 @@ test("a product deactivated after the catalog read is never consumed", async (co
   assert.deepEqual(reports, ["pantry_read_failed"]);
   assert.equal(request(id)?.state, "pending");
   assert.equal(consumes(), 0);
-  grocy.routes["/objects/products"] = [];
+  grocy.routes["/objects/products"] = [
+    { id: 7, name: product.name, qu_id_stock: 2, active: 0 },
+  ];
   await dispatcher.job.run();
   assert.deepEqual(request(id), {
     state: "rejected",

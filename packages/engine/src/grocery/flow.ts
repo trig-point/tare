@@ -617,6 +617,12 @@ export function createGroceryService({
       case "barcode": {
         if (!plan.barcode) return "grocery_plan_changed";
         const unitId = resolved(plan, steps, "unit");
+        const unit = checkDependency(
+          await client.unit(owner, unitId, options),
+          isActive,
+          true,
+        );
+        if (unit) return unit;
         const product = checkDependency(
           await client.product(
             owner,
