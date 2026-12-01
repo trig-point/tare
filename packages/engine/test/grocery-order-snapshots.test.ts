@@ -74,8 +74,12 @@ async function fixture(
   const verify = ({ id, hash }: Awaited<ReturnType<typeof approval>>) =>
     verifyOrderSnapshot(context, id, hash);
   const rows = () =>
-    database.prepare("SELECT * FROM grocery_order_previews ORDER BY id").all();
-  const states = () => rows().map((row) => (row as { state: string }).state);
+    database
+      .prepare<[], Record<string, unknown>>(
+        "SELECT * FROM grocery_order_previews ORDER BY id",
+      )
+      .all();
+  const states = () => rows().map(({ state }) => state);
   const amendment = {
     ...identity,
     expected_revision: 1,
@@ -142,11 +146,15 @@ test("snapshots persist, replay and supersede under a unique active index", asyn
   assert.deepEqual(states(), ["superseded", "superseded", "active"]);
   for (const { summary } of first.plans)
     assert.equal(groceryPlan.safeParse(summary).success, false);
+  const beforeReset = rows();
   const reset = await json(admin, "/api/pantry/connection/reset", {
     replaced: true,
   });
   assert.equal(reset.status, 200);
-  assert.ok(states().every((state) => state === "superseded"));
+  assert.deepEqual(
+    rows(),
+    beforeReset.map((row) => ({ ...row, state: "superseded" })),
+  );
 });
 
 test("handoff verifies plan and owner and rejects changed stored content", async (testContext) => {
