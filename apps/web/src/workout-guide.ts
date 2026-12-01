@@ -102,18 +102,28 @@ const plannedLoad =
   /^(?:(pin)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(?:(kg|lb)\s*(?:per\s+hand|\/\s*hand|each)?|(pin))?)$/i;
 
 function readLoad(text: string | undefined) {
-  const match = plannedLoad.exec(text?.trim() ?? "");
+  const trimmed = text?.trim() ?? "";
+  const match = plannedLoad.exec(trimmed);
   const load = match?.[2] ?? match?.[3];
-  return load ? { load, unit: match?.[1] ?? match?.[4] ?? match?.[5] } : null;
+  if (load) return { load, unit: match?.[1] ?? match?.[4] ?? match?.[5] };
+  if (/^pin(?!\p{L})/iu.test(trimmed) && !/\d/.test(trimmed))
+    return { load: "", unit: "pin" };
+  return null;
 }
 
-export function sessionLoadUnit(workout: ScheduledWorkout): LoadUnit {
+export function sessionLoadUnit(
+  workout: ScheduledWorkout,
+  preferred: "kg" | "lb",
+): "kg" | "lb" {
   const units = workout.movements.map((movement) =>
     readLoad(movement.load)?.unit?.toLowerCase(),
   );
   const count = (unit: LoadUnit) =>
     units.filter((read) => read === unit).length;
-  return count("lb") > count("kg") ? "lb" : "kg";
+  const pounds = count("lb");
+  const kilograms = count("kg");
+  if (pounds + kilograms === 0) return preferred;
+  return pounds > kilograms ? "lb" : "kg";
 }
 
 export function prescribedSet(
