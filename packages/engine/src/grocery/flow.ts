@@ -85,6 +85,8 @@ type BatchIntent = Pick<Plan, "unit" | "location" | "product" | "barcode">;
 export const normalizedGroceryName = (value: string) =>
   value.trim().replace(/\s+/g, " ").toLowerCase();
 
+type ExpectedTargets = Pick<Input, "unit" | "location" | "product">;
+
 type BatchTarget = BatchIntent["unit" | "location" | "product"];
 
 function substitutedTargetChanged(
@@ -380,6 +382,7 @@ export function createGroceryService({
     checkProductLocation = false,
     batchIntent?: BatchIntent,
     ownMutationId?: string,
+    expectedTargets: ExpectedTargets | undefined = batchIntent,
   ) {
     admit(userId);
     const row = readConnection(database);
@@ -422,7 +425,7 @@ export function createGroceryService({
           : "unit_exists",
         "id" in input.unit ? input.unit.id : unit?.id,
       );
-    if (substitutedTargetChanged(batchIntent?.unit, unitInput, unit))
+    if (substitutedTargetChanged(expectedTargets?.unit, unitInput, unit))
       flag("unit_changed");
     const locationInput = input.location;
     const location =
@@ -445,7 +448,11 @@ export function createGroceryService({
         "id" in input.location ? input.location.id : location?.id,
       );
     if (
-      substitutedTargetChanged(batchIntent?.location, locationInput, location)
+      substitutedTargetChanged(
+        expectedTargets?.location,
+        locationInput,
+        location,
+      )
     )
       flag("location_changed");
     const productInput = input.product;
@@ -480,7 +487,9 @@ export function createGroceryService({
       )
         flag("product_changed", product.id);
     }
-    if (substitutedTargetChanged(batchIntent?.product, productInput, product))
+    if (
+      substitutedTargetChanged(expectedTargets?.product, productInput, product)
+    )
       flag("product_changed");
     const format = options?.trustedBarcodeFormat;
     let barcode =
@@ -1322,7 +1331,18 @@ export function createGroceryService({
       input: Input,
       options?: OperationOptions,
       checkProductLocation = false,
-    ) => proposalReads(userId, input, options, true, checkProductLocation),
+      expectedTargets?: ExpectedTargets,
+    ) =>
+      proposalReads(
+        userId,
+        input,
+        options,
+        true,
+        checkProductLocation,
+        undefined,
+        undefined,
+        expectedTargets,
+      ),
     proposeLinked: (
       userId: number,
       input: Input,

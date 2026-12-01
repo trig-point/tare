@@ -7,6 +7,7 @@ import { listRunnablePlans } from "../queries/grocery/list-runnable-plans.ts";
 import { parkPlanLines } from "../queries/grocery/park-plan-lines.ts";
 import { readFreezePlan } from "../queries/grocery/read-freeze-plan.ts";
 import { readFreezePlanLines } from "../queries/grocery/read-freeze-plan-lines.ts";
+import { reopenLineAttachment } from "../queries/grocery/reopen-line-attachment.ts";
 import { reopenPlanLines } from "../queries/grocery/reopen-plan-lines.ts";
 import type { GroceryRunStop, GroceryService, groceryPlan } from "./flow.ts";
 import { currentNonce, readGrocery } from "./store.ts";
@@ -64,6 +65,30 @@ export function releaseFrozenPlan(
       return false;
     if (reopenPlanLines(database, { now }, key).length !== lines.length)
       throw new OperationError(409, "grocery_order_changed");
+    const confirmed = (kind: string) =>
+      found?.steps.find(
+        (step) => step.kind === kind && step.state === "confirmed",
+      )?.object_id ?? null;
+    const food = found
+      ? (JSON.parse(found.request.plan) as { food: { create?: unknown } }).food
+      : undefined;
+    const ids = {
+      unit_id: confirmed("unit"),
+      location_id: confirmed("location"),
+      product_id: confirmed("product"),
+      food_id: found && food?.create ? found.request.food_id : null,
+    };
+    for (const line of lines)
+      reopenLineAttachment(
+        database,
+        { ...ids, reopened_revision: line.revision + 1 },
+        {
+          line_id: line.id,
+          attached_revision: line.revision - 1,
+          generation: plan.generation,
+          restore_nonce: plan.restore_nonce,
+        },
+      );
     return true;
   });
 }

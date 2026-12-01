@@ -129,6 +129,7 @@ function* orderLineReads(
       return waiting(classification, "no_delivery");
 
     let setup: z.output<typeof setupInput>;
+    let stagedSetup: typeof setup | undefined;
     let stock: number;
     let shelfLife: number | null;
     let setupHash: string | null = null;
@@ -183,7 +184,16 @@ function* orderLineReads(
       classification = "attached";
       if (options.unsafeEgress?.(staged.input))
         return waiting("attached", "invalid_request");
-      setup = setupInput.parse(JSON.parse(staged.input));
+      stagedSetup = setupInput.parse(JSON.parse(staged.input));
+      setup = { ...stagedSetup };
+      if ("create" in setup.unit && attachment.unit_id !== null)
+        setup.unit = { id: attachment.unit_id };
+      if ("create" in setup.location && attachment.location_id !== null)
+        setup.location = { id: attachment.location_id };
+      if ("create" in setup.product && attachment.product_id !== null)
+        setup.product = { id: attachment.product_id };
+      if ("create" in setup.food && attachment.food_id !== null)
+        setup.food = { food_id: attachment.food_id };
       setupHash = attachment.setup_hash;
       stock = attachment.stock_per_unit_micros;
       shelfLife = attachment.shelf_life_days;
@@ -196,6 +206,7 @@ function* orderLineReads(
       { ...setup, ...evidence.input },
       options,
       classification === "mapped",
+      stagedSetup,
     );
     if (classification === "attached" && grocery.hasLineEvidence(user_id, keys))
       return waiting("held", "stale");
