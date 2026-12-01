@@ -210,7 +210,8 @@ function snapshot(
     decodeLine,
   );
   const active = lines.filter(
-    ({ state }) => state === "draft" || state === "ready",
+    ({ state }) =>
+      state === "draft" || state === "ready" || state === "executing",
   );
   const overlapsFor = (draft: Draft) => {
     const keys = lineKeys(draft);
@@ -656,6 +657,14 @@ export function reconcileGroceryLine(
   });
 }
 
+export function closeBatch(
+  database: Database,
+  key: { batch_id: number; user_id: number },
+) {
+  revokeBatchLease(database, key);
+  updateBatchHeader(database, { state: "closed" }, key);
+}
+
 export function endGroceryBatch(
   database: Database,
   input: Owner &
@@ -735,8 +744,7 @@ export function endGroceryBatch(
         });
       }
     }
-    revokeBatchLease(database, key);
-    updateBatchHeader(database, { state: "closed" }, key);
+    closeBatch(database, key);
     return result;
   });
 }

@@ -12,7 +12,7 @@ import { releaseBatchLease } from "../queries/grocery/release-batch-lease.ts";
 import { renewBatchLease } from "../queries/grocery/renew-batch-lease.ts";
 import { readConnection } from "../queries/pantry/read-connection.ts";
 
-const leaseMilliseconds = 120_000;
+export const leaseMilliseconds = 120_000;
 export type BatchFence = Readonly<{
   user_id: number;
   batch_id: number;

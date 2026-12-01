@@ -34,13 +34,12 @@ import { setRequestState } from "../queries/grocery/set-request-state.ts";
 import { stampRestoreTime } from "../queries/grocery/stamp-restore-time.ts";
 import { readConnection } from "../queries/pantry/read-connection.ts";
 import { selectFood } from "../queries/select-food.ts";
-
+import { batchBindingToken } from "./batch-binding.ts";
 import {
   assertGroceryRequestAccess,
   type BatchFence,
   renewGroceryBatchLease,
 } from "./batch-lease.ts";
-
 import { isRunnerId } from "./reserved-ids.ts";
 
 type Clock = { now(): Date };
@@ -52,6 +51,14 @@ export const stepOrder = [
   "stock_add",
 ] as const;
 export type StepKind = (typeof stepOrder)[number];
+export type GroceryStepState =
+  | "pending"
+  | "sending"
+  | "confirmed"
+  | "rejected"
+  | "uncertain"
+  | "adopted"
+  | "abandoned";
 export type GroceryRequest = NonNullable<ReturnType<typeof readRequestById>>;
 export type StepClaim = {
   request_id: number;
@@ -258,7 +265,7 @@ export function claimGroceryStep(
 }
 
 const outcome = (
-  state: string,
+  state: GroceryStepState,
   reason: string | null,
   receipt: { object_id?: number; transaction_id?: string } = {},
 ) => ({
@@ -582,7 +589,9 @@ export function bindGrocery(
         product_id: input.binding.product_id,
         stock_unit_id: input.binding.stock_unit_id,
         quantity_per_serving: input.binding.quantity_per_serving,
-        change_token: randomUUID(),
+        change_token: input.fence
+          ? batchBindingToken(request.mutation_id)
+          : randomUUID(),
       };
       const saved = input.expected
         ? replaceBinding(database, values, {

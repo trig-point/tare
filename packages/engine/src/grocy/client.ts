@@ -115,18 +115,20 @@ const refusedConsumeMessages = new Set([
   "Amount to be consumed cannot be > current stock amount (if supplied, at the desired location)",
 ]);
 
-type Reason =
-  | "disabled"
-  | "not_owner"
-  | "invalid_input"
-  | "unauthorized"
-  | "not_found"
-  | "http"
-  | "invalid_response"
-  | "transport"
-  | "timeout"
-  | "too_large"
-  | "unsupported_version";
+export const grocyFailureReasons = [
+  "disabled",
+  "not_owner",
+  "invalid_input",
+  "unauthorized",
+  "not_found",
+  "http",
+  "invalid_response",
+  "transport",
+  "timeout",
+  "too_large",
+  "unsupported_version",
+] as const;
+type Reason = (typeof grocyFailureReasons)[number];
 export type GrocyFailure = {
   status: "failed" | "not_sent" | "rejected" | "uncertain";
   reason: Reason;
