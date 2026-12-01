@@ -29,13 +29,9 @@ function checkPair(context: SetupContext, pair: Preview["pair"]) {
 function checkCurrent(
   context: SetupContext,
   input: PreviewInput,
-  {
-    order,
-    pair,
-  }: {
-    order: Pick<Preview["order"], "id" | "revision">;
-    pair: Preview["pair"];
-  },
+  pair: Preview["pair"],
+  id: number,
+  revision: number,
 ) {
   checkPair(context, pair);
   const current = readOrder(context.database, {
@@ -43,7 +39,7 @@ function checkCurrent(
     source_order_id: input.source_order_id,
     user_id: context.user_id,
   });
-  if (current?.id !== order.id || current.revision !== order.revision)
+  if (current?.id !== id || current.revision !== revision)
     throw new OperationError(409, "grocery_order_changed");
 }
 
@@ -63,7 +59,8 @@ export async function previewGroceryOrder(
   const observed = await runGrocy(previewReads(context, input), memo);
   const { database } = context;
   return writeTransaction(database, () => {
-    checkCurrent(context, input, observed);
+    const { order: before, pair: originalPair } = observed;
+    checkCurrent(context, input, originalPair, before.id, before.revision);
     const preview = replayGrocy(previewReads(context, input), memo);
     const { order, pair, selected, plans, waiting, snapshot_hash } = preview;
     const response = {
@@ -125,10 +122,7 @@ export async function verifyOrderSnapshot(
   const memo: GrocyMemo = new Map();
   await runGrocy(previewReads(context, input), memo);
   return database.transaction(() => {
-    checkCurrent(context, input, {
-      order: { id: order_id, revision: order_revision },
-      pair: row,
-    });
+    checkCurrent(context, input, row, order_id, order_revision);
     const active = readOrderPreview(database, { id, user_id });
     if (active?.state !== "active" || active.snapshot_hash !== snapshot_hash)
       throw stale();

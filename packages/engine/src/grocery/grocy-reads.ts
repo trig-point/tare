@@ -37,6 +37,7 @@ export async function runGrocy<Result>(
   return step.value;
 }
 
+// A miss must abort before a write can use incomplete Grocy evidence.
 export function replayGrocy<Result>(
   reads: GrocyReads<Result>,
   memo: GrocyMemo,
