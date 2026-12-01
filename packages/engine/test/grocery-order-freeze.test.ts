@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
 import { sha256 } from "../src/grocery/flow.ts";
 import { confirmOrderOutput } from "../src/grocery/order-freeze.ts";
+import { reservedOrderOutput } from "../src/grocery/order-reserved.ts";
 import { linkedFreezeShipped } from "../src/grocery/orders.ts";
 import { newRunnerId, runnerIdPattern } from "../src/grocery/reserved-ids.ts";
 import { agentOperationsFor } from "../src/operations/index.ts";
@@ -199,6 +200,8 @@ test("reserved reads return ordered, private snapshots for the owner", async (co
   const { database, drain, grocery, input, member, requests, sql, userId } =
     await fixture(context, true, true);
   const { prepare } = sql;
+  const empty = await requests.post("/reserved", identity);
+  assert.deepEqual([empty.status, empty.body], [200, { freezes: [] }]);
   const confirmed = await requests.confirm(input);
   assert.equal(confirmed.status, 200);
   const freezeId: number = confirmed.body.freeze_id;
@@ -220,7 +223,8 @@ test("reserved reads return ordered, private snapshots for the owner", async (co
     const preview = copyPreview.run(order, input.snapshot_id);
     return copyFreeze.run(owner, preview.lastInsertRowid).lastInsertRowid;
   };
-  const older = Number(seed(userId, orderId));
+  const older = Array.from({ length: 60 }, () => Number(seed(userId, orderId)));
+  const expectedIds = [freezeId, ...older.reverse().slice(0, 59)];
   seed(memberId, orderId);
   const unrelated = seed(userId, otherId);
   const stored = prepare("SELECT plan, runner_id FROM grocery_freeze_plans");
@@ -232,6 +236,15 @@ test("reserved reads return ordered, private snapshots for the owner", async (co
   copyPlan.run(freezeId, 2, newRunnerId(), freezeId);
   prepare(`INSERT INTO grocery_freeze_lines SELECT ?, plan_number, line_id, line_revision
     FROM grocery_freeze_lines WHERE freeze_id = ?`).run(unrelated, freezeId);
+  const addLine = prepare(`INSERT INTO grocery_order_lines
+    (order_id, source_line_id, name, issuer_product_id, pack_text, delivered_micros, state, created_at, updated_at)
+    SELECT order_id, ?, name, issuer_product_id, pack_text, delivered_micros, state, created_at, updated_at
+    FROM grocery_order_lines WHERE order_id = ? AND source_line_id = ?`);
+  const thirdLine = addLine.run("line-2", orderId, "line-0").lastInsertRowid;
+  const attach = prepare(
+    "INSERT INTO grocery_freeze_lines VALUES (?, ?, ?, ?)",
+  );
+  attach.run(freezeId, 2, thirdLine, 1);
   database.pragma("reverse_unordered_selects = ON");
   const scope = { freeze_ids: JSON.stringify([freezeId]) };
   const planKeys = readOrderFreezePlans(database, scope).map(
@@ -241,8 +254,12 @@ test("reserved reads return ordered, private snapshots for the owner", async (co
   const lineIds = ["line-1", "line-0"];
   const frozenLines = readOrderFreezeLines(database, scope);
   assert.deepEqual(
-    frozenLines.map((line) => line.source_line_id),
-    lineIds,
+    frozenLines.map((line) => [line.plan_number, line.source_line_id]),
+    [
+      [1, "line-1"],
+      [1, "line-0"],
+      [2, "line-2"],
+    ],
   );
   assert.ok(frozenLines.every((line) => line.freeze_id === freezeId));
   const read = async () => {
@@ -254,11 +271,28 @@ test("reserved reads return ordered, private snapshots for the owner", async (co
     const ids = freezes.map(
       ({ freeze_id }: { freeze_id: number }) => freeze_id,
     );
-    assert.deepEqual(ids, [freezeId, older]);
-    assert.deepEqual(freezes[0].plans[0].line_ids, lineIds);
-    return freezes[0].plans[0].request;
+    assert.deepEqual(ids, expectedIds);
+    return freezes[0];
   };
-  assert.equal(await read(), null);
+  const { plans, ...summary } = await read();
+  assert.deepEqual(summary, {
+    freeze_id: freezeId,
+    order_revision: 1,
+    state: "frozen",
+    created_at: "2026-01-01T00:00:00.000Z",
+  });
+  assert.deepEqual(plans[0], {
+    ...confirmed.body.plans[0],
+    line_ids: lineIds,
+    runner_id: row.runner_id,
+    request: null,
+  });
+  const freezeSchema = reservedOrderOutput.shape.freezes.element;
+  for (const fields of [{ generation: 1 }, { restore_nonce: "example" }]) {
+    assert.equal(freezeSchema.partial().safeParse(fields).success, false);
+  }
+  const planSchema = freezeSchema.shape.plans.element.partial();
+  assert.equal(planSchema.safeParse({ plan: "{}" }).success, false);
   const execution = { mutation_id: row.runner_id, plan: JSON.parse(row.plan) };
   await grocery.executeReserved(userId, execution);
   await drain();
@@ -276,10 +310,14 @@ test("reserved reads return ordered, private snapshots for the owner", async (co
       snapshots.push(database.inTransaction);
     return prepare(statement);
   });
-  assert.deepEqual(await read(), {
+  assert.deepEqual((await read()).plans[0].request, {
     state: "completed",
     steps: [{ number: 1, kind: "stock_add", state: "confirmed" }],
   });
   assert.deepEqual(snapshots, Array<boolean>(7).fill(true));
-  assert.equal((await requests.post("/reserved", otherOrder)).status, 404);
+  const missing = await requests.post("/reserved", otherOrder);
+  assert.deepEqual(
+    [missing.status, missing.body.error?.code],
+    [404, "grocery_not_found"],
+  );
 });
