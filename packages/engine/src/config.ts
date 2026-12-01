@@ -52,6 +52,7 @@ export interface Config {
   backupKeep: number;
   usdaApiKey: string | undefined;
   offUserAgent: string | undefined;
+  agentModel: Config["orderModel"];
   orderModel: { baseURL: string; model: string; apiKey: string } | null;
   vision: VisionConfig | null;
   oura: { clientId: string; clientSecret: string; redirectUrl: string } | null;
@@ -163,21 +164,16 @@ export function validateTimezone(timezone: string): string {
   return timezone;
 }
 
-function parseOrderModel(
+function parseModel(
   env: Record<string, string | undefined>,
+  settings: readonly [string, string, string],
+  label: "an order model" | "an agent model",
 ): Config["orderModel"] {
-  const settings = [
-    "TARE_ORDER_MODEL_BASE_URL",
-    "TARE_ORDER_MODEL",
-    "TARE_ORDER_MODEL_API_KEY",
-  ] as const;
   const values = settings.map((setting) => env[setting]?.trim());
   if (!values.some(Boolean)) return null;
   for (const [index, setting] of settings.entries()) {
     if (!values[index])
-      throw new Error(
-        `${setting} must be set when an order model is configured`,
-      );
+      throw new Error(`${setting} must be set when ${label} is configured`);
   }
   const [baseURL, model, apiKey] = values as [string, string, string];
   try {
@@ -192,7 +188,7 @@ function parseOrderModel(
     )
       throw new Error("Unsupported URL");
   } catch {
-    throw new Error("TARE_ORDER_MODEL_BASE_URL must be an HTTP or HTTPS URL");
+    throw new Error(`${settings[0]} must be an HTTP or HTTPS URL`);
   }
   return { baseURL, model, apiKey };
 }
@@ -542,7 +538,24 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     backupKeep,
     usdaApiKey: env.TARE_USDA_API_KEY?.trim() || undefined,
     offUserAgent: validateOffUserAgent(env.TARE_OFF_USER_AGENT),
-    orderModel: parseOrderModel(env),
+    orderModel: parseModel(
+      env,
+      [
+        "TARE_ORDER_MODEL_BASE_URL",
+        "TARE_ORDER_MODEL",
+        "TARE_ORDER_MODEL_API_KEY",
+      ],
+      "an order model",
+    ),
+    agentModel: parseModel(
+      env,
+      [
+        "TARE_AGENT_MODEL_BASE_URL",
+        "TARE_AGENT_MODEL",
+        "TARE_AGENT_MODEL_API_KEY",
+      ],
+      "an agent model",
+    ),
     vision: parseVision(env),
     oura: parseOura(env),
     ouraTokenKey: parseOuraKey(env.TARE_OURA_TOKEN_KEY),

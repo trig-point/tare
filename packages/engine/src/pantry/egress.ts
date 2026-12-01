@@ -134,12 +134,18 @@ export function createEgressPredicate(
 }
 
 export function configuredEgressPredicate(
-  config: Pick<Config, "grocy" | "orderModel" | "vision" | "usdaApiKey">,
+  config: Pick<Config, "grocy" | "orderModel" | "vision" | "usdaApiKey"> &
+    Partial<Pick<Config, "agentModel">>,
 ) {
   return createEgressPredicate(
     config.grocy?.apiKey,
     config.grocy ? grocyLocators(config.grocy.url) : [],
-    [config.orderModel?.apiKey, config.vision?.apiKey, config.usdaApiKey],
+    [
+      config.orderModel?.apiKey,
+      config.vision?.apiKey,
+      config.usdaApiKey,
+      config.agentModel?.apiKey,
+    ],
   );
 }
 
