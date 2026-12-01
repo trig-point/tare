@@ -553,10 +553,103 @@ export function createGroceryService({
     return client.addStock(owner, productId, addOf(plan, locationId), options);
   }
 
+  function checkDependency<Value>(
+    read: GrocyResult<Value> | undefined,
+    matches: (value: Value) => boolean,
+    missingIsChange = false,
+  ) {
+    if (read?.status === "ok")
+      return matches(read.value) ? null : "grocery_product_changed";
+    if (
+      missingIsChange &&
+      read &&
+      "reason" in read &&
+      read.reason === "not_found"
+    )
+      return "grocery_product_changed";
+    return "pantry_read_failed";
+  }
+
+  async function checkResumedStep(
+    plan: Plan,
+    kind: Exclude<store.StepKind, "stock_add">,
+    steps: Steps,
+    options?: OperationOptions,
+  ) {
+    const empty = (rows: unknown[]) => rows.length === 0;
+    const isActive = (row: { active: number }) => row.active === 1;
+    switch (kind) {
+      case "unit":
+        if (!("create" in plan.unit)) return "grocery_plan_changed";
+        return checkDependency(
+          await client.unitNamed(owner, plan.unit.create.name, options),
+          empty,
+        );
+      case "location":
+        if (!("create" in plan.location)) return "grocery_plan_changed";
+        return checkDependency(
+          await client.locationNamed(owner, plan.location.create.name, options),
+          empty,
+        );
+      case "product": {
+        if (!("create" in plan.product)) return "grocery_plan_changed";
+        const name = checkDependency(
+          await client.productNamed(owner, plan.product.create.name, options),
+          empty,
+        );
+        if (name) return name;
+        const location = checkDependency(
+          await client.location(
+            owner,
+            resolved(plan, steps, "location"),
+            options,
+          ),
+          isActive,
+          true,
+        );
+        if (location) return location;
+        return checkDependency(
+          await client.unit(owner, resolved(plan, steps, "unit"), options),
+          isActive,
+          true,
+        );
+      }
+      case "barcode": {
+        if (!plan.barcode) return "grocery_plan_changed";
+        const unitId = resolved(plan, steps, "unit");
+        const product = checkDependency(
+          await client.product(
+            owner,
+            resolved(plan, steps, "product"),
+            options,
+          ),
+          (row) =>
+            isActive(row) &&
+            row.enable_tare_weight_handling === 0 &&
+            row.qu_id_stock === unitId,
+          true,
+        );
+        if (product) return product;
+        for (const form of groceryBarcode(
+          plan.barcode.code,
+          plan.barcode.format,
+        ).forms) {
+          const barcode = checkDependency(
+            await client.barcodeRows(owner, form, options),
+            empty,
+          );
+          if (barcode) return barcode;
+        }
+        return null;
+      }
+    }
+  }
+
   /** Sends each claimed step once and stops at the first step that is not confirmed. */
   async function run(
     mutationId: string,
     plan: Plan,
+    resumed: boolean,
     options?: OperationOptions,
     fence?: BatchFence,
   ) {
@@ -600,6 +693,15 @@ export function createGroceryService({
         const max = await client.stockLogMax(owner, productId, options);
         if (max?.status !== "ok") return "pantry_read_failed";
         add = { product_id: productId, stock_log_max: max.value };
+      } else if (resumed) {
+        // A replay skips re-proposal, so its Grocy reads may be stale.
+        const changed = await checkResumedStep(
+          plan,
+          kind,
+          found.steps,
+          options,
+        );
+        if (changed) return changed;
       }
       // The reads above can outlast a shutdown or a local edit; neither may lead to a send.
       if (stopping) return "pantry_stopping";
@@ -706,7 +808,7 @@ export function createGroceryService({
       return view(
         userId,
         mutationId,
-        await run(mutationId, input.plan, options, fence),
+        await run(mutationId, input.plan, !!known, options, fence),
       );
     })().finally(() => {
       if (active === admitted) active = null;

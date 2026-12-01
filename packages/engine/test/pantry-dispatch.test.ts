@@ -290,6 +290,27 @@ test("a product changed, deleted or unreadable before send is never consumed", a
   assert.equal(consumes(), 0);
 });
 
+test("a product deactivated after the catalog read is never consumed", async (context) => {
+  const { grocy, dispatcher, log, request, consumes, reports } = setup(context);
+  grocy.routes[detail] = () =>
+    Response.json(
+      { error_message: "Product does not exist or is inactive" },
+      { status: 400 },
+    );
+  const id = log("deactivated");
+  await assert.rejects(dispatcher.job.run());
+  assert.deepEqual(reports, ["pantry_read_failed"]);
+  assert.equal(request(id)?.state, "pending");
+  assert.equal(consumes(), 0);
+  grocy.routes["/objects/products"] = [];
+  await dispatcher.job.run();
+  assert.deepEqual(request(id), {
+    state: "rejected",
+    reason: "product_missing",
+  });
+  assert.equal(consumes(), 0);
+});
+
 test("stop admits no new claims and drains the send in flight", async (context) => {
   const { grocy, service, dispatcher, dispatcherOn, log, request, consumes } =
     setup(context);

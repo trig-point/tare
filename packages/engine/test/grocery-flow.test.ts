@@ -491,6 +491,81 @@ async function runner(context: TestContext) {
   };
 }
 
+test("resumed grocery writes refuse changed or unreadable Grocy dependencies", async (context) => {
+  const barcode = { id: 9, barcode: rice.barcode.code, qu_id: 4, amount: 1 };
+  const withBarcode = {
+    ...reuse,
+    barcode: { ...rice.barcode, code: "001234567890" },
+  };
+  const create = { name: "Pasta" };
+  const newProduct = { ...reuse, product: { create }, barcode: null };
+  const newUnit = { ...newProduct, unit: rice.unit };
+  const newLocation = { ...newProduct, location: rice.location };
+  const driftCases = [
+    [
+      "barcode assigned elsewhere",
+      withBarcode,
+      "product_barcodes",
+      { ...barcode, product_id: 21 },
+    ],
+    [
+      "barcode already on product",
+      withBarcode,
+      "product_barcodes",
+      { ...barcode, product_id: 1 },
+    ],
+    ["product inactive", withBarcode, "products", { active: 0 }],
+    ["product missing", withBarcode, "products", null],
+    ["unit name taken", newUnit, "quantity_units", { id: 6 }],
+    ["location name taken", newLocation, "locations", { id: 6 }],
+    ["product name taken", newProduct, "products", { ...create, id: 6 }],
+    ["product location inactive", newProduct, "locations", { active: 0 }],
+    ["product unit inactive", newProduct, "quantity_units", { active: 0 }],
+  ] as const;
+  const malformed = [
+    "malformed barcode response",
+    withBarcode,
+    "product_barcodes",
+    { barcode: barcode.barcode },
+  ] as const;
+  for (const [name, proposal, table, change] of [...driftCases, malformed]) {
+    await context.test(name, async (subtest) => {
+      const { propose, execute, tables, posts, fake } = await runner(subtest);
+      seed(tables);
+      const previous = tables[table]?.[0];
+      tables.product_barcodes = [];
+      if (proposal.unit === rice.unit) tables.quantity_units = [];
+      if (proposal.location === rice.location) tables.locations = [];
+      const { plan } = (await propose(proposal)).body;
+      const run = () => execute({ mutation_id: mutation(1), plan });
+      const version = fake.routes["/system/info"];
+      let reads = 0;
+      fake.routes["/system/info"] = () => ({
+        grocy_version: { Version: ++reads === 1 ? "4.7.1" : "4.8.0" },
+      });
+      assert.equal((await run()).body.request.stopped, "unsupported_version");
+      assert.equal(posts(), 0);
+      fake.routes["/system/info"] = version;
+      tables[table] = change
+        ? [
+            {
+              ...(table === "product_barcodes" ? undefined : previous),
+              ...change,
+            },
+          ]
+        : [];
+      const stopped =
+        name === malformed[0]
+          ? "pantry_read_failed"
+          : "grocery_product_changed";
+      const { request } = (await run()).body;
+      assert.equal(posts(), 0);
+      assert.equal(request.stopped, stopped);
+      assert.equal(request.steps[0].state, "pending");
+    });
+  }
+});
+
 test("trusted UPC-E round trips through operations and overlaps equivalent UPC-A", async (context) => {
   const queries: string[] = [];
   const { database, admin, wired, grocyState, tables } = await setup(
