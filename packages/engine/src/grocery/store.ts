@@ -40,6 +40,8 @@ import {
   renewGroceryBatchLease,
 } from "./batch-lease.ts";
 
+import { isRunnerId } from "./reserved-ids.ts";
+
 type Clock = { now(): Date };
 export const stepOrder = [
   "unit",
@@ -363,6 +365,13 @@ function decide(
   return writeTransaction(database, (scope) => {
     const database = scopeDatabase(scope);
     const request = readRequestById(database, { id: decision.requestId });
+    const reservedDecision = isRunnerId(key.mutation_id);
+    const reservedRequest = !!request && isRunnerId(request.mutation_id);
+    if (
+      reservedDecision !== reservedRequest ||
+      (reservedDecision && decision.kind !== "bind")
+    )
+      throw new OperationError(409, "grocery_reserved");
     if (request) {
       assertGroceryRequestAccess(
         database,

@@ -27,6 +27,7 @@ import { groceryBarcode } from "./barcode.ts";
 import { assertGroceryRequestAccess, type BatchFence } from "./batch-lease.ts";
 import { grocyRead, runGrocy } from "./grocy-reads.ts";
 import { createGroceryMappingService } from "./mapping.ts";
+import { isRunnerId, refuseReserved, runnerId } from "./reserved-ids.ts";
 import * as store from "./store.ts";
 
 const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -68,6 +69,7 @@ export const legacyGroceryPlan = groceryInput.extend({
   overlaps: z.array(z.uuid()).max(100),
 });
 export const groceryPlan = legacyGroceryPlan.extend({
+  overlaps: z.array(z.union([z.uuid(), runnerId])).max(100),
   barcode: groceryInput.shape.barcode
     .unwrap()
     .extend({
@@ -200,11 +202,13 @@ export function openRequestOverlaps(
 
 export const sha256 = (text: string) =>
   createHash("sha256").update(text).digest("hex");
-/** A stable UUID for the request's own binding decision, so a retried bind replays. */
-const bindDecision = (mutationId: string) =>
-  sha256(`${mutationId}:bind`)
+// A stable decision id lets a retried bind replay.
+const bindDecision = (mutationId: string) => {
+  const derived = sha256(`${mutationId}:bind`)
     .slice(0, 32)
     .replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
+  return isRunnerId(mutationId) ? `r${derived.slice(1)}` : derived;
+};
 
 export type GroceryService = ReturnType<typeof createGroceryService>;
 
@@ -460,6 +464,7 @@ export function createGroceryService({
 
   /** The caller's own request; the configured owner also reaches any listed open request. */
   function lookup(userId: number, mutationId: string) {
+    if (isRunnerId(mutationId)) return null;
     const own = store.readGrocery(database, userId, mutationId);
     if (own || userId !== ownerId) return own;
     const open = store
@@ -473,10 +478,10 @@ export function createGroceryService({
     mutationId: string,
     stopped: string | null = null,
     candidates: z.output<typeof request>["candidates"] = null,
-    readAs = userId,
+    readAs?: number,
   ) {
     const found =
-      readAs === userId
+      readAs === undefined
         ? lookup(userId, mutationId)
         : store.readGrocery(database, readAs, mutationId);
     return groceryStatus.parse({
@@ -493,10 +498,13 @@ export function createGroceryService({
       },
       open:
         userId === ownerId
-          ? store.openGroceries(database, 100).map((row) => ({
-              mutation_id: row.mutation_id,
-              state: row.state,
-            }))
+          ? store
+              .openGroceries(database, 100)
+              .filter((row) => !isRunnerId(row.mutation_id))
+              .map((row) => ({
+                mutation_id: row.mutation_id,
+                state: row.state,
+              }))
           : [],
       restore_nonce: store.currentNonce(database),
     });
@@ -780,9 +788,31 @@ export function createGroceryService({
     }
   }
 
+  type ExecutionRequest = { mutation_id: string; plan: Plan };
+
   async function execute(
     userId: number,
-    request: { mutation_id: string; plan: Plan },
+    request: ExecutionRequest,
+    options?: OperationOptions,
+    fence?: BatchFence,
+  ) {
+    refuseReserved(request.mutation_id);
+    return executePlan(userId, request, options, fence);
+  }
+
+  async function executeReserved(
+    userId: number,
+    request: ExecutionRequest,
+    options?: OperationOptions,
+  ) {
+    if (!isRunnerId(request.mutation_id))
+      throw new OperationError(400, "invalid_request");
+    return executePlan(userId, request, options);
+  }
+
+  async function executePlan(
+    userId: number,
+    request: ExecutionRequest,
     options?: OperationOptions,
     fence?: BatchFence,
   ) {
@@ -807,11 +837,12 @@ export function createGroceryService({
     );
     if (reservation && reservation.plan !== text)
       throw new OperationError(409, "grocery_plan_changed");
+    const readAs = isRunnerId(mutationId) ? userId : undefined;
     const known = store.readGrocery(database, userId, mutationId);
     if (known && known.request.plan_hash !== hash)
       throw new OperationError(409, "grocery_conflict");
     if (known && !["open", "binding_pending"].includes(known.request.state))
-      return view(userId, mutationId);
+      return view(userId, mutationId, null, null, readAs);
     admit(userId);
     if (active)
       throw active.hash === undefined || active.mutationId !== mutationId
@@ -866,6 +897,8 @@ export function createGroceryService({
         userId,
         mutationId,
         await run(mutationId, input.plan, !!known, options, fence),
+        null,
+        readAs,
       );
     })().finally(() => {
       if (active === admitted) active = null;
@@ -1016,6 +1049,8 @@ export function createGroceryService({
     userId: number,
     input: { mutation_id: string; request_mutation_id: string },
   ) {
+    refuseReserved(input.request_mutation_id);
+    refuseReserved(input.mutation_id);
     const decided = readDecision(database, {
       user_id: userId,
       mutation_id: input.mutation_id.toLowerCase(),
@@ -1055,6 +1090,7 @@ export function createGroceryService({
       admit(userId);
       return view(userId, "");
     }
+    refuseReserved(mutationId);
     const found = lookup(userId, mutationId);
     if (!found) throw new OperationError(404, "grocery_not_found");
     const add = found.steps.find(
@@ -1131,11 +1167,14 @@ export function createGroceryService({
     status: (userId: number, mutationId?: string) =>
       track(status(userId, mutationId)),
     execute,
+    executeReserved,
     adopt: async (
       userId: number,
       input: Parameters<typeof adopt>[1],
       fence?: BatchFence,
     ) => {
+      refuseReserved(input.request_mutation_id);
+      refuseReserved(input.mutation_id);
       if (!fence) return track(adopt(userId, input));
       if (active) throw new OperationError(409, "grocery_busy");
       const admitted = {
