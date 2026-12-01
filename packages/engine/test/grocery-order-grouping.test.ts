@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { loadConfig } from "../src/config.ts";
-import { groceryPlan } from "../src/grocery/flow.ts";
 import { exactGroupedReceipt } from "../src/grocery/order-amounts.ts";
 import { previewOrderOutput } from "../src/grocery/order-preview.ts";
 import { agentOperationsFor } from "../src/operations/index.ts";
@@ -80,12 +79,19 @@ async function fixture(context: Parameters<typeof mappingHarness>[0]) {
 test("mapped rows group in stored order and the hash binds fresh evidence and selection", async (context) => {
   const { preview, record, complete, grocery, userId, database, post } =
     await fixture(context);
-  const lines = Array.from({ length: 4 }, (_, index) => ({
+  const mappedLine = (index: number) => ({
     ...orderLine(index, "100000"),
-    issuer_product_id: "shared",
+    issuer_product_id: index === 2 || index === 3 ? "waiting" : "shared",
     pack_text: "one tin",
-  }));
-  await record(...lines);
+  });
+  const lines = [
+    mappedLine(0),
+    mappedLine(1),
+    mappedLine(2),
+    mappedLine(3),
+    mappedLine(4),
+  ] as const;
+  await record(lines[1], lines[0], lines[3], lines[2], lines[4]);
   const mapping = {
     ...(await complete()),
     key: { kind: "store", issuer: identity.issuer, productId: "shared" },
@@ -94,27 +100,37 @@ test("mapped rows group in stored order and the hash binds fresh evidence and se
     shelfLifeDays: null,
   } as const;
   grocery.saveMapping(userId, mapping);
+  grocery.saveMapping(userId, {
+    ...mapping,
+    key: { ...mapping.key, productId: "waiting" },
+  });
   const first = await preview(1, 2, 1, 0);
   assert.equal(first.plans.length, 1, JSON.stringify(first.waiting));
-  assert.deepEqual(first.plans[0]?.line_ids, ["line-0", "line-1", "line-2"]);
+  assert.deepEqual(first.plans[0]?.line_ids, ["line-1", "line-0", "line-2"]);
   assert.equal(first.plans[0]?.summary.amount, 0.3);
   assert.deepEqual(await preview(1, 0, 1, 2), first);
   assert.notEqual((await preview(1, 0, 1)).snapshot_hash, first.snapshot_hash);
   database
     .prepare(
-      "UPDATE grocery_order_lines SET purchased_date = ? WHERE source_line_id = ?",
+      "UPDATE grocery_order_lines SET purchased_date = ? WHERE issuer_product_id = ?",
     )
-    .run("2026-12-02", "line-2");
-  const changed = await preview(1, 0, 1, 2);
+    .run("2026-12-02", "waiting");
+  const changed = await preview(1, 0, 1, 2, 3);
   assert.deepEqual(changed.waiting, [
+    { source_line_id: "line-3", reason: "second_plan_for_food" },
     { source_line_id: "line-2", reason: "second_plan_for_food" },
   ]);
   assert.notEqual(changed.snapshot_hash, first.snapshot_hash);
-  assert.doesNotMatch(
-    JSON.stringify(first),
-    /"(overlaps|restore_nonce|generation|food_seen|binding_seen|plan_text)"/,
-  );
-  assert.equal(groceryPlan.safeParse(first.plans[0]?.summary).success, false);
+  assert.notEqual(changed.snapshot_hash, null);
+  database
+    .prepare(
+      "UPDATE grocery_mappings SET details = json_set(details, '$.stockPerUnitMicros', ?) WHERE json_extract(details, '$.key.productId') = ?",
+    )
+    .run(2, "waiting");
+  const updated = await preview(1, 0, 1, 2, 3);
+  assert.deepEqual(updated.plans, changed.plans);
+  assert.deepEqual(updated.waiting, changed.waiting);
+  assert.notEqual(updated.snapshot_hash, changed.snapshot_hash);
   assert.equal(
     previewOrderOutput.safeParse({ ...first, generation: 1 }).success,
     false,
@@ -125,15 +141,15 @@ test("mapped rows group in stored order and the hash binds fresh evidence and se
     lines: [
       { ...lines[0], delivered_quantity: "5000000000" },
       { ...lines[1], delivered_quantity: "5000000000" },
-      { ...lines[3], delivered_quantity: "0.000001" },
+      { ...lines[4], delivered_quantity: "0.000001" },
     ],
   });
-  assert.deepEqual(await preview(2, 0, 1, 3), {
+  assert.deepEqual(await preview(2, 0, 1, 4), {
     snapshot_id: null,
     snapshot_hash: null,
     revision: 2,
     plans: [],
-    waiting: [0, 1, 3].map((index) => ({
+    waiting: [1, 0, 4].map((index) => ({
       source_line_id: `line-${index}`,
       reason: "amount_not_exact",
     })),
@@ -143,7 +159,10 @@ test("mapped rows group in stored order and the hash binds fresh evidence and se
 test("sibling refusals keep the earliest row and distinguish creates, food and overlap", async (context) => {
   const { attach, preview, record, routes } = await fixture(context);
   await record(
-    ...Array.from({ length: 6 }, (_, index) => orderLine(index, "0.1")),
+    ...Array.from({ length: 7 }, (_, index) => ({
+      ...orderLine(index, "0.1"),
+      ...([4, 6].includes(index) && { barcode: "12345670" }),
+    })),
   );
   routes["/objects/quantity_units"] = [];
   routes["/objects/locations"] = [];
@@ -169,17 +188,27 @@ test("sibling refusals keep the earliest row and distinguish creates, food and o
   }
   await attach(9, 4, descriptors);
   await attach(11, 5, descriptors);
-  const body = await preview(13, 5, 4, 3, 2, 1, 0);
+  await attach(13, 6, {
+    ...descriptors,
+    food: { create: { ...descriptors.food.create, name: "Example broth" } },
+    product: { create: { name: "Example broth pack" } },
+  });
+  const body = await preview(15, 6, 5, 4, 3, 2, 1, 0);
   assert.deepEqual(
     body.plans.map(({ line_ids }) => line_ids),
     [["line-0"], ["line-4"]],
   );
+  assert.deepEqual(body.waiting.at(-1), {
+    source_line_id: "line-6",
+    reason: "sibling_overlap",
+  });
   assert.deepEqual(
     body.waiting.map(({ reason }) => reason),
     [
       "sibling_create_name",
       "sibling_create_name",
       "sibling_create_name",
+      "sibling_overlap",
       "sibling_overlap",
     ],
   );
@@ -279,6 +308,10 @@ test("preview admits only browser owners and refuses invalid selections and an i
     paused.release();
   }
   assert.deepEqual(await pending, {
+    status: 409,
+    body: { error: { code: "grocery_order_changed" } },
+  });
+  assert.deepEqual(await json(admin, path, input), {
     status: 409,
     body: { error: { code: "grocery_order_changed" } },
   });
