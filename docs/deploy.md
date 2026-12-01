@@ -140,7 +140,7 @@ Relative filesystem paths resolve from `/app/packages/engine` in the image.
 | `TARE_GROCY_USERNAME` | Unset | Existing Tare username of the pantry owner. Only that owner's operations use the connection. |
 | `TARE_GROCY_PUBLIC_URL` | Unset (no Grocy link) | Grocy UI address the owner opens in the browser, for example `https://grocy.example.com`. The pantry view links to it for adding stock. HTTP or HTTPS without credentials, query or fragment. Requires the other three Grocy settings. Trimmed; empty counts as unset. |
 
-Set `TARE_AGENT_MODEL_BASE_URL`, `TARE_AGENT_MODEL` and `TARE_AGENT_MODEL_API_KEY` together to enable grocery agent turns through an OpenAI-compatible chat endpoint. Use an HTTP or HTTPS base URL with no credentials, query or fragment. Supply the key through the environment. Keyless local endpoints need a placeholder key.
+Set `TARE_AGENT_MODEL_BASE_URL`, `TARE_AGENT_MODEL` and `TARE_AGENT_MODEL_API_KEY` together to configure the grocery agent model client for an OpenAI-compatible chat endpoint. Agent turns are not available yet. Use an HTTP or HTTPS base URL with no credentials, query or fragment. Supply the key through the environment. Keyless local endpoints need a placeholder key.
 
 The administrator settings are read only while the database has no users.
 Store credentials in the private environment file or process environment, never in the image.
