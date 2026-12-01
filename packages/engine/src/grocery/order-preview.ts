@@ -12,6 +12,7 @@ import {
   sha256,
   touches,
 } from "./flow.ts";
+import { lineDecisionInputs } from "./mapping.ts";
 import { exactGroupedReceipt, orderAmount } from "./order-amounts.ts";
 import {
   confirmedLinePlan,
@@ -384,6 +385,10 @@ export async function derivePreview(
     throw new OperationError(404, "grocery_not_found");
 
   const pair = connection(context);
+  const decisionKeys = lines.flatMap((line) => lineKeys(key, line));
+  const readDecisionFingerprint = () =>
+    sha256(JSON.stringify(lineDecisionInputs(database, user_id, decisionKeys)));
+  const decisionFingerprint = readDecisionFingerprint();
   const groups = new Map<string, Candidate>();
   const candidates: Candidate[] = [];
   const refused = new Map<string, string>();
@@ -479,6 +484,8 @@ export async function derivePreview(
     order,
     pair,
     selected,
+    decisionFingerprint,
+    readDecisionFingerprint,
     kept: approved,
     plans,
     waiting,

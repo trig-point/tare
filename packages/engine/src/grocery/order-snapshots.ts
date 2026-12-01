@@ -50,6 +50,11 @@ function checkCurrent(
     throw new OperationError(409, "grocery_order_changed");
 }
 
+function checkDecisions(preview: Preview) {
+  if (preview.readDecisionFingerprint() !== preview.decisionFingerprint)
+    throw stale();
+}
+
 function planRecords(preview: Preview) {
   return preview.kept.map(({ line_ids, plan_hash, plan }) => ({
     line_ids,
@@ -65,29 +70,29 @@ export async function previewGroceryOrder(
   const preview = await derivePreview(context, input);
   const { order, pair, selected, plans, waiting, snapshot_hash } = preview;
   const { database } = context;
-  let snapshot_id: number | null = null;
-  if (snapshot_hash === null) {
+  const snapshot_id = writeTransaction(database, () => {
     checkCurrent(context, input, preview);
-  } else {
-    snapshot_id = writeTransaction(database, () => {
-      checkCurrent(context, input, preview);
-      const scope = { order_id: order.id, order_revision: order.revision };
-      const active = readActiveOrderPreview(database, scope);
-      if (active?.snapshot_hash === snapshot_hash) return active.id;
+    checkDecisions(preview);
+    if (snapshot_hash === null) {
       supersedeOrderPreviews(database, { order_id: order.id });
-      const inserted = insertOrderPreview(database, {
-        ...scope,
-        ...pair,
-        selected: JSON.stringify(selected),
-        snapshot_hash,
-        plans: JSON.stringify(planRecords(preview)),
-        waiting: JSON.stringify(waiting),
-        created_at: context.now,
-      });
-      if (!inserted) throw new Error("Order preview insert returned no id");
-      return inserted.id;
+      return null;
+    }
+    const scope = { order_id: order.id, order_revision: order.revision };
+    const active = readActiveOrderPreview(database, scope);
+    if (active?.snapshot_hash === snapshot_hash) return active.id;
+    supersedeOrderPreviews(database, { order_id: order.id });
+    const inserted = insertOrderPreview(database, {
+      ...scope,
+      ...pair,
+      selected: JSON.stringify(selected),
+      snapshot_hash,
+      plans: JSON.stringify(planRecords(preview)),
+      waiting: JSON.stringify(waiting),
+      created_at: context.now,
     });
-  }
+    if (!inserted) throw new Error("Order preview insert returned no id");
+    return inserted.id;
+  });
   return {
     snapshot_id,
     snapshot_hash,
@@ -100,11 +105,13 @@ export async function previewGroceryOrder(
 export async function verifyOrderSnapshot(
   context: SetupContext,
   snapshot_id: number,
+  expectedHash: string,
 ) {
   const { database, user_id } = context;
   const row = readOrderPreview(database, { id: snapshot_id, user_id });
   if (!row) throw new OperationError(404, "grocery_not_found");
   if (row.state !== "active") throw stale();
+  if (row.snapshot_hash !== expectedHash) throw stale();
   checkPair(context, row);
   const {
     id,
@@ -149,6 +156,7 @@ export async function verifyOrderSnapshot(
     JSON.stringify(waiting) !== JSON.stringify(fresh.waiting)
   )
     throw stale();
+  checkDecisions(fresh);
   return {
     id,
     order_id,
