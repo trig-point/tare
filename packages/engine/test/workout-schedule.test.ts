@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
+import { scheduleDocument } from "../src/workout/schedule.ts";
 import { mcpSession } from "./auth-support.ts";
 import { test } from "./support/hang-ceiling.ts";
 import { twoUsers } from "./support/two-users.ts";
@@ -245,5 +246,29 @@ test("a malformed document or an unoffered session is refused over HTTP and MCP"
       `/api/workout-schedule/today/${key}`,
     );
     assert.equal((await response.json()).error.code, code, key);
+  }
+});
+
+test("superset keys require consecutive pairs within a session", () => {
+  const { sessions } = exampleSchedule();
+  const base = sessions.legs_a.movements[0];
+  const paired = { ...base, superset: "example_pair" };
+  const malformed = { ...paired, superset: "Bad-Key" };
+  for (const [label, movements, index] of [
+    ["lone", [paired], 0],
+    ["separated", [paired, base, paired], 2],
+    ["malformed", [malformed, malformed], 0],
+  ] as const) {
+    const result = scheduleDocument.safeParse(
+      exampleSchedule({
+        sessions: { ...sessions, legs_a: { ...sessions.legs_a, movements } },
+      }),
+    );
+    assert.equal(result.success, false, label);
+    assert.deepEqual(
+      result.error?.issues[0]?.path,
+      ["sessions", "legs_a", "movements", index, "superset"],
+      label,
+    );
   }
 });
