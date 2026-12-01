@@ -34,6 +34,11 @@ const stale = "grocery_snapshot_stale";
 async function fixture(context: TestContext, flag?: boolean) {
   const harness = await mappingHarness(context, "access", enabled, flag);
   const { admin, database, grocery, userId } = harness;
+  const drain = () => runFrozen(userId);
+  const runFrozen = grocery.runFrozen;
+  const paused = Promise.withResolvers<void>();
+  context.mock.method(grocery, "runFrozen", () => paused.promise);
+  context.after(() => paused.resolve());
   const prepare = database.prepare.bind(database);
   const exec = database.exec.bind(database);
   const scalar = (sql: string) => prepare(sql).pluck().get();
@@ -58,7 +63,7 @@ async function fixture(context: TestContext, flag?: boolean) {
   const state = () => scalar("SELECT state FROM grocery_order_previews");
   const sql = { exec, scalar, prepare, count, state };
   const requests = { post, confirm, refuse, approve };
-  return { ...harness, sql, requests, input: await approve() };
+  return { ...harness, drain, sql, requests, input: await approve() };
 }
 test("confirmation refuses open requests and unrequested freezes", async (context) => {
   const setup = await fixture(context, true);
@@ -290,7 +295,7 @@ test("reserved read preserves the confirmed plan's line order", async (context) 
 });
 
 test("reserved read isolates the owner, order and runner in one transaction", async (context) => {
-  const { database, grocery, member, input, requests, sql, userId } =
+  const { database, drain, grocery, member, input, requests, sql, userId } =
     await fixture(context, true);
   const confirmed = await requests.confirm(input);
   assert.equal(confirmed.status, 200);
@@ -339,11 +344,6 @@ test("reserved read isolates the owner, order and runner in one transaction", as
     });
     return runner;
   };
-  seedOrder(userId, "other-order");
-  const memberId = member.user.id;
-  const memberRunner = seedOrder(memberId, "member-order");
-  seedFreeze(memberId, ownerOrderId);
-
   const stored = sql
     .prepare(
       "SELECT plan, runner_id FROM grocery_freeze_plans WHERE freeze_id = ?",
@@ -353,6 +353,12 @@ test("reserved read isolates the owner, order and runner in one transaction", as
     mutation_id: stored.runner_id,
     plan: JSON.parse(stored.plan),
   });
+  await drain();
+  seedOrder(userId, "other-order");
+  const memberId = member.user.id;
+  const memberRunner = seedOrder(memberId, "member-order");
+  seedFreeze(memberId, ownerOrderId);
+
   const foodId = sql
     .prepare(
       "INSERT INTO foods (user_id, name, provenance) VALUES (?, 'Member food', 'label')",

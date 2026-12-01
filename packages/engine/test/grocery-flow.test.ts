@@ -7,6 +7,7 @@ import type { TestContext } from "node:test";
 import { applyMigrations, openDatabase, writeTransaction } from "../src/db.ts";
 import { insertOwnedFood, ownedFoodValues } from "../src/foods/create.ts";
 import {
+  canonical,
   createGroceryService,
   type GroceryService,
   groceryPlan,
@@ -1177,6 +1178,36 @@ test("grocery mappings save and look up on a file database", async (context) => 
   );
 });
 
+function seedFreeze(
+  database: import("better-sqlite3").Database,
+  userId: number,
+  runnerId: string,
+  plan: ReturnType<typeof groceryPlan.parse>,
+) {
+  const now = clock.now().toISOString();
+  const text = canonical(plan);
+  database
+    .prepare(`INSERT INTO grocery_orders VALUES
+    (1, ?, 'instacart', 'example-order', NULL, NULL, 1, 'example', ?, ?)`)
+    .run(userId, now, now);
+  database
+    .prepare(`INSERT INTO grocery_order_lines (id, order_id, source_line_id, name, issuer_product_id, barcode, pack_text, delivered_micros, purchased_date, state, revision, created_at, updated_at) VALUES
+    (1, 1, 'example-line', 'Example rice', 'example-sku', NULL, '', 1000000, NULL, 'frozen', 2, ?, ?)`)
+    .run(now, now);
+  database
+    .prepare(`INSERT INTO grocery_order_previews VALUES
+    (1, 1, 1, '[]', 'example', '[]', '[]', ?, ?, 'consumed', ?)`)
+    .run(plan.generation, plan.restore_nonce, now);
+  database
+    .prepare(`INSERT INTO grocery_freezes VALUES
+    (1, ?, 1, 1, 1, 'example', ?, ?, 'frozen', ?)`)
+    .run(userId, plan.generation, plan.restore_nonce, now);
+  database
+    .prepare("INSERT INTO grocery_freeze_plans VALUES (1, 1, ?, ?, ?)")
+    .run(createHash("sha256").update(text).digest("hex"), text, runnerId);
+  database.exec("INSERT INTO grocery_freeze_lines VALUES (1, 1, 1, 2)");
+}
+
 const reservedGrocery = { code: "grocery_reserved", status: 409 };
 
 test("reserved grocery ids are refused at every public entry", async (context) => {
@@ -1226,6 +1257,7 @@ test("reserved grocery ids are refused at every public entry", async (context) =
     assert.throws(() => service.abandon(userId, input), reservedGrocery);
   }
   assert.equal(harness.posts(), 0);
+  seedFreeze(database, userId, reserved, plan);
   const result = await service.executeReserved(userId, request);
   assert.equal(result.request?.state, "completed");
   const rows = database
@@ -1252,6 +1284,7 @@ test("migration 0065 rejects collisions in all three tables", async (context) =>
       .run("0065_grocery_reserved_id_assertion.sql");
     if (table === "request") {
       grocyState.loseAdd = true;
+      seedFreeze(database, userId, reserved, plan);
       await service.executeReserved(userId, { mutation_id: reserved, plan });
     } else if (table === "decision") {
       await service.execute(userId, { mutation_id: mutation(1), plan });
@@ -1293,6 +1326,7 @@ test("public status omits reserved requests while the store keeps them open", as
   const service = wired.grocery as GroceryService;
   grocyState.loseAdd = true;
   const reserved = newRunnerId();
+  seedFreeze(database, userId, reserved, plan);
   await service.executeReserved(userId, { mutation_id: reserved, plan });
   const blocked = {
     outcome: "blocked",
@@ -1320,6 +1354,7 @@ test("reserved requests refuse a recorded decision before replay", async (contex
   const service = wired.grocery as GroceryService;
   const reserved = newRunnerId();
   grocyState.loseAdd = true;
+  seedFreeze(database, userId, reserved, plan);
   await service.executeReserved(userId, { mutation_id: reserved, plan });
   const found = store.readGrocery(database, userId, reserved);
   assert.ok(found);
@@ -1381,6 +1416,7 @@ test("startup recovers reserved claims and reserved requests do not crowd public
   const { plan } = (await propose(reuse)).body;
   const id = newRunnerId();
   fake.routes["/objects/stock_log"] = new Response(null, { status: 503 });
+  seedFreeze(database, userId, id, plan);
   await service.executeReserved(userId, { mutation_id: id, plan });
   const request = store.readGrocery(database, userId, id);
   assert.ok(request);

@@ -27,6 +27,7 @@ import { groceryBarcode } from "./barcode.ts";
 import { assertGroceryRequestAccess, type BatchFence } from "./batch-lease.ts";
 import { grocyRead, runGrocy } from "./grocy-reads.ts";
 import { createGroceryMappingService } from "./mapping.ts";
+import { frozenPlanLive, runFrozenPass } from "./order-runner.ts";
 import { isRunnerId, refuseReserved, runnerId } from "./reserved-ids.ts";
 import * as store from "./store.ts";
 
@@ -202,7 +203,11 @@ export function openRequestOverlaps(
   keys: ReadonlySet<string>,
   self: string | null,
 ) {
-  if (store.openGroceryCount(database) > 100)
+  if (
+    store.openGroceryCount(database) > 100 ||
+    (store.openSlotCount(database) > 100 &&
+      !(self && frozenPlanLive(database, self)))
+  )
     throw new OperationError(503, "grocery_overlaps_unbounded");
   return store
     .openGroceries(database, 100)
@@ -284,6 +289,57 @@ export function createGroceryService({
     const release = () => tracked.delete(work);
     work.then(release, release);
     return work;
+  }
+  const waiters: (() => void)[] = [];
+  let pass: Promise<void> | null = null;
+  let runAgain = false;
+  let runningId: string | null = null;
+  function wake(retry = true) {
+    for (const resolve of waiters.splice(0)) resolve();
+    if (!pass && !stopping && ownerId !== null)
+      runFrozen(ownerId).catch((error: unknown) =>
+        report(
+          error instanceof OperationError ? error.code : "grocery_plan_changed",
+        ),
+      );
+    else if (pass && retry) runAgain = true;
+  }
+  async function waitForActive() {
+    while (active && !stopping)
+      await new Promise<void>((resolve) => waiters.push(resolve));
+    return !stopping;
+  }
+  function runFrozen(userId: number): Promise<void> {
+    admit(userId);
+    if (pass) {
+      runAgain = true;
+      return pass;
+    }
+    pass = track(
+      (async () => {
+        do {
+          runAgain = false;
+          await runFrozenPass(
+            database,
+            userId,
+            waitForActive,
+            async (...args) => {
+              runningId = args[1].mutation_id;
+              try {
+                return await executeReserved(...args);
+              } finally {
+                runningId = null;
+              }
+            },
+            groceryPlan.safeParse,
+            () => clock.now().toISOString(),
+          );
+        } while (runAgain && !stopping);
+      })().finally(() => {
+        pass = null;
+      }),
+    );
+    return pass;
   }
   function admit(userId: number) {
     if (!config || ownerId === null)
@@ -790,18 +846,18 @@ export function createGroceryService({
       if (found.request.state !== "open" || next?.state !== "pending")
         return null;
       if (stopping) return "pantry_stopping";
+      const linked = !fence && isRunnerId(mutationId);
       const version = await checkVersion(options);
-      if (version) return version;
+      if (version) return linked ? "pantry_read_failed" : version;
       const kind = next.kind as store.StepKind;
       let add: { product_id: number; stock_log_max: number } | undefined;
       if (kind === "stock_add") {
         const productId = resolved(plan, found.steps, "product");
+        const max = await client.stockLogMax(owner, productId, options);
+        if (max?.status !== "ok") return "pantry_read_failed";
+        const locationId = resolved(plan, found.steps, "location");
+        const location = await client.location(owner, locationId, options);
         const product = await client.product(owner, productId, options);
-        const location = await client.location(
-          owner,
-          resolved(plan, found.steps, "location"),
-          options,
-        );
         const gone = (read: typeof product | typeof location) =>
           read?.status !== "ok" &&
           !(read && "reason" in read && read.reason === "not_found");
@@ -813,11 +869,10 @@ export function createGroceryService({
           product.value.active !== 1 ||
           product.value.enable_tare_weight_handling === 1 ||
           product.value.qu_id_stock !== resolved(plan, found.steps, "unit") ||
-          location.value.active !== 1
+          location.value.active !== 1 ||
+          (linked && product.value.location_id !== locationId)
         )
           return "grocery_product_changed";
-        const max = await client.stockLogMax(owner, productId, options);
-        if (max?.status !== "ok") return "pantry_read_failed";
         add = { product_id: productId, stock_log_max: max.value };
       } else if (resumed) {
         // A replay skips re-proposal, so its Grocy reads may be stale.
@@ -909,6 +964,13 @@ export function createGroceryService({
     if (known && !["open", "binding_pending"].includes(known.request.state))
       return view(userId, mutationId, null, null, readAs);
     admit(userId);
+    if (
+      !fence &&
+      isRunnerId(mutationId) &&
+      known?.request.state === "open" &&
+      !frozenPlanLive(database, mutationId)
+    )
+      throw new OperationError(409, "grocery_plan_changed");
     if (active)
       throw active.hash === undefined || active.mutationId !== mutationId
         ? new OperationError(409, "grocery_busy")
@@ -948,6 +1010,19 @@ export function createGroceryService({
         if (stopping) throw new OperationError(503, "pantry_stopping");
         if (!known)
           writeTransaction(database, (scope) => {
+            if (!fence && isRunnerId(mutationId)) {
+              const frozenPlan = frozenPlanLive(database, mutationId);
+              if (
+                frozenPlan?.user_id !== userId ||
+                frozenPlan.plan !== text ||
+                openRequestOverlaps(
+                  database,
+                  new Set(touches(input.plan)),
+                  mutationId,
+                ).length
+              )
+                throw new OperationError(409, "grocery_plan_changed");
+            }
             const stored = store.insertGroceryRequest(
               scope,
               {
@@ -986,7 +1061,10 @@ export function createGroceryService({
         readAs,
       );
     })().finally(() => {
-      if (active === admitted) active = null;
+      if (active === admitted) {
+        active = null;
+        wake(runningId !== mutationId);
+      }
     });
     return track(work);
   }
@@ -1254,6 +1332,7 @@ export function createGroceryService({
       track(status(userId, mutationId)),
     execute,
     executeReserved,
+    runFrozen,
     adopt: async (
       userId: number,
       input: Parameters<typeof adopt>[1],
@@ -1269,7 +1348,10 @@ export function createGroceryService({
       active = admitted;
       return track(
         adopt(userId, input, fence).finally(() => {
-          if (active === admitted) active = null;
+          if (active === admitted) {
+            active = null;
+            wake();
+          }
         }),
       );
     },
@@ -1278,6 +1360,7 @@ export function createGroceryService({
     /** Refuses new work, then waits for every send to record its result before the database closes. */
     stop() {
       stopping = true;
+      wake();
       return Promise.allSettled([...tracked]).then(() => {});
     },
   };
