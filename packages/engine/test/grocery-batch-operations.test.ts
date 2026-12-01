@@ -232,7 +232,7 @@ test("owner can remove a draft after retrying with the current line revision", a
 });
 
 test("restore holds sendable lines before clearing the marker and reconciliation requires evidence", async (context) => {
-  const { database, draft, request, grocery, vendor } = await setup(
+  const { database, draft, request, grocery, vendor, config } = await setup(
     context,
     "fallback",
   );
@@ -266,6 +266,10 @@ test("restore holds sendable lines before clearing the marker and reconciliation
   const locked = error(409, "grocery_line_locked");
   const busy = error(409, "grocery_batch_busy");
   const stale = error(409, "grocery_batch_changed");
+  const closedRevision = database
+    .prepare("SELECT revision FROM grocery_batches WHERE state = 'closed'")
+    .pluck();
+  const closedBefore = closedRevision.get();
   const before = await read();
   assert.deepEqual(await reconcile(before, 4), locked);
   recoverRequests(database, clock);
@@ -273,6 +277,9 @@ test("restore holds sendable lines before clearing the marker and reconciliation
   database.exec("INSERT INTO pantry_backup_marker VALUES (1)");
   recoverRequests(database, clock);
   const held = await read();
+  assert.equal(closedRevision.get(), closedBefore);
+  recoverRequests(database, clock);
+  assert.deepEqual(await read(), held);
   const marker = database.prepare("SELECT id FROM pantry_backup_marker");
   const holds = database.prepare(
     "SELECT restore_hold FROM grocery_batch_lines ORDER BY batch_id, number",
@@ -309,6 +316,10 @@ test("restore holds sendable lines before clearing the marker and reconciliation
   assert.deepEqual(await reconcile(held, 4), busy);
   inflight.mock.restore();
   assert.deepEqual(await reconcile(held, 1, "purchase_recorded"), busy);
+  database.exec(
+    "UPDATE grocery_requests SET state = 'binding_pending' WHERE id = 1",
+  );
+  assert.deepEqual(await reconcile(held, 1, "purchase_recorded"), busy);
   for (const patch of [
     { line: 7 },
     { line_revision: 0 },
@@ -321,6 +332,13 @@ test("restore holds sendable lines before clearing the marker and reconciliation
     "UPDATE grocery_requests SET state = 'abandoned' WHERE id = 2; UPDATE grocery_requests SET state = 'completed' WHERE id = 1",
   );
   assert.deepEqual(await reconcile(held, 2), locked);
+  database.exec(
+    "UPDATE grocery_steps SET state = 'sending', claim_token = 'example-claim' WHERE request_id = 2",
+  );
+  assert.deepEqual(await reconcile(held, 2), locked);
+  database.exec(
+    "UPDATE grocery_steps SET kind = 'unit', state = 'confirmed', claim_token = NULL, object_id = 17 WHERE request_id = 2",
+  );
   assert.deepEqual(await reconcile(held, 2, "purchase_recorded"), locked);
   assert.deepEqual(await reconcile(held, 1), locked);
   assert.deepEqual(await read(), current);
@@ -333,6 +351,20 @@ test("restore holds sendable lines before clearing the marker and reconciliation
   });
   assert.deepEqual(outcomes, ["finished:0", "executing:1", "cancelled:0"]);
   assert.equal(counter(purchased.revision), counter(held.revision) + 2);
+  config.usdaApiKey = "Fixture pantry oats";
+  database
+    .prepare("UPDATE grocery_batch_lines SET draft = ? WHERE number = 4")
+    .run(JSON.stringify({ name: config.usdaApiKey }));
+  const withheld = await reconcile(purchased, 2);
+  assert.equal(withheld.status, 200);
+  assert.deepEqual(withheld, await request());
+  assert.deepEqual(
+    [withheld.body.batch.withheld, withheld.body.batch.lines],
+    [true, []],
+  );
+  delete config.usdaApiKey;
+  const settled = (await read()).lines[1];
+  assert.deepEqual([settled.state, settled.restore_hold], ["cancelled", 0]);
   assert.deepEqual(vendor.calls, []);
 });
 
