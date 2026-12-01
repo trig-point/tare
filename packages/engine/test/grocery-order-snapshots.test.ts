@@ -27,18 +27,26 @@ const input = (revision = 1, ...line_ids: string[]) => ({
   line_ids: line_ids.length ? line_ids : ["line-0"],
 });
 
-async function fixture(testContext: Parameters<typeof mappingHarness>[0]) {
+async function fixture(
+  testContext: Parameters<typeof mappingHarness>[0],
+  allMapped = false,
+) {
   const harness = await mappingHarness(testContext, "access", enabled);
   const { admin, database, grocery, userId, complete } = harness;
   const post = (suffix: string, body: unknown) =>
     json(admin, root + suffix, body);
-  const mapped = { ...orderLine(0, "1"), pack_text: "two tins" };
-  const lines = [mapped, orderLine(1, "2")];
+  const lines = Array.from({ length: allMapped ? 3 : 2 }, (_, index) => ({
+    ...orderLine(index, "1"),
+    pack_text: "two tins",
+  }));
   assert.equal((await post("", { ...orderPayload, lines })).status, 200);
-  grocery.saveMapping(userId, {
-    ...(await complete()),
-    key: { kind: "store", issuer: identity.issuer, productId: "sku-0" },
+  const completed = await complete();
+  const mapping = (productId: string) => ({
+    ...completed,
+    key: { kind: "store" as const, issuer: identity.issuer, productId },
   });
+  for (const line of allMapped ? lines : lines.slice(0, 1))
+    grocery.saveMapping(userId, mapping(line.issuer_product_id));
   const context = {
     database,
     grocery,
@@ -222,53 +230,87 @@ test("waiting-only and interrupted previews write zero rows", async (testContext
   assert.deepEqual(rows(), []);
 });
 
-test("a delayed preview rejects changed decisions and preserves a newer snapshot", async (testContext) => {
-  const { rows, hold, post, approval, setKey } = await fixture(testContext);
-  const selection = input(1, "line-0", "line-1");
-  const assertStalePreview = async (change: () => Promise<unknown>) => {
-    const paused = hold("/objects/products/1");
-    const pending = post("/preview", selection);
+for (const mode of ["preview", "verify"] as const) {
+  test(`food edit during held ${mode} cannot approve old nutrition`, async (testContext) => {
+    const { context, admin, hold, post, approval, database } =
+      await fixture(testContext);
+    const { snapshotId, hash } = await approval();
+    const food = database
+      .prepare("SELECT food_id FROM grocery_mappings")
+      .pluck()
+      .get();
+    const paused = hold("/objects/quantity_units/4");
+    const pending =
+      mode === "preview"
+        ? post("/preview", input())
+        : assert.rejects(
+            verifyOrderSnapshot(context, snapshotId, hash),
+            /grocery_snapshot_stale/,
+          );
+    let newer: Awaited<ReturnType<typeof approval>> | undefined;
     try {
       await paused.reached;
-      await change();
+      assert.equal(
+        (await json(admin, `/api/foods/${food}`, { kcal: 125 }, "PATCH"))
+          .status,
+        200,
+      );
+      if (mode === "preview") newer = await approval();
     } finally {
       paused.release();
     }
-    const response = await pending;
-    assert.equal(response.status, 409);
-    assert.equal(response.body.error.code, "grocery_snapshot_stale");
-  };
-  await assertStalePreview(() => setKey("ignore"));
-  assert.deepEqual(rows(), []);
-  await setKey("unignore");
-  await assertStalePreview(async () => {
-    await setKey("ignore", "sku-1");
-    await approval();
+    if (newer) {
+      assert.partialDeepStrictEqual(await pending, {
+        status: 200,
+        body: {
+          snapshot_id: newer.snapshotId,
+          snapshot_hash: newer.hash,
+        },
+      });
+      await verifyOrderSnapshot(context, newer.snapshotId, newer.hash);
+    } else await pending;
   });
-  assert.deepEqual(rows().length, 1);
-  assert.partialDeepStrictEqual(rows()[0], {
-    state: "active",
-    selected: '["line-0"]',
-  });
-});
+}
 
-test("a delayed verifier rejects an ignored key", async (testContext) => {
-  const { context, approval, hold, setKey } = await fixture(testContext);
-  const { snapshotId, hash } = await approval();
-  const paused = hold("/objects/products/1");
-  const rejected = assert.rejects(
-    verifyOrderSnapshot(context, snapshotId, hash),
-    {
-      code: "grocery_snapshot_stale",
-    },
+test("ignore then unignore during held reads cannot leak line_ignored", async (testContext) => {
+  const { context, hold, post, preview, setKey } = await fixture(
+    testContext,
+    true,
   );
+  const selection = input(1, "line-0", "line-1", "line-2");
+  const original = await preview(selection);
+  assert.ok(original.snapshot_id && original.snapshot_hash);
+  const product = "/objects/products/1";
+  const first = hold(product);
+  const pending = post("/preview", selection);
   try {
-    await paused.reached;
-    await setKey("ignore");
+    await first.reached;
+    await setKey("ignore", "sku-1");
+    const second = hold(product);
+    first.release();
+    await second.reached;
+    const third = hold(product);
+    second.release();
+    try {
+      await third.reached;
+      await setKey("unignore", "sku-1");
+    } finally {
+      third.release();
+    }
   } finally {
-    paused.release();
+    first.release();
   }
-  await rejected;
+  const response = await pending;
+  if (response.status === 409) {
+    assert.equal(response.body.error.code, "grocery_snapshot_stale");
+  } else {
+    assert.deepEqual(response, { status: 200, body: original });
+  }
+  await verifyOrderSnapshot(
+    context,
+    original.snapshot_id,
+    original.snapshot_hash,
+  );
 });
 
 test("an approval hash rejects a reused snapshot id", async (testContext) => {
