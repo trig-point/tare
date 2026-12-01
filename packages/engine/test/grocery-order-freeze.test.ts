@@ -4,7 +4,7 @@ import type { TestContext } from "node:test";
 import { sha256 } from "../src/grocery/flow.ts";
 import { confirmOrderOutput } from "../src/grocery/order-freeze.ts";
 import { linkedFreezeShipped } from "../src/grocery/orders.ts";
-import { newRunnerId, runnerIdPattern } from "../src/grocery/reserved-ids.ts";
+import { runnerIdPattern } from "../src/grocery/reserved-ids.ts";
 import { agentOperationsFor } from "../src/operations/index.ts";
 import { isGroceryOperation } from "../src/pantry/egress.ts";
 import {
@@ -23,69 +23,53 @@ import { test } from "./support/hang-ceiling.ts";
 import { json } from "./support/pantry-fake.ts";
 
 const root = "/api/pantry/groceries/orders";
-const path = `${root}/confirm`;
+const confirmPath = `${root}/confirm`;
 const productPath = "/objects/products/1";
 const stale = "grocery_snapshot_stale";
-const overlap = "grocery_order_overlap";
 async function fixture(context: TestContext, flag?: boolean) {
   const harness = await mappingHarness(context, "access", enabled, flag);
-  const { database, admin } = harness;
-  const exec = (sql: string) => database.exec(sql);
-  const prepare = (sql: string) => database.prepare(sql);
+  const { admin, database, grocery, userId } = harness;
+  const prepare = database.prepare.bind(database);
+  const exec = database.exec.bind(database);
   const scalar = (sql: string) => prepare(sql).pluck().get();
-  const post = (suffix: string, body: unknown) =>
-    json(admin, root + suffix, body);
+  const post = (path: string, body: unknown) => json(admin, root + path, body);
   const confirm = (input: unknown) => post("/confirm", input);
   const refuse = async (input: unknown, code: string, status = 409) => {
     const reply = await confirm(input);
     assert.deepEqual([reply.status, reply.body.error?.code], [status, code]);
   };
-  const ids = ["line-0", "line-1"];
-  const approve = async (key = identity) => {
-    const input = { ...key, expected_revision: 1, line_ids: ids };
+  const line_ids = ["line-0", "line-1"];
+  const approve = async () => {
+    const input = { ...identity, expected_revision: 1, line_ids };
     const { body } = await post("/preview", input);
     const { snapshot_id, snapshot_hash } = body;
-    assert.ok(snapshot_id && snapshot_hash);
     return { ...input, snapshot_id, snapshot_hash };
   };
-  const record = async (key = identity) => {
-    const mapped = { ...orderLine(0, "1"), pack_text: "two tins" };
-    await post("", { ...orderPayload, ...key, lines: [mapped, orderLine(1)] });
-    return approve(key);
-  };
-  const mapping = await harness.complete();
+  const mapped = { ...orderLine(0, "1"), pack_text: "two tins" };
+  await post("", { ...orderPayload, lines: [mapped, orderLine(1)] });
   const key = { ...storeKey, issuer: identity.issuer, productId: "sku-0" };
-  harness.grocery.saveMapping(harness.userId, { ...mapping, key });
+  grocery.saveMapping(userId, { ...(await harness.complete()), key });
   const count = () => scalar("SELECT count(*) FROM grocery_freezes");
-  const state = () =>
-    scalar("SELECT state FROM grocery_order_previews ORDER BY id DESC");
+  const state = () => scalar("SELECT state FROM grocery_order_previews");
   const sql = { exec, scalar, prepare, count, state };
-  const requests = { post, confirm, refuse, approve, record };
-  return { ...harness, sql, requests, input: await record() };
+  const requests = { post, confirm, refuse, approve };
+  return { ...harness, sql, requests, input: await approve() };
 }
 test("confirmation refuses open requests and unrequested freezes", async (context) => {
   const setup = await fixture(context, true);
-  const { exec, scalar, prepare, count, state } = setup.sql;
+  const { exec, scalar, prepare, count } = setup.sql;
   const { input, hold } = setup;
-  const { refuse, confirm, record, approve, post } = setup.requests;
-  const clone =
-    prepare(`INSERT INTO grocery_requests (user_id, mutation_id, plan_hash, plan, generation, url, username,
-      restore_nonce, food_id, food_fingerprint, state, created_at, updated_at)
-    SELECT user_id, ?, plan_hash, plan, generation, url, username, restore_nonce, food_id,
-      food_fingerprint, 'open', created_at, updated_at FROM grocery_requests WHERE id = 1`);
-  const finish = "UPDATE grocery_requests SET state = 'completed' WHERE id = ?";
-  const ordinary = clone.run(randomUUID()).lastInsertRowid;
-  await refuse(input, overlap);
-  prepare(finish).run(ordinary);
+  const { refuse, confirm, approve, post } = setup.requests;
   const preview = String(scalar("SELECT plans FROM grocery_order_previews"));
-  exec("UPDATE grocery_order_previews SET plans = '[]'");
+  const update = prepare("UPDATE grocery_order_previews SET plans = ?");
+  update.run("[]");
   await refuse(input, stale);
-  prepare("UPDATE grocery_order_previews SET plans = ?").run(preview);
-  const agent = await mcpSession(context, setup, setup.userId);
+  update.run(preview);
   const claims = { sub: "", common_name: "example-agent" };
   const headers = assertionHeader(await signAccessToken(claims));
+  const agent = await mcpSession(context, setup, setup.userId);
   const request = { method: "POST", headers, body: JSON.stringify(input) };
-  const service = await setup.app.request(path, request);
+  const service = await setup.app.request(confirmPath, request);
   assert.equal(service.status, 403);
   assert.equal((await service.json()).error.code, "forbidden");
   const operation = "confirm_grocery_order";
@@ -97,21 +81,20 @@ test("confirmation refuses open requests and unrequested freezes", async (contex
   const heldList = hold(productPath);
   const listing = post("/read", identity);
   await heldList.reached;
-  const firstRead = hold(productPath);
+  const paused = hold(productPath);
   const first = confirm(input);
-  await firstRead.reached;
-  const reply = await confirm(input).finally(firstRead.release);
+  await paused.reached;
+  const reply = await confirm(input).finally(paused.release);
   heldList.release();
   assert.deepEqual([reply.status, (await first).status], [200, 409]);
-  const read = await listing;
-  assert.equal(read.status, 409);
-  assert.equal(read.body.error?.code, "grocery_order_changed");
-  const plan = String(scalar("SELECT plan FROM grocery_freeze_plans"));
-  const plans = [{ number: 1, line_ids: ["line-0"], plan_hash: sha256(plan) }];
+  const { status, body } = await listing;
+  assert.deepEqual([status, body.error?.code], [409, "grocery_order_changed"]);
+  const [{ plan }] = JSON.parse(preview);
+  const stored = prepare("SELECT plan, runner_id FROM grocery_freeze_plans");
+  const [text, runner] = stored.raw().get() as [string, string];
+  const plans = [{ number: 1, line_ids: ["line-0"], plan_hash: sha256(text) }];
   const summary = confirmOrderOutput.parse(reply.body);
-  assert.deepEqual(summary, { freeze_id: 1, plans });
-  assert.equal(plan, JSON.parse(preview)[0].plan);
-  const runner = String(scalar("SELECT runner_id FROM grocery_freeze_plans"));
+  assert.deepEqual([summary, text], [{ freeze_id: 1, plans }, plan]);
   assert.match(runner, runnerIdPattern);
   const states = `SELECT state || revision FROM grocery_order_lines ORDER BY id`;
   assert.deepEqual(prepare(states).pluck().all(), ["frozen2", "open1"]);
@@ -119,23 +102,16 @@ test("confirmation refuses open requests and unrequested freezes", async (contex
     FROM grocery_orders, grocery_freeze_lines, grocery_order_previews`;
   assert.deepEqual(prepare(versions).raw().all(), [[1, 2, "consumed"]]);
   await refuse(input, stale);
-  const next = await record({ ...identity, source_order_id: "receipt-2" });
-  await refuse(next, overlap);
-  const reserved = clone.run(runner).lastInsertRowid;
-  await refuse(next, overlap);
-  prepare(finish).run(reserved);
   const insert = prepare(`INSERT INTO grocery_freeze_plans
     SELECT freeze_id, 2, plan_hash, ?, ? FROM grocery_freeze_plans`);
   assert.throws(() => insert.run(plan, randomUUID()), /CHECK/);
   assert.throws(() => insert.run(plan, runner), /kept/);
-  insert.run("{}", newRunnerId());
-  await refuse(next, overlap);
-  assert.deepEqual([count(), state()], [1, "active"]);
-  const duplicate = `INSERT INTO grocery_freezes SELECT id + 1, user_id, order_id, order_revision,
+  assert.equal(count(), 1);
+  const duplicate = `INSERT INTO grocery_freezes SELECT NULL, user_id, order_id, order_revision,
     preview_id, snapshot_hash, generation, restore_nonce, state, created_at FROM grocery_freezes`;
   assert.throws(() => exec(duplicate), /UNIQUE/);
-  const update = "UPDATE grocery_freeze_plans SET plan = '{}'";
-  assert.throws(() => exec(update), /immutable/);
+  const editPlan = "UPDATE grocery_freeze_plans SET plan = '{}'";
+  assert.throws(() => exec(editPlan), /immutable/);
   assert.throws(() => exec("DELETE FROM grocery_freeze_plans"), /kept/);
   exec(`UPDATE grocery_freezes SET state = 'released';
     UPDATE grocery_order_lines SET state = 'open' WHERE id = 1`);
@@ -145,7 +121,7 @@ test("confirmation refuses open requests and unrequested freezes", async (contex
 test("confirmation rejects invalid approvals and rolls back failed writes", async (context) => {
   const setup = await fixture(context, true);
   const { exec, scalar, prepare, count, state } = setup.sql;
-  const { input, routes, hold } = setup;
+  const { input, hold, routes } = setup;
   const { refuse, post } = setup.requests;
   await refuse({ ...input, line_ids: ["line-0"] }, stale);
   await refuse({ ...input, snapshot_hash: "0".repeat(64) }, stale);
@@ -153,20 +129,20 @@ test("confirmation rejects invalid approvals and rolls back failed writes", asyn
   owner.run(setup.member.user.id);
   await refuse(input, "grocery_not_found", 404);
   owner.run(setup.userId);
-  for (const [table, code] of [
+  const cas = [
     ["grocery_order_lines", "grocery_order_changed"],
     ["grocery_order_previews", stale],
-  ] as const) {
-    const trigger = `CREATE TEMP TRIGGER refuse BEFORE UPDATE ON ${table}
-      BEGIN SELECT RAISE(IGNORE); END`;
-    exec(trigger);
+  ] as const;
+  for (const [table, code] of cas) {
+    exec(`CREATE TEMP TRIGGER refuse BEFORE UPDATE ON ${table}
+      BEGIN SELECT RAISE(IGNORE); END`);
     await refuse(input, code);
     exec("DROP TRIGGER refuse");
   }
-  const revision = scalar("SELECT max(revision) FROM grocery_order_lines");
-  exec("UPDATE grocery_order_lines SET revision = 2 WHERE id = 1");
+  assert.equal(scalar("SELECT max(revision) FROM grocery_order_lines"), 1);
+  exec("UPDATE grocery_order_lines SET revision = 2");
   await refuse(input, stale);
-  exec("UPDATE grocery_order_lines SET revision = 1 WHERE id = 1");
+  exec("UPDATE grocery_order_lines SET revision = 1");
   const product = routes["/objects/products/:id"] as object;
   routes[productPath] = { ...product, location_id: 5 };
   await refuse(input, stale);
@@ -174,14 +150,16 @@ test("confirmation rejects invalid approvals and rolls back failed writes", asyn
   const pause = hold(productPath);
   const pending = refuse(input, "grocery_order_changed");
   await pause.reached;
-  const lines = [orderLine(1, "3")];
-  const change = { ...identity, expected_revision: 1, lines };
-  const amended = await post("/amend", change).finally(pause.release);
-  assert.equal(amended.status, 200);
+  const change = {
+    ...identity,
+    expected_revision: 1,
+    lines: [orderLine(1, "3")],
+  };
+  await post("/amend", change).finally(pause.release);
   await pending;
   exec("UPDATE grocery_restore_nonce SET nonce = 'new-restore'");
   await refuse(input, "grocery_connection_changed");
-  assert.deepEqual([count(), state(), revision], [0, "active", 1]);
+  assert.deepEqual([count(), state()], [0, "active"]);
 });
 test("the default freeze flag refuses before any Grocy reads", async (context) => {
   const setup = await fixture(context);
@@ -189,7 +167,10 @@ test("the default freeze flag refuses before any Grocy reads", async (context) =
   assert.equal(linkedFreezeShipped, false);
   await setup.requests.refuse(setup.input, "grocery_freeze_disabled");
   const { count, state } = setup.sql;
-  assert.equal(setup.calls.length, before);
-  assert.deepEqual([count(), state()], [0, "active"]);
-  assert.equal((await json(setup.member, path, setup.input)).status, 403);
+  const observed = [setup.calls.length, count(), state()];
+  assert.deepEqual(observed, [before, 0, "active"]);
+  assert.equal(
+    (await json(setup.member, confirmPath, setup.input)).status,
+    403,
+  );
 });

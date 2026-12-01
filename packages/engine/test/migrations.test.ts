@@ -539,12 +539,10 @@ test("0055 tags archived menu history and leaves sign-off and calories intact", 
   const activation = String(marker.get());
   assert.equal(new Date(activation).toISOString(), activation);
 });
-
 function upgrade(context: TestContext, through: number, file = ":memory:") {
   const folder = mkdtempSync(join(tmpdir(), "tare-grocery-orders-"));
-  const database = new Database(
-    file === ":memory:" ? file : join(folder, file),
-  );
+  const path = file === ":memory:" ? file : join(folder, file);
+  const database = new Database(path);
   context.after(() => {
     database.close();
     rmSync(folder, { recursive: true, force: true });
@@ -583,11 +581,9 @@ test("0066 upgrades a file database and preserves the order", (context) => {
   assert.deepEqual(row.pluck().all(), ["example-order"]);
   const tables = `SELECT name FROM sqlite_schema WHERE name GLOB 'grocery_freeze*'
     AND type = 'table' ORDER BY name`;
-  const names = ["_lines", "_plans", "s"];
-  const matches = database.prepare(tables).pluck().all();
-  assert.deepEqual(
-    matches,
-    names.map((suffix) => `grocery_freeze${suffix}`),
+  const names = ["_lines", "_plans", "s"].map(
+    (suffix) => `grocery_freeze${suffix}`,
   );
+  assert.deepEqual(database.prepare(tables).pluck().all(), names);
   assert.deepEqual(database.pragma("foreign_key_check"), []);
 });
