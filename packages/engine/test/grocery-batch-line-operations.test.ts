@@ -54,6 +54,9 @@ async function denied(
   const result = await response;
   assert.deepEqual([result.status, result.body.error?.code], [status, code]);
 }
+const invalid = (response: Parameters<typeof denied>[0]) =>
+  denied(response, 400, "invalid_request");
+
 async function setup(
   context: TestContext,
   mode: "access" | "fallback" = "fallback",
@@ -224,7 +227,8 @@ test("USDA pick fetches an uncached choice once and reuses its row with USDA dis
   stageUsda(database);
   const picked = await post("pick", initial, { choice });
   assert.ok(picked.body.batch.lines[0].blockers.includes("missing_kcal"));
-  const confirmed = await post("draft", picked.body.batch, {
+  await invalid(post("stock-unit", picked.body.batch, { unit }));
+  const noAmount = await post("draft", picked.body.batch, {
     fields: {
       quantity_per_serving: 100,
       kcal: 120,
@@ -237,12 +241,35 @@ test("USDA pick fetches an uncached choice once and reuses its row with USDA dis
       },
     },
   });
+  await invalid(post("stock-unit", noAmount.body.batch, { unit }));
+  const stocked = (
+    await post("draft", noAmount.body.batch, { fields: { amount: 2 } })
+  ).body.batch;
+  const create = { name: "box", name_plural: "boxes" };
+  await invalid(post("stock-unit", stocked, { unit: { ...unit, create } }));
+  const confirmed = await post("stock-unit", stocked, { unit });
   const snapshot = confirmed.body.batch.lines[0];
+  assert.deepEqual(snapshot.draft.stock_confirmation, {
+    amount: 2,
+    unit: "g",
+    unit_target: { id: 1 },
+  });
+  const { stock_intent } = stocked.lines[0].draft;
+  assert.deepEqual(snapshot.draft.stock_intent, stock_intent);
+  assert.ok(!snapshot.blockers.includes("serving_basis_mismatch"));
   assert.ok(!snapshot.blockers.includes("serving_quantity_needs_confirmation"));
   database
     .prepare("UPDATE source_foods SET serving_size = ? WHERE source = 'usda'")
     .run(50);
-  const stale = (await request()).body.batch.lines[0];
+  const before = await request();
+  const stale = before.body.batch.lines[0];
+  assert.ok(stale.blockers.includes("serving_basis_mismatch"));
+  await denied(
+    post("stock-unit", confirmed.body.batch, { unit }),
+    400,
+    "serving_basis_mismatch",
+  );
+  assert.deepEqual(await request(), before);
   assert.ok(stale.blockers.includes("serving_quantity_needs_confirmation"));
   assert.ok(stale.blockers.includes("missing_kcal"));
   assert.equal(stale.draft.picked_source.serving_size, 100);
@@ -443,6 +470,9 @@ test("grocery line routes are owner-only browser operations", async (context) =>
     ["search", "search_grocery_line", {}],
     ["rename", "rename_grocery_line", { name }],
     ["food-kcal", "edit_grocery_line_food_kcal", { kcal: 95 }],
+    ["label", "attach_grocery_line_label", serving],
+    ["nutrients", "set_grocery_line_nutrients", serving],
+    ["stock-unit", "confirm_grocery_line_stock_unit", { unit }],
   ] as const;
   for (const [action, operation, fields] of inputs) {
     const route = `${path}/${action}`;
@@ -459,6 +489,8 @@ test("grocery line routes are owner-only browser operations", async (context) =>
     ];
     assert.ok(agents.every(({ name }) => name !== operation));
   }
+  for (const [action, , fields] of inputs.slice(-3))
+    await invalid(post(action, initial, { ...fields, unknown: true }));
   Object.assign(config, { grocy: null });
   for (const [action, , fields] of inputs)
     await denied(post(action, initial, fields), 503, "pantry_disabled");
@@ -598,4 +630,47 @@ test("only a label-backed owned food accepts zero kcal", async (context) => {
   const labeled = await link(edited, labelId);
   assert.equal((await post("food-kcal", labeled, { kcal: 0 })).status, 200);
   assert.deepEqual(readKcal.get(labelId), { kcal: 0 });
+});
+
+const unit = { id: 1, name: "g" };
+
+test("label and manual nutrients enforce evidence and revision before replacing food", async (context) => {
+  const { initial, post, request, database } = await setup(context);
+  const typed = (await post("nutrients", initial, serving)).body.batch;
+  assert.deepEqual(typed.lines[0].draft.manual_nutrients, {
+    ...serving,
+    provenance: "estimated",
+  });
+  const unsafe = { ...serving, text: grocy.apiKey, kcal_low: 20 };
+  await denied(post("label", typed, unsafe), 400, "grocery_text_refused");
+  await invalid(post("label", typed, label));
+  await denied(
+    post("nutrients", typed, { ...serving, kcal: 0 }),
+    400,
+    "unverified_zero_kcal",
+  );
+  const oldBatch = { ...typed, revision: initial.revision };
+  for (const stale of [oldBatch, { ...typed, lines: initial.lines }])
+    await denied(post("label", stale, serving), 409, "grocery_batch_changed");
+  assert.deepEqual((await request()).body.batch, typed);
+  const values = { ...serving, kcal: 0, text: "Example carton" };
+  const attached = (await post("label", typed, values)).body.batch;
+  values.kcal = 130;
+  assert.deepEqual((await request()).body.batch, attached);
+  assert.deepEqual(attached.lines[0].draft, {
+    name,
+    label: { ...values, kcal: 0, provenance: "label" },
+  });
+  assert.ok(!attached.lines[0].blockers.includes("unverified_zero_kcal"));
+  const edited = (await post("draft", attached, { fields: { kcal: 0 } })).body
+    .batch;
+  assert.ok(edited.lines[0].blockers.includes("unverified_zero_kcal"));
+  const changed = (await post("label", edited, values)).body.batch.lines[0];
+  assert.equal(
+    changed.draft.kcal_fingerprint,
+    edited.lines[0].draft.kcal_fingerprint,
+  );
+  assert.ok(!changed.blockers.includes("unverified_zero_kcal"));
+  database.exec("UPDATE pantry_connection SET reset_required = 1");
+  await denied(post("label", edited, serving), 503, "pantry_reset_required");
 });
