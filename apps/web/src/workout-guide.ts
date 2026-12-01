@@ -92,7 +92,7 @@ function readLoad(text: string | undefined) {
 
 export function sessionLoadUnit(
   workout: ScheduledWorkout,
-  preferred: "kg" | "lb" = "kg",
+  preferred: "kg" | "lb",
 ): "kg" | "lb" {
   const units = workout.movements.map((movement) =>
     readLoad(movement.load)?.unit?.toLowerCase(),
