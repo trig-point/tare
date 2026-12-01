@@ -144,13 +144,15 @@ const planSteps = (plan: Input): store.StepKind[] => [
 export const touches = (
   plan: {
     food?: Plan["food"];
+    unit?: Plan["unit"];
+    location?: Plan["location"];
     product?: Plan["product"];
     barcode?: Plan["barcode"];
   },
   foodId?: number,
   productId?: number | null,
-) =>
-  [
+) => {
+  const keys = [
     `food:${plan.food && "food_id" in plan.food ? plan.food.food_id : foodId}`,
     plan.product
       ? "id" in plan.product
@@ -164,6 +166,12 @@ export const touches = (
         )
       : []),
   ].filter((key) => key && !key.endsWith(":undefined"));
+  if (plan.unit && "create" in plan.unit)
+    keys.push(`unit:${plan.unit.create.name}`);
+  if (plan.location && "create" in plan.location)
+    keys.push(`location:${plan.location.create.name}`);
+  return keys;
+};
 
 export function openRequestOverlaps(
   database: Database,
