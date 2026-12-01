@@ -39,14 +39,12 @@ const callSchema = z.object({
   function: z.object({ name: names, arguments: z.string() }),
 });
 const envelope = z.object({
-  choices: z
-    .tuple([
-      z.object({
-        finish_reason: z.string(),
-        message: z.unknown(),
-      }),
-    ])
-    .rest(z.unknown()),
+  choices: z.tuple([
+    z.object({
+      finish_reason: z.string(),
+      message: z.unknown(),
+    }),
+  ]),
 });
 export type AgentMessage = { role: "user" | "assistant"; content: string };
 type ToolCall = z.infer<typeof callSchema>;
@@ -81,6 +79,10 @@ export async function agentCompletion(
   });
   if (unsafeVendorUrl(url, unsafe) || unsafe(body))
     return { status: "agent_failed" };
+  const requestSignal = vendorSignal(
+    { signal },
+    Math.ceil(Math.min(30_000, remaining)),
+  );
   let response: Response;
   try {
     const init: RequestInit & { duplex: "half" } = {
@@ -99,7 +101,7 @@ export async function agentCompletion(
       }),
       duplex: "half",
       redirect: "manual",
-      signal: vendorSignal({ signal }, Math.min(30_000, remaining)),
+      signal: requestSignal,
     };
     response = await fetcher(url, init);
   } catch {
@@ -112,7 +114,8 @@ export async function agentCompletion(
     };
   }
   try {
-    const raw = await readVendorJson(response);
+    const raw = await readVendorJson(response, requestSignal);
+    requestSignal.throwIfAborted();
     if (unsafe(JSON.stringify(raw))) return { status: "agent_failed" };
     const {
       choices: [choice],
@@ -139,8 +142,17 @@ export async function agentCompletion(
     const calls: AgentCall[] = [];
     const ids = new Set<string>();
     for (const wire of message.tool_calls) {
-      const args = JSON.parse(wire.function.arguments);
+      let unsafeField = false;
+      const args: unknown = JSON.parse(
+        wire.function.arguments,
+        (key, value: unknown) => {
+          if (unsafe(key) || (typeof value === "string" && unsafe(value)))
+            unsafeField = true;
+          return value;
+        },
+      );
       if (
+        unsafeField ||
         unsafe(wire.id) ||
         unsafe(wire.function.arguments) ||
         unsafe(JSON.stringify(args))
@@ -151,8 +163,17 @@ export async function agentCompletion(
       calls.push({ wire, input: schemas[wire.function.name].parse(args) });
     }
     return { status: "ok", reply: message.content ?? "", calls };
-  } catch {
+  } catch (error) {
     discardBody(response);
-    return { status: "agent_invalid_response" };
+    const invalid =
+      error instanceof SyntaxError ||
+      error instanceof z.ZodError ||
+      (error instanceof Error && error.message === "invalid_response");
+    return {
+      status:
+        !requestSignal.aborted && invalid
+          ? "agent_invalid_response"
+          : "agent_failed",
+    };
   }
 }
