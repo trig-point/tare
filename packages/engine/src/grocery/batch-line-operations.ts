@@ -55,7 +55,8 @@ const choiceSchema = z.union([
 ]);
 const labelInput = evidenceSchema.shape.label
   .unwrap()
-  .omit({ provenance: true });
+  .omit({ provenance: true })
+  .extend({ source: z.string().trim().min(1).max(255) });
 const manualInput = evidenceSchema.shape.manual_nutrients
   .unwrap()
   .omit({ provenance: true });

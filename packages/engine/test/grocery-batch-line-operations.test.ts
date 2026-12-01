@@ -262,11 +262,8 @@ test("USDA pick fetches an uncached choice once and reuses its row with USDA dis
   const createdTarget = { create };
   const created = await post("stock-unit", selected, { unit: createdTarget });
   const { draft, blockers } = created.body.batch.lines[0];
-  const createdIntent = {
-    ...intent,
-    stock_unit: create.name,
-    unit: createdTarget,
-  };
+  const stock_unit = create.name;
+  const createdIntent = { ...intent, stock_unit, unit: createdTarget };
   assert.deepEqual(draft.stock_intent, createdIntent);
   assert.deepEqual(draft.stock_confirmation, {
     amount,
@@ -491,7 +488,7 @@ test("grocery line routes are owner-only browser operations", async (context) =>
     ["search", "search_grocery_line", {}],
     ["rename", "rename_grocery_line", { name }],
     ["food-kcal", "edit_grocery_line_food_kcal", { kcal: 95 }],
-    ["label", "attach_grocery_line_label", serving],
+    ["label", "attach_grocery_line_label", labelValues],
     ["nutrients", "set_grocery_line_nutrients", serving],
     ["stock-unit", "confirm_grocery_line_stock_unit", { unit }],
   ] as const;
@@ -519,7 +516,8 @@ test("grocery line routes are owner-only browser operations", async (context) =>
 
 const renamedName = "Renamed crisps";
 const serving = { name, kcal: 120, serving_unit: "g", serving_size: 100 };
-const label = { ...serving, provenance: "label", source: "Example label" };
+const labelValues = { ...serving, source: "Example label" };
+const label = { ...labelValues, provenance: "label" };
 test("a rescan cannot promote kcal entered against a drifted pick", async (context) => {
   const { post, initial, database } = await setup(context);
   const scanned = (await post("scan", initial, barcode)).body.batch;
@@ -666,23 +664,25 @@ test("label and manual nutrients enforce evidence and revision before replacing 
     ["stock-unit", { unit: { ...unit, name: grocy.apiKey } }],
   ] as const)
     await denied(post(route, typed, fields), 400, "grocery_text_refused");
-  await invalid(post("label", typed, label));
+  for (const fields of [serving, label])
+    await invalid(post("label", typed, fields));
   await denied(
     post("nutrients", typed, { ...serving, kcal: 0 }),
     400,
     "unverified_zero_kcal",
   );
   const oldBatch = { ...typed, revision: initial.revision };
+  const staleCode = "grocery_batch_changed";
   for (const stale of [oldBatch, { ...typed, lines: initial.lines }])
-    await denied(post("label", stale, serving), 409, "grocery_batch_changed");
+    await denied(post("label", stale, labelValues), 409, staleCode);
   assert.deepEqual((await request()).body.batch, typed);
-  const manual = (await post("draft", typed, { fields: { kcal: 0 } })).body
-    .batch;
+  const override = { fields: { kcal: 0 } };
+  const manual = (await post("draft", typed, override)).body.batch;
   assert.ok(manual.lines[0].blockers.includes("unverified_zero_kcal"));
   const updated = (await post("nutrients", manual, { ...serving, kcal: 130 }))
     .body.batch;
   assert.ok(!updated.lines[0].blockers.includes("unverified_zero_kcal"));
-  const values = { ...serving, kcal: 0, text: "Example carton" };
+  const values = { ...labelValues, kcal: 0, text: "Example carton" };
   const attached = (await post("label", updated, values)).body.batch;
   values.kcal = 130;
   assert.deepEqual((await request()).body.batch, attached);
@@ -690,19 +690,16 @@ test("label and manual nutrients enforce evidence and revision before replacing 
   assert.deepEqual(attached.lines[0].draft.label, copied);
   assert.equal(attached.lines[0].draft.manual_nutrients, undefined);
   assert.ok(!attached.lines[0].blockers.includes("unverified_zero_kcal"));
-  const edited = (await post("draft", attached, { fields: { kcal: 0 } })).body
-    .batch;
+  const edited = (await post("draft", attached, override)).body.batch;
   assert.ok(edited.lines[0].blockers.includes("unverified_zero_kcal"));
   const current = (await post("label", edited, values)).body.batch;
   const changed = current.lines[0];
-  assert.equal(
-    changed.draft.kcal_fingerprint,
-    edited.lines[0].draft.kcal_fingerprint,
-  );
+  const { kcal_fingerprint } = edited.lines[0].draft;
+  assert.equal(changed.draft.kcal_fingerprint, kcal_fingerprint);
   assert.ok(!changed.blockers.includes("unverified_zero_kcal"));
   database.exec("UPDATE pantry_connection SET reset_required = 1");
   const reset = (route: string, fields: object) =>
     denied(post(route, current, fields), 503, "pantry_reset_required");
   for (const route of ["label", "nutrients", "stock-unit"])
-    await reset(route, route === "stock-unit" ? { unit } : serving);
+    await reset(route, route === "stock-unit" ? { unit } : labelValues);
 });
