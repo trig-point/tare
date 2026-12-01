@@ -1,15 +1,26 @@
 import { z } from "zod";
 import type { VisionConfig } from "../config.ts";
+import {
+  discardBody,
+  readVendorJson,
+  unsafeVendorUrl,
+  vendorSignal,
+} from "../sources/vendor-request.ts";
 
 export type ImageType = "image/jpeg" | "image/png" | "image/webp";
-type VisionResult =
-  | { status: "ok"; estimate: unknown }
-  | {
-      status:
-        | "vision_failed"
-        | "vision_rate_limited"
-        | "vision_invalid_response";
-    };
+type VisionFailure = {
+  status: "vision_failed" | "vision_rate_limited" | "vision_invalid_response";
+};
+type VisionResult = { status: "ok"; estimate: unknown } | VisionFailure;
+type Incomplete = { status: "vision_incomplete" };
+
+interface VisionCall<Result> {
+  prompt: string;
+  schema: object;
+  outputCap: number;
+  extraction?: true;
+  parse: (value: unknown) => Result;
+}
 
 export type VisionEstimator = (
   image: Buffer,
@@ -67,13 +78,29 @@ const geminiEnvelope = z.object({
   ]),
 });
 
-function anthropic(config: VisionConfig, mediaType: ImageType, data: string) {
+const anthropicIncomplete = z.object({ stop_reason: z.literal("max_tokens") });
+const geminiIncomplete = z.object({
+  promptFeedback: geminiEnvelope.shape.promptFeedback,
+  candidates: z.tuple([z.object({ finishReason: z.literal("MAX_TOKENS") })]),
+});
+
+type RequestFormat = Pick<
+  VisionCall<unknown>,
+  "prompt" | "schema" | "outputCap"
+>;
+
+function anthropic(
+  config: VisionConfig,
+  mediaType: ImageType,
+  data: string,
+  call: RequestFormat,
+) {
   return {
     url: "https://api.anthropic.com/v1/messages",
     headers: { "x-api-key": config.apiKey, "anthropic-version": "2026-10-21" },
     body: {
       model: config.model,
-      max_tokens: 4096,
+      max_tokens: call.outputCap,
       messages: [
         {
           role: "user",
@@ -82,12 +109,13 @@ function anthropic(config: VisionConfig, mediaType: ImageType, data: string) {
               type: "image",
               source: { type: "base64", media_type: mediaType, data },
             },
-            { type: "text", text: prompt },
+            { type: "text", text: call.prompt },
           ],
         },
       ],
-      output_config: { format: { type: "json_schema", schema: format } },
+      output_config: { format: { type: "json_schema", schema: call.schema } },
     },
+    incomplete: anthropicIncomplete,
     readText(envelope: unknown) {
       const result = anthropicEnvelope.safeParse(envelope);
       return result.success ? result.data.content[0].text : undefined;
@@ -95,7 +123,12 @@ function anthropic(config: VisionConfig, mediaType: ImageType, data: string) {
   };
 }
 
-function gemini(config: VisionConfig, mediaType: ImageType, data: string) {
+function gemini(
+  config: VisionConfig,
+  mediaType: ImageType,
+  data: string,
+  call: RequestFormat,
+) {
   return {
     url: `https://generativelanguage.googleapis.com/v1beta/models/${config.model}:generateContent`,
     headers: { "x-goog-api-key": config.apiKey },
@@ -104,15 +137,17 @@ function gemini(config: VisionConfig, mediaType: ImageType, data: string) {
         {
           parts: [
             { inlineData: { mimeType: mediaType, data } },
-            { text: prompt },
+            { text: call.prompt },
           ],
         },
       ],
       generationConfig: {
         responseMimeType: "application/json",
-        responseJsonSchema: format,
+        responseJsonSchema: call.schema,
+        maxOutputTokens: call.outputCap,
       },
     },
+    incomplete: geminiIncomplete,
     readText(envelope: unknown) {
       const result = geminiEnvelope.safeParse(envelope);
       return result.success
@@ -125,28 +160,33 @@ function gemini(config: VisionConfig, mediaType: ImageType, data: string) {
   };
 }
 
-export function createVisionEstimator(
+export function createVisionTransport(
   config: VisionConfig,
   request = fetch,
   unsafeEgress?: (payload: string) => boolean,
-): VisionEstimator {
+) {
   const adapter = config.provider === "anthropic" ? anthropic : gemini;
-  return async (image, mediaType, requestSignal) => {
-    const signal = AbortSignal.any([
-      requestSignal,
-      AbortSignal.timeout(30_000),
-    ]);
+  return async <Result extends { status: string }>(
+    image: Buffer,
+    mediaType: ImageType,
+    requestSignal: AbortSignal,
+    call: VisionCall<Result>,
+  ): Promise<Result | VisionFailure | Incomplete> => {
+    const signal = vendorSignal({ signal: requestSignal }, 30_000);
     try {
       signal.throwIfAborted();
-      const { url, headers, body, readText } = adapter(
+      const { url, headers, body, readText, incomplete } = adapter(
         config,
         mediaType,
         image.toString("base64"),
+        call,
       );
       if (
         unsafeEgress &&
-        (unsafeEgress(url) ||
-          unsafeEgress(JSON.stringify(adapter(config, mediaType, "").body)))
+        (unsafeVendorUrl(new URL(url), unsafeEgress) ||
+          unsafeEgress(
+            JSON.stringify(adapter(config, mediaType, "", call).body),
+          ))
       )
         return { status: "vision_failed" };
       const payload = JSON.stringify(body);
@@ -166,31 +206,68 @@ export function createVisionEstimator(
       };
       const response = await request(url, init);
       if (!response.ok) {
-        await response.body?.cancel().catch(() => undefined);
+        discardBody(response);
         return {
           status:
             response.status === 429 ? "vision_rate_limited" : "vision_failed",
         };
       }
       try {
-        const envelope: unknown = await response.json();
+        const envelope: unknown = await readVendorJson(response, signal);
         signal.throwIfAborted();
         if (unsafeEgress?.(JSON.stringify(envelope)))
           return { status: "vision_invalid_response" };
+        if (call.extraction && incomplete.safeParse(envelope).success)
+          return { status: "vision_incomplete" };
         const text = readText(envelope);
         if (text === undefined || unsafeEgress?.(text))
           return { status: "vision_invalid_response" };
-        const estimate: unknown = JSON.parse(text);
-        if (unsafeEgress?.(JSON.stringify(estimate)))
+        let unsafeField = false;
+        const estimate: unknown = JSON.parse(text, (_key, value: unknown) => {
+          if (
+            call.extraction &&
+            typeof value === "string" &&
+            unsafeEgress?.(value)
+          )
+            unsafeField = true;
+          return value;
+        });
+        if (unsafeField || unsafeEgress?.(JSON.stringify(estimate)))
           return { status: "vision_invalid_response" };
-        return { status: "ok", estimate };
+        const result = call.parse(estimate);
+        if (call.extraction && unsafeEgress?.(JSON.stringify(result)))
+          return { status: "vision_invalid_response" };
+        return result;
       } catch (error) {
-        if (!signal.aborted && error instanceof SyntaxError)
+        if (
+          !signal.aborted &&
+          (error instanceof SyntaxError ||
+            (error instanceof Error && error.message === "invalid_response"))
+        )
           return { status: "vision_invalid_response" };
         return { status: "vision_failed" };
       }
     } catch {
       return { status: "vision_failed" };
     }
+  };
+}
+
+export function createVisionEstimator(
+  config: VisionConfig,
+  request = fetch,
+  unsafeEgress?: (payload: string) => boolean,
+): VisionEstimator {
+  const transport = createVisionTransport(config, request, unsafeEgress);
+  return async (image, mediaType, signal) => {
+    const result = await transport(image, mediaType, signal, {
+      prompt,
+      schema: format,
+      outputCap: 4096,
+      parse: (estimate) => ({ status: "ok" as const, estimate }),
+    });
+    return result.status === "vision_incomplete"
+      ? { status: "vision_invalid_response" }
+      : result;
   };
 }
