@@ -326,9 +326,12 @@ test("reserved reads return ordered, private snapshots for the owner", async (co
     steps: [{ number: 1, kind: "stock_add", state: "confirmed" }],
   });
   assert.deepEqual(snapshots, Array<boolean>(7).fill(true));
-  const missing = await requests.post("/reserved", otherOrder);
-  assert.deepEqual(
-    [missing.status, missing.body.error?.code],
-    [404, "grocery_not_found"],
-  );
+  const absent = { ...identity, source_order_id: "missing-order" };
+  for (const order of [otherOrder, absent]) {
+    const missing = await requests.post("/reserved", order);
+    assert.deepEqual(
+      [missing.status, missing.body.error?.code],
+      [404, "grocery_not_found"],
+    );
+  }
 });
