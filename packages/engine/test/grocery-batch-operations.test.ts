@@ -33,7 +33,13 @@ const ends = ["discard", "cancel", "close"];
 const late = <Value extends object>(get: () => Value) =>
   new Proxy({} as Value, { get: (_target, key) => Reflect.get(get(), key) });
 const clock = { now: () => new Date("2026-01-01T00:00:00Z") };
-const version = ({ id, revision }: { id: number; revision: number }) => ({
+const version = ({
+  id,
+  revision,
+}: {
+  id: number;
+  revision: number | string;
+}) => ({
   batch_id: id,
   batch_revision: revision,
 });
@@ -275,9 +281,13 @@ test("restore holds sendable lines before clearing the marker and reconciliation
     [marker.get(), holds.pluck().all()],
     [undefined, [1, 1, 1, 1, 0, 0, 0]],
   );
-  assert.equal(held.revision, before.revision + 1);
+  const counter = (revision: string) => Number(revision.split(":")[1]);
+  assert.equal(counter(held.revision), before.revision + 1);
   for (const [index, old] of before.lines.entries())
-    assert.equal(held.lines[index].revision - old.revision, Number(index < 4));
+    assert.equal(
+      counter(held.lines[index].revision) - old.revision,
+      Number(index < 4),
+    );
   const removal = {
     ...version(held),
     line: 4,
@@ -322,6 +332,54 @@ test("restore holds sendable lines before clearing the marker and reconciliation
     return `${state}:${restore_hold}`;
   });
   assert.deepEqual(outcomes, ["finished:0", "executing:1", "cancelled:0"]);
-  assert.equal(purchased.revision, held.revision + 2);
+  assert.equal(counter(purchased.revision), counter(held.revision) + 2);
   assert.deepEqual(vendor.calls, []);
+});
+
+test("restore rejects revisions from live edits and successive restores of the same backup", async (context) => {
+  const { database, draft, request } = await setup(context, "fallback");
+  const backup = await draft();
+  const input = (batch: typeof backup) => ({
+    ...version(batch),
+    line: 1,
+    line_revision: batch.lines[0].revision,
+  });
+  const edited = await draft({
+    ...input(backup),
+    fields: { name: "Example rice" },
+  });
+  const nonce = database
+    .prepare("SELECT nonce FROM grocery_restore_nonce")
+    .pluck()
+    .get();
+  const restore = async () => {
+    database
+      .prepare("UPDATE grocery_batches SET revision = ?")
+      .run(backup.revision);
+    database
+      .prepare(
+        "UPDATE grocery_batch_lines SET revision = ?, draft = '{}', provenance = '{}', restore_hold = 0",
+      )
+      .run(backup.lines[0].revision);
+    database
+      .prepare("UPDATE grocery_restore_nonce SET nonce = ?, restored_at = NULL")
+      .run(nonce);
+    database.exec("INSERT INTO pantry_backup_marker VALUES (1)");
+    recoverRequests(database, clock);
+    return (await request()).body.batch;
+  };
+  const restored = await restore();
+  const stale = error(409, "grocery_batch_changed");
+  assert.deepEqual(await request("/close", version(edited)), stale);
+  assert.deepEqual(
+    await request("/reconcile", { ...input(edited), evidence: "closure" }),
+    stale,
+  );
+  const again = await restore();
+  const earlier = { ...input(restored), evidence: "closure" };
+  assert.deepEqual(await request("/reconcile", earlier), stale);
+  assert.deepEqual(
+    await request("/reconcile", { ...earlier, ...version(again) }),
+    stale,
+  );
 });

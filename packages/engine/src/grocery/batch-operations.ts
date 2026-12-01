@@ -11,12 +11,12 @@ import {
   fieldsSchema,
   readGroceryBatch,
   reconcileGroceryLine,
+  batchRevisionSchema as revision,
   storedDraftSchema,
   upsertBatchLine,
 } from "./batch-store.ts";
 
 const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
-const revision = z.number().int().nonnegative();
 const line = z.number().int().min(1).max(40);
 export const batchOutput = z.strictObject({
   batch: z

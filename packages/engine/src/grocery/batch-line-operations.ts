@@ -35,6 +35,7 @@ import {
   browser,
 } from "./batch-operations.ts";
 import {
+  batchRevisionSchema,
   type Draft,
   fieldsSchema,
   readGroceryBatch,
@@ -45,9 +46,9 @@ import { classifyLineBarcode } from "./order-setups.ts";
 const id = z.number().int().positive();
 const versions = z.strictObject({
   batch_id: id,
-  batch_revision: z.number().int().nonnegative(),
+  batch_revision: batchRevisionSchema,
   line: z.number().int().min(1).max(40),
-  line_revision: z.number().int().nonnegative(),
+  line_revision: batchRevisionSchema,
 });
 const choiceSchema = z.union([
   z.strictObject({ source: z.enum(["off", "usda"]), source_food_id: id }),

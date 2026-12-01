@@ -39,7 +39,13 @@ const missing = { code: "grocery_not_found" };
 const stale = { code: "grocery_batch_changed" };
 const busy = { code: "grocery_batch_busy", status: 409 };
 const connectionChanged = { code: "grocery_connection_changed" };
-const version = ({ id, revision }: { id: number; revision: number }) => ({
+const version = ({
+  id,
+  revision,
+}: {
+  id: number;
+  revision: number | string;
+}) => ({
   batchId: id,
   batchRevision: revision,
 });

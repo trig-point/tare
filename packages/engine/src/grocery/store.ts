@@ -78,10 +78,14 @@ export function foodFingerprint(
   ]);
 }
 
-export function currentNonce(database: Database) {
+export function currentRestore(database: Database) {
   const row = readNonce(database);
   if (!row) throw new Error("Grocery restore nonce missing");
-  return row.nonce;
+  return row;
+}
+
+export function currentNonce(database: Database) {
+  return currentRestore(database).nonce;
 }
 
 export function readGrocery(

@@ -336,6 +336,7 @@ test("remove affects one unreserved draft and refuses held lines", (context) => 
   );
   const after = edit({ remove: true }, 2);
   assert.deepEqual(after.lines, before.lines.slice(0, 1));
+  assert.equal(typeof before.revision, "number");
   assert.equal(after.revision, before.revision + 1);
 });
 

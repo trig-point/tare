@@ -39,7 +39,7 @@ import {
   stockIntentSchema,
 } from "./batch-lines.ts";
 import { groceryInput, openRequestOverlaps } from "./flow.ts";
-import { currentNonce } from "./store.ts";
+import { currentRestore } from "./store.ts";
 
 const {
   amount,
@@ -120,7 +120,19 @@ type Owner = { userId: number; config: GrocyConfig };
 type Timing = { clock?: Clock; timezone?: string };
 const todayFor = ({ clock = systemClock, timezone = "UTC" }: Timing) =>
   wallTime(clock.now(), timezone).toISOString().slice(0, 10);
-type BatchVersion = { batchId: number; batchRevision: number };
+export const batchRevisionSchema = z.union([
+  z.number().int().nonnegative(),
+  z.string().regex(/^[0-9a-f]{32}:(0|[1-9][0-9]{0,15})$/),
+]);
+type Revision = z.output<typeof batchRevisionSchema>;
+type Restore = ReturnType<typeof currentRestore>;
+type BatchVersion = { batchId: number; batchRevision: Revision };
+
+function revisionInRestore(revision: number, restore: Restore): Revision {
+  return restore.restored_at === null
+    ? revision
+    : `${restore.nonce}:${revision}`;
+}
 type Clock = { now(): Date };
 type Batch = NonNullable<ReturnType<typeof selectBatch>>;
 type Line = ReturnType<typeof listBatchLines>[number];
@@ -189,6 +201,7 @@ function snapshot(
   batch: Batch,
   current: boolean,
   today: string,
+  restore: Restore,
 ) {
   const lines = listBatchLines(database, { batch_id: batch.id }).map(
     decodeLine,
@@ -214,12 +227,13 @@ function snapshot(
   return {
     batch: {
       id: batch.id,
-      revision: batch.revision,
+      revision: revisionInRestore(batch.revision, restore),
       connection: current ? ("current" as const) : ("changed" as const),
       lines: lines.map((line) => {
         const { draft } = line;
         return {
           ...line,
+          revision: revisionInRestore(line.revision, restore),
           ...lineReadiness(line, {
             today,
             current,
@@ -239,17 +253,15 @@ function snapshot(
 }
 
 export function readGroceryBatch(database: Database, input: Owner & Timing) {
+  const restore = currentRestore(database);
   const [batch] = selectOwnerBatch(database, owner(database, input));
   return batch
     ? snapshot(
         database,
         batch,
-        matches(
-          batch,
-          connection(database, input)?.generation,
-          currentNonce(database),
-        ),
+        matches(batch, connection(database, input)?.generation, restore.nonce),
         todayFor(input),
+        restore,
       )
     : { batch: null };
 }
@@ -453,9 +465,9 @@ export function upsertBatchLine(
   input: Owner &
     Timing & {
       batchId: number | null;
-      batchRevision: number | null;
+      batchRevision: Revision | null;
       line: number | null;
-      lineRevision: number | null;
+      lineRevision: Revision | null;
       writer: Writer;
       fields: unknown;
       evidence?:
@@ -477,7 +489,8 @@ export function upsertBatchLine(
     const database = scopeDatabase(scope);
     const identity = owner(database, input);
     const current = connection(database, input);
-    const nonce = currentNonce(database);
+    const restore = currentRestore(database);
+    const { nonce } = restore;
     let batch: Batch | null;
     if (input.batchId === null) {
       if (input.batchRevision !== null || input.line !== null) changed();
@@ -498,7 +511,7 @@ export function upsertBatchLine(
       if (
         !batch ||
         batch.state !== "active" ||
-        batch.revision !== input.batchRevision
+        revisionInRestore(batch.revision, restore) !== input.batchRevision
       )
         changed();
       if (!matches(batch, current?.generation, nonce))
@@ -509,7 +522,8 @@ export function upsertBatchLine(
     const lines = listBatchLines(database, key);
     const stored = lines.find(({ number }) => number === input.line);
     if (
-      (stored?.revision ?? null) !== input.lineRevision ||
+      (stored ? revisionInRestore(stored.revision, restore) : null) !==
+        input.lineRevision ||
       (input.line !== null && !stored)
     )
       changed();
@@ -528,6 +542,7 @@ export function upsertBatchLine(
         { ...batch, revision: batch.revision + 1 },
         true,
         today,
+        restore,
       );
     }
     const values = mergeDraft(
@@ -558,6 +573,7 @@ export function upsertBatchLine(
       { ...batch, revision: batch.revision + 1 },
       true,
       today,
+      restore,
     );
   });
 }
@@ -568,7 +584,7 @@ export function reconcileGroceryLine(
     Timing &
     BatchVersion & {
       line: number;
-      lineRevision: number;
+      lineRevision: Revision;
       evidence: "closure" | "purchase_recorded";
       executeInFlight: () => boolean;
     },
@@ -578,17 +594,22 @@ export function reconcileGroceryLine(
     if (resolveGrocyOwner(database, input.config) !== input.userId)
       throw new OperationError(403, "forbidden");
     const key = { user_id: input.userId, batch_id: input.batchId };
+    const restore = currentRestore(database);
     const batch = selectBatch(database, key);
     if (
       !batch ||
       batch.state !== "active" ||
-      batch.revision !== input.batchRevision
+      revisionInRestore(batch.revision, restore) !== input.batchRevision
     )
       changed();
     const line = listBatchLines(database, key).find(
       ({ number }) => number === input.line,
     );
-    if (!line || line.revision !== input.lineRevision) changed();
+    if (
+      !line ||
+      revisionInRestore(line.revision, restore) !== input.lineRevision
+    )
+      changed();
     if (input.executeInFlight()) busy();
     const requests = listBatchReservations(database, key).filter(
       ({ line_number }) => line_number === line.number,
@@ -625,12 +646,9 @@ export function reconcileGroceryLine(
     return snapshot(
       database,
       { ...batch, revision: batch.revision + 1 },
-      matches(
-        batch,
-        connection(database, input)?.generation,
-        currentNonce(database),
-      ),
+      matches(batch, connection(database, input)?.generation, restore.nonce),
       todayFor(input),
+      restore,
     );
   });
 }
@@ -648,6 +666,7 @@ export function endGroceryBatch(
   return writeTransaction(database, (scope) => {
     const database = scopeDatabase(scope);
     const key = { ...owner(database, input), batch_id: input.batchId };
+    const restore = currentRestore(database);
     const batch = selectBatch(database, key);
     const result = {
       batch_id: input.batchId,
@@ -660,7 +679,7 @@ export function endGroceryBatch(
     if (
       !batch ||
       batch.state !== "active" ||
-      batch.revision !== input.batchRevision
+      revisionInRestore(batch.revision, restore) !== input.batchRevision
     )
       changed();
     if (inFlight) busy();
