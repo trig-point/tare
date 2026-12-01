@@ -87,7 +87,11 @@ test("Access service credentials edit through HTTP and MCP, and cannot ignore", 
   for (const mode of ["access", "fallback"] as const) {
     const exposed = agentOperationsFor(mode).map(({ name }) => name);
     const matched = names.filter((name) => exposed.includes(name));
-    assert.deepEqual(matched, ["record_grocery_order", "amend_grocery_order"]);
+    assert.deepEqual(matched, [
+      "record_grocery_order",
+      "amend_grocery_order",
+      "stage_grocery_setup",
+    ]);
   }
   for (const name of names)
     assert.ok(isGroceryOperation(name) && isPantryOperation(name));

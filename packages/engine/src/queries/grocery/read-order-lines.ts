@@ -15,6 +15,9 @@ export type ReadOrderLinesResult = {
   purchased_date: string | null;
   state: string;
   revision: number;
+  scanned_barcode: string | null;
+  scanned_format: string | null;
+  scanned_revision: number | null;
 };
 
 export function readOrderLines(
@@ -23,7 +26,7 @@ export function readOrderLines(
 ): ReadOrderLinesResult[] {
   const sql = `
 	SELECT id, source_line_id, name, issuer_product_id, barcode, pack_text, delivered_micros,
-	       purchased_date, state, revision
+	       purchased_date, state, revision, scanned_barcode, scanned_format, scanned_revision
 	FROM grocery_order_lines WHERE order_id = ? ORDER BY id;
 	
 	`;
@@ -44,6 +47,9 @@ function mapArrayToReadOrderLinesResult(data: any) {
     purchased_date: data[7],
     state: data[8],
     revision: data[9],
+    scanned_barcode: data[10],
+    scanned_format: data[11],
+    scanned_revision: data[12],
   };
   return result;
 }

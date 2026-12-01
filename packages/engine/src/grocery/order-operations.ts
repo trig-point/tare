@@ -3,9 +3,21 @@ import { resolveGrocyOwner } from "../grocy/config.ts";
 import {
   defineOperation,
   type Operation,
+  type OperationContext,
   OperationError,
   operationPerson,
 } from "../operations/registry.ts";
+import { configuredEgressPredicate } from "../pantry/egress.ts";
+import {
+  attachInput,
+  attachSetup,
+  detachSetup,
+  scanInput,
+  scanLine,
+  stageInput,
+  stageOutput,
+  stageSetup,
+} from "./order-setups.ts";
 import {
   amendGroceryOrder,
   amendGroceryOrderInput,
@@ -18,16 +30,24 @@ import {
   setGroceryOrderLineIgnored,
 } from "./orders.ts";
 
-function orderOperation<Input extends z.ZodType>(
+function orderOperation<
+  Input extends z.ZodType,
+  Output extends z.ZodType = typeof groceryOrderOutput,
+>(
   name: string,
   suffix: string,
   input: Input,
   run: (
     context: OrderContext,
     input: z.output<Input>,
-  ) => ReturnType<typeof recordGroceryOrder>,
+    dependencies: Pick<OperationContext, "grocery"> & {
+      grocy: NonNullable<OperationContext["config"]["grocy"]>;
+      options: NonNullable<OperationContext["execution"]>;
+    },
+  ) => z.output<Output> | Promise<z.output<Output>>,
   callerClass: Operation["callerClass"] = "browser_and_agent",
   mcpInput?: z.ZodType,
+  output?: Output,
 ) {
   return defineOperation({
     name,
@@ -39,7 +59,7 @@ function orderOperation<Input extends z.ZodType>(
     bodyLimit: 49_152,
     input,
     mcpInput,
-    output: groceryOrderOutput,
+    output: output ?? groceryOrderOutput,
     inputRejection: (error) =>
       error.issues.some(
         (issue) =>
@@ -49,13 +69,13 @@ function orderOperation<Input extends z.ZodType>(
       )
         ? new OperationError(400, "grocery_order_too_large")
         : undefined,
-    handler(input, context) {
+    async handler(input, context) {
       const { clock, config, database } = context;
       if (!config.grocy) throw new OperationError(503, "pantry_disabled");
       const user_id = operationPerson(context).id;
       if (resolveGrocyOwner(database, config.grocy) !== user_id)
         throw new OperationError(403, "forbidden");
-      const body = run(
+      const body = await run(
         {
           database,
           user_id,
@@ -64,6 +84,14 @@ function orderOperation<Input extends z.ZodType>(
           enabled: context.groceryOrderIssuers,
         },
         input,
+        {
+          grocery: context.grocery,
+          grocy: config.grocy,
+          // HTTP dispatch omits execution options and its egress predicate.
+          options: context.execution ?? {
+            unsafeEgress: configuredEgressPredicate(config),
+          },
+        },
       );
       return { status: 200, body };
     },
@@ -99,6 +127,40 @@ export const groceryOrderOperations = [
     "/lines/unignore",
     ignoreGroceryOrderInput,
     (context, input) => setGroceryOrderLineIgnored(context, input, false),
+    "browser",
+  ),
+  orderOperation(
+    "stage_grocery_setup",
+    "/lines/setup",
+    stageInput,
+    (context, input, dependencies) =>
+      stageSetup({ ...context, ...dependencies }, input),
+    "browser_and_agent",
+    undefined,
+    stageOutput,
+  ),
+  orderOperation(
+    "attach_grocery_setup",
+    "/lines/attach",
+    attachInput,
+    (context, input, dependencies) =>
+      attachSetup({ ...context, ...dependencies }, input),
+    "browser",
+  ),
+  orderOperation(
+    "detach_grocery_setup",
+    "/lines/detach",
+    ignoreGroceryOrderInput,
+    (context, input, dependencies) =>
+      detachSetup({ ...context, ...dependencies }, input),
+    "browser",
+  ),
+  orderOperation(
+    "scan_grocery_order_line",
+    "/lines/scan",
+    scanInput,
+    (context, input, dependencies) =>
+      scanLine({ ...context, ...dependencies }, input),
     "browser",
   ),
 ];
