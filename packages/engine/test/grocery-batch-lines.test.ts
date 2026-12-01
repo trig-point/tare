@@ -397,29 +397,52 @@ test("invalid stock confirmations leave the draft unchanged", (context) => {
   assert.deepEqual(read(), before);
 });
 
-test("a rescan clears item evidence and old product choice, while a rename keeps the label", (context) => {
-  const { draft, edit } = fixture(context);
+test("K1 a rescan requires kcal confirmed for the replacement food", (context) => {
+  const { draft, edit, read } = fixture(context);
   const barcode = { code: "00123456000070", amount: 1 };
+  const unknown = { ...label, kcal: null, protein_g: 2 };
   draft({
-    fields: { ...fields, barcode, kcal: 150 },
-    evidence: { label, raw_name: "Original" },
+    fields: { ...fields, barcode, purchased_date: "2026-01-01", kcal: 150 },
+    evidence: { label: unknown, raw_name: "Original" },
   });
-  assert.equal(
-    edit({ fields: { name: "Typo fixed" } }).lines[0]?.eligible,
-    true,
-  );
   const equivalent = { ...barcode, code: "123456000070" };
-  assert.equal(
-    edit({ fields: { barcode: equivalent } }).lines[0]?.eligible,
-    true,
+  const renamed = edit({ fields: { name: "Typo fixed", barcode: equivalent } });
+  assert.ok(renamed.lines[0]?.eligible);
+  edit({ fields: { barcode: { ...barcode, code: "123456000071" } } });
+  edit({
+    fields: { stock_intent: stock(), quantity_per_serving: 100 },
+    evidence: {
+      label: { ...unknown, name: "Replacement", serving_size: 30 },
+      stock_confirmation: { amount: 200, unit: "g" },
+    },
+  });
+  const changed = read()?.lines[0];
+  assert.deepEqual(changed?.blockers, ["missing_kcal"]);
+  assert.equal(changed?.eligible, false);
+  assert.equal(changed?.draft.amount, 200);
+  assert.equal(changed?.draft.purchased_date, "2026-01-01");
+});
+
+test("K1 kcal entered on a bare scan follows that scan into its first evidence", (context) => {
+  const { draft, edit, read, database } = fixture(context);
+  const barcode = { code: "123456000070", amount: 1 };
+  const unknown = { ...label, kcal: null, protein_g: 2 };
+  draft({ fields: { barcode, kcal: 150 } });
+  assert.ok(edit({ fields, evidence: { label: unknown } }).lines[0]?.eligible);
+  for (const evidence of [
+    { picked_source: { ...pick, kcal: null, protein_g: 2 } },
+    { manual_nutrients: { ...manual, kcal: null, protein_g: 2 } },
+  ]) {
+    edit({ fields: { kcal: 150 }, evidence: { label: unknown } });
+    const line = edit({ fields: { quantity_per_serving: 100 }, evidence })
+      .lines[0];
+    assert.deepEqual(line?.blockers, ["missing_kcal"]);
+  }
+  edit({ fields: { kcal: 150 } });
+  database.exec(
+    "UPDATE grocery_batch_lines SET draft = json_remove(draft, '$.kcal_fingerprint')",
   );
-  const changed = edit({
-    fields: { barcode: { ...barcode, code: "123456000071" } },
-  }).lines[0];
-  assert.equal(changed?.draft.label, undefined);
-  assert.equal(changed?.draft.raw_name, undefined);
-  assert.equal(changed?.draft.kcal, 150);
-  assert.ok(changed?.blockers.includes("missing_stock_intent"));
+  assert.ok(read()?.lines[0]?.blockers.includes("missing_kcal"));
 });
 
 function estimatedFood(

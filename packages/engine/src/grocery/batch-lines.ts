@@ -131,15 +131,33 @@ export function confirmationInputs(
           intent.product.id !== live.product_id ||
           !("id" in intent.unit) ||
           intent.unit.id !== live.stock_unit_id)));
-  if (!food?.serving_size || !food.serving_unit || !intent || bindingChanged)
-    return { food, fingerprint: null, bindingChanged };
-  const identity = [
+  const barcode = barcodeIdentity(draft);
+  const foodIdentity = food && [
     draft.food_id,
     food === picked ? picked.source_food_id : null,
     draft.food_id || food === picked ? null : food.name,
     food.serving_size,
     food.serving_unit,
-    barcodeIdentity(draft),
+  ];
+  const kcalFingerprints = [];
+  if (foodIdentity)
+    kcalFingerprints.push(
+      hash(
+        "sha256",
+        JSON.stringify([
+          barcode,
+          foodIdentity,
+          food === label ? "label" : food === manual ? "manual" : null,
+        ]),
+      ),
+    );
+  if (barcode && (!draft.food_id || owned))
+    kcalFingerprints.push(hash("sha256", JSON.stringify([barcode])));
+  if (!food?.serving_size || !food.serving_unit || !intent || bindingChanged)
+    return { food, fingerprint: null, bindingChanged, kcalFingerprints };
+  const identity = [
+    ...(foodIdentity ?? []),
+    barcode,
     { ...intent, location: undefined },
     live?.stock_unit_id ?? null,
   ];
@@ -147,6 +165,7 @@ export function confirmationInputs(
     food,
     fingerprint: hash("sha256", JSON.stringify(identity)),
     bindingChanged,
+    kcalFingerprints,
   };
 }
 
@@ -164,11 +183,8 @@ export function lineReadiness(
   const { today, current, owned, live, conflicts, overlaps } = context;
   const { draft, provenance } = line;
   const blockers = [...conflicts];
-  const { food, fingerprint, bindingChanged } = confirmationInputs(
-    line,
-    owned,
-    live,
-  );
+  const { food, fingerprint, bindingChanged, kcalFingerprints } =
+    confirmationInputs(line, owned, live);
   if (bindingChanged && (line.state === "draft" || line.state === "ready"))
     blockers.push("binding_changed");
   const ambiguous =
@@ -186,6 +202,8 @@ export function lineReadiness(
   const overrideKcal =
     provenance.kcal === "browser" &&
     draft.kcal != null &&
+    draft.kcal_fingerprint !== undefined &&
+    kcalFingerprints.includes(draft.kcal_fingerprint) &&
     (!owned || draft.kcal === 0);
   const kcal = overrideKcal ? draft.kcal : food?.kcal;
   if (typeof kcal !== "number" || !Number.isFinite(kcal))

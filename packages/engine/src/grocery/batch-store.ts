@@ -76,6 +76,7 @@ const fingerprint = z
   .optional();
 export const storedDraftSchema = fieldsSchema.extend({
   ...evidenceSchema.shape,
+  kcal_fingerprint: fingerprint,
   ratio_fingerprint: fingerprint,
   stock_fingerprint: fingerprint,
 });
@@ -388,14 +389,19 @@ function mergeDraft(
     throw new OperationError(400, "invalid_request");
   if (
     writer === "browser" &&
-    (parsed.data.quantity_per_serving !== undefined || stock_confirmation)
+    (parsed.data.quantity_per_serving !== undefined ||
+      stock_confirmation ||
+      parsed.data.kcal !== undefined)
   ) {
     const { owned, live } = resolve(draft);
-    const { fingerprint } = confirmationInputs(
+    const { fingerprint, kcalFingerprints } = confirmationInputs(
       { draft, provenance },
       owned,
       live,
     );
+    if (parsed.data.kcal !== undefined)
+      draft.kcal_fingerprint =
+        parsed.data.kcal === null ? undefined : kcalFingerprints[0];
     if (stock_confirmation) draft.stock_fingerprint = fingerprint ?? undefined;
     if (parsed.data.quantity_per_serving !== undefined)
       draft.ratio_fingerprint =
