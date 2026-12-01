@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
 import { createGroceryService } from "../src/grocery/flow.ts";
 import { createGroceryClient } from "../src/grocy/grocery.ts";
+import { addSourceFood } from "../src/lookup/index.ts";
 import {
   agentOperations,
   agentOperationsFor,
@@ -428,22 +430,27 @@ test("egress refuses before lookup and withholds a batch when a key is configure
   assert.equal(calls.mock.callCount(), 0);
 });
 
-test("scan and pick are owner-only browser operations", async (context) => {
+test("grocery line routes are owner-only browser operations", async (context) => {
   const harness = await setup(context, "access");
   const { post, initial, member, app, admin, config } = harness;
   await auth.mcpSession(context, harness, admin.user.id);
   const headers = auth.assertionHeader(
     await auth.signAccessToken({ sub: "", common_name: "example-agent" }),
   );
-  const inputs = { scan: barcode, pick: { choice } };
-  for (const [action, fields] of Object.entries(inputs)) {
+  const inputs = [
+    ["scan", "scan_grocery_line", barcode],
+    ["pick", "pick_grocery_line", { choice }],
+    ["search", "search_grocery_line", {}],
+    ["rename", "rename_grocery_line", { name }],
+    ["food-kcal", "edit_grocery_line_food_kcal", { kcal: 95 }],
+  ] as const;
+  for (const [action, operation, fields] of inputs) {
     const route = `${path}/${action}`;
     const input = { ...versions(initial), ...fields };
     const body = JSON.stringify(input);
     const service = await app.request(route, { headers, method: "POST", body });
     await auth.rejection(service, 403, "forbidden");
     await denied(json(member, route, input), 403, "forbidden");
-    const operation = `${action}_grocery_line`;
     assert.ok(isPantryOperation(operation) && isGroceryOperation(operation));
     const agents = [
       ...agentOperations,
@@ -453,6 +460,142 @@ test("scan and pick are owner-only browser operations", async (context) => {
     assert.ok(agents.every(({ name }) => name !== operation));
   }
   Object.assign(config, { grocy: null });
-  for (const [action, fields] of Object.entries(inputs))
+  for (const [action, , fields] of inputs)
     await denied(post(action, initial, fields), 503, "pantry_disabled");
+});
+
+const renamedName = "Renamed crisps";
+const serving = { name, kcal: 120, serving_unit: "g", serving_size: 100 };
+const label = { ...serving, provenance: "label", source: "Example label" };
+test("a rescan cannot promote kcal entered against a drifted pick", async (context) => {
+  const { post, initial, database } = await setup(context);
+  const scanned = (await post("scan", initial, barcode)).body.batch;
+  const [{ source, source_food_id }] = scanned.lines[0].draft.candidates;
+  const pick = { choice: { source, source_food_id } };
+  const picked = (await post("pick", scanned, pick)).body.batch;
+  database
+    .prepare(
+      "UPDATE source_foods SET serving_size = 50, kcal = NULL, protein_g = 3 WHERE id = ?",
+    )
+    .run(source_food_id);
+  const typed = (await post("draft", picked, { fields: { kcal: 120 } })).body
+    .batch;
+  const rescanned = (await post("scan", typed, barcode)).body.batch;
+  const repicked = (await post("pick", rescanned, pick)).body.batch.lines[0];
+  assert.ok(repicked.blockers.includes("missing_kcal"));
+});
+
+test("search preserves a USDA failure when the second request fails differently", async (context) => {
+  const { initial, post, lookup } = await setup(context);
+  const failure = (statusCode: number) =>
+    ({ status: "error", reason: "http", statusCode }) as const;
+  context.mock.method(lookup.usda, "search", async () => failure(429));
+  context.mock.method(lookup.usda, "searchCandidates", async () =>
+    failure(503),
+  );
+  context.mock.method(lookup.off, "searchName", async () => miss);
+  const { body } = await post("search", initial);
+  const { result, sources } = body.batch.lines[0].draft.lookup;
+  assert.deepEqual([result, sources.usda], ["needs_label", "rate_limited"]);
+});
+
+test("rename drops search evidence, keeps the label and raw name, and refuses unsafe text", async (context) => {
+  const { database, initial, post, request, lookup } = await setup(context);
+  const usda = createUsdaAdapter(
+    { usdaApiKey: "fixture-key" },
+    {
+      fetch: async () =>
+        Response.json({ foods: [{ ...usdaFood, description: renamedName }] }),
+    },
+  );
+  Object.assign(lookup.usda, usda);
+  const searched = (await post("search", initial)).body.batch;
+  const expectedCandidate = { ...choice, name: renamedName };
+  assert.deepEqual(searched.lines[0].draft.candidates, [expectedCandidate]);
+  database
+    .prepare(
+      "UPDATE grocery_batch_lines SET draft = json_set(draft, '$.label', json(?), '$.raw_name', ?)",
+    )
+    .run(JSON.stringify(label), name);
+  const before = await request();
+  const refused = await post("rename", searched, { name: grocy.apiKey });
+  assert.equal(refused.status, 400);
+  assert.equal(refused.body.error.code, "grocery_text_refused");
+  assert.deepEqual(await request(), before);
+  const { body } = await post("rename", searched, { name: renamedName });
+  const expected = { name: renamedName, label, raw_name: name };
+  assert.deepEqual(body.batch.lines[0].draft, expected);
+});
+
+test("name search discards a late USDA candidate response before staging", async (context) => {
+  const { initial, post, request, lookup } = await setup(context);
+  const reply = await lookup.usda.fetchCandidate(choice.fdc_id);
+  assert.equal(reply.status, "ok");
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const consume = context.mock.fn(() => reply.foods);
+  context.mock.method(lookup.usda, "search", async () => miss);
+  context.mock.method(lookup.usda, "searchCandidates", async () => {
+    entered.resolve();
+    await release.promise;
+    return Object.defineProperty({ ...reply }, "foods", { get: consume });
+  });
+  const pending = post("search", initial);
+  await entered.promise;
+  const renamed = await post("rename", initial, { name: renamedName });
+  release.resolve();
+  assert.equal((await pending).body.error.code, "grocery_batch_changed");
+  assert.equal(consume.mock.callCount(), 0);
+  assert.deepEqual(await request(), renamed);
+});
+
+test("a late exact OFF name match cannot populate the cache", async (context) => {
+  const { initial, post, lookup, database } = await setup(context);
+  const reply = await lookup.off.lookupBarcode(expanded);
+  const count = database.prepare("SELECT count(*) FROM source_foods").pluck();
+  const before = count.get();
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  context.mock.method(lookup.off, "searchName", async () => {
+    entered.resolve();
+    await release.promise;
+    return reply;
+  });
+  const pending = post("search", initial);
+  await entered.promise;
+  await post("rename", initial, { name: renamedName });
+  release.resolve();
+  await denied(pending, 409, "grocery_batch_changed");
+  assert.equal(count.get(), before);
+});
+
+test("only a label-backed owned food accepts zero kcal", async (context) => {
+  const { database, admin, lookup, initial, post } = await setup(context);
+  const source = await addSourceFood(database, lookup, choice.fdc_id);
+  database
+    .prepare("UPDATE source_foods SET kcal = 120 WHERE id = ?")
+    .run(source.source_food_id);
+  const save = (fields: object) => {
+    const body = { ...serving, ...fields, mutation_id: randomUUID() };
+    return json(admin, "/api/foods", body);
+  };
+  const { source_food_id } = source;
+  const saved = await save({ provenance: "estimated", source_food_id });
+  const id = saved.body.food.id;
+  const link = async (batch: Batch, food_id: number) =>
+    (await post("draft", batch, { fields: { food_id, kcal: 0 } })).body.batch;
+  const draft = await link(initial, id);
+  const refused = await post("food-kcal", draft, { kcal: 0 });
+  assert.deepEqual(
+    [refused.status, refused.body.error?.code],
+    [400, "unverified_zero_kcal"],
+  );
+  const readKcal = database.prepare("SELECT kcal FROM foods WHERE id = ?");
+  assert.deepEqual(readKcal.get(id), { kcal: 120 });
+  const edited = (await post("food-kcal", draft, { kcal: 95 })).body.batch;
+  assert.ok(!edited.lines[0].blockers.includes("unverified_zero_kcal"));
+  const labelId = (await save(label)).body.food.id;
+  const labeled = await link(edited, labelId);
+  assert.equal((await post("food-kcal", labeled, { kcal: 0 })).status, 200);
+  assert.deepEqual(readKcal.get(labelId), { kcal: 0 });
 });
