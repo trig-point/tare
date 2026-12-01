@@ -15,6 +15,10 @@ export type ReadLineAttachmentResult = {
   generation: number;
   restore_nonce: string;
   created_at: string;
+  unit_id: number | null;
+  location_id: number | null;
+  product_id: number | null;
+  food_id: number | null;
 };
 
 export function readLineAttachment(
@@ -42,6 +46,10 @@ function mapArrayToReadLineAttachmentResult(data: any) {
     generation: data[7],
     restore_nonce: data[8],
     created_at: data[9],
+    unit_id: data[10],
+    location_id: data[11],
+    product_id: data[12],
+    food_id: data[13],
   };
   return result;
 }

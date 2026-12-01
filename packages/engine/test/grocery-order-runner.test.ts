@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
+import { applyMigrations } from "../src/db.ts";
 import { openRequestOverlaps } from "../src/grocery/flow.ts";
 import { releaseFrozenPlan } from "../src/grocery/order-runner.ts";
 import * as store from "../src/grocery/store.ts";
@@ -25,6 +26,7 @@ const lineTable = "grocery_order_lines";
 async function fixture(
   context: TestContext,
   mode: "mapped" | "pair" | "attached" | "unit" = "mapped",
+  reuse?: "product" | "dependencies",
 ) {
   const harness = await mappingHarness(context, "access", order.enabled, true);
   const { admin, database, grocery, routes, userId } = harness;
@@ -56,7 +58,7 @@ async function fixture(
   const attached = mode === "attached" || mode === "unit";
   if (attached) {
     routes["/objects/locations/8"] = { id: 8, name: "Shelf", active: 1 };
-    for (const entity of ["quantity_units", "products"])
+    for (const entity of ["quantity_units", "products", "locations"])
       routes[`/objects/${entity}`] = [];
     const target = { ...order.identity, source_line_id: "line-0" };
     const unit = { create: { name: "Cup", name_plural: "Cups" } };
@@ -64,9 +66,10 @@ async function fixture(
     const input = {
       food: intent.food,
       quantity_per_serving: 1,
-      location: { id: 8 },
-      unit: mode === "unit" ? unit : { id: 4 },
-      product: mode === "unit" ? product : { id: 1 },
+      location:
+        reuse === "dependencies" ? { create: { name: "Shelf" } } : { id: 8 },
+      unit: mode === "unit" || reuse === "dependencies" ? unit : { id: 4 },
+      product: mode === "unit" || reuse ? product : { id: 1 },
     };
     const stage = { ...target, expected_revision: 1, input };
     const { body } = await post("/lines/setup", stage);
@@ -326,3 +329,71 @@ function checkCloseGuards(database: Database, id: number) {
   key.nonce = "wrong";
   assert.equal(close().length, 0);
 }
+
+for (const mode of ["product", "dependencies"] as const) {
+  test(`release reuses ${mode === "product" ? "product and food" : "unit and location"}`, async (context) => {
+    const { routes, database, stock, states, approve, confirm, run, admin } =
+      await fixture(context, "attached", mode);
+    const creates = new Map<string, number>();
+    for (const [entity, id] of [
+      ["products", 1],
+      ["quantity_units", 4],
+      ["locations", 8],
+    ] as const) {
+      const path = `/objects/${entity}`;
+      const objectPath = `${path}/${id}`;
+      routes[path] = ({ body }: { body?: object }) => {
+        if (!body) return creates.has(entity) ? [routes[objectPath]] : [];
+        creates.set(entity, (creates.get(entity) ?? 0) + 1);
+        routes[objectPath] = {
+          ...(routes[`${path}/:id`] as object),
+          ...body,
+          id,
+          active: Number(entity !== "products"),
+        };
+        return { created_object_id: id };
+      };
+    }
+    await stock();
+    assert.deepEqual(states(), ["open5"]);
+    const ids = database
+      .prepare(
+        "SELECT unit_id, location_id, product_id, food_id FROM grocery_line_attachments",
+      )
+      .raw();
+    const expected = mode === "product" ? [null, null, 1, 2] : [4, 8, 1, 2];
+    assert.deepEqual(ids.all(), [expected]);
+    const product = "/objects/products/1";
+    routes[product] = { ...(routes[product] as object), active: 1 };
+    if (mode === "dependencies") {
+      const reset = "/api/pantry/connection/reset";
+      assert.ok((await approve()).snapshot_id);
+      assert.equal((await json(admin, reset, { replaced: true })).status, 200);
+      assert.deepEqual(ids.all(), []);
+      return;
+    }
+    assert.equal((await confirm(await approve())).status, 200);
+    await run();
+    assert.equal(creates.get("products"), 1);
+    assert.equal(
+      database.prepare("SELECT count(*) FROM foods").pluck().get(),
+      2,
+    );
+    assert.deepEqual(states(), ["stocked6"]);
+  });
+}
+
+test("migration 0068 preserves a 0067 attachment", async (context) => {
+  const { database } = await fixture(context, "attached");
+  const columns = ["unit_id", "location_id", "product_id", "food_id"];
+  const forget = "DELETE FROM schema_migrations WHERE name = ?";
+  database.prepare(forget).run("0068_grocery_attachment_reuse.sql");
+  for (const column of columns)
+    database.exec(`ALTER TABLE grocery_line_attachments DROP COLUMN ${column}`);
+  const read = database.prepare("SELECT * FROM grocery_line_attachments");
+  const before = read.get() as object;
+  assert.ok(before);
+  applyMigrations(database);
+  const newFields = Object.fromEntries(columns.map((column) => [column, null]));
+  assert.deepEqual(read.get(), { ...before, ...newFields });
+});
