@@ -7,6 +7,7 @@ import { releaseHeldEmail } from "../queries/release-held-email.ts";
 import { selectPerson } from "../queries/select-person.ts";
 import { selectReconcileEmail } from "../queries/select-reconcile-email.ts";
 import { updateEmailReconciliation } from "../queries/update-email-reconciliation.ts";
+import { entryNutritionKind } from "../questions/entry-nutrition.ts";
 import type { QuestionKind } from "../questions/kinds.ts";
 import { scaleQuestionKinds } from "../scale/ingest.ts";
 import { reconcileEmail } from "./reconcile.ts";
@@ -61,6 +62,7 @@ export function createOrderQuestionKinds({
   ] as const;
   return new Map([
     ...mealNutritionKinds,
+    ["entry_nutrition", entryNutritionKind(clock)],
     ...scaleQuestionKinds(clock),
     ...kinds.map(([name, answer]): [string, QuestionKind] => [
       name,

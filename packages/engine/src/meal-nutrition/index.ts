@@ -20,16 +20,17 @@ import { createQuestion, type QuestionKind } from "../questions/kinds.ts";
 type Meal = { service: string; name: string; chef: string | null };
 const provenanceSchema = zod.enum(["label", "estimated"]);
 const nutrient = zod.number().nonnegative();
-const labelAnswer = zod
-  .strictObject({
-    kcal: nutrient,
-    protein_g: nutrient,
-    carbs_g: nutrient,
-    fat_g: nutrient,
-    fiber_g: nutrient.optional(),
-    source: zod.string().trim().min(1),
-  })
-  .describe("Label values for one whole meal (1 meal), not per 100 g.");
+export const nutritionLabel = zod.strictObject({
+  kcal: nutrient,
+  protein_g: nutrient,
+  carbs_g: nutrient,
+  fat_g: nutrient,
+  fiber_g: nutrient.optional(),
+  source: zod.string().trim().min(1),
+});
+const labelAnswer = nutritionLabel.describe(
+  "Label values for one whole meal (1 meal), not per 100 g.",
+);
 
 export function mealKey(meal: Meal): string {
   // JSON escapes control characters, so the unit separator cannot occur in a component.

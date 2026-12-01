@@ -99,7 +99,27 @@ for (const mode of ["fallback", "access"] as const) {
       quantity: 2,
       revision: 1,
       delivery_date: "2026-01-02",
+      nutrition_state: "unknown",
     });
+    const { questions } = await (await admin.request("/api/questions")).json();
+    const question = questions.find(
+      ({ kind }: { kind: string }) => kind === "meal_nutrition",
+    );
+    const answered = await admin.request("/api/questions/answer", {
+      method: "POST",
+      body: JSON.stringify({
+        id: question.id,
+        answer: {
+          kcal: 400,
+          protein_g: 20,
+          carbs_g: 50,
+          fat_g: 10,
+          source: "Label",
+        },
+      }),
+    });
+    assert.equal(answered.status, 200);
+    assert.equal((await list())[0].nutrition_state, "known");
     let revision = 1;
     for (const changes of [
       { quantity: 3 },

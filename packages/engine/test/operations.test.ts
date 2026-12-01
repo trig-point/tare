@@ -81,6 +81,7 @@ test("registry constrains public and administrator operations and inventories ev
       "search_food_candidates",
       "add_source_food",
       "list_questions",
+      "ask_entry_nutrition",
       "answer_question",
       "log_signal",
       "log_activity",

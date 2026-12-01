@@ -41,6 +41,8 @@ export const orderOperations = [
   defineOperation({
     ...shared,
     name: "eat_meal",
+    description:
+      "Log meal kits from their order meal. If nutrition is missing, use its meal_nutrition question. Never estimate nutrition.",
     method: "POST",
     path: "/api/meals/eat",
     bodyLimit: 8192,
@@ -190,6 +192,7 @@ export const orderOperations = [
           quantity: zod.number().int().positive(),
           revision: zod.number().int().positive(),
           delivery_date: zod.string(),
+          nutrition_state: zod.enum(["known", "unknown"]),
         }),
       ),
     }),

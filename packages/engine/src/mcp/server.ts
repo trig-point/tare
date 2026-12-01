@@ -58,7 +58,13 @@ export function mountMcp(app: Hono<AuthEnv>, deps: OperationDependencies) {
     const ownerPersonId = identity.person?.id;
     if (ownerPersonId === undefined)
       throw new OperationError(401, "unauthenticated");
-    const server = new McpServer({ name: "tare", version: "1.0.0" });
+    const server = new McpServer(
+      { name: "tare", version: "1.0.0" },
+      {
+        instructions:
+          "Log meal kits from their order meal with eat_meal. Ask the owner through ask_entry_nutrition or the meal_nutrition question when label values are missing. Never estimate nutrition.",
+      },
+    );
     const transport = new StreamableHTTPTransport({
       sessionIdGenerator: randomUUID,
       // @hono/mcp 0.3.5 never frees request state in JSON-response mode.

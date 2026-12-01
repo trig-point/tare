@@ -34,14 +34,24 @@ test("MCP logs and edits intake and weights", async (context) => {
     return JSON.parse((await response.text()).split("data: ").at(-1) ?? "")
       .result;
   };
-  await rpc("initialize", {
+  const initialized = await rpc("initialize", {
     protocolVersion: "2025-11-25",
     capabilities: {},
     clientInfo: { name: "Example", version: "1" },
   });
+  assert.match(
+    initialized.instructions,
+    /eat_meal.*ask_entry_nutrition.*meal_nutrition.*Never estimate/,
+  );
   const tools = (await rpc("tools/list", {})).tools;
   const food = tools.find((tool: { name: string }) => tool.name === "log_food");
+  assert.match(
+    food.description,
+    /eat_meal.*ask_entry_nutrition.*Never estimate/,
+  );
   assert.match(food.description, /omit servings/);
+  const eat = tools.find((tool: { name: string }) => tool.name === "eat_meal");
+  assert.match(eat.description, /order meal.*meal_nutrition.*Never estimate/);
   assert.ok(food.inputSchema.properties.client_id);
   assert.ok(food.inputSchema.properties.source_food_id);
   const call = async (name: string, args: unknown) => {
@@ -80,11 +90,48 @@ test("MCP logs and edits intake and weights", async (context) => {
     kcal: 120,
   });
   assert.equal(logged.created, true);
+  const asked = await call("ask_entry_nutrition", {
+    entry_id: logged.entry.id,
+  });
+  assert.equal((await call("list_questions", {})).questions[0].id, asked.id);
+  assert.deepEqual(
+    await call("ask_entry_nutrition", { entry_id: logged.entry.id }),
+    asked,
+  );
+  const answer = {
+    kcal: 240,
+    protein_g: 16,
+    carbs_g: 28,
+    fat_g: 10,
+    source: "Label",
+  };
+  const rejected = await rpc("tools/call", {
+    name: "answer_question",
+    arguments: { id: asked.id, answer: { ...answer, kcal: 0 } },
+  });
+  assert.equal(rejected.isError, true);
+  assert.deepEqual(JSON.parse(rejected.content[0].text), {
+    error: { code: "invalid_answer" },
+  });
+  assert.equal(
+    await (
+      await setup.admin.request("/api/questions/answer", {
+        method: "POST",
+        body: JSON.stringify({ id: asked.id, answer }),
+      })
+    ).status,
+    200,
+  );
   const edited = await call("edit_intake", {
     id: logged.entry.id,
     portion_note: "Warm",
   });
   assert.equal(edited.entry.portion_note, "Warm");
+  const { kcal, protein_g, carbs_g, fat_g } = edited.entry;
+  assert.deepEqual(
+    { kcal, protein_g, carbs_g, fat_g },
+    { kcal: 120, protein_g: 8, carbs_g: 14, fat_g: 5 },
+  );
   assert.deepEqual(await call("delete_intake", { id: logged.entry.id }), {
     deleted: true,
     id: logged.entry.id,

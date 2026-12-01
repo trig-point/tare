@@ -48,6 +48,7 @@ export function Questions({
 
 const kindLabels: Record<string, string> = {
   meal_nutrition: "Meal label",
+  entry_nutrition: "Entry label",
   held_order_email: "Order email",
   order_late_list: "Late order",
   order_delivery_date: "Delivery date",
@@ -299,7 +300,11 @@ function useAnswer(person: number, question: Question, onAnswered: () => void) {
         list?.filter(({ id }) => id !== question.id),
       );
       onAnswered();
-      await refreshAnswered(client, person, weight_logged);
+      await refreshAnswered(
+        client,
+        person,
+        weight_logged || question.kind === "entry_nutrition",
+      );
     },
     // Someone else may have answered, or the save landed and its reply was lost.
     onError: (error) => {
@@ -307,7 +312,8 @@ function useAnswer(person: number, question: Question, onAnswered: () => void) {
         void refreshAnswered(
           client,
           person,
-          question.kind === "scale_implausible",
+          question.kind === "scale_implausible" ||
+            question.kind === "entry_nutrition",
         );
     },
   });
@@ -329,7 +335,8 @@ function QuestionForm({
   const disabled = !online || answer.isPending;
   return (
     <>
-      {question.kind === "meal_nutrition" ? (
+      {question.kind === "meal_nutrition" ||
+      question.kind === "entry_nutrition" ? (
         <LabelForm question={question} answer={answer} disabled={disabled} />
       ) : question.kind === "held_order_email" ? (
         <Choices
