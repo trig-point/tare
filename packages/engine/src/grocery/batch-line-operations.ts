@@ -251,13 +251,16 @@ export const groceryBatchLineOperations = [
       const line = lineLookup(input, context);
       if (line.draft.barcode) line.guard(line.draft.barcode.code);
       const { database } = context;
-      const resolve = (candidate: Candidates[number]) =>
-        candidate.source_food_id !== undefined
-          ? selectSourceFood(database, { id: candidate.source_food_id })
-          : selectSourceFoodByKey(database, {
-              source: "usda",
-              source_key: String(candidate.fdc_id),
-            });
+      const resolve = (candidate: Candidates[number]) => {
+        const { source_food_id } = candidate;
+        if (source_food_id !== undefined)
+          return selectSourceFood(database, { id: source_food_id });
+        if (candidate.source !== "usda") return invalid();
+        return selectSourceFoodByKey(database, {
+          source: candidate.source,
+          source_key: String(candidate.fdc_id),
+        });
+      };
       const candidate = staged(line.draft, input.choice);
       if (
         candidate.source === "usda" &&
