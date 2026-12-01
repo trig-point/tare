@@ -24,13 +24,17 @@ function decimalText(scaled: bigint) {
 export function orderAmount(scaled: bigint) {
   if (scaled <= 0n || scaled >= scale * 10n ** 21n) return null;
   const amount = Number(decimalText(scaled));
+  return matchesScaled(amount, scaled) ? amount : null;
+}
+
+function matchesScaled(amount: number, scaled: bigint) {
+  if (!Number.isFinite(amount) || amount <= 0) return false;
   const [decimal = "", exponent = "0"] = amount.toString().split("e");
   const [whole, fraction = ""] = decimal.split(".");
   const shift = 12 + Number(exponent) - fraction.length;
-  return shift >= 0 &&
-    BigInt(whole + fraction) * 10n ** BigInt(shift) === scaled
-    ? amount
-    : null;
+  return (
+    shift >= 0 && BigInt(whole + fraction) * 10n ** BigInt(shift) === scaled
+  );
 }
 
 export function receiptMatches(
@@ -42,15 +46,7 @@ export function receiptMatches(
   const matches = (scaled: readonly bigint[]) =>
     purchaseMatches(
       scaled.map((amount, index) =>
-        groceryStockLogSchema.parse({
-          ...add,
-          amount: decimalText(amount),
-          id: index + 1,
-          product_id: product,
-          transaction_id: "1",
-          transaction_type: "purchase",
-          undone: 0,
-        }),
+        receiptRow(add, product, amount, index + 1),
       ),
       product,
       add,
@@ -66,4 +62,47 @@ export function bestBefore(purchased: string, days: number | null) {
   expiry.setUTCDate(expiry.getUTCDate() + days);
   const text = expiry.toISOString().split("T")[0];
   return date.safeParse(text).success ? text : null;
+}
+
+function receiptRow(
+  add: AddStock,
+  product: number,
+  amount: bigint,
+  id: number,
+) {
+  return groceryStockLogSchema.parse({
+    ...add,
+    amount: decimalText(amount),
+    id,
+    product_id: product,
+    transaction_id: "1",
+    transaction_type: "purchase",
+    undone: 0,
+  });
+}
+
+export function exactGroupedReceipt(
+  add: AddStock,
+  product: number,
+  total: bigint,
+  split: readonly bigint[],
+) {
+  const single = receiptRow(add, product, total, 1);
+  return (
+    matchesScaled(add.amount, total) &&
+    purchaseMatches([single], product, add) &&
+    split.length > 0 &&
+    split.reduce((sum, amount) => sum + amount, 0n) === total &&
+    split.every((scaled, index) => {
+      const amount = orderAmount(scaled);
+      return (
+        amount !== null &&
+        purchaseMatches(
+          [receiptRow(add, product, scaled, index + 1)],
+          product,
+          { ...add, amount },
+        )
+      );
+    })
+  );
 }

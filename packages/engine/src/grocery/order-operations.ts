@@ -12,6 +12,9 @@ import {
   listGroceryOrder,
   listOrderInput,
   listOrderOutput,
+  previewGroceryOrder,
+  previewOrderInput,
+  previewOrderOutput,
 } from "./order-preview.ts";
 import {
   attachInput,
@@ -177,5 +180,15 @@ export const groceryOrderOperations = [
     "browser_and_agent",
     undefined,
     listOrderOutput,
+  ),
+  orderOperation(
+    "preview_grocery_order",
+    "/preview",
+    previewOrderInput,
+    (context, input, dependencies) =>
+      previewGroceryOrder({ ...context, ...dependencies }, input),
+    "browser",
+    undefined,
+    previewOrderOutput,
   ),
 ];

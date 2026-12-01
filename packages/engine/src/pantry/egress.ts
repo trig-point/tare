@@ -30,6 +30,7 @@ const groceryOperations = [
   "scan_grocery_line",
   "pick_grocery_line",
   "list_grocery_order",
+  "preview_grocery_order",
 ];
 export const isGroceryOperation = (name: string) =>
   groceryOperations.includes(name);
