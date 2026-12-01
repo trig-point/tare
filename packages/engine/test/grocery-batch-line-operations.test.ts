@@ -55,6 +55,7 @@ async function denied(
 async function setup(
   context: TestContext,
   mode: "access" | "fallback" = "fallback",
+  vendorProduct = product,
 ) {
   const identity = mode === "access" ? auth.accessConfig.identity : { mode };
   const config = { ...auth.accessConfig, identity, grocy };
@@ -63,7 +64,7 @@ async function setup(
     usda: createUsdaAdapter({ usdaApiKey: "fixture-key" }, { fetch }),
     off: createOffAdapter({
       userAgent: "Tare/1.0 (example@example.com)",
-      fetch: async () => Response.json({ status: 1, product }),
+      fetch: async () => Response.json({ status: 1, product: vendorProduct }),
     }),
   };
   const late = <Value extends object>(get: () => Value) =>
@@ -105,8 +106,9 @@ async function setup(
 }
 
 test("scan stages candidates and a pick outside them is refused", async (context) => {
-  const { post, initial, lookup } = await setup(context);
+  const { post, initial, lookup, database } = await setup(context);
   const scans = context.mock.method(lookup.off, "lookupBarcode");
+  const fetch = context.mock.method(lookup.usda, "fetchCandidate");
   const scanned = await post("scan", initial, barcode);
   assert.equal(scans.mock.calls[0]?.arguments[0], expanded);
   const batch = scanned.body.batch;
@@ -116,6 +118,13 @@ test("scan stages candidates and a pick outside them is refused", async (context
   const { source, source_food_id } = candidates[0];
   const pick = { choice: { source, source_food_id } };
   await denied(post("pick", batch, { choice }), 400, "invalid_request");
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.deepEqual(
+    database
+      .prepare("SELECT id FROM source_foods WHERE source = ?")
+      .all("usda"),
+    [],
+  );
   const picked = await post("pick", batch, pick);
   assert.equal(picked.body.batch.lines[0].draft.picked_source.kcal, 120);
   const rescanned = await post("scan", picked.body.batch, {
@@ -198,15 +207,19 @@ test("lookup miss is definite only with two clean vendor results", async (contex
   assert.ok(cached.blockers.includes("lookup_needs_label"));
 });
 
-test("USDA pick fetches an uncached choice once and reuses its row with USDA disabled", async (context) => {
-  const { post, initial, lookup, database, request } = await setup(context);
-  const fetch = context.mock.method(lookup.usda, "fetchCandidate");
+function stageUsda(database: Awaited<ReturnType<typeof setup>>["database"]) {
   const candidates = JSON.stringify([{ ...choice, name }]);
   database
     .prepare(
       "UPDATE grocery_batch_lines SET draft = json_set(draft, '$.candidates', json(?))",
     )
     .run(candidates);
+}
+
+test("USDA pick fetches an uncached choice once and reuses its row with USDA disabled", async (context) => {
+  const { post, initial, lookup, database, request } = await setup(context);
+  const fetch = context.mock.method(lookup.usda, "fetchCandidate");
+  stageUsda(database);
   const picked = await post("pick", initial, { choice });
   assert.ok(picked.body.batch.lines[0].blockers.includes("missing_kcal"));
   const confirmed = await post("draft", picked.body.batch, {
@@ -287,6 +300,119 @@ test("a revision change during lookup is refused without another vendor call or 
     held.mock.restore();
   }
   assert.equal(off.mock.callCount(), 0);
+});
+
+test("scan and pick trim a 300-character vendor name", async (context) => {
+  const vendorName = `${"Example ".repeat(37)}food`;
+  const { initial, post } = await setup(context, "fallback", {
+    ...product,
+    product_name: vendorName,
+  });
+  const scanned = await post("scan", initial, barcode);
+  assert.equal(scanned.status, 200);
+  const { batch } = scanned.body;
+  const [candidate] = batch.lines[0].draft.candidates;
+  assert.equal(candidate.name, vendorName.slice(0, 255));
+  const { source, source_food_id } = candidate;
+  const picked = await post("pick", batch, {
+    choice: { source, source_food_id },
+  });
+  assert.equal(picked.status, 200);
+  assert.equal(
+    picked.body.batch.lines[0].draft.picked_source.name,
+    candidate.name,
+  );
+});
+
+for (const vendor of ["fetchCandidate", "lookupBarcode"] as const)
+  test(`a revision change during ${vendor} prevents draft and cache writes`, async (context) => {
+    const { initial, request, post, lookup, database } = await setup(context);
+    let batch = initial;
+    const hold = <Result>(reply: () => Promise<Result>) => {
+      const reached = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      return {
+        reached: reached.promise,
+        release: release.resolve,
+        async reply() {
+          reached.resolve();
+          await release.promise;
+          return reply();
+        },
+      };
+    };
+    for (const change of ["line", "batch", "reset"]) {
+      if (vendor === "fetchCandidate") stageUsda(database);
+      const pick = hold(() => realFetch(choice.fdc_id));
+      const scan = hold(() => realScan(expanded));
+      const realFetch = lookup.usda.fetchCandidate;
+      const realScan = lookup.off.lookupBarcode;
+      const mock =
+        vendor === "fetchCandidate"
+          ? context.mock.method(lookup.usda, vendor, pick.reply)
+          : context.mock.method(lookup.off, vendor, scan.reply);
+      const pending =
+        vendor === "fetchCandidate"
+          ? post("pick", batch, { choice })
+          : post("scan", batch, barcode);
+      const held = vendor === "fetchCandidate" ? pick : scan;
+      await held.reached;
+      try {
+        if (change === "reset")
+          database.exec("UPDATE pantry_connection SET reset_required = 1");
+        else {
+          const edit =
+            change === "line" ? {} : { line: null, line_revision: null };
+          const edited = await post("draft", batch, {
+            ...edit,
+            fields: { name: "Example revised line" },
+          });
+          assert.equal(edited.status, 200);
+          batch = edited.body.batch;
+        }
+        const before = await request();
+        held.release();
+        const code =
+          change === "reset"
+            ? "grocery_connection_changed"
+            : "grocery_batch_changed";
+        await denied(pending, 409, code);
+        assert.deepEqual(await request(), before);
+        assert.deepEqual(
+          database.prepare("SELECT id FROM source_foods").all(),
+          [],
+        );
+      } finally {
+        held.release();
+        mock.mock.restore();
+      }
+    }
+  });
+
+test("scan and pick refuse unsafe vendor names before writing evidence", async (context) => {
+  const secret = "invented-vendor-secret";
+  const { initial, post, request, config, database } = await setup(
+    context,
+    "fallback",
+    { ...product, product_name: secret },
+  );
+  config.usdaApiKey = secret;
+  await denied(post("scan", initial, barcode), 400, "grocery_text_refused");
+  assert.deepEqual((await request()).body.batch, initial);
+  database.prepare("UPDATE source_foods SET name = ?").run(name);
+  const scanned = await post("scan", initial, barcode);
+  assert.equal(scanned.status, 200);
+  const { batch } = scanned.body;
+  const [{ source, source_food_id }] = batch.lines[0].draft.candidates;
+  database
+    .prepare("UPDATE source_foods SET name = ? WHERE id = ?")
+    .run(secret, source_food_id);
+  await denied(
+    post("pick", batch, { choice: { source, source_food_id } }),
+    400,
+    "grocery_text_refused",
+  );
+  assert.deepEqual((await request()).body.batch, batch);
 });
 
 test("egress refuses before lookup and withholds a batch when a key is configured later", async (context) => {

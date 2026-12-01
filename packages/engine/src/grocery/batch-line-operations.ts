@@ -49,6 +49,8 @@ type Candidates = NonNullable<Draft["candidates"]>;
 type Choice = z.output<typeof choiceSchema>;
 type Lookup = NonNullable<Draft["lookup"]>;
 
+const evidenceName = (name: string) => name.trim().slice(0, 255);
+
 function invalid(): never {
   throw new OperationError(400, "invalid_request");
 }
@@ -157,7 +159,13 @@ function lineLookup(
     fields: z.input<typeof fieldsSchema>,
   ) => {
     const candidates: Candidates = [];
-    for (const { source, source_food_id, source_key, name } of result.foods) {
+    for (const {
+      source,
+      source_food_id,
+      source_key,
+      name: sourceName,
+    } of result.foods) {
+      const name = evidenceName(sourceName);
       if (source === "off") candidates.push({ source, source_food_id, name });
       else {
         const fdc_id = Number(source_key);
@@ -281,6 +289,7 @@ export const groceryBatchLineOperations = [
           .strip()
           .safeParse({
             ...row,
+            name: evidenceName(row.name),
             source_food_id: row.id,
           });
         return { picked_source: picked.success ? picked.data : invalid() };
