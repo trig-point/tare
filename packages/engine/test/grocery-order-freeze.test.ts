@@ -99,7 +99,9 @@ test("confirmation stores only the re-derived plans and leaves waiting lines ope
   const reply = await confirm(input);
   assert.equal(reply.status, 200);
   const output = confirmOrderOutput.parse(reply.body);
-  const { plan_hash } = output.plans[0];
+  const [plan] = output.plans;
+  assert.ok(plan);
+  const { plan_hash } = plan;
   assert.deepEqual(output, {
     freeze_id: 1,
     plans: [{ number: 1, line_ids: ["line-0"], plan_hash }],
