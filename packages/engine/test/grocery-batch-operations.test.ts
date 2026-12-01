@@ -69,12 +69,18 @@ for (const mode of ["access", "fallback"] as const)
   test(`batch routes enforce owner and availability in ${mode}`, async (context) => {
     const fixture = await setup(context, mode);
     const unavailable = await setup(context, mode, false);
+    const initial = await fixture.draft();
+    const removal = { ...version(initial), line: 1, line_revision: 1 };
+    assert.deepEqual(
+      await json(fixture.member, `${path}/remove`, removal),
+      error(404, "grocery_not_found"),
+    );
     const denied = await json(fixture.member, path);
     assert.deepEqual(denied, error(404, "grocery_not_found"));
     const missing = await unavailable.request();
     assert.deepEqual(missing, error(503, "pantry_unavailable"));
     for (const action of ends) {
-      const batch = await fixture.draft();
+      const batch = action === ends[0] ? initial : await fixture.draft();
       const state = action === "discard" ? "discarded" : "closed";
       const ended = await fixture.request(`/${action}`, version(batch));
       const body = { batch_id: batch.id, state };

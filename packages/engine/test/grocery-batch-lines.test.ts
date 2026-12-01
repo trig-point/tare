@@ -112,8 +112,15 @@ test("public drafts refuse internal evidence and fingerprints", () => {
 });
 
 test("model cannot set, overwrite, clear or remove browser-owned data", (context) => {
-  const { draft, read, edit } = fixture(context);
-  const before = draft();
+  const { draft, read, edit, database } = fixture(context);
+  draft({ fields: {} });
+  database.exec(
+    "UPDATE grocery_batch_lines SET draft = json_set(draft, '$.food_id', NULL)",
+  );
+  edit({ writer: "model", fields: { amount: 200 } });
+  edit({ writer: "wrapper", fields: { grocy_product_id: 1 } });
+  assert.equal(read()?.lines[0]?.draft.food_id, null);
+  const confirmed = edit({ fields: { amount: 200 } });
   for (const patch of [
     { writer: "model", fields: { kcal: 10 } },
     { writer: "model", fields: { kcal: null } },
@@ -127,7 +134,7 @@ test("model cannot set, overwrite, clear or remove browser-owned data", (context
     assert.throws(() => edit({ writer: "model", fields: { amount } }), {
       code: "grocery_field_sticky",
     });
-  assert.deepEqual(read(), before);
+  assert.deepEqual(read(), confirmed);
 });
 
 test("only current unheld draft state is eligible after evidence resolves ambiguity", (context) => {
@@ -259,10 +266,8 @@ test("receipt suggestions and invalid dates block readiness", (context) => {
   ]);
   const confirmed = edit({ fields });
   assert.deepEqual(confirmed.lines[0]?.blockers, ["dates_need_confirmation"]);
-  assert.equal(
-    edit({ fields: { purchased_date: "2026-01-01" } }).lines[0]?.eligible,
-    true,
-  );
+  const dated = edit({ fields: { purchased_date: "2026-01-01" } });
+  assert.ok(dated.lines[0]?.eligible);
   for (const [purchased_date, best_before_date, blocker] of [
     [undefined, "never", "dates_need_confirmation"],
     ["2026-01-02", "never", "future_purchase_date"],
@@ -298,19 +303,15 @@ test("conversion fallback requires both a confirmed unit and a confirmed ratio",
   const blockers = (patch: Parameters<typeof edit>[0]) =>
     edit(patch).lines[0]?.blockers.includes("unit_needs_browser_entry");
   draft({ fields: { ...fields, stock_intent }, evidence: { label } });
-  assert.equal(blockers({}), true);
-  assert.equal(
+  assert.ok(blockers({}));
+  assert.ok(
     blockers({
       fields: { quantity_per_serving: null },
       evidence: { stock_confirmation },
     }),
-    true,
   );
-  assert.equal(
-    edit({ fields: { quantity_per_serving: 1 } }).lines[0]?.eligible,
-    true,
-  );
-  assert.equal(blockers({ fields: { amount: 201 } }), true);
+  assert.ok(edit({ fields: { quantity_per_serving: 1 } }).lines[0]?.eligible);
+  assert.ok(blockers({ fields: { amount: 201 } }));
 });
 
 test("remove affects one unreserved draft and refuses held lines", (context) => {
@@ -424,25 +425,26 @@ test("K1 a rescan requires kcal confirmed for the replacement food", (context) =
 });
 
 test("K1 kcal entered on a bare scan follows that scan into its first evidence", (context) => {
-  const { draft, edit, read, database } = fixture(context);
   const barcode = { code: "123456000070", amount: 1 };
   const unknown = { ...label, kcal: null, protein_g: 2 };
-  draft({ fields: { barcode, kcal: 150 } });
-  assert.ok(edit({ fields, evidence: { label: unknown } }).lines[0]?.eligible);
+  const smaller = { ...unknown, serving_size: 50 };
   for (const evidence of [
-    { picked_source: { ...pick, kcal: null, protein_g: 2 } },
-    { manual_nutrients: { ...manual, kcal: null, protein_g: 2 } },
+    { label: smaller },
+    { picked_source: { ...smaller, source_food_id: pick.source_food_id } },
+    { manual_nutrients: { ...unknown, provenance: manual.provenance } },
   ]) {
-    edit({ fields: { kcal: 150 }, evidence: { label: unknown } });
-    const line = edit({ fields: { quantity_per_serving: 100 }, evidence })
-      .lines[0];
-    assert.deepEqual(line?.blockers, ["missing_kcal"]);
+    const { draft, edit, read, database } = fixture(context);
+    draft({ fields: { barcode, kcal: 150 } });
+    const attached = edit({ fields, evidence: { label: unknown } });
+    assert.ok(attached.lines[0]?.eligible);
+    edit({ fields: { quantity_per_serving: 100 }, evidence });
+    assert.deepEqual(read()?.lines[0]?.blockers, ["missing_kcal"]);
+    assert.ok(edit({ fields: { kcal: 150 } }).lines[0]?.eligible);
+    database.exec(
+      "UPDATE grocery_batch_lines SET draft = json_remove(draft, '$.kcal_fingerprint')",
+    );
+    assert.ok(read()?.lines[0]?.blockers.includes("missing_kcal"));
   }
-  edit({ fields: { kcal: 150 } });
-  database.exec(
-    "UPDATE grocery_batch_lines SET draft = json_remove(draft, '$.kcal_fingerprint')",
-  );
-  assert.ok(read()?.lines[0]?.blockers.includes("missing_kcal"));
 });
 
 function estimatedFood(
@@ -689,8 +691,10 @@ test("R3-1 a stale ratio cannot confirm a different identity", (context) => {
     const owned = estimatedFood(database, userId);
     const deleted =
       id === "R3-1a" ? estimatedFood(database, userId) : undefined;
-    const food_id = id === "R3-1b" ? owned : deleted;
-    draft({ fields: { ...fields, barcode, ...(food_id && { food_id }) } });
+    const food_id = deleted ?? owned;
+    assert.ok(
+      draft({ fields: { ...fields, barcode, food_id } }).lines[0]?.eligible,
+    );
     if (deleted)
       database.prepare("DELETE FROM foods WHERE id = ?").run(deleted);
     const rescanned = { ...barcode, code: "123456000071" };
@@ -699,11 +703,10 @@ test("R3-1 a stale ratio cannot confirm a different identity", (context) => {
         ? { fields: { food_id: owned } }
         : id === "R3-1b"
           ? { evidence: { picked_source: pick } }
-          : { fields: { stock_intent: stock(), barcode: rescanned } };
-    assert.ok(
-      edit(next).lines[0]?.blockers.includes(
-        "serving_quantity_needs_confirmation",
-      ),
+          : { fields: { food_id, stock_intent: stock(), barcode: rescanned } };
+    assert.deepEqual(
+      edit(next).lines[0]?.blockers,
+      ["serving_quantity_needs_confirmation"],
       id,
     );
   }

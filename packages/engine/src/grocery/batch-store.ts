@@ -355,9 +355,9 @@ function mergeDraft(
   Object.assign(draft, internal.data);
   for (const key of foodFields) {
     if (key === foodSource && draft[key] != null) continue;
-    if (writer !== "browser" && Object.hasOwn(draft, key))
+    if (writer === "browser") clear(key);
+    else if (draft[key] != null)
       throw new OperationError(409, "grocery_field_sticky", {}, [key]);
-    clear(key);
   }
 
   if (
@@ -387,21 +387,31 @@ function mergeDraft(
         )))
   )
     throw new OperationError(400, "invalid_request");
+  const promoteKcal =
+    !previousSource &&
+    foodSource &&
+    !barcodeChanged &&
+    provenance.kcal === "browser" &&
+    draft.kcal != null;
   if (
     writer === "browser" &&
     (parsed.data.quantity_per_serving !== undefined ||
       stock_confirmation ||
-      parsed.data.kcal !== undefined)
+      parsed.data.kcal !== undefined ||
+      promoteKcal)
   ) {
     const { owned, live } = resolve(draft);
-    const { fingerprint, kcalFingerprints } = confirmationInputs(
-      { draft, provenance },
-      owned,
-      live,
-    );
+    const { fingerprint, kcalFingerprint, scanKcalFingerprint } =
+      confirmationInputs({ draft, provenance }, owned, live);
     if (parsed.data.kcal !== undefined)
       draft.kcal_fingerprint =
-        parsed.data.kcal === null ? undefined : kcalFingerprints[0];
+        parsed.data.kcal === null ? undefined : kcalFingerprint;
+    else if (
+      promoteKcal &&
+      scanKcalFingerprint &&
+      draft.kcal_fingerprint === scanKcalFingerprint
+    )
+      draft.kcal_fingerprint = kcalFingerprint;
     if (stock_confirmation) draft.stock_fingerprint = fingerprint ?? undefined;
     if (parsed.data.quantity_per_serving !== undefined)
       draft.ratio_fingerprint =

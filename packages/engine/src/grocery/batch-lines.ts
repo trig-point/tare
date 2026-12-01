@@ -139,22 +139,24 @@ export function confirmationInputs(
     food.serving_size,
     food.serving_unit,
   ];
-  const kcalFingerprints = [];
-  if (foodIdentity)
-    kcalFingerprints.push(
-      hash(
+  const scanKcalFingerprint = barcode
+    ? hash("sha256", JSON.stringify([barcode]))
+    : undefined;
+  const kcalFingerprint = foodIdentity
+    ? hash(
         "sha256",
         JSON.stringify([
           barcode,
           foodIdentity,
           food === label ? "label" : food === manual ? "manual" : null,
         ]),
-      ),
-    );
-  if (barcode && (!draft.food_id || owned))
-    kcalFingerprints.push(hash("sha256", JSON.stringify([barcode])));
+      )
+    : draft.food_id
+      ? undefined
+      : scanKcalFingerprint;
+  const kcalInputs = { kcalFingerprint, scanKcalFingerprint };
   if (!food?.serving_size || !food.serving_unit || !intent || bindingChanged)
-    return { food, fingerprint: null, bindingChanged, kcalFingerprints };
+    return { food, fingerprint: null, bindingChanged, ...kcalInputs };
   const identity = [
     ...(foodIdentity ?? []),
     barcode,
@@ -165,7 +167,7 @@ export function confirmationInputs(
     food,
     fingerprint: hash("sha256", JSON.stringify(identity)),
     bindingChanged,
-    kcalFingerprints,
+    ...kcalInputs,
   };
 }
 
@@ -183,7 +185,7 @@ export function lineReadiness(
   const { today, current, owned, live, conflicts, overlaps } = context;
   const { draft, provenance } = line;
   const blockers = [...conflicts];
-  const { food, fingerprint, bindingChanged, kcalFingerprints } =
+  const { food, fingerprint, bindingChanged, kcalFingerprint } =
     confirmationInputs(line, owned, live);
   if (bindingChanged && (line.state === "draft" || line.state === "ready"))
     blockers.push("binding_changed");
@@ -203,7 +205,7 @@ export function lineReadiness(
     provenance.kcal === "browser" &&
     draft.kcal != null &&
     draft.kcal_fingerprint !== undefined &&
-    kcalFingerprints.includes(draft.kcal_fingerprint) &&
+    draft.kcal_fingerprint === kcalFingerprint &&
     (!owned || draft.kcal === 0);
   const kcal = overrideKcal ? draft.kcal : food?.kcal;
   if (typeof kcal !== "number" || !Number.isFinite(kcal))
