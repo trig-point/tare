@@ -38,6 +38,7 @@ const groceryOperations = [
   "attach_grocery_line_label",
   "set_grocery_line_nutrients",
   "confirm_grocery_line_stock_unit",
+  "confirm_grocery_order",
 ];
 export const isGroceryOperation = (name: string) =>
   groceryOperations.includes(name);

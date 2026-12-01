@@ -36,6 +36,7 @@ export interface AppOptions {
   pantry?: PantryService;
   grocery?: GroceryService;
   groceryOrderIssuers?: GroceryOrderIssuers;
+  linkedFreeze?: boolean;
   shopping?: ShoppingService;
   stock?: PantryStock;
   database: Database;

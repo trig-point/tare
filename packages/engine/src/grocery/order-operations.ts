@@ -9,6 +9,11 @@ import {
 } from "../operations/registry.ts";
 import { configuredEgressPredicate } from "../pantry/egress.ts";
 import {
+  confirmGroceryOrder,
+  confirmOrderInput,
+  confirmOrderOutput,
+} from "./order-freeze.ts";
+import {
   listGroceryOrder,
   listOrderInput,
   listOrderOutput,
@@ -90,6 +95,7 @@ function orderOperation<
           timezone: config.timezone,
           now: clock.now().toISOString(),
           enabled: context.groceryOrderIssuers,
+          freezeEnabled: context.linkedFreeze,
         },
         input,
         {
@@ -190,5 +196,15 @@ export const groceryOrderOperations = [
     "browser",
     undefined,
     previewOrderOutput,
+  ),
+  orderOperation(
+    "confirm_grocery_order",
+    "/confirm",
+    confirmOrderInput,
+    (context, input, dependencies) =>
+      confirmGroceryOrder({ ...context, ...dependencies }, input),
+    "browser",
+    undefined,
+    confirmOrderOutput,
   ),
 ];
