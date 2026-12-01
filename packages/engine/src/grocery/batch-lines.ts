@@ -159,7 +159,8 @@ export function confirmationInputs(
           food === label ? "label" : food === manual ? "manual" : null,
         ]),
       )
-    : draft.food_id
+    : draft.food_id ||
+        (draft.picked_source && provenance.picked_source === "operator_pick")
       ? undefined
       : scanKcalFingerprint;
   const kcalInputs = { kcalFingerprint, scanKcalFingerprint };
