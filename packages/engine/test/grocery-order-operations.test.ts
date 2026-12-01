@@ -91,6 +91,7 @@ test("Access service credentials edit through HTTP and MCP, and cannot ignore", 
       "record_grocery_order",
       "amend_grocery_order",
       "stage_grocery_setup",
+      "list_grocery_order",
     ]);
   }
   for (const name of names)

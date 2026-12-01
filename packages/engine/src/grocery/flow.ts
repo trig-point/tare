@@ -76,7 +76,8 @@ export const groceryPlan = legacyGroceryPlan.extend({
 });
 type Input = z.output<typeof groceryInput>;
 type Plan = z.output<typeof groceryPlan>;
-const canonical = (plan: Plan) => JSON.stringify(groceryPlan.parse(plan));
+export const canonical = (plan: Plan) =>
+  JSON.stringify(groceryPlan.parse(plan));
 export const addOf = (plan: Plan, locationId: number) => ({
   amount: plan.amount,
   best_before_date:
@@ -270,6 +271,7 @@ export function createGroceryService({
     input: Input,
     options?: OperationOptions,
     linked = false,
+    checkProductLocation = false,
   ) {
     admit(userId);
     const row = readConnection(database);
@@ -342,6 +344,11 @@ export function createGroceryService({
       flag("product_tare", product.id);
     else if (!("id" in input.unit) || product.qu_id_stock !== input.unit.id)
       flag("unit_mismatch", product.qu_id_stock);
+    else if (
+      checkProductLocation &&
+      (!("id" in input.location) || product.location_id !== input.location.id)
+    )
+      flag("product_changed", product.id);
     const format = options?.trustedBarcodeFormat;
     let barcode =
       !linked && input.barcode
@@ -1080,8 +1087,23 @@ export function createGroceryService({
     propose: (userId: number, input: Input, options?: OperationOptions) =>
       track(propose(userId, input, options)),
     hasLineEvidence: mapping.hasLineEvidence,
-    proposeLinked: (userId: number, input: Input, options?: OperationOptions) =>
-      track(propose(userId, input, options, true)),
+    async productLocation(
+      userId: number,
+      productId: number,
+      options: OperationOptions,
+    ) {
+      admit(userId);
+      const product = await track(
+        maybe(client.product(owner, productId, options)),
+      );
+      return product?.location_id ?? null;
+    },
+    proposeLinked: (
+      userId: number,
+      input: Input,
+      options?: OperationOptions,
+      checkProductLocation = false,
+    ) => track(propose(userId, input, options, true, checkProductLocation)),
     status: (userId: number, mutationId?: string) =>
       track(status(userId, mutationId)),
     execute,

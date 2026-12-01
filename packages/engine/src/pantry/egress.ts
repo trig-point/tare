@@ -27,6 +27,7 @@ const groceryOperations = [
   "attach_grocery_setup",
   "detach_grocery_setup",
   "scan_grocery_order_line",
+  "list_grocery_order",
 ];
 export const isGroceryOperation = (name: string) =>
   groceryOperations.includes(name);
