@@ -166,7 +166,13 @@ export async function agentCompletion(
       reply: message.content ?? "",
       calls,
     };
-    return unsafe(JSON.stringify(result)) ? { status: "agent_failed" } : result;
+    const strings = [
+      result.reply,
+      ...result.calls.flatMap(({ wire }) => [wire.id, wire.function.arguments]),
+    ];
+    return strings.some(unsafe) || unsafe(JSON.stringify(result))
+      ? { status: "agent_failed" }
+      : result;
   } catch (error) {
     discardBody(response);
     const invalid =

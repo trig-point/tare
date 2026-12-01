@@ -18,11 +18,9 @@ import { test } from "./support/hang-ceiling.ts";
   const unsafe = configuredEgressPredicate(config);
   const invalid = { status: "agent_invalid_response" };
   const signal = () => new AbortController().signal;
-  const callFor = (name = "find_food", args = '{"line":1}', id = "tool") =>
-    ({ id, type: "function", function: { name, arguments: args } });
+  const callFor = (name = "find_food", args = '{"line":1}', id = "tool") => ({ id, type: "function", function: { name, arguments: args } });
   const call = callFor();
-  const choice = (finish_reason: string, message: object) =>
-    ({ finish_reason, message: { role: "assistant", ...message } });
+  const choice = (finish_reason: string, message: object) => ({ finish_reason, message: { role: "assistant", ...message } });
   const envelope = (...choices: unknown[]) => Response.json({ choices });
   const text = (content = "Ready") => envelope(choice("stop", { content }));
   const tools = (...tool_calls: unknown[]) => envelope(choice("tool_calls", { tool_calls }));
@@ -37,9 +35,9 @@ import { test } from "./support/hang-ceiling.ts";
     for (const status of [500, 429, 302]) {
       const requests: { url: string; init: RequestInit }[] = [];
       const canceled = Promise.withResolvers<void>();
-      const stream = new ReadableStream({ cancel: canceled.resolve });
       const result = await complete(async (url, init) => {
         requests.push({ url: String(url), init: init ?? {} });
+        const stream = new ReadableStream({ cancel: canceled.resolve });
         return new Response(stream, { status, headers: { Location: "/other" } });
       });
       assert.equal(result.status, status === 429 ? "agent_rate_limited" : "agent_failed");
@@ -122,8 +120,7 @@ import { test } from "./support/hang-ceiling.ts";
   test("9: the separate agent trio is all-or-none", () => {
     assert.equal(load({}).agentModel, null);
     assert.deepEqual(load(settings).agentModel, {
-      baseURL: "http://127.0.0.1:1234/v1/", model: "fixture-model",
-      apiKey: "invented-agent-placeholder",
+      baseURL: "http://127.0.0.1:1234/v1/", model: "fixture-model", apiKey: "invented-agent-placeholder",
     });
     for (const name of Object.keys(settings))
       assert.throws(() => load({ ...settings, [name]: " " }), {
@@ -145,6 +142,18 @@ import { test } from "./support/hang-ceiling.ts";
     assert.equal((await send(model, fetcher, [model.apiKey])).status, "agent_failed");
     assert.equal((await send({ ...model, baseURL: model.baseURL + model.apiKey }, fetcher)).status, "agent_failed");
     assert.equal(sends, 0);
+  });
+  const quoted = { ...model, apiKey: 'fixture-"quote\\key' };
+  const twiceEscaped = [1, 2].reduce((value) => JSON.stringify(value).slice(1, -1), quoted.apiKey);
+  for (const [label, response] of [
+    ["text", text(twiceEscaped)], ["id", tools(callFor("find_food", '{"line":1}', twiceEscaped))],
+  ] as const) test(`13 direct ${label}: refuses the twice-escaped key`, async () =>
+    assert.equal((await send(quoted, async () => response)).status, "agent_failed"));
+  test("13 raw: refuses a key in an unused envelope field", async () =>
+    assert.equal((await receive(Response.json({ ...await text().json(), id: model.apiKey }))).status, "agent_failed"));
+  test("6 stop: requires string content", async () => {
+    for (const message of [{ content: null }, {}])
+      assert.deepEqual(await receive(envelope(choice("stop", message))), invalid);
   });
   const escaped = model.apiKey.replace(/^i/, "\\u0069");
   const rawText = `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"${escaped}"}}]}`;
@@ -177,14 +186,11 @@ import { test } from "./support/hang-ceiling.ts";
     for (const key of ["fixture-grocy", "fixture-order", "fixture-vision", "fixture-usda", model.apiKey]) assert.ok(predicate(key));
   });
   test("13c: scans decoded argument strings containing a quoted key", async () => {
-    const apiKey = 'fixture-"quote\\key';
-    const name = `${apiKey} ${apiKey}`;
-    const probe = update({ name });
-    probe.function.arguments = probe.function.arguments.replaceAll("fixture", "\\u0066ixture");
-    const custom = { ...model, apiKey };
-    const guard = configuredEgressPredicate({ ...config, agentModel: custom });
+    const name = `${quoted.apiKey} ${quoted.apiKey}`;
+    const args = JSON.stringify({ line: 1, fields: { name } }).replaceAll("fixture", "\\u0066ixture");
+    const guard = configuredEgressPredicate({ ...config, agentModel: quoted });
     const inspect = (value: string) => value === name && guard(value);
-    const result = await agentCompletion(custom, [], inspect, signal(), 30_000, async () => tools(probe));
+    const result = await agentCompletion(quoted, [], inspect, signal(), 30_000, async () => tools(callFor("update_line", args)));
     assert.equal(result.status, "agent_failed");
   });
 }
