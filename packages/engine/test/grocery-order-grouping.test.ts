@@ -40,7 +40,7 @@ const descriptors = {
 };
 
 async function fixture(context: Parameters<typeof mappingHarness>[0]) {
-  const harness = await mappingHarness(context, "access", enabled);
+  const harness = await mappingHarness(context, "access", enabled, true);
   const post = async (suffix: string, body: unknown) => {
     const result = await json(harness.admin, root + suffix, body);
     assert.equal(result.status, 200, JSON.stringify(result.body));
@@ -58,9 +58,10 @@ async function fixture(context: Parameters<typeof mappingHarness>[0]) {
       index: number,
       input: object,
       stock_per_unit = "1",
+      key = identity,
     ) => {
       const target = {
-        ...identity,
+        ...key,
         expected_revision: revision,
         source_line_id: `line-${index}`,
       };
@@ -157,7 +158,8 @@ test("mapped rows group in stored order and the hash binds fresh evidence and se
 });
 
 test("sibling refusals keep the earliest row and distinguish creates, food and overlap", async (context) => {
-  const { attach, preview, record, routes } = await fixture(context);
+  const { attach, preview, record, routes, post, admin, database } =
+    await fixture(context);
   await record(
     ...Array.from({ length: 7 }, (_, index) => ({
       ...orderLine(index, "0.1"),
@@ -212,6 +214,23 @@ test("sibling refusals keep the earliest row and distinguish creates, food and o
       "sibling_overlap",
     ],
   );
+  const first = selection(15, 6, 5, 4, 3, 2, 1, 0);
+  const { snapshot_id, snapshot_hash } = body;
+  await post("/confirm", { ...first, snapshot_id, snapshot_hash });
+  const key = { ...identity, source_order_id: "receipt-2" };
+  await post("", { ...orderPayload, ...key, lines: [orderLine(0)] });
+  const product = { create: { name: "Example pouch" } };
+  const other = { ...descriptors, unit: creations.unit, product };
+  await attach(1, 0, other, "1", key);
+  const second = { ...selection(3, 0), ...key };
+  const token = await post("/preview", second);
+  const { snapshot_id: id, snapshot_hash: hash } = token;
+  const input = { ...second, snapshot_id: id, snapshot_hash: hash };
+  const reply = await json(admin, `${root}/confirm`, input);
+  assert.equal(reply.status, 409);
+  assert.equal(reply.body.error?.code, "grocery_order_overlap");
+  const count = database.prepare("SELECT count(*) FROM grocery_freezes");
+  assert.equal(count.pluck().get(), 1);
 });
 
 test("split receipt totals must agree at scale 1e12, including amounts a float sum accepts", () => {

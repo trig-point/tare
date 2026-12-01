@@ -1372,7 +1372,6 @@ test("reserved requests refuse a recorded decision before replay", async (contex
     assert.throws(decide, reservedGrocery);
   }
 });
-
 test("startup recovers reserved claims and reserved requests do not crowd public results", async (context) => {
   const { admin, member, database, wired, status, fake, tables, propose } =
     await runner(context);
@@ -1383,37 +1382,34 @@ test("startup recovers reserved claims and reserved requests do not crowd public
   const id = newRunnerId();
   fake.routes["/objects/stock_log"] = new Response(null, { status: 503 });
   await service.executeReserved(userId, { mutation_id: id, plan });
-  const requestId = store.readGrocery(database, userId, id)?.request.id;
-  assert.ok(requestId);
-  const step = { request_id: requestId, number: 1 };
+  const request = store.readGrocery(database, userId, id);
+  assert.ok(request);
+  const step = { request_id: request.request.id, number: 1 };
   const evidence = { product_id: 1, stock_log_max: 0 };
   assert.ok(store.claimGroceryStep(database, step, clock, evidence));
   recoverRequests(database, clock);
   const uncertain = { state: "uncertain", reason: "restarted" };
   const expected = { request: { state: "open" }, steps: [uncertain] };
-  assert.partialDeepStrictEqual(
-    store.readGrocery(database, userId, id),
-    expected,
-  );
+  const recovered = store.readGrocery(database, userId, id);
+  assert.partialDeepStrictEqual(recovered, expected);
   const abandon = { mutation_id: mutation(1), request_mutation_id: id };
   assert.throws(() => service.abandon(userId, abandon), reservedGrocery);
   const memberFood = (scope: Parameters<typeof insertOwnedFood>[0]) =>
     insertOwnedFood(scope, member.user.id, ownedFoodValues(rice.food.create));
   const food = writeTransaction(database, memberFood);
-  const clone = database.prepare(`
-    INSERT INTO grocery_requests (user_id, mutation_id, plan_hash, plan, generation, url, username,
+  const clone =
+    database.prepare(`INSERT INTO grocery_requests (user_id, mutation_id, plan_hash, plan, generation, url, username,
       restore_nonce, food_id, food_fingerprint, state, created_at, updated_at)
     SELECT ?, ?, plan_hash, plan, generation, url, username, restore_nonce,
       coalesce(?, food_id), food_fingerprint, state, created_at, updated_at
-    FROM grocery_requests WHERE id = 1
-  `);
+    FROM grocery_requests WHERE id = 1`);
   for (let index = 1; index < 100; index++)
     clone.run(userId, newRunnerId(), null);
   const mutation_id = mutation(1);
   clone.run(member.user.id, mutation_id, food.id);
-  const publicStatus = await status({ mutation_id });
-  assert.deepEqual(publicStatus.body.open, [{ mutation_id, state: "open" }]);
-  assert.equal(publicStatus.body.request.mutation_id, mutation_id);
+  const { body } = await status({ mutation_id });
+  assert.deepEqual(body.open, [{ mutation_id, state: "open" }]);
+  assert.equal(body.request.mutation_id, mutation_id);
   assert.equal(store.openGroceryCount(database), 101);
   const reset = () => (wired.pantry as PantryService).reset(userId, true);
   assert.throws(reset, { code: "pantry_requests_unresolved" });
