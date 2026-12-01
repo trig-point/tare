@@ -54,10 +54,20 @@ async function fixture(testContext: Parameters<typeof mappingHarness>[0]) {
     assert.equal(response.status, 200, JSON.stringify(response.body));
     return previewOrderOutput.parse(response.body);
   };
-  const id = async () => {
-    const { snapshot_id } = await preview();
-    assert.ok(snapshot_id);
-    return snapshot_id;
+  const approval = async () => {
+    const { snapshot_id, snapshot_hash } = await preview();
+    assert.ok(snapshot_id && snapshot_hash);
+    return { snapshotId: snapshot_id, hash: snapshot_hash };
+  };
+  const setKey = async (action: "ignore" | "unignore", productId = "sku-0") => {
+    const response = await json(
+      admin,
+      `/api/pantry/groceries/mappings/${action}`,
+      {
+        key: { kind: "store", issuer: identity.issuer, productId },
+      },
+    );
+    assert.equal(response.status, 200);
   };
   const rows = () =>
     database.prepare("SELECT * FROM grocery_order_previews ORDER BY id").all();
@@ -69,7 +79,17 @@ async function fixture(testContext: Parameters<typeof mappingHarness>[0]) {
   };
   const amend = async () =>
     assert.equal((await post("/amend", edit)).status, 200);
-  return { ...harness, context, preview, post, id, rows, states, amend };
+  return {
+    ...harness,
+    context,
+    preview,
+    post,
+    approval,
+    rows,
+    states,
+    amend,
+    setKey,
+  };
 }
 
 test("snapshots persist, replay and supersede", async (testContext) => {
@@ -109,9 +129,10 @@ test("snapshots persist, replay and supersede", async (testContext) => {
 });
 
 test("verified handoff is owner scoped and checks stored content and fresh evidence", async (testContext) => {
-  const { context, database, id, states, member } = await fixture(testContext);
-  const snapshotId = await id();
-  const verified = await verifyOrderSnapshot(context, snapshotId);
+  const { context, database, approval, states, member } =
+    await fixture(testContext);
+  const { snapshotId, hash } = await approval();
+  const verified = await verifyOrderSnapshot(context, snapshotId, hash);
   const fresh = await derivePreview(context, input());
   assert.deepEqual(verified.selected, ["line-0"]);
   assert.deepEqual(verified.waiting, []);
@@ -122,11 +143,11 @@ test("verified handoff is owner scoped and checks stored content and fresh evide
   assert.deepEqual(plan.plan, fresh.kept[0]?.plan);
   assert.deepEqual(plan.line_ids, ["line-0"]);
   assert.equal(plan.plan_hash, sha256(canonical(plan.plan)));
-  const verify = (id = snapshotId) => verifyOrderSnapshot(context, id);
+  const verify = (id = snapshotId) => verifyOrderSnapshot(context, id, hash);
   const other = { ...context, user_id: member.user.id };
   const missing = { code: "grocery_not_found" };
   await assert.rejects(verify(snapshotId + 1), missing);
-  await assert.rejects(verifyOrderSnapshot(other, snapshotId), missing);
+  await assert.rejects(verifyOrderSnapshot(other, snapshotId, hash), missing);
   const stale = () => assert.rejects(verify(), /grocery_snapshot_stale/);
   const record = database.prepare(
     "UPDATE grocery_order_previews SET plans = ?",
@@ -145,14 +166,14 @@ test("verified handoff is owner scoped and checks stored content and fresh evide
   );
   await stale();
   assert.deepEqual(states(), ["active"]);
-  assert.notEqual(await id(), snapshotId);
+  assert.notEqual((await approval()).snapshotId, snapshotId);
   assert.deepEqual(states(), ["superseded", "active"]);
 });
 
 test("verified handoff refuses stale revisions, restores and retired rows independently", async (testContext) => {
-  const { context, database, id, amend } = await fixture(testContext);
-  const snapshotId = await id();
-  const verify = () => verifyOrderSnapshot(context, snapshotId);
+  const { context, database, approval, amend } = await fixture(testContext);
+  const { snapshotId, hash } = await approval();
+  const verify = () => verifyOrderSnapshot(context, snapshotId, hash);
   await amend();
   await assert.rejects(verify(), { code: "grocery_order_changed" });
   database.exec("UPDATE grocery_restore_nonce SET nonce = 'next-restore'");
@@ -162,8 +183,9 @@ test("verified handoff refuses stale revisions, restores and retired rows indepe
 });
 
 test("refused reset preserves snapshots and successful reset retires them", async (testContext) => {
-  const { admin, id, states, database, context } = await fixture(testContext);
-  await id();
+  const { admin, approval, states, database, context } =
+    await fixture(testContext);
+  await approval();
   const insert = database.prepare(`
     INSERT INTO pantry_requests (id, user_id, generation, client_id, reference_kind,
       reference_id, product_id, stock_unit_id, quantity_per_serving, quantity, state, created_at)
@@ -200,14 +222,139 @@ test("waiting-only and interrupted previews write zero rows", async (testContext
   assert.deepEqual(rows(), []);
 });
 
-test("snapshot verification is server-only", () => {
-  const name = "verify_order_snapshot";
-  const isVerifier = (operation: { name: string }) => operation.name === name;
-  assert.equal(isGroceryOperation(name), false);
-  assert.equal(operations.some(isVerifier), false);
-  for (const mode of ["access", "fallback"] as const) {
-    const agent = agentOperationsFor(mode);
-    assert.equal(agent.some(isVerifier), false);
-    assert.ok(agent.every(({ name }) => name !== "preview_grocery_order"));
+test("a delayed preview rejects changed decisions and preserves a newer snapshot", async (testContext) => {
+  const { rows, hold, post, approval, setKey } = await fixture(testContext);
+  const selection = input(1, "line-0", "line-1");
+  const assertStalePreview = async (change: () => Promise<unknown>) => {
+    const paused = hold("/objects/products/1");
+    const pending = post("/preview", selection);
+    try {
+      await paused.reached;
+      await change();
+    } finally {
+      paused.release();
+    }
+    const response = await pending;
+    assert.equal(response.status, 409);
+    assert.equal(response.body.error.code, "grocery_snapshot_stale");
+  };
+  await assertStalePreview(() => setKey("ignore"));
+  assert.deepEqual(rows(), []);
+  await setKey("unignore");
+  await assertStalePreview(async () => {
+    await setKey("ignore", "sku-1");
+    await approval();
+  });
+  assert.deepEqual(rows().length, 1);
+  assert.partialDeepStrictEqual(rows()[0], {
+    state: "active",
+    selected: '["line-0"]',
+  });
+});
+
+test("a delayed verifier rejects an ignored key", async (testContext) => {
+  const { context, approval, hold, setKey } = await fixture(testContext);
+  const { snapshotId, hash } = await approval();
+  const paused = hold("/objects/products/1");
+  const rejected = assert.rejects(
+    verifyOrderSnapshot(context, snapshotId, hash),
+    {
+      code: "grocery_snapshot_stale",
+    },
+  );
+  try {
+    await paused.reached;
+    await setKey("ignore");
+  } finally {
+    paused.release();
   }
+  await rejected;
+});
+
+test("an approval hash rejects a reused snapshot id", async (testContext) => {
+  const { context, database, approval, preview, post } =
+    await fixture(testContext);
+  const { snapshotId, hash } = await approval();
+  database.exec("DELETE FROM grocery_order_previews");
+  const source_order_id = "other-example-order";
+  const lines = [{ ...orderLine(0, "1"), pack_text: "two tins" }];
+  assert.equal(
+    (await post("", { ...orderPayload, source_order_id, lines })).status,
+    200,
+  );
+  const replacement = await preview({ ...input(), source_order_id });
+  assert.equal(replacement.snapshot_id, snapshotId);
+  assert.notEqual(replacement.snapshot_hash, hash);
+  await assert.rejects(verifyOrderSnapshot(context, snapshotId, hash), {
+    code: "grocery_snapshot_stale",
+  });
+});
+
+test("waiting-only preview retires approval even if the key is restored", async (testContext) => {
+  const { context, approval, preview, setKey, states } =
+    await fixture(testContext);
+  const { snapshotId, hash } = await approval();
+  await setKey("ignore");
+  const waiting = await preview();
+  assert.deepEqual([waiting.snapshot_id, waiting.snapshot_hash], [null, null]);
+  assert.deepEqual(states(), ["superseded"]);
+  await setKey("unignore");
+  await assert.rejects(verifyOrderSnapshot(context, snapshotId, hash), {
+    code: "grocery_snapshot_stale",
+  });
+});
+
+test("snapshot verification stays outside the browser and public registry", () => {
+  const registered = operations.filter(
+    ({ callerClass }) => callerClass !== "browser_and_agent",
+  );
+  assert.deepEqual(registered.map(({ name }) => name).sort(), [
+    "add_user",
+    "attach_grocery_setup",
+    "cancel_grocery_batch",
+    "close_grocery_batch",
+    "connect_oura",
+    "create_agent_token",
+    "create_inbound_token",
+    "delete_agent_token",
+    "detach_grocery_setup",
+    "discard_grocery_batch",
+    "dismiss_target_notice",
+    "draft_grocery_batch",
+    "ignore_grocery_key",
+    "ignore_grocery_order_line",
+    "list_agent_tokens",
+    "list_pantry_products",
+    "open_sign_in",
+    "pick_grocery_line",
+    "preview_grocery_order",
+    "read_body_units",
+    "read_calendar_settings",
+    "read_grocery_batch",
+    "read_oura_connection",
+    "read_pantry_link",
+    "remove_grocery_line",
+    "rotate_inbound_token",
+    "save_body_units",
+    "save_calendar_settings",
+    "save_day_settings",
+    "save_grocery_mapping",
+    "scan_grocery_line",
+    "scan_grocery_order_line",
+    "search_foods",
+    "session_check",
+    "sign_in",
+    "sign_off_day",
+    "sign_out",
+    "unignore_grocery_key",
+    "unignore_grocery_order_line",
+    "update_profile",
+  ]);
+  assert.ok(isGroceryOperation("preview_grocery_order"));
+  for (const mode of ["access", "fallback"] as const)
+    assert.ok(
+      agentOperationsFor(mode).every(
+        ({ name }) => name !== "preview_grocery_order",
+      ),
+    );
 });
