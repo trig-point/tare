@@ -17,6 +17,7 @@ import { updateOrderLine } from "../queries/grocery/update-order-line.ts";
 import { stockPerUnitScale } from "./mapping.ts";
 
 export const issuerProbeRecorded = { doordash: false, instacart: false };
+export const linkedFreezeShipped = false;
 export const groceryOrderLineLimit = 60;
 const states = z.enum([
   "open",
@@ -110,6 +111,7 @@ export type OrderContext = {
   timezone: string;
   now: string;
   enabled?: GroceryOrderIssuers;
+  freezeEnabled?: boolean;
 };
 type OrderVersion = Pick<ReadOrderResult, "id" | "revision">;
 export type GroceryOrderIssuers = Record<RecordInput["issuer"], boolean>;

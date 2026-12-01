@@ -144,13 +144,15 @@ const planSteps = (plan: Input): store.StepKind[] => [
 export const touches = (
   plan: {
     food?: Plan["food"];
+    unit?: Plan["unit"];
+    location?: Plan["location"];
     product?: Plan["product"];
     barcode?: Plan["barcode"];
   },
   foodId?: number,
   productId?: number | null,
-) =>
-  [
+) => {
+  const keys = [
     `food:${plan.food && "food_id" in plan.food ? plan.food.food_id : foodId}`,
     plan.product
       ? "id" in plan.product
@@ -164,6 +166,12 @@ export const touches = (
         )
       : []),
   ].filter((key) => key && !key.endsWith(":undefined"));
+  if (plan.unit && "create" in plan.unit)
+    keys.push(`unit:${plan.unit.create.name}`);
+  if (plan.location && "create" in plan.location)
+    keys.push(`location:${plan.location.create.name}`);
+  return keys;
+};
 
 export function openRequestOverlaps(
   database: Database,
@@ -433,6 +441,7 @@ export function createGroceryService({
       overlaps: [],
     });
     if (!linked) plan.overlaps = overlaps(plan, null);
+    if (plan.overlaps.some(isRunnerId)) flag("reserved_overlap");
     return groceryProposal.parse({
       outcome: issues.length ? "blocked" : "plan",
       plan: issues.length ? null : plan,
@@ -468,7 +477,7 @@ export function createGroceryService({
     const own = store.readGrocery(database, userId, mutationId);
     if (own || userId !== ownerId) return own;
     const open = store
-      .openGroceries(database, 100)
+      .openPublicGroceries(database, 100)
       .find((row) => row.mutation_id === mutationId.toLowerCase());
     return open ? store.readGrocery(database, open.user_id, mutationId) : null;
   }
@@ -498,13 +507,10 @@ export function createGroceryService({
       },
       open:
         userId === ownerId
-          ? store
-              .openGroceries(database, 100)
-              .filter((row) => !isRunnerId(row.mutation_id))
-              .map((row) => ({
-                mutation_id: row.mutation_id,
-                state: row.state,
-              }))
+          ? store.openPublicGroceries(database, 100).map((row) => ({
+              mutation_id: row.mutation_id,
+              state: row.state,
+            }))
           : [],
       restore_nonce: store.currentNonce(database),
     });

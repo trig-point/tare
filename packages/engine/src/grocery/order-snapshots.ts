@@ -103,7 +103,7 @@ function snapshotInput(row: NonNullable<ReturnType<typeof readOrderPreview>>) {
   return selection.data;
 }
 
-export async function verifyOrderSnapshot(
+export async function fetchSnapshotReads(
   context: SetupContext,
   snapshot_id: number,
   expectedHash: string,
@@ -114,6 +114,18 @@ export async function verifyOrderSnapshot(
   if (row.state !== "active" || row.snapshot_hash !== expectedHash)
     throw stale();
   checkPair(context, row);
+  const input = snapshotInput(row);
+  const memo: GrocyMemo = new Map();
+  await runGrocy(previewReads(context, input), memo);
+  return { row, input, memo };
+}
+
+export function checkSnapshot(
+  context: SetupContext,
+  fetched: Awaited<ReturnType<typeof fetchSnapshotReads>>,
+) {
+  const { database, user_id } = context;
+  const { row, input, memo } = fetched;
   const {
     id,
     order_id,
@@ -122,34 +134,35 @@ export async function verifyOrderSnapshot(
     generation,
     restore_nonce,
   } = row;
-  const input = snapshotInput(row);
-  const memo: GrocyMemo = new Map();
-  await runGrocy(previewReads(context, input), memo);
-  return database.transaction(() => {
-    checkCurrent(context, input, row, order_id, order_revision);
-    const active = readOrderPreview(database, { id, user_id });
-    if (active?.state !== "active" || active.snapshot_hash !== snapshot_hash)
-      throw stale();
-    const fresh = replayGrocy(
-      previewReads(context, snapshotInput(active)),
-      memo,
-    );
-    if (fresh.snapshot_hash !== snapshot_hash) throw stale();
-    if (
-      active.plans !== JSON.stringify(planRecords(fresh)) ||
-      active.waiting !== JSON.stringify(fresh.waiting)
-    )
-      throw stale();
-    return {
-      id,
-      order_id,
-      order_revision,
-      selected: fresh.selected,
-      snapshot_hash,
-      generation,
-      restore_nonce,
-      plans: fresh.kept,
-      waiting: fresh.waiting,
-    };
-  })();
+  checkCurrent(context, input, row, order_id, order_revision);
+  const active = readOrderPreview(database, { id, user_id });
+  if (active?.state !== "active" || active.snapshot_hash !== snapshot_hash)
+    throw stale();
+  const fresh = replayGrocy(previewReads(context, snapshotInput(active)), memo);
+  if (fresh.snapshot_hash !== snapshot_hash) throw stale();
+  if (
+    active.plans !== JSON.stringify(planRecords(fresh)) ||
+    active.waiting !== JSON.stringify(fresh.waiting)
+  )
+    throw stale();
+  return {
+    id,
+    order_id,
+    order_revision,
+    selected: fresh.selected,
+    snapshot_hash,
+    generation,
+    restore_nonce,
+    plans: fresh.kept,
+    waiting: fresh.waiting,
+  };
+}
+
+export async function verifyOrderSnapshot(
+  context: SetupContext,
+  snapshot_id: number,
+  expectedHash: string,
+) {
+  const fetched = await fetchSnapshotReads(context, snapshot_id, expectedHash);
+  return context.database.transaction(() => checkSnapshot(context, fetched))();
 }

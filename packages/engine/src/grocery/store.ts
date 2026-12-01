@@ -19,6 +19,7 @@ import { insertDecision } from "../queries/grocery/insert-decision.ts";
 import { insertRequest } from "../queries/grocery/insert-request.ts";
 import { insertStep } from "../queries/grocery/insert-step.ts";
 import { listOpen } from "../queries/grocery/list-open.ts";
+import { listOpenPublic } from "../queries/grocery/list-open-public.ts";
 import { listSteps } from "../queries/grocery/list-steps.ts";
 import { readBindingToken } from "../queries/grocery/read-binding-token.ts";
 import { readDecision } from "../queries/grocery/read-decision.ts";
@@ -107,6 +108,9 @@ export function readGrocery(
 /** Minimal blocker rows for the reset screen, including a previous owner's or generation's. */
 export const openGroceries = (database: Database, limit = 50) =>
   listOpen(database, { limit });
+
+export const openPublicGroceries = (database: Database, limit: number) =>
+  listOpenPublic(database, { limit });
 
 /** The request's original connection and generation are still live under this restore nonce. */
 function live(database: Database, request: GroceryRequest, nonce: string) {

@@ -40,7 +40,7 @@ const descriptors = {
 };
 
 async function fixture(context: Parameters<typeof mappingHarness>[0]) {
-  const harness = await mappingHarness(context, "access", enabled);
+  const harness = await mappingHarness(context, "access", enabled, true);
   const post = async (suffix: string, body: unknown) => {
     const result = await json(harness.admin, root + suffix, body);
     assert.equal(result.status, 200, JSON.stringify(result.body));
@@ -58,9 +58,10 @@ async function fixture(context: Parameters<typeof mappingHarness>[0]) {
       index: number,
       input: object,
       stock_per_unit = "1",
+      key = identity,
     ) => {
       const target = {
-        ...identity,
+        ...key,
         expected_revision: revision,
         source_line_id: `line-${index}`,
       };
@@ -157,7 +158,8 @@ test("mapped rows group in stored order and the hash binds fresh evidence and se
 });
 
 test("sibling refusals keep the earliest row and distinguish creates, food and overlap", async (context) => {
-  const { attach, preview, record, routes } = await fixture(context);
+  const { attach, preview, record, routes, post, admin, database, complete } =
+    await fixture(context);
   await record(
     ...Array.from({ length: 7 }, (_, index) => ({
       ...orderLine(index, "0.1"),
@@ -212,6 +214,47 @@ test("sibling refusals keep the earliest row and distinguish creates, food and o
       "sibling_overlap",
     ],
   );
+  await complete();
+  const first = selection(15, 6, 5, 4, 3, 2, 1, 0);
+  const { snapshot_id, snapshot_hash } = body;
+  await post("/confirm", { ...first, snapshot_id, snapshot_hash });
+  const key = { ...identity, source_order_id: "receipt-2" };
+  await post("", { ...orderPayload, ...key, lines: [orderLine(0)] });
+  const product = { create: { name: "Example pouch" } };
+  await attach(1, 0, { ...descriptors, ...creations, product }, "1", key);
+  const second = { ...selection(3, 0), ...key };
+  const token = await post("/preview", second);
+  const { snapshot_id: id, snapshot_hash: hash } = token;
+  const input = { ...second, snapshot_id: id, snapshot_hash: hash };
+  const count = database.prepare("SELECT count(*) FROM grocery_freezes");
+  const open = database.prepare(`INSERT INTO grocery_requests
+    SELECT NULL, r.user_id, coalesce(?, p.runner_id), p.plan_hash, json_set(p.plan, ?, json('{"id":1}')),
+      r.generation, r.url, r.username, r.restore_nonce, r.food_id, r.food_fingerprint, 'open', r.created_at, r.updated_at
+    FROM grocery_requests r, grocery_freeze_plans p WHERE r.id = 1 AND p.number = 1`);
+  const finish =
+    "UPDATE grocery_requests SET state = 'completed' WHERE state = 'open'";
+  const cases = {
+    unrequested: [],
+    runner: [null, "$.location"],
+    unit: ["00000000-0000-4000-8000-000000000007", "$.location"],
+    location: ["00000000-0000-4000-8000-000000000008", "$.unit"],
+    malformed: [],
+  } as const;
+  const release = "UPDATE grocery_freezes SET state = 'released'";
+  const malformed = `UPDATE grocery_freezes SET state = 'frozen';
+    INSERT INTO grocery_freeze_plans SELECT freeze_id, 3, plan_hash, '{}', 'r0000000-0000-4000-8000-000000000009'
+    FROM grocery_freeze_plans WHERE number = 1`;
+  for (const [name, [mutationId, replace]] of Object.entries(cases))
+    await context.test(name, async () => {
+      if (mutationId) database.exec(release);
+      if (name === "malformed") database.exec(malformed);
+      if (replace) open.run(mutationId, replace);
+      const { status, body } = await json(admin, `${root}/confirm`, input);
+      assert.equal(status, 409);
+      assert.equal(body.error?.code, "grocery_order_overlap");
+      assert.equal(count.pluck().get(), 1);
+      database.exec(finish);
+    });
 });
 
 test("split receipt totals must agree at scale 1e12, including amounts a float sum accepts", () => {

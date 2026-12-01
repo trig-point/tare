@@ -23,6 +23,7 @@ export async function mappingHarness(
   context: TestContext,
   mode: "access" | "fallback" = "access",
   groceryOrderIssuers?: import("../../src/grocery/orders.ts").GroceryOrderIssuers,
+  linkedFreeze?: boolean,
 ) {
   const late = <Service extends object>(read: () => Service) =>
     new Proxy({} as Service, {
@@ -33,6 +34,7 @@ export async function mappingHarness(
   const harness = await twoUsers(context, mode, {
     config: { ...config, grocy },
     groceryOrderIssuers,
+    linkedFreeze,
     pantry: late(() => pantry),
     grocery: late(() => grocery),
     stock: disabledStock,
@@ -152,6 +154,7 @@ export async function mappingHarness(
     complete,
     barcodeRows,
     hold: fake.hold,
+    calls: fake.calls,
     routes: fake.routes,
   };
 }

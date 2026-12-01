@@ -39,7 +39,7 @@ const descriptor = z.union([
   z.strictObject({ id: z.number().int().positive() }),
   z.strictObject({ name: z.string() }),
 ]);
-const hash = z.string().regex(/^[a-f0-9]{64}$/);
+export const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const summary = z.strictObject({
   food: descriptor,
   product: descriptor,
@@ -275,6 +275,19 @@ export async function listGroceryOrder(context: SetupContext, key: OrderKey) {
     throw new OperationError(409, "grocery_connection_changed");
   const current = readOrder(database, orderKey);
   if (current?.id !== order.id || current.revision !== order.revision)
+    throw new OperationError(409, "grocery_order_changed");
+  const currentLines = readOrderLines(database, { order_id: order.id });
+  if (
+    currentLines.length !== lines.length ||
+    lines.some(({ source_line_id, revision, state }, index) => {
+      const line = currentLines[index];
+      return (
+        line?.source_line_id !== source_line_id ||
+        line.revision !== revision ||
+        line.state !== state
+      );
+    })
+  )
     throw new OperationError(409, "grocery_order_changed");
   return { revision: order.revision, lines };
 }
