@@ -433,6 +433,7 @@ export function createGroceryService({
       overlaps: [],
     });
     if (!linked) plan.overlaps = overlaps(plan, null);
+    if (plan.overlaps.some(isRunnerId)) flag("reserved_overlap");
     return groceryProposal.parse({
       outcome: issues.length ? "blocked" : "plan",
       plan: issues.length ? null : plan,
@@ -468,7 +469,7 @@ export function createGroceryService({
     const own = store.readGrocery(database, userId, mutationId);
     if (own || userId !== ownerId) return own;
     const open = store
-      .openGroceries(database, 100)
+      .openPublicGroceries(database, 100)
       .find((row) => row.mutation_id === mutationId.toLowerCase());
     return open ? store.readGrocery(database, open.user_id, mutationId) : null;
   }
@@ -498,13 +499,10 @@ export function createGroceryService({
       },
       open:
         userId === ownerId
-          ? store
-              .openGroceries(database, 100)
-              .filter((row) => !isRunnerId(row.mutation_id))
-              .map((row) => ({
-                mutation_id: row.mutation_id,
-                state: row.state,
-              }))
+          ? store.openPublicGroceries(database, 100).map((row) => ({
+              mutation_id: row.mutation_id,
+              state: row.state,
+            }))
           : [],
       restore_nonce: store.currentNonce(database),
     });

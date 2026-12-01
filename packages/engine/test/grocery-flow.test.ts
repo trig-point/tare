@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { applyMigrations, openDatabase, writeTransaction } from "../src/db.ts";
-import { ownedFoodValues } from "../src/foods/create.ts";
+import { insertOwnedFood, ownedFoodValues } from "../src/foods/create.ts";
 import {
   createGroceryService,
   type GroceryService,
@@ -24,6 +24,8 @@ import {
   guardPantryResponse,
   isGroceryOperation,
 } from "../src/pantry/egress.ts";
+import { recoverRequests } from "../src/pantry/requests.ts";
+import type { PantryService } from "../src/pantry/service.ts";
 import {
   accessConfig,
   assertionHeader,
@@ -1373,4 +1375,88 @@ test("reserved requests refuse a recorded decision before replay", async (contex
       store.bindGrocery(database, { ...bind, requestId }, clock);
     assert.throws(decide, reservedGrocery);
   }
+});
+
+test("reserved requests do not crowd the public list or owner lookup", async (context) => {
+  const {
+    admin,
+    member,
+    database,
+    propose,
+    status,
+    tables,
+    grocyState,
+    wired,
+  } = await runner(context);
+  seed(tables);
+  const service = wired.grocery as GroceryService;
+  const { plan } = (await propose(reuse)).body;
+  grocyState.loseAdd = true;
+  await service.executeReserved(admin.user.id, {
+    mutation_id: newRunnerId(),
+    plan,
+  });
+  const memberFood = writeTransaction(database, (scope) =>
+    insertOwnedFood(scope, member.user.id, ownedFoodValues(rice.food.create)),
+  );
+  const clone = database.prepare(`
+    INSERT INTO grocery_requests (user_id, mutation_id, plan_hash, plan, generation, url, username,
+      restore_nonce, food_id, food_fingerprint, state, created_at, updated_at)
+    SELECT ?, ?, plan_hash, plan, generation, url, username, restore_nonce,
+      coalesce(?, food_id), food_fingerprint, state, created_at, updated_at
+    FROM grocery_requests WHERE id = 1
+  `);
+  for (let index = 1; index < 100; index++)
+    clone.run(admin.user.id, newRunnerId(), null);
+  const mutation_id = mutation(1);
+  clone.run(member.user.id, mutation_id, memberFood.id);
+  assert.deepEqual((await status({})).body.open, [
+    { mutation_id, state: "open" },
+  ]);
+  assert.equal(
+    (await status({ mutation_id })).body.request.mutation_id,
+    mutation_id,
+  );
+  assert.equal(store.openGroceryCount(database), 101);
+  assert.throws(
+    () => (wired.pantry as PantryService).reset(admin.user.id, true),
+    { code: "pantry_requests_unresolved" },
+  );
+});
+
+test("startup recovers a claimed runner step as uncertain and keeps the request open", async (context) => {
+  const { admin, database, propose, tables, fake, wired } =
+    await runner(context);
+  seed(tables);
+  const service = wired.grocery as GroceryService;
+  const { plan } = (await propose(reuse)).body;
+  const mutation_id = newRunnerId();
+  fake.routes["/objects/stock_log"] = new Response(null, { status: 503 });
+  await service.executeReserved(admin.user.id, { mutation_id, plan });
+  const lookup = () => store.readGrocery(database, admin.user.id, mutation_id);
+  const request = lookup();
+  assert.ok(request);
+  assert.ok(
+    store.claimGroceryStep(
+      database,
+      { request_id: request.request.id, number: 1 },
+      clock,
+      { product_id: 1, stock_log_max: 0 },
+    ),
+  );
+  recoverRequests(database, clock);
+  assert.partialDeepStrictEqual(lookup()?.steps[0], {
+    state: "uncertain",
+    reason: "restarted",
+  });
+  assert.equal(lookup()?.request.state, "open");
+  assert.equal(store.openGroceryCount(database), 1);
+  assert.throws(
+    () =>
+      service.abandon(admin.user.id, {
+        mutation_id: mutation(1),
+        request_mutation_id: mutation_id,
+      }),
+    reservedGrocery,
+  );
 });
