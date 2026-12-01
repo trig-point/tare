@@ -5,9 +5,12 @@ import { sha256 } from "../src/grocery/flow.ts";
 import { confirmOrderOutput } from "../src/grocery/order-freeze.ts";
 import { reservedOrderOutput } from "../src/grocery/order-reserved.ts";
 import { linkedFreezeShipped } from "../src/grocery/orders.ts";
-import { runnerIdPattern } from "../src/grocery/reserved-ids.ts";
+import { newRunnerId, runnerIdPattern } from "../src/grocery/reserved-ids.ts";
 import { agentOperationsFor } from "../src/operations/index.ts";
 import { isGroceryOperation } from "../src/pantry/egress.ts";
+import { insertFreezeLine } from "../src/queries/grocery/insert-freeze-line.ts";
+import { readOrderFreezeLines } from "../src/queries/grocery/read-order-freeze-lines.ts";
+import { readOrderFreezePlans } from "../src/queries/grocery/read-order-freeze-plans.ts";
 import {
   assertionHeader,
   mcpSession,
@@ -284,4 +287,172 @@ test("reserved read preserves the confirmed plan's line order", async (context) 
   const reserved = await requests.post("/reserved", order);
   assert.equal(reserved.status, 200);
   assert.deepEqual(reserved.body.freezes[0].plans[0].line_ids, lineIds);
+});
+
+test("reserved read isolates the owner, order and runner in one transaction", async (context) => {
+  const { database, grocery, member, input, requests, sql, userId } =
+    await fixture(context, true);
+  const confirmed = await requests.confirm(input);
+  assert.equal(confirmed.status, 200);
+  const freezeId: number = confirmed.body.freeze_id;
+  const ownerOrderId = Number(
+    sql.scalar("SELECT order_id FROM grocery_freezes"),
+  );
+  const addOrder = sql.prepare(`INSERT INTO grocery_orders
+    (user_id, issuer, source_order_id, payload_hash, created_at, updated_at)
+    SELECT ?, issuer, ?, payload_hash, created_at, updated_at FROM grocery_orders WHERE id = ?`);
+  const addLine = sql.prepare(`INSERT INTO grocery_order_lines
+    (order_id, source_line_id, name, issuer_product_id, pack_text, delivered_micros, state, created_at, updated_at)
+    SELECT ?, ?, name, issuer_product_id, pack_text, delivered_micros, 'frozen', created_at, updated_at
+    FROM grocery_order_lines WHERE order_id = ? AND source_line_id = 'line-0'`);
+  const addPreview = sql.prepare(`INSERT INTO grocery_order_previews
+    SELECT NULL, ?, order_revision, selected, snapshot_hash, plans, waiting,
+      generation, restore_nonce, state, created_at FROM grocery_order_previews
+    WHERE id = (SELECT preview_id FROM grocery_freezes WHERE id = ?)`);
+  const addFreeze = sql.prepare(`INSERT INTO grocery_freezes
+    SELECT NULL, ?, order_id, order_revision, id, snapshot_hash, generation,
+      restore_nonce, 'frozen', created_at FROM grocery_order_previews WHERE id = ?`);
+  const addPlan = sql.prepare(`INSERT INTO grocery_freeze_plans
+    SELECT ?, ?, plan_hash, plan, ? FROM grocery_freeze_plans
+    WHERE freeze_id = ? AND number = 1`);
+  const seedFreeze = (ownerId: number, orderId: number) => {
+    const preview = addPreview.run(orderId, freezeId);
+    return Number(
+      addFreeze.run(ownerId, preview.lastInsertRowid).lastInsertRowid,
+    );
+  };
+  const seedOrder = (ownerId: number, key: string) => {
+    const orderId = Number(
+      addOrder.run(ownerId, key, ownerOrderId).lastInsertRowid,
+    );
+    const lineId = Number(
+      addLine.run(orderId, key, ownerOrderId).lastInsertRowid,
+    );
+    const freeze_id = seedFreeze(ownerId, orderId);
+    const runner = newRunnerId();
+    addPlan.run(freeze_id, 1, runner, freezeId);
+    insertFreezeLine(database, {
+      freeze_id,
+      plan_number: 1,
+      line_id: lineId,
+      line_revision: 1,
+    });
+    return runner;
+  };
+  seedOrder(userId, "other-order");
+  const memberId = member.user.id;
+  const memberRunner = seedOrder(memberId, "member-order");
+  seedFreeze(memberId, ownerOrderId);
+
+  const stored = sql
+    .prepare(
+      "SELECT plan, runner_id FROM grocery_freeze_plans WHERE freeze_id = ?",
+    )
+    .get(freezeId) as { plan: string; runner_id: string };
+  await grocery.executeReserved(userId, {
+    mutation_id: stored.runner_id,
+    plan: JSON.parse(stored.plan),
+  });
+  const foodId = sql
+    .prepare(
+      "INSERT INTO foods (user_id, name, provenance) VALUES (?, 'Member food', 'label')",
+    )
+    .run(memberId).lastInsertRowid;
+  const addRequest = sql.prepare(`INSERT INTO grocery_requests
+    SELECT NULL, ?, ?, plan_hash, plan, generation, url, username, restore_nonce,
+      ?, food_fingerprint, 'open', created_at, updated_at
+    FROM grocery_requests WHERE user_id = ? AND mutation_id = ?`);
+  for (const runner of [memberRunner, stored.runner_id]) {
+    addRequest.run(memberId, runner, foodId, userId, stored.runner_id);
+  }
+
+  const secondLine = Number(
+    sql.scalar(
+      "SELECT id FROM grocery_order_lines WHERE source_line_id = 'line-1'",
+    ),
+  );
+  const thirdLine = Number(
+    addLine.run(ownerOrderId, "line-2", ownerOrderId).lastInsertRowid,
+  );
+  addPlan.run(freezeId, 2, newRunnerId(), freezeId);
+  insertFreezeLine(database, {
+    freeze_id: freezeId,
+    plan_number: 1,
+    line_id: secondLine,
+    line_revision: 1,
+  });
+  insertFreezeLine(database, {
+    freeze_id: freezeId,
+    plan_number: 2,
+    line_id: thirdLine,
+    line_revision: 1,
+  });
+
+  database.pragma("reverse_unordered_selects = ON");
+  const scope = { freeze_ids: JSON.stringify([freezeId]) };
+  assert.deepEqual(
+    readOrderFreezePlans(database, scope).map(({ freeze_id, number }) => [
+      freeze_id,
+      number,
+    ]),
+    [
+      [freezeId, 1],
+      [freezeId, 2],
+    ],
+    "plans stay in scope and in plan order",
+  );
+  assert.deepEqual(
+    readOrderFreezeLines(database, scope).map(
+      ({ freeze_id, plan_number, source_line_id }) => [
+        freeze_id,
+        plan_number,
+        source_line_id,
+      ],
+    ),
+    [
+      [freezeId, 1, "line-0"],
+      [freezeId, 1, "line-1"],
+      [freezeId, 2, "line-2"],
+    ],
+    "lines stay in scope and in confirmed order",
+  );
+
+  const snapshots: boolean[] = [];
+  const prepare = database.prepare.bind(database);
+  context.mock.method(database, "prepare", (statement: string) => {
+    if (
+      /FROM grocery_(orders|freezes|freeze_plans|freeze_lines|requests|steps)\b/.test(
+        statement,
+      )
+    )
+      snapshots.push(database.inTransaction);
+    return prepare(statement);
+  });
+  const read = await requests.post("/reserved", identity);
+  assert.equal(read.status, 200);
+  const { freezes } = reservedOrderOutput.parse(read.body);
+  assert.deepEqual(
+    freezes.map(({ freeze_id }) => freeze_id),
+    [freezeId],
+    "only this owner's freeze for this order",
+  );
+  assert.equal(
+    freezes[0]?.plans[0]?.request?.state,
+    "completed",
+    "the matching request belongs to the owner",
+  );
+  assert.deepEqual(
+    snapshots,
+    Array<boolean>(7).fill(true),
+    "every reserved read shares a transaction",
+  );
+  const memberOrder = await requests.post("/reserved", {
+    ...identity,
+    source_order_id: "member-order",
+  });
+  assert.equal(
+    memberOrder.status,
+    404,
+    "the owner cannot look up the member's order",
+  );
 });
