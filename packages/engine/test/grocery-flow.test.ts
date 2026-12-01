@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
-import { openDatabase, writeTransaction } from "../src/db.ts";
+import { applyMigrations, openDatabase, writeTransaction } from "../src/db.ts";
 import { ownedFoodValues } from "../src/foods/create.ts";
 import {
   createGroceryService,
@@ -15,6 +15,7 @@ import {
   legacyGroceryPlan,
 } from "../src/grocery/flow.ts";
 import { groceryOperations } from "../src/grocery/operations.ts";
+import { newRunnerId } from "../src/grocery/reserved-ids.ts";
 import * as store from "../src/grocery/store.ts";
 import { createGroceryClient } from "../src/grocy/grocery.ts";
 import { executeOperation } from "../src/operations/registry.ts";
@@ -30,14 +31,148 @@ import {
   mcpSession,
   signAccessToken,
 } from "./auth-support.ts";
-import { clock, rice, setup } from "./support/grocery-runner.ts";
 import { test } from "./support/hang-ceiling.ts";
 import {
-  type createPantryService,
+  createPantryService,
   grocy,
   grocyFetch,
   json,
 } from "./support/pantry-fake.ts";
+import { disabledStock } from "./support/stock.ts";
+import { twoUsers } from "./support/two-users.ts";
+
+const linked = { ...grocy, publicUrl: "http://grocy/" };
+const clock = { now: () => new Date("2026-01-01T00:00:00.000Z") };
+const rice = {
+  food: {
+    create: {
+      name: "Example jasmine rice",
+      serving_size: 45,
+      serving_unit: "g",
+      kcal: 160,
+      carbs_g: 36,
+      provenance: "label" as const,
+      source: "Example package label",
+    },
+  },
+  unit: { create: { name: "Serving", name_plural: "Servings" } },
+  location: { create: { name: "Pantry" } },
+  product: { create: { name: "Example rice" } },
+  barcode: { code: "0001234567890", amount: 1 },
+  amount: 2.5,
+  purchased_date: "2026-01-01",
+  best_before_date: "never",
+  quantity_per_serving: 1,
+};
+
+/** Grocy rows answer exact `column=value` filters and grow on POST; every method is recorded. */
+async function setup(context: TestContext, barcodeQueries?: string[]) {
+  const tables: Record<string, Record<string, unknown>[]> = {
+    quantity_units: [],
+    locations: [],
+    products: [],
+    product_barcodes: [],
+    stock_log: [],
+  };
+  const routes = Object.fromEntries(
+    Object.keys(tables).flatMap((table) => [
+      [
+        `/objects/${table}`,
+        ({ search, body }: { search: URLSearchParams; body: unknown }) =>
+          body
+            ? {
+                created_object_id: String(
+                  (tables[table] ?? []).push({
+                    active: 1,
+                    ...(body as object),
+                    id: (tables[table]?.length ?? 0) + 10,
+                  }) + 9,
+                ),
+              }
+            : (tables[table] ?? []).filter((row) =>
+                search.getAll("query[]").every((filter) => {
+                  const [column, value] = filter.split(/[=>]/);
+                  return filter.includes(">")
+                    ? Number(row[column ?? ""]) > Number(value)
+                    : String(row[column ?? ""]) === value;
+                }),
+              ),
+      ],
+      [
+        `/objects/${table}/:id`,
+        ({ id }: { id: string }) =>
+          tables[table]?.find((row) => row.id === Number(id)) ??
+          Response.json({}, { status: 404 }),
+      ],
+    ]),
+  );
+  const grocyState = { version: "4.7.1", loseAdd: false, refreshes: 0 };
+  const fake = grocyFetch({
+    ...routes,
+    "/system/info": () => ({ grocy_version: { Version: grocyState.version } }),
+    "/stock/products/:id/add": ({
+      id,
+      body,
+    }: {
+      id: string;
+      body: Record<string, unknown>;
+    }) => {
+      const row = {
+        ...body,
+        id: (tables.stock_log?.length ?? 0) + 42,
+        product_id: Number(id),
+        transaction_id: String((tables.stock_log?.length ?? 0) + 9000),
+        undone: 0,
+      };
+      tables.stock_log?.push(row);
+      if (grocyState.loseAdd) throw new Error("Response lost");
+      return [row];
+    },
+    "/stock/transactions/:id": ({ id }: { id: string }) =>
+      tables.stock_log?.filter((row) => row.transaction_id === id),
+  });
+  const methods: string[] = [];
+  const wired: Record<string, object> = {};
+  // The owner exists only after the app does, so services are wired in afterwards.
+  const late = (name: string) =>
+    new Proxy({} as never, {
+      get: (_target, key) => Reflect.get(wired[name] ?? {}, key),
+    });
+  const harness = await twoUsers(context, "access", {
+    pantry: late("pantry"),
+    stock: disabledStock,
+    grocery: late("grocery"),
+    config: { ...accessConfig, grocy: linked },
+  });
+  const { database, admin } = harness;
+  wired.pantry = createPantryService({
+    database,
+    config: linked,
+    ownerId: admin.user.id,
+    clock,
+  });
+  wired.grocery = createGroceryService({
+    database,
+    config: grocy,
+    ownerId: admin.user.id,
+    clock,
+    refresh: async () => grocyState.refreshes++,
+    client: createGroceryClient({
+      config: grocy,
+      ownerId: admin.user.id,
+      fetch: (url, init) => {
+        methods.push(init?.method ?? "GET");
+        const parsed = new URL(String(url));
+        if (parsed.pathname.endsWith("/product_barcodes"))
+          barcodeQueries?.push(...parsed.searchParams.getAll("query[]"));
+        return fake.fetch(url, init);
+      },
+    }),
+  });
+  const changes = () =>
+    database.prepare("SELECT total_changes() AS count").get();
+  return { ...harness, tables, methods, changes, fake, grocyState, wired };
+}
 
 const reuse = {
   ...rice,
@@ -1037,5 +1172,118 @@ test("grocery mappings save and look up on a file database", async (context) => 
   assert.deepEqual(
     await service.lookupMapping(userId, { ...storeKey, packText: "" }),
     store,
+  );
+});
+
+const reservedGrocery = { code: "grocery_reserved", status: 409 };
+
+test("reserved grocery ids are refused at every public entry", async (context) => {
+  const harness = await runner(context);
+  const { admin, wired } = harness;
+  const service = wired.grocery as GroceryService;
+  const userId = admin.user.id;
+  const agent = await mcpSession(context, harness, userId);
+  const { plan } = (await harness.propose(rice)).body;
+  const reserved = newRunnerId();
+  const request = { mutation_id: reserved, plan };
+  const decision = { mutation_id: mutation(1), request_mutation_id: reserved };
+  const reverse = { mutation_id: reserved, request_mutation_id: mutation(1) };
+  const proof = { number: 1, restore_nonce: plan.restore_nonce };
+  const ordinary = { mutation_id: mutation(1), plan };
+  const overlap = { ...ordinary, plan: { ...plan, overlaps: [reserved] } };
+  const invalid = { code: "invalid_request" };
+  for (const [name, call, input] of [
+    ["execute_grocery", harness.execute, request],
+    ["execute_grocery", harness.execute, overlap],
+    ["adopt_grocery_step", harness.adopt, { ...decision, ...proof }],
+    ["adopt_grocery_step", harness.adopt, { ...reverse, ...proof }],
+    ["abandon_grocery", harness.abandon, decision],
+    ["abandon_grocery", harness.abandon, reverse],
+    ["read_grocery", harness.status, { mutation_id: reserved }],
+  ] as const) {
+    assert.deepEqual(await call(input), {
+      status: 400,
+      body: { error: invalid },
+    });
+    const result = await agent.callTool({ name, arguments: input });
+    assert.equal(result.isError, true);
+    assert.match(
+      JSON.stringify(result.content),
+      /MCP error -32602.*Invalid UUID/,
+    );
+  }
+  const uppercase = { ...request, mutation_id: reserved.toUpperCase() };
+  await assert.rejects(service.execute(userId, uppercase), reservedGrocery);
+  await assert.rejects(service.status(userId, reserved), reservedGrocery);
+  await assert.rejects(service.executeReserved(userId, ordinary), invalid);
+  for (const input of [decision, reverse]) {
+    await assert.rejects(
+      service.adopt(userId, { ...input, ...proof }),
+      reservedGrocery,
+    );
+    assert.throws(() => service.abandon(userId, input), reservedGrocery);
+  }
+  assert.equal(harness.posts(), 0);
+});
+
+test("migration 0065 accepts a clean database and rejects a pre-existing runner id", async (context) => {
+  const { admin, database, propose, grocyState, wired } = await runner(context);
+  const forget = database.prepare(
+    "DELETE FROM schema_migrations WHERE name = ?",
+  );
+  forget.run("0065_grocery_reserved_id_assertion.sql");
+  grocyState.loseAdd = true;
+  const { plan } = (await propose(rice)).body;
+  const service = wired.grocery as GroceryService;
+  const request = { mutation_id: newRunnerId(), plan };
+  await service.executeReserved(admin.user.id, request);
+  assert.throws(
+    () => applyMigrations(database),
+    /CHECK constraint failed: ok = 1/,
+  );
+});
+
+test("public status omits reserved requests while the store keeps them open", async (context) => {
+  const harness = await runner(context);
+  const { admin, database, propose, status, grocyState, wired } = harness;
+  const { plan } = (await propose(rice)).body;
+  const userId = admin.user.id;
+  const service = wired.grocery as GroceryService;
+  grocyState.loseAdd = true;
+  await service.executeReserved(userId, { mutation_id: newRunnerId(), plan });
+  const agent = await mcpSession(context, harness, userId);
+  assert.deepEqual((await status({})).body.open, []);
+  const listing = await agent.callTool({ name: "read_grocery", arguments: {} });
+  assert.deepEqual(groceryStatus.parse(listing.structuredContent).open, []);
+  assert.equal(store.openGroceryCount(database), 1);
+});
+
+test("reserved requests refuse a recorded decision before replay", async (context) => {
+  const { admin, database, propose, grocyState, wired } = await runner(context);
+  const userId = admin.user.id;
+  const { plan } = (await propose(rice)).body;
+  const service = wired.grocery as GroceryService;
+  const reserved = newRunnerId();
+  grocyState.loseAdd = true;
+  await service.executeReserved(userId, { mutation_id: reserved, plan });
+  const found = store.readGrocery(database, userId, reserved);
+  assert.ok(found);
+  const { id: requestId } = found.request;
+  const input = { userId, ownerId: userId, requestId, mutationId: mutation(1) };
+  database
+    .prepare(
+      "INSERT INTO grocery_decisions SELECT user_id, ?, ?, id, NULL, 'bind', 'completed', created_at FROM grocery_requests WHERE id = ?",
+    )
+    .run(input.mutationId, "a".repeat(64), requestId);
+  assert.throws(
+    () => store.abandonGrocery(database, input, clock),
+    reservedGrocery,
+  );
+  const restoreNonce = plan.restore_nonce;
+  const proof = { object_id: 1 };
+  const adopt = { ...input, number: 1, restoreNonce, proof };
+  assert.throws(
+    () => store.adoptGroceryStep(database, adopt, clock),
+    reservedGrocery,
   );
 });
