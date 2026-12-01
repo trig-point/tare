@@ -769,10 +769,13 @@ async function readyLine(
   const post = async (route: string, batch: Batch, fields: object) =>
     (await request(route, { ...versions(batch, number), ...fields })).body
       .batch as Batch;
+  const scanned = await post("/draft", current, {
+    fields: { barcode: { code: "EXAMPLE8", amount: 1 } },
+  });
   if (picked) stageUsda(database);
   const fed = picked
-    ? await post("/pick", current, { choice })
-    : await post("/label", current, boundedLabel);
+    ? await post("/pick", scanned, { choice })
+    : await post("/label", scanned, boundedLabel);
   return post("/draft", fed, {
     fields: {
       amount: 100,
@@ -804,7 +807,13 @@ test("confirm freezes all eligible drafts atomically", async (context) => {
   await refuse(blocked);
   assert.deepEqual(reservationIds(harness), []);
   const ready = await readyLine(harness, blocked, 2);
-  await refuse(first, "grocery_batch_changed");
+  for (const stale of [first, { ...ready, id: ready.id + 1 }])
+    await refuse(stale, "grocery_batch_changed");
+  const unitPath = "/objects/quantity_units/1";
+  const liveUnit = vendor.routes[unitPath];
+  vendor.routes[unitPath] = new Response(null, { status: 404 });
+  await refuse(ready, "unit_missing");
+  vendor.routes[unitPath] = liveUnit;
   database.exec("UPDATE pantry_connection SET reset_required = 1");
   await refuse(ready);
   database.exec("UPDATE pantry_connection SET reset_required = 0");
@@ -825,9 +834,10 @@ test("confirm freezes all eligible drafts atomically", async (context) => {
     assert.deepEqual(reservationIds(harness), []);
     setAmount.run(100);
   }
+  const third = await readyLine(harness, ready, 3);
   const readStart = vendor.methods.length;
-  const { body, status } = await confirm(ready);
-  assert.deepEqual([status, body.batch?.revision], [200, ready.revision + 1]);
+  const { body, status } = await confirm(third);
+  assert.deepEqual([status, body.batch?.revision], [200, third.revision + 1]);
   const plans = database
     .prepare(`
     SELECT state, revision, plan = confirmed_plan AS frozen,
@@ -839,7 +849,7 @@ test("confirm freezes all eligible drafts atomically", async (context) => {
     .all();
   assert.deepEqual(
     plans,
-    ready.lines.map((line, index) => ({
+    third.lines.map((line, index) => ({
       state: "ready",
       revision: line.revision + 1,
       frozen: 1,
@@ -849,9 +859,28 @@ test("confirm freezes all eligible drafts atomically", async (context) => {
       predecessors: index ? "[1]" : "[]",
     })),
   );
-  assert.equal(reservationIds(harness).length, 2);
+  assert.equal(reservationIds(harness).length, 3);
   assert.deepEqual([...new Set(vendor.methods.slice(readStart))], ["GET"]);
   await refuse(body.batch);
+});
+
+test("confirm rejects a revision change with identical plans", async (context) => {
+  const harness = await setup(context);
+  const { confirm, initial, post, vendor } = harness;
+  const ready = await readyLine(harness, initial, 1);
+  const held = vendor.hold("/objects/products");
+  const confirming = confirm(ready);
+  assert.equal(await Promise.race([held.reached, confirming]), undefined);
+  try {
+    const added = await addLine(harness, ready);
+    const removed = await post("remove", added, versions(added, 2));
+    assert.equal(removed.status, 200);
+    assert.equal(removed.body.batch.revision, ready.revision + 2);
+  } finally {
+    held.release();
+  }
+  await denied(confirming, 409, "grocery_batch_changed");
+  assert.deepEqual(reservationIds(harness), []);
 });
 
 test("confirm links to a ready predecessor and refuses held or backward links", async (context) => {
@@ -870,6 +899,12 @@ test("confirm links to a ready predecessor and refuses held or backward links", 
     "SELECT predecessors FROM grocery_batch_lines",
   );
   assert.deepEqual(links.pluck().all(), ["[]", "[1]"]);
+  database.exec(
+    "UPDATE grocery_batch_lines SET state = 'executing' WHERE number = 1",
+  );
+  const third = await readyLine(harness, (await request()).body.batch, 3);
+  assert.equal((await confirm(third)).status, 200);
+  assert.deepEqual(links.pluck().all(), ["[]", "[1]", "[1]"]);
   database.exec(
     "UPDATE grocery_batch_lines SET state = 'draft' WHERE number = 1",
   );
@@ -923,6 +958,13 @@ test("confirm rolls back earlier writes on reservation collision", async (contex
   const { request, confirm, initial, database, admin } = harness;
   const first = await readyLine(harness, initial, 1);
   const ready = await readyLine(harness, first, 2);
+  database.exec(`
+    CREATE TEMP TRIGGER skip_second_freeze BEFORE UPDATE ON grocery_batch_lines
+    WHEN NEW.number = 2 BEGIN SELECT RAISE(IGNORE); END;
+  `);
+  await harness.refuse(ready);
+  assert.deepEqual(reservationIds(harness), []);
+  database.exec("DROP TRIGGER skip_second_freeze");
   const collision = newRunnerId();
   const reserve = database.prepare(`
     INSERT INTO grocery_batch_request_ids (user_id, batch_id, line_number, mutation_id)
