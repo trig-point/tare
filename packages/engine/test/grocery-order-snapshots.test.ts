@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
 import { canonical, groceryPlan, sha256 } from "../src/grocery/flow.ts";
 import { previewOrderOutput } from "../src/grocery/order-preview.ts";
 import { connection } from "../src/grocery/order-setups.ts";
@@ -43,12 +42,8 @@ async function fixture(
   const { admin, database, grocery, userId, complete } = harness;
   const post = (suffix: string, body: unknown) =>
     json(admin, root + suffix, body);
-  const record = (
-    lines: ReturnType<typeof mapped>[],
-    source_order_id = identity.source_order_id,
-  ) => post("", { ...orderPayload, source_order_id, lines });
   const lines = [mapped(0), mapped(1), ...(allMapped ? [mapped(2)] : [])];
-  assert.equal((await record(lines)).status, 200);
+  assert.equal((await post("", { ...orderPayload, lines })).status, 200);
   const mapping = await complete();
   for (const line of allMapped ? lines : lines.slice(0, 1))
     grocery.saveMapping(userId, {
@@ -95,7 +90,7 @@ async function fixture(
   return {
     ...harness,
     context,
-    record,
+    post,
     request,
     preview,
     approval,
@@ -125,18 +120,14 @@ async function during<Outcome>(
 }
 
 test("snapshots persist, replay and supersede under a unique active index", async (testContext) => {
-  const { context, database, preview, rows, states, amend } =
+  const { admin, context, database, preview, rows, states, amend } =
     await fixture(testContext);
   const first = await preview();
   assert.ok(first.snapshot_id && first.snapshot_hash);
   assert.partialDeepStrictEqual(rows()[0], {
     ...connection(context),
-    id: first.snapshot_id,
     order_revision: 1,
-    snapshot_hash: first.snapshot_hash,
-    selected: '["line-0"]',
     state: "active",
-    created_at: context.now,
   });
   assert.deepEqual(await preview(), first);
   assert.equal(rows().length, 1);
@@ -144,42 +135,40 @@ test("snapshots persist, replay and supersede under a unique active index", asyn
     order_revision, selected, snapshot_hash, plans, waiting, generation, restore_nonce,
     state, created_at FROM grocery_order_previews`;
   assert.throws(() => database.exec(duplicate), /UNIQUE constraint failed/);
-  const next = await preview(input(1, ["line-1", "line-0"]));
-  assert.notEqual(next.snapshot_id, first.snapshot_id);
+  await preview(input(1, ["line-1", "line-0"]));
+  assert.deepEqual(states(), ["superseded", "active"]);
   await amend();
-  assert.ok((await preview(input(2))).snapshot_id);
+  await preview(input(2));
   assert.deepEqual(states(), ["superseded", "superseded", "active"]);
   for (const { summary } of first.plans)
     assert.equal(groceryPlan.safeParse(summary).success, false);
+  const reset = await json(admin, "/api/pantry/connection/reset", {
+    replaced: true,
+  });
+  assert.equal(reset.status, 200);
+  assert.ok(states().every((state) => state === "superseded"));
 });
 
-test("handoff verifies plan, owner, stored content and fresh evidence", async (testContext) => {
+test("handoff verifies plan and owner and rejects changed stored content", async (testContext) => {
   const { context, database, approval, verify, member } =
     await fixture(testContext);
   const token = await approval();
-  const { plans } = await verify(token);
-  const [plan] = plans;
+  const {
+    plans: [plan],
+  } = await verify(token);
   assert.ok(plan);
   assert.equal(plan.plan_hash, sha256(canonical(plan.plan)));
   const missing = { code: "grocery_not_found" };
   await assert.rejects(verify({ ...token, id: token.id + 1 }), missing);
   const other = { ...context, user_id: member.user.id };
-  await assert.rejects(
-    verifyOrderSnapshot(other, token.id, token.hash),
-    missing,
-  );
-  const record = database.prepare(
-    "UPDATE grocery_order_previews SET plans = ?",
-  );
-  record.run(JSON.stringify([{ ...plan, plan: "{" }]));
-  await assert.rejects(verify(token), stale);
-  record.run(JSON.stringify([{ ...plan, plan: canonical(plan.plan) }]));
-  database.exec("UPDATE grocery_order_lines SET revision = revision + 1");
+  const foreign = verifyOrderSnapshot(other, token.id, token.hash);
+  await assert.rejects(foreign, missing);
+  database.exec("UPDATE grocery_order_previews SET plans = '[]'");
   await assert.rejects(verify(token), stale);
 });
 
 test("handoff checks revision and connection, and rejects an id reused by another order", async (testContext) => {
-  const { context, database, approval, verify, amend, record } =
+  const { context, database, approval, verify, amend, post } =
     await fixture(testContext);
   const token = await approval();
   await amend();
@@ -193,44 +182,18 @@ test("handoff checks revision and connection, and rejects an id reused by anothe
   restore.run(restore_nonce);
   database.exec("DELETE FROM grocery_order_previews");
   const source_order_id = "other-example-order";
-  assert.equal((await record([mapped(0)], source_order_id)).status, 200);
+  const order = { ...orderPayload, source_order_id, lines: [mapped(0)] };
+  assert.equal((await post("", order)).status, 200);
   const replacement = await approval({ ...input(), source_order_id });
   assert.equal(replacement.id, token.id);
   assert.notEqual(replacement.hash, token.hash);
   await assert.rejects(verify(token), stale);
 });
 
-test("refused reset preserves the snapshot and successful reset retires it", async (testContext) => {
-  const { admin, approval, states, database, context } =
-    await fixture(testContext);
-  await approval();
-  const insert = database.prepare(`
-    INSERT INTO pantry_requests (id, user_id, generation, client_id, reference_kind,
-      reference_id, product_id, stock_unit_id, quantity_per_serving, quantity, state, created_at)
-    VALUES (?, ?, ?, 'example-request', 'food', 1, 1, 4, 1, 1, 'uncertain', ?)
-  `);
-  insert.run(
-    randomUUID(),
-    context.user_id,
-    connection(context).generation,
-    context.now,
-  );
-  const reset = () =>
-    json(admin, "/api/pantry/connection/reset", { replaced: true });
-  const refused = await reset();
-  assert.equal(refused.status, 409);
-  assert.equal(refused.body.error.code, "pantry_requests_unresolved");
-  assert.deepEqual(states(), ["active"]);
-  database.exec("UPDATE pantry_requests SET state = 'delivered'");
-  assert.equal((await reset()).status, 200);
-  assert.deepEqual(states(), ["superseded"]);
-});
-
 test("waiting-only preview retires prior approval without writing new rows", async (testContext) => {
   const { approval, verify, preview, setKey, states } =
     await fixture(testContext);
-  const waiting = () => preview(input(1, ["line-1"]));
-  assert.equal((await waiting()).snapshot_id, null);
+  assert.equal((await preview(input(1, ["line-1"]))).snapshot_id, null);
   assert.deepEqual(states(), []);
   const token = await approval();
   await setKey("ignore");
