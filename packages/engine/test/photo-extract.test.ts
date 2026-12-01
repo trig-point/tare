@@ -35,8 +35,18 @@ const gemini = (value: unknown, finishReason = "STOP") => ({
     { finishReason, content: { parts: [{ text: JSON.stringify(value) }] } },
   ],
 });
+const unsafe = configuredEgressPredicate({
+  vision,
+  grocy: null,
+  orderModel: null,
+  usdaApiKey: undefined,
+});
 const fromReply = (value: unknown) =>
-  createPhotoExtractor(vision, async () => Response.json(gemini(value)));
+  createPhotoExtractor(
+    vision,
+    async () => Response.json(gemini(value)),
+    unsafe,
+  );
 
 test("label converts serving, mass and volume bases and refuses incompatible or missing servings", async () => {
   for (const [basis, serving, expected] of [
@@ -189,10 +199,14 @@ test("redirect, oversized reply and deadline cancel the response", async (contex
       },
       { highWaterMark: 0 },
     );
-    const extractor = createPhotoExtractor(vision, async (_url, init) => {
-      assert.equal(init?.redirect, "manual");
-      return new Response(body, { status: mode === "redirect" ? 302 : 200 });
-    });
+    const extractor = createPhotoExtractor(
+      vision,
+      async (_url, init) => {
+        assert.equal(init?.redirect, "manual");
+        return new Response(body, { status: mode === "redirect" ? 302 : 200 });
+      },
+      unsafe,
+    );
     assert.deepEqual(
       await extractor.receipt(image, "image/png", signal),
       mode === "oversized" ? invalid : failed,
@@ -217,6 +231,7 @@ test("invalid envelopes, empty replies and extra keys are refused", async () => 
     const extractor = createPhotoExtractor(
       vision,
       async () => new Response(body),
+      unsafe,
     );
     assert.deepEqual(
       await extractor.receipt(image, "image/png", signal),
@@ -226,12 +241,6 @@ test("invalid envelopes, empty replies and extra keys are refused", async () => 
 });
 
 test("vision egress refuses configured key forms in replies and blocks unsafe outbound text", async () => {
-  const unsafe = configuredEgressPredicate({
-    vision,
-    grocy: null,
-    orderModel: null,
-    usdaApiKey: undefined,
-  });
   const escaped = (secret: string) => JSON.stringify(secret).slice(1, -1);
   const encoded = encodeURIComponent(vision.apiKey);
   for (const name of [

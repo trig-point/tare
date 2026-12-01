@@ -86,7 +86,7 @@ const geminiIncomplete = z.object({
 
 type RequestFormat = Pick<
   VisionCall<unknown>,
-  "prompt" | "schema" | "outputCap"
+  "prompt" | "schema" | "outputCap" | "extraction"
 >;
 
 function anthropic(
@@ -144,7 +144,7 @@ function gemini(
       generationConfig: {
         responseMimeType: "application/json",
         responseJsonSchema: call.schema,
-        maxOutputTokens: call.outputCap,
+        ...(call.extraction ? { maxOutputTokens: call.outputCap } : {}),
       },
     },
     incomplete: geminiIncomplete,
@@ -232,12 +232,12 @@ export function createVisionTransport(
             unsafeField = true;
           return value;
         });
-        if (unsafeField || unsafeEgress?.(JSON.stringify(estimate)))
+        if (
+          unsafeField ||
+          (!call.extraction && unsafeEgress?.(JSON.stringify(estimate)))
+        )
           return { status: "vision_invalid_response" };
-        const result = call.parse(estimate);
-        if (call.extraction && unsafeEgress?.(JSON.stringify(result)))
-          return { status: "vision_invalid_response" };
-        return result;
+        return call.parse(estimate);
       } catch (error) {
         if (
           !signal.aborted &&

@@ -152,8 +152,8 @@ const labelCall = {
 
 export function createPhotoExtractor(
   config: VisionConfig,
-  request: typeof fetch = fetch,
-  unsafeEgress?: (payload: string) => boolean,
+  request: typeof fetch,
+  unsafeEgress: (payload: string) => boolean,
 ) {
   const transport = createVisionTransport(config, request, unsafeEgress);
   return {
