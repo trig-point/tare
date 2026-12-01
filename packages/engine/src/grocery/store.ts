@@ -11,6 +11,7 @@ import { abandonSteps } from "../queries/grocery/abandon-steps.ts";
 import { adoptStep } from "../queries/grocery/adopt-step.ts";
 import { bumpRestoredBatches } from "../queries/grocery/bump-restored-batches.ts";
 import { claimStep } from "../queries/grocery/claim-step.ts";
+import { countFrozenUnrequested } from "../queries/grocery/count-frozen-unrequested.ts";
 import { countOpen } from "../queries/grocery/count-open.ts";
 import { finalizeStep } from "../queries/grocery/finalize-step.ts";
 import { holdRestoredBatchLines } from "../queries/grocery/hold-restored-batch-lines.ts";
@@ -23,6 +24,7 @@ import { listOpenPublic } from "../queries/grocery/list-open-public.ts";
 import { listSteps } from "../queries/grocery/list-steps.ts";
 import { readBindingToken } from "../queries/grocery/read-binding-token.ts";
 import { readDecision } from "../queries/grocery/read-decision.ts";
+import { readFreezePlan } from "../queries/grocery/read-freeze-plan.ts";
 import { readNonce } from "../queries/grocery/read-nonce.ts";
 import { readRequest } from "../queries/grocery/read-request.ts";
 import { readRequestById } from "../queries/grocery/read-request-by-id.ts";
@@ -31,7 +33,9 @@ import { replaceBinding } from "../queries/grocery/replace-binding.ts";
 import { reserveTransaction } from "../queries/grocery/reserve-transaction.ts";
 import { rotateNonce } from "../queries/grocery/rotate-nonce.ts";
 import { setRequestState } from "../queries/grocery/set-request-state.ts";
+import { settleFrozenLines } from "../queries/grocery/settle-frozen-lines.ts";
 import { stampRestoreTime } from "../queries/grocery/stamp-restore-time.ts";
+import { stockSettledLines } from "../queries/grocery/stock-settled-lines.ts";
 import { readConnection } from "../queries/pantry/read-connection.ts";
 import { selectFood } from "../queries/select-food.ts";
 import { batchBindingToken } from "./batch-binding.ts";
@@ -40,6 +44,7 @@ import {
   type BatchFence,
   renewGroceryBatchLease,
 } from "./batch-lease.ts";
+import { frozenPlanLive } from "./order-runner.ts";
 import { isRunnerId } from "./reserved-ids.ts";
 
 type Clock = { now(): Date };
@@ -257,6 +262,12 @@ export function claimGroceryStep(
       now.getTime(),
     );
     if (!live(database, request, request.restore_nonce)) return null;
+    if (
+      !fence &&
+      isRunnerId(request.mutation_id) &&
+      !frozenPlanLive(database, request.mutation_id)
+    )
+      return null;
     if (fence && !renewGroceryBatchLease(database, fence, now.getTime()))
       return null;
     const [claimed] = claimStep(
@@ -287,7 +298,7 @@ const outcome = (
   transaction_id: receipt.transaction_id ?? null,
 });
 
-function settle(kind: StepKind, result: StepResult) {
+function settle(kind: StepKind, result: StepResult, linked: boolean) {
   if (result?.status === "confirmed") {
     const { value } = result;
     if (kind === "stock_add" && typeof value === "object")
@@ -300,7 +311,8 @@ function settle(kind: StepKind, result: StepResult) {
   }
   const reason =
     result && "reason" in result ? result.reason : "response_withheld";
-  if (result?.status === "not_sent") return outcome("pending", reason);
+  if (result?.status === "not_sent")
+    return outcome(linked ? "rejected" : "pending", reason);
   if (result?.status === "rejected") return outcome("rejected", reason);
   // Anything after the claim that is not a valid receipt may have written.
   return outcome("uncertain", reason);
@@ -318,11 +330,18 @@ export function finalizeGroceryStep(
   result: StepResult,
   clock: Clock,
 ) {
-  const settled = settle(claim.kind, result);
   try {
     return writeTransaction(database, (scope) => {
       const database = scopeDatabase(scope);
       const now = clock.now().toISOString();
+      const request = readRequestById(database, { id: claim.request_id });
+      const linked =
+        request !== null &&
+        isRunnerId(request.mutation_id) &&
+        readFreezePlan(database, { runner_id: request.mutation_id }).some(
+          (plan) => plan.user_id === request.user_id,
+        );
+      const settled = settle(claim.kind, result, linked);
       const reserved =
         settled.transaction_id === null ||
         reserveTransaction(database, {
@@ -342,12 +361,19 @@ export function finalizeGroceryStep(
       );
       // Rolls back a reservation made for a claim that no longer holds.
       if (!updated) throw new StaleClaim();
-      if (settled.transaction_id !== null && reserved)
-        setRequestState(
+      if (settled.transaction_id !== null && reserved) {
+        const moved = setRequestState(
           database,
           { state: "binding_pending", now },
           { id: claim.request_id, expected_state: "open" },
         );
+        if (moved.length && linked)
+          settleFrozenLines(
+            database,
+            { now },
+            { runner_id: request.mutation_id },
+          );
+      }
       return true;
     });
   } catch (caught) {
@@ -618,6 +644,12 @@ export function bindGrocery(
         { state: "completed", now },
         { id: request.id, expected_state: "binding_pending" },
       );
+      if (!input.fence && isRunnerId(request.mutation_id))
+        stockSettledLines(
+          database,
+          { now },
+          { runner_id: request.mutation_id },
+        );
       return "completed";
     },
   );
@@ -643,3 +675,6 @@ export function recoverGroceries(scope: WriteScope, now: string) {
 
 export const openGroceryCount = (database: Database) =>
   countOpen(database)?.open ?? 0;
+
+export const openSlotCount = (database: Database) =>
+  openGroceryCount(database) + (countFrozenUnrequested(database)?.open ?? 0);

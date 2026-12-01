@@ -88,16 +88,17 @@ export async function mappingHarness(
             (row) => search.get("query[]") === `barcode=${row.barcode}`,
           ),
   });
+  const client = createGroceryClient({
+    config: grocy,
+    ownerId: userId,
+    fetch: fake.fetch,
+  });
   const grocery = createGroceryService({
     database,
     config: grocy,
     ownerId: userId,
     clock,
-    client: createGroceryClient({
-      config: grocy,
-      ownerId: userId,
-      fetch: fake.fetch,
-    }),
+    client,
     refresh: async () => {},
   });
   const pantry = createPantryService({
@@ -109,6 +110,7 @@ export async function mappingHarness(
 
   async function complete(
     barcode: { code: string; amount: number } | null = null,
+    productId = 1,
   ) {
     const proposal = await grocery.propose(userId, {
       food: {
@@ -123,7 +125,7 @@ export async function mappingHarness(
       },
       unit: { id: 4 },
       location: { id: 3 },
-      product: { id: 1 },
+      product: { id: productId },
       barcode,
       amount: 2,
       purchased_date: "2026-01-01",
@@ -149,6 +151,7 @@ export async function mappingHarness(
   }
   return {
     ...harness,
+    client,
     grocery,
     userId,
     complete,

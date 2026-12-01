@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { writeTransaction } from "../db.ts";
+import { afterCommit, writeTransaction } from "../db.ts";
 import { OperationError } from "../operations/registry.ts";
 import { consumeOrderPreview } from "../queries/grocery/consume-order-preview.ts";
 import { freezeOrderLine } from "../queries/grocery/freeze-order-line.ts";
@@ -15,10 +15,11 @@ import {
   touches,
 } from "./flow.ts";
 import { hash, previewOrderInput } from "./order-preview.ts";
-import type { SetupContext } from "./order-setups.ts";
+import { type SetupContext, service } from "./order-setups.ts";
 import { checkSnapshot, fetchSnapshotReads } from "./order-snapshots.ts";
 import { linkedFreezeShipped } from "./orders.ts";
 import { newRunnerId } from "./reserved-ids.ts";
+import { openSlotCount } from "./store.ts";
 
 export const confirmOrderInput = previewOrderInput.extend({
   snapshot_id: z.number().int().positive(),
@@ -68,7 +69,7 @@ export async function confirmGroceryOrder(
     throw new OperationError(409, "grocery_snapshot_stale");
 
   const { database, user_id, now } = context;
-  return writeTransaction(database, () => {
+  return writeTransaction(database, (scope) => {
     const { id, plans, ...snapshot } = checkSnapshot(context, fetched);
     const {
       order_id,
@@ -77,6 +78,8 @@ export async function confirmGroceryOrder(
       generation,
       restore_nonce,
     } = snapshot;
+    if (openSlotCount(database) + plans.length > 100)
+      throw new OperationError(503, "grocery_overlaps_unbounded");
     const frozen = listFrozenPlans(database);
     for (const { plan } of plans) {
       const keys = new Set(touches(plan));
@@ -123,6 +126,11 @@ export async function confirmGroceryOrder(
     });
     if (!freeze) throw new Error("Grocery freeze insert returned no id");
     const freeze_id = freeze.id;
+    afterCommit(
+      scope,
+      () => service(context).runFrozen(user_id),
+      () => console.error("grocery_plan_changed"),
+    );
     return {
       freeze_id,
       plans: frozenPlans.map(({ plan, plan_hash, line_ids, number, lines }) => {

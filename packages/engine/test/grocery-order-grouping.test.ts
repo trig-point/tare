@@ -158,8 +158,9 @@ test("mapped rows group in stored order and the hash binds fresh evidence and se
 });
 
 test("sibling refusals keep the earliest row and distinguish creates, food and overlap", async (context) => {
+  const setup = await fixture(context);
   const { attach, preview, record, routes, post, admin, database, complete } =
-    await fixture(context);
+    setup;
   await record(
     ...Array.from({ length: 7 }, (_, index) => ({
       ...orderLine(index, "0.1"),
@@ -215,6 +216,9 @@ test("sibling refusals keep the earliest row and distinguish creates, food and o
     ],
   );
   await complete();
+  const paused = Promise.withResolvers<void>();
+  context.mock.method(setup.grocery, "runFrozen", () => paused.promise);
+  context.after(() => paused.resolve());
   const first = selection(15, 6, 5, 4, 3, 2, 1, 0);
   const { snapshot_id, snapshot_hash } = body;
   await post("/confirm", { ...first, snapshot_id, snapshot_hash });
@@ -243,7 +247,8 @@ test("sibling refusals keep the earliest row and distinguish creates, food and o
   const release = "UPDATE grocery_freezes SET state = 'released'";
   const malformed = `UPDATE grocery_freezes SET state = 'frozen';
     INSERT INTO grocery_freeze_plans SELECT freeze_id, 3, plan_hash, '{}', 'r0000000-0000-4000-8000-000000000009'
-    FROM grocery_freeze_plans WHERE number = 1`;
+    FROM grocery_freeze_plans WHERE number = 1;
+    UPDATE grocery_freeze_lines SET plan_number = 3 WHERE plan_number = 1;`;
   for (const [name, [mutationId, replace]] of Object.entries(cases))
     await context.test(name, async () => {
       if (mutationId) database.exec(release);
