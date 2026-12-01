@@ -87,23 +87,6 @@ function mappingKey(key: z.output<typeof keySchema>, format?: BarcodeFormat) {
   return JSON.stringify(["barcode", result.key]);
 }
 
-export function lineDecisionInputs(
-  database: Database,
-  userId: number,
-  keys: readonly LineKey[],
-) {
-  const canonicalKeys = new Set(keys.map((key) => mappingKey(key, key.format)));
-  return [...canonicalKeys].map((mapping_key) => {
-    const params = { user_id: userId, mapping_key };
-    const mapping = mappingLatest(database, params);
-    return [
-      readIgnoredKey(database, params),
-      mapping,
-      mapping && bindingDrift(database, mapping),
-    ];
-  });
-}
-
 function bindingDrift(
   database: Database,
   expected: {

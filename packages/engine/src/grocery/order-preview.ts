@@ -489,6 +489,3 @@ export function* previewReads(
     snapshot_hash,
   };
 }
-
-export const derivePreview = (...args: Parameters<typeof previewReads>) =>
-  runGrocy(previewReads(...args));

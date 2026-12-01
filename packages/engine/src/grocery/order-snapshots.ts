@@ -7,14 +7,19 @@ import { readOrder } from "../queries/grocery/read-order.ts";
 import { readOrderPreview } from "../queries/grocery/read-order-preview.ts";
 import { supersedeOrderPreviews } from "../queries/grocery/supersede-order-previews.ts";
 import { canonical } from "./flow.ts";
-import { type GrocyMemo, replayGrocy, runGrocy } from "./grocy-reads.ts";
+import {
+  type GrocyMemo,
+  type GrocyReads,
+  replayGrocy,
+  runGrocy,
+} from "./grocy-reads.ts";
 import { previewOrderInput, previewReads, samePair } from "./order-preview.ts";
 import { connection, type SetupContext } from "./order-setups.ts";
 
 type PreviewInput = z.output<typeof previewOrderInput>;
-type Preview = Awaited<
-  ReturnType<typeof import("./order-preview.ts").derivePreview>
->;
+type Preview = ReturnType<typeof previewReads> extends GrocyReads<infer Result>
+  ? Result
+  : never;
 const stale = () => new OperationError(409, "grocery_snapshot_stale");
 function checkPair(context: SetupContext, pair: Preview["pair"]) {
   if (!samePair(pair, connection(context)))
