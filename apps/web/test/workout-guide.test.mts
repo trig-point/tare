@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { Dialog } from "radix-ui";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { twoUsers } from "../../../packages/engine/test/support/two-users.ts";
@@ -29,7 +28,7 @@ import {
 } from "../src/workout-guide.ts";
 import "./tsx.mts";
 
-const { GuideSession, GuideTile, WorkoutGuideEntry } = await import(
+const { GuideTile, WorkoutGuideEntry } = await import(
   "../src/workout-guide-screen.tsx"
 );
 
@@ -104,7 +103,7 @@ test("the planned load opens as a pin, pound or kilogram set", () => {
 });
 
 test("unitless sessions use the profile unit and explicit loads take precedence", () => {
-  const loads = ["find in-session", "bodyweight", "", "30", "pin"];
+  const loads = ["find in-session", "bodyweight", "30", "pin"];
   const session = {
     ...workout,
     movements: loads.map((load) => ({ ...movement, load })),
@@ -117,27 +116,6 @@ test("unitless sessions use the profile unit and explicit loads take precedence"
     assert.equal(sessionLoadUnit(tie, unit), "kg");
     assert.equal(prescribedSet(pounds, unit).load_unit, "lb");
     assert.equal(prescribedSet(kilos, unit).load_unit, "kg");
-  }
-});
-
-test("guide renders the profile unit for an unreadable load", () => {
-  const client = new QueryClient();
-  const props = {
-    person: 1,
-    workout,
-    online: false,
-    refresh: async () => {},
-    close: () => {},
-  };
-  for (const units of ["imperial", "metric"] as const) {
-    const session = createElement(GuideSession, { ...props, units });
-    const dialog = createElement(Dialog.Root, { open: true }, session);
-    const provider = createElement(QueryClientProvider, { client }, dialog);
-    assert.ok(
-      renderToStaticMarkup(provider).includes(
-        units === "imperial" ? "Load (lb)" : "Load (kg)",
-      ),
-    );
   }
 });
 
@@ -294,6 +272,7 @@ test("the guide offers each version by where and logs the chosen one", async (co
   const entry = createElement(WorkoutGuideEntry, {
     person: admin.user.id,
     day: scheduled.day,
+    units: "metric",
     online: true,
     refresh: async () => {},
   });

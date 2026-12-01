@@ -39,13 +39,13 @@ import {
 export function WorkoutGuideEntry({
   person,
   day,
-  units = "metric",
+  units,
   online,
   refresh,
 }: {
   person: number;
   day: string | undefined;
-  units?: BodyUnits;
+  units: BodyUnits;
   online: boolean;
   refresh: () => Promise<unknown>;
 }) {
@@ -98,20 +98,14 @@ export function WorkoutGuideEntry({
       }}
     >
       {active && (
-        <DialogContent
-          className="guide-screen"
-          aria-describedby={undefined}
-          showCloseButton={false}
-        >
-          <GuideSession
-            person={person}
-            workout={active}
-            units={units}
-            online={online}
-            refresh={refresh}
-            close={() => setActive(null)}
-          />
-        </DialogContent>
+        <GuideSession
+          person={person}
+          workout={active}
+          units={units}
+          online={online}
+          refresh={refresh}
+          close={() => setActive(null)}
+        />
       )}
     </GuideTile>
   );
@@ -170,7 +164,7 @@ export function GuideTile({
   );
 }
 
-export function GuideSession({
+function GuideSession({
   person,
   workout,
   units,
@@ -307,7 +301,11 @@ export function GuideSession({
     setsByExercise.set(set.exercise, group);
   }
   return (
-    <>
+    <DialogContent
+      className="guide-screen"
+      aria-describedby={undefined}
+      showCloseButton={false}
+    >
       <header className="body-head">
         <DialogTitle>{workout.name}</DialogTitle>
         {rest !== null && (
@@ -427,7 +425,7 @@ export function GuideSession({
           </>
         )}
       </footer>
-    </>
+    </DialogContent>
   );
 }
 function RestTimer({ end, onEnd }: { end: number; onEnd: () => void }) {
