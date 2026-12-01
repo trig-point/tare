@@ -10,12 +10,13 @@ import {
   endGroceryBatch,
   fieldsSchema,
   readGroceryBatch,
+  reconcileGroceryLine,
+  batchRevisionSchema as revision,
   storedDraftSchema,
   upsertBatchLine,
 } from "./batch-store.ts";
 
 const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
-const revision = z.number().int().nonnegative();
 const line = z.number().int().min(1).max(40);
 export const batchOutput = z.strictObject({
   batch: z
@@ -110,6 +111,37 @@ export const groceryBatchOperations = [
         context.database,
         batchServices(context),
       );
+      return {
+        status: 200,
+        body: batchResponse(
+          snapshot,
+          configuredEgressPredicate(context.config),
+        ),
+      };
+    },
+  }),
+  defineOperation({
+    ...browser,
+    name: "reconcile_grocery_line",
+    method: "POST",
+    path: `${path}/reconcile`,
+    input: endInput.extend({
+      line,
+      line_revision: revision,
+      evidence: z.enum(["closure", "purchase_recorded"]),
+    }),
+    output: batchOutput,
+    handler(input, context) {
+      const services = batchServices(context);
+      const snapshot = reconcileGroceryLine(context.database, {
+        ...services,
+        batchId: input.batch_id,
+        batchRevision: input.batch_revision,
+        line: input.line,
+        lineRevision: input.line_revision,
+        evidence: input.evidence,
+        executeInFlight: () => services.grocery.executeInFlight(),
+      });
       return {
         status: 200,
         body: batchResponse(
