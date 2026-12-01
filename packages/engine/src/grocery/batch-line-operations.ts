@@ -1,10 +1,15 @@
 import { z } from "zod";
+import { writeTransaction } from "../db.ts";
+import { editOwnedFood } from "../foods/create.ts";
 import { resolveGrocyOwner } from "../grocy/config.ts";
 import {
   addSourceFood,
+  CandidateError,
   type LookupAdapters,
   lookupBarcode,
   type OnlineLookupResult,
+  searchFoodCandidates,
+  searchOnline,
 } from "../lookup/index.ts";
 import { candidateCall } from "../lookup/operations.ts";
 import {
@@ -14,6 +19,7 @@ import {
   type OperationOptions,
 } from "../operations/registry.ts";
 import { configuredEgressPredicate } from "../pantry/egress.ts";
+import { readConnection } from "../queries/pantry/read-connection.ts";
 import { selectSourceFood } from "../queries/select-source-food.ts";
 import { selectSourceFoodByKey } from "../queries/select-source-food-by-key.ts";
 import { groceryBarcode } from "./barcode.ts";
@@ -68,9 +74,10 @@ function staged(draft: Draft, choice: Choice) {
   return candidate ?? invalid();
 }
 
-function lineLookup(
+function batchLine(
   input: z.output<typeof versions>,
   context: OperationContext,
+  reportReset: boolean,
 ) {
   const owner = batchServices(context);
   const { database, config } = context;
@@ -83,6 +90,8 @@ function lineLookup(
     lineRevision: input.line_revision,
   };
   const check = () => {
+    if (reportReset && readConnection(database)?.reset_required)
+      throw new OperationError(503, "pantry_reset_required");
     const { batch } = readGroceryBatch(database, owner);
     if (
       !batch ||
@@ -104,6 +113,36 @@ function lineLookup(
   const guard = (text: string) => {
     if (unsafeText(text)) throw new OperationError(400, "grocery_text_refused");
   };
+  const commit = (
+    evidence: Parameters<typeof upsertBatchLine>[1]["evidence"],
+    fields: z.input<typeof fieldsSchema> = {},
+  ) => ({
+    status: 200 as const,
+    body: batchResponse(
+      upsertBatchLine(database, {
+        ...owner,
+        ...versions,
+        writer: "browser",
+        fields,
+        evidence,
+        unsafeText,
+      }),
+      unsafeText,
+    ),
+  });
+  return { owner, check, draft, guard, commit, unsafeText };
+}
+
+function lineLookup(
+  input: z.output<typeof versions>,
+  context: OperationContext,
+  reportReset = false,
+) {
+  const { draft, guard, check, commit, unsafeText } = batchLine(
+    input,
+    context,
+    reportReset,
+  );
   if (draft.name) guard(draft.name);
   const adapters = context.lookup;
   if (!adapters) throw new OperationError(503, "lookup_unavailable");
@@ -124,10 +163,12 @@ function lineLookup(
       ...adapters.usda,
       search: fenced(adapters.usda.search),
       fetchCandidate: fenced(adapters.usda.fetchCandidate),
+      searchCandidates: fenced(adapters.usda.searchCandidates),
     },
     off: {
       ...adapters.off,
       lookupBarcode: fenced(adapters.off.lookupBarcode),
+      searchName: fenced(adapters.off.searchName),
     },
   };
   let rejected = 0;
@@ -137,26 +178,10 @@ function lineLookup(
       if (details.kind === "online") rejected = details.rejected;
     },
   };
-  const commit = (
-    evidence: Parameters<typeof upsertBatchLine>[1]["evidence"],
-    fields: z.input<typeof fieldsSchema> = {},
-  ) => ({
-    status: 200 as const,
-    body: batchResponse(
-      upsertBatchLine(database, {
-        ...owner,
-        ...versions,
-        writer: "browser",
-        fields,
-        evidence,
-        unsafeText,
-      }),
-      unsafeText,
-    ),
-  });
   const stage = (
     result: OnlineLookupResult,
     fields: z.input<typeof fieldsSchema>,
+    extra: Candidates = [],
   ) => {
     const candidates: Candidates = [];
     for (const {
@@ -174,7 +199,7 @@ function lineLookup(
       }
     }
     const seen = new Set<string>();
-    const staged = candidates
+    const staged = [...candidates, ...extra]
       .filter((candidate) => {
         const key =
           candidate.source === "usda"
@@ -294,6 +319,95 @@ export const groceryBatchLineOperations = [
           });
         return { picked_source: picked.success ? picked.data : invalid() };
       });
+    },
+  }),
+  defineOperation({
+    ...shared,
+    name: "search_grocery_line",
+    path: `${path}/search`,
+    input: versions,
+    async handler(input, context) {
+      const line = lineLookup(input, context, true);
+      const { name } = line.draft;
+      if (!name) return invalid();
+      const result = await searchOnline(
+        context.database,
+        line.lookup,
+        name,
+        undefined,
+        line.options,
+      );
+      const candidates: Candidates = [];
+      if (line.lookup.usda.configured) {
+        try {
+          for (const {
+            fdc_id,
+            name: candidateName,
+          } of await searchFoodCandidates(
+            line.lookup,
+            name,
+            40,
+            line.options,
+          )) {
+            if (id.safeParse(fdc_id).success)
+              candidates.push({
+                source: "usda",
+                fdc_id,
+                name: evidenceName(candidateName),
+              });
+          }
+          result.sources.usda = "ok";
+        } catch (error) {
+          if (!(error instanceof CandidateError)) throw error;
+          result.sources.usda =
+            error.code === "lookup_rate_limited"
+              ? "rate_limited"
+              : "unavailable";
+        }
+      }
+      return line.stage(result, {}, candidates);
+    },
+  }),
+  defineOperation({
+    ...shared,
+    name: "rename_grocery_line",
+    path: `${path}/rename`,
+    input: versions.extend({ name: fieldsSchema.shape.name.unwrap().unwrap() }),
+    handler(input, context) {
+      const line = batchLine(input, context, true);
+      line.guard(input.name);
+      return line.commit(undefined, { name: input.name });
+    },
+  }),
+  defineOperation({
+    ...shared,
+    name: "edit_grocery_line_food_kcal",
+    path: `${path}/food-kcal`,
+    input: versions.extend({ kcal: fieldsSchema.shape.kcal.unwrap().unwrap() }),
+    handler(input, context) {
+      const line = batchLine(input, context, true);
+      const { database } = context;
+      writeTransaction(database, (scope) => {
+        const draft = line.check();
+        if (!draft.food_id) return invalid();
+        line.guard(JSON.stringify(draft));
+        const owner = { id: draft.food_id, user_id: line.owner.userId };
+        const food = editOwnedFood(scope, owner, { kcal: input.kcal });
+        if (input.kcal === 0) {
+          const source =
+            food.source_food_id &&
+            selectSourceFood(database, { id: food.source_food_id });
+          if (
+            food.provenance !== "label" &&
+            (!source ||
+              source.provenance !== "verified" ||
+              source.serving_size !== food.serving_size ||
+              source.serving_unit !== food.serving_unit)
+          )
+            throw new OperationError(400, "unverified_zero_kcal");
+        }
+      });
+      return line.commit(undefined);
     },
   }),
 ];

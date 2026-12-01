@@ -171,11 +171,15 @@ function resolveFood(database: Database, { user_id, generation }: Batch) {
     };
   };
   const cache = new Map<number, ReturnType<typeof read>>();
-  return ({ food_id }: Draft) => {
-    if (!food_id) return { owned: null, live: null };
+  return ({ food_id, picked_source }: Draft) => {
+    const pickedBasis = picked_source
+      ? (selectSourceFood(database, { id: picked_source.source_food_id }) ??
+        undefined)
+      : undefined;
+    if (!food_id) return { owned: null, live: null, pickedBasis };
     const resolved = cache.get(food_id) ?? read(food_id);
     cache.set(food_id, resolved);
-    return resolved;
+    return { ...resolved, pickedBasis };
   };
 }
 
@@ -213,20 +217,9 @@ function snapshot(
       connection: current ? ("current" as const) : ("changed" as const),
       lines: lines.map((line) => {
         const { draft } = line;
-        const picked = draft.picked_source;
-        const source =
-          picked && selectSourceFood(database, { id: picked.source_food_id });
-        const basisChanged =
-          source &&
-          picked &&
-          (source.serving_size !== picked.serving_size ||
-            source.serving_unit !== picked.serving_unit);
-        const currentLine = basisChanged
-          ? { ...line, draft: { ...draft, picked_source: undefined } }
-          : line;
         return {
           ...line,
-          ...lineReadiness(currentLine, {
+          ...lineReadiness(line, {
             today,
             current,
             ...resolve(draft),
@@ -415,9 +408,9 @@ function mergeDraft(
       parsed.data.kcal !== undefined ||
       promoteKcal)
   ) {
-    const { owned, live } = resolve(draft);
+    const { owned, live, pickedBasis } = resolve(draft);
     const { fingerprint, kcalFingerprint, scanKcalFingerprint } =
-      confirmationInputs({ draft, provenance }, owned, live);
+      confirmationInputs({ draft, provenance }, owned, live, pickedBasis);
     if (parsed.data.kcal !== undefined)
       draft.kcal_fingerprint =
         parsed.data.kcal === null ? undefined : kcalFingerprint;
