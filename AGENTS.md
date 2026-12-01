@@ -94,6 +94,8 @@ Body card why-lines compare a signal with its recent baseline; empty values coun
 
 `TARE_ORDER_MODEL_BASE_URL`, `TARE_ORDER_MODEL` and `TARE_ORDER_MODEL_API_KEY` configure order-email parsing through an OpenAI-compatible model. Set all three or leave all three unset. Values are trimmed; empty values count as unset. The base URL must use HTTP or HTTPS and may include a path, but not credentials, a query or a fragment. A keyless local endpoint requires a placeholder API key. With no model configured, the parser returns `no_model` for the engine to turn into a question.
 
+`TARE_AGENT_MODEL_BASE_URL`, `TARE_AGENT_MODEL` and `TARE_AGENT_MODEL_API_KEY` configure the grocery agent through an OpenAI-compatible chat endpoint. Set all three or none. Values are trimmed and empty values count as unset. The base URL accepts HTTP or HTTPS with no credentials, query or fragment. A keyless local endpoint needs a placeholder key.
+
 `TARE_OFF_USER_AGENT` must follow `AppName/Version (ContactEmail)`; leaving it empty or unset disables Open Food Facts requests.
 
 `TARE_ACTIVITY_CREDIT` sets when Oura activity counts toward the day's target: `same-day` (default) syncs Oura every hour, and `next-day` syncs at 7:00 AM in `TARE_TIMEZONE`. It is trimmed and case-insensitive; empty counts as unset, and other values prevent startup.
