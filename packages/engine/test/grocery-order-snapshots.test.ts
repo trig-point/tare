@@ -308,3 +308,84 @@ test("verifyOrderSnapshot has no registered handler or exposure", () => {
       agentOperationsFor(mode).every(({ name }) => name !== registryName),
     );
 });
+
+for (const mode of ["preview", "verify"] as const) {
+  test(`conflicting product reads make ${mode} stale`, async (testContext) => {
+    const { hold, request, approval, verify, routes, rows } = await fixture(
+      testContext,
+      true,
+    );
+    const selection = input(1, ["line-0", "line-1"]);
+    const path = "/objects/products/:id";
+    const product = routes[path] as { location_id: number };
+    routes[path] = { ...product, location_id: 5 };
+    routes["/objects/locations/5"] = {
+      id: 5,
+      name: "Example second pantry",
+      active: 1,
+    };
+    const token = await approval(selection);
+    const before = rows();
+    routes[path] = product;
+    const change = async (release: () => void) => {
+      const version = hold("/system/info");
+      release();
+      await version.reached;
+      const second = hold(productPath);
+      version.release();
+      await second.reached;
+      routes[path] = { ...product, location_id: 5 };
+      second.release();
+    };
+    if (mode === "verify") {
+      await during(
+        hold,
+        productPath,
+        () => assert.rejects(verify(token), stale),
+        change,
+      );
+    } else {
+      const response = await during(
+        hold,
+        productPath,
+        () => request(selection),
+        change,
+      );
+      assert.deepEqual(response, { status: 409, body: { error: stale } });
+    }
+    assert.deepEqual(rows(), before);
+  });
+}
+
+test("replay refuses a barcode read missing from the recording", async (testContext) => {
+  const { admin, post, hold, request, complete, grocery, userId, rows } =
+    await fixture(testContext, true);
+  const barcode = "12345670";
+  const barcodeKey = { kind: "barcode" as const, code: barcode };
+  grocery.saveMapping(userId, {
+    ...(await complete()),
+    key: barcodeKey,
+    barcodeAmount: 2,
+  });
+  assert.equal(
+    (
+      await post("/amend", {
+        ...identity,
+        expected_revision: 1,
+        lines: [{ ...mapped(0), barcode }],
+      })
+    ).status,
+    200,
+  );
+  const setBarcode = (action: string) =>
+    json(admin, `${mappings}/${action}`, { key: barcodeKey });
+  assert.equal((await setBarcode("ignore")).status, 200);
+  const result = await during(
+    hold,
+    productPath,
+    () => request(input(2, ["line-0", "line-1"])),
+    async () => assert.equal((await setBarcode("unignore")).status, 200),
+  );
+  assert.deepEqual(result, { status: 409, body: { error: stale } });
+  assert.deepEqual(rows(), []);
+});
