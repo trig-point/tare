@@ -92,6 +92,17 @@ export async function previewGroceryOrder(
   });
 }
 
+function snapshotInput(row: NonNullable<ReturnType<typeof readOrderPreview>>) {
+  const selection = previewOrderInput.safeParse({
+    issuer: row.issuer,
+    source_order_id: row.source_order_id,
+    expected_revision: row.order_revision,
+    line_ids: JSON.parse(row.selected),
+  });
+  if (!selection.success) throw stale();
+  return selection.data;
+}
+
 export async function verifyOrderSnapshot(
   context: SetupContext,
   snapshot_id: number,
@@ -111,14 +122,7 @@ export async function verifyOrderSnapshot(
     generation,
     restore_nonce,
   } = row;
-  const selection = previewOrderInput.safeParse({
-    issuer: row.issuer,
-    source_order_id: row.source_order_id,
-    expected_revision: order_revision,
-    line_ids: JSON.parse(row.selected),
-  });
-  if (!selection.success) throw stale();
-  const input = selection.data;
+  const input = snapshotInput(row);
   const memo: GrocyMemo = new Map();
   await runGrocy(previewReads(context, input), memo);
   return database.transaction(() => {
@@ -126,7 +130,10 @@ export async function verifyOrderSnapshot(
     const active = readOrderPreview(database, { id, user_id });
     if (active?.state !== "active" || active.snapshot_hash !== snapshot_hash)
       throw stale();
-    const fresh = replayGrocy(previewReads(context, input), memo);
+    const fresh = replayGrocy(
+      previewReads(context, snapshotInput(active)),
+      memo,
+    );
     if (fresh.snapshot_hash !== snapshot_hash) throw stale();
     if (
       active.plans !== JSON.stringify(planRecords(fresh)) ||
