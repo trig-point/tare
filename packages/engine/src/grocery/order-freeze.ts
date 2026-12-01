@@ -36,6 +36,14 @@ export const confirmOrderOutput = z.strictObject({
   plans: z.array(frozenPlanSummary),
 });
 
+function freezeKeys(plan: z.output<typeof groceryPlan>) {
+  const keys = touches(plan);
+  if ("create" in plan.unit) keys.push(`unit:${plan.unit.create.name}`);
+  if ("create" in plan.location)
+    keys.push(`location:${plan.location.create.name}`);
+  return keys;
+}
+
 function overlapsFrozen(text: string, keys: ReadonlySet<string>) {
   let stored: unknown;
   try {
@@ -44,7 +52,7 @@ function overlapsFrozen(text: string, keys: ReadonlySet<string>) {
     return true;
   }
   const plan = groceryPlan.safeParse(stored);
-  return !plan.success || touches(plan.data).some((key) => keys.has(key));
+  return !plan.success || freezeKeys(plan.data).some((key) => keys.has(key));
 }
 
 export async function confirmGroceryOrder(
@@ -79,7 +87,7 @@ export async function confirmGroceryOrder(
     } = snapshot;
     const frozen = listFrozenPlans(database);
     for (const { plan } of plans) {
-      const keys = new Set(touches(plan));
+      const keys = new Set(freezeKeys(plan));
       if (
         openRequestOverlaps(database, keys, null).length ||
         frozen.some((other) => overlapsFrozen(other.plan, keys))
