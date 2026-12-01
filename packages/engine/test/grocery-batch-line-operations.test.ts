@@ -1398,7 +1398,7 @@ test("substitution guards reject drift before sending", async (context) => {
   const format = context.mock.method(
     grocery,
     "execute",
-    (actor, request, options, fence) =>
+    (...[actor, request, options, fence]: Parameters<typeof executeLine>) =>
       executeLine(
         actor,
         request,
