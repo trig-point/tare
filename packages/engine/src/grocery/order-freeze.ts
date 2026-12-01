@@ -25,7 +25,7 @@ export const confirmOrderInput = previewOrderInput.extend({
   snapshot_hash: hash,
 });
 
-export const frozenPlanSummary = z.strictObject({
+const frozenPlanSummary = z.strictObject({
   number: z.number(),
   line_ids: z.array(z.string()),
   plan_hash: hash,
@@ -93,8 +93,10 @@ export async function confirmGroceryOrder(
         line,
       ]),
     );
-    const frozenLines = plans.map(({ line_ids }) =>
-      line_ids.map((sourceId) => {
+    const frozenPlans = plans.map((entry, index) => ({
+      ...entry,
+      number: index + 1,
+      lines: entry.line_ids.map((sourceId) => {
         const line = lines.get(sourceId);
         if (!line) throw new OperationError(409, "grocery_order_changed");
         const [updated] = freezeOrderLine(
@@ -105,7 +107,7 @@ export async function confirmGroceryOrder(
         if (!updated) throw new OperationError(409, "grocery_order_changed");
         return { line_id: line.id, line_revision: updated.revision };
       }),
-    );
+    }));
     if (!consumeOrderPreview(database, { id }).length)
       throw new OperationError(409, "grocery_snapshot_stale");
 
@@ -123,8 +125,7 @@ export async function confirmGroceryOrder(
     const freeze_id = freeze.id;
     return {
       freeze_id,
-      plans: plans.map(({ plan, plan_hash, line_ids }, index) => {
-        const number = index + 1;
+      plans: frozenPlans.map(({ plan, plan_hash, line_ids, number, lines }) => {
         insertFreezePlan(database, {
           freeze_id,
           number,
@@ -132,7 +133,7 @@ export async function confirmGroceryOrder(
           plan: canonical(plan),
           runner_id: newRunnerId(),
         });
-        for (const line of frozenLines[index]) {
+        for (const line of lines) {
           insertFreezeLine(database, {
             freeze_id,
             plan_number: number,
