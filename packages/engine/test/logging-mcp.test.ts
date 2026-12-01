@@ -101,6 +101,7 @@ test("MCP logs and edits intake and weights", async (context) => {
   const answer = {
     kcal: 240,
     protein_g: 16,
+    fiber_g: 4,
     carbs_g: 28,
     fat_g: 10,
     source: "Label",
@@ -127,11 +128,16 @@ test("MCP logs and edits intake and weights", async (context) => {
     portion_note: "Warm",
   });
   assert.equal(edited.entry.portion_note, "Warm");
-  const { kcal, protein_g, carbs_g, fat_g } = edited.entry;
-  assert.deepEqual(
-    { kcal, protein_g, carbs_g, fat_g },
-    { kcal: 120, protein_g: 8, carbs_g: 14, fat_g: 5 },
-  );
+  assert.partialDeepStrictEqual(edited.entry, {
+    kcal: 120,
+    protein_g: 8,
+    carbs_g: 14,
+    fat_g: 5,
+    fiber_g: 2,
+    provenance: "label",
+    source: answer.source,
+    kcal_basis: "label",
+  });
   assert.deepEqual(await call("delete_intake", { id: logged.entry.id }), {
     deleted: true,
     id: logged.entry.id,

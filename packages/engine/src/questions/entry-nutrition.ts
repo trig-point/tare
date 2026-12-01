@@ -1,5 +1,11 @@
 import { z as zod } from "zod";
 import { scopeDatabase, writeTransaction } from "../db.ts";
+import {
+  adHocBasis,
+  canTagEatingOut,
+  eatingOutValue,
+} from "../logging/eating-out.ts";
+import { resolveProvenance } from "../logging/provenance.ts";
 import { validateNumbers } from "../logging/schemas.ts";
 import { nutritionLabel } from "../meal-nutrition/index.ts";
 import {
@@ -42,7 +48,7 @@ export function entryNutritionKind(
       const owner = { id, user_id: question.user_id };
       const entry = selectIntakeEntry(database, owner);
       if (!entry || entrySubject(entry) !== question.subject_ref)
-        throw new OperationError(404, "not_found");
+        return { status: "superseded" };
       if (complete(entry)) return { status: "applied" };
 
       const { whole_meal } = answerMode.parse(
@@ -50,15 +56,16 @@ export function entryNutritionKind(
       );
       const answer = nutritionLabel.parse(input);
       const { kcal } = entry;
-      const needsScale = whole_meal && kcal !== null && kcal > 0;
-      if (whole_meal && !needsScale)
-        throw new OperationError(409, "entry_calories_changed");
+      const needsScale = kcal !== null && kcal > 0;
+      if (whole_meal !== needsScale) return { status: "superseded" };
       if (needsScale && answer.kcal === 0)
         throw new OperationError(400, "invalid_answer");
       const ratio = needsScale ? kcal / answer.kcal : 1;
       const updated = {
         ...entry,
-        kcal: entry.kcal ?? answer.kcal,
+        kcal: kcal ?? answer.kcal,
+        kcal_low: kcal === null ? null : entry.kcal_low,
+        kcal_high: kcal === null ? null : entry.kcal_high,
         protein_g: entry.protein_g ?? answer.protein_g * ratio,
         carbs_g: entry.carbs_g ?? answer.carbs_g * ratio,
         fat_g: entry.fat_g ?? answer.fat_g * ratio,
@@ -67,6 +74,24 @@ export function entryNutritionKind(
           (answer.fiber_g === undefined ? null : answer.fiber_g * ratio),
         updated_at: clock.now().toISOString(),
       };
+      if (entry.food_id === null && entry.source_food_id === null) {
+        updated.provenance = resolveProvenance(
+          { provenance: "label", source: answer.source },
+          null,
+        );
+        updated.source = answer.source;
+        updated.kcal_basis = adHocBasis(
+          undefined,
+          updated.kcal,
+          true,
+          entry.packaged_food === 1,
+        );
+        updated.eating_out = eatingOutValue(
+          undefined,
+          entry.eating_out === 1,
+          canTagEatingOut(database, updated),
+        );
+      }
       validateNumbers(updated);
       if (updateIntake(database, updated, owner).length !== 1)
         throw new Error("Intake update returned no entry");

@@ -18,7 +18,13 @@ test("entry questions refuse foreign and complete entries and fill missing kcal"
   const { admin, member } = await twoUsers(context, "fallback");
   const logged = await admin.request(
     "/api/intake",
-    post({ client_id: "example", name: "Example stew", protein_g: 9 }),
+    post({
+      client_id: "example",
+      name: "Example stew",
+      protein_g: 9,
+      kcal_low: 80,
+      kcal_high: 100,
+    }),
   );
   assert.equal(logged.status, 201);
   const { entry } = await logged.json();
@@ -39,44 +45,79 @@ test("entry questions refuse foreign and complete entries and fill missing kcal"
     body: JSON.stringify({ portion_note: "Example serving" }),
   });
   assert.equal(read.status, 200);
-  const { kcal, protein_g, carbs_g, fat_g } = (await read.json()).entry;
-  assert.deepEqual(
-    { kcal, protein_g, carbs_g, fat_g },
-    { kcal: 200, protein_g: 9, carbs_g: 20, fat_g: 5 },
-  );
+  assert.partialDeepStrictEqual((await read.json()).entry, {
+    kcal: 200,
+    protein_g: 9,
+    carbs_g: 20,
+    fat_g: 5,
+    kcal_low: null,
+    kcal_high: null,
+  });
 });
 
-test("a whole-meal answer needs logged kcal and cannot update a replacement entry", async (context) => {
-  const { admin } = await twoUsers(context, "fallback");
-  const log = async (client_id: string) =>
-    (
-      await (
-        await admin.request(
-          "/api/intake",
-          post({ client_id, name: "Example stew", kcal: 100, protein_g: 6 }),
-        )
-      ).json()
-    ).entry.id;
-  const entryId = await log("original");
-  const { id } = await (
-    await admin.request(askPath, post({ entry_id: entryId }))
-  ).json();
-  const entryPath = `/api/intake/${entryId}`;
-  const edited = await admin.request(entryPath, {
-    method: "PATCH",
-    body: JSON.stringify({ kcal: null }),
+for (const [scenario, originalKcal, changedKcal] of [
+  ["whole-meal kcal cleared", 100, null],
+  ["portion gains kcal", null, 100],
+  ["entry replaced", 100, undefined],
+  ["entry completed", 100, 100],
+] as const) {
+  test(`answer after ${scenario}`, async (context) => {
+    const { admin } = await twoUsers(context, "fallback");
+    const log = async (client_id: string) =>
+      (
+        await (
+          await admin.request(
+            "/api/intake",
+            post({
+              client_id,
+              name: "Example stew",
+              kcal: originalKcal,
+              protein_g: 6,
+            }),
+          )
+        ).json()
+      ).entry.id;
+    const entryId = await log("original");
+    const ask = () => admin.request(askPath, post({ entry_id: entryId }));
+    const { id } = await (await ask()).json();
+    const entryPath = `/api/intake/${entryId}`;
+    const patch = (body: object) =>
+      admin.request(entryPath, { ...post(body), method: "PATCH" });
+    if (changedKcal === undefined) {
+      assert.equal(
+        (await admin.request(entryPath, { method: "DELETE" })).status,
+        200,
+      );
+      assert.equal(await log("replacement"), entryId);
+    } else {
+      const changes =
+        scenario === "entry completed" ? { carbs_g: 7, fat_g: 3 } : {};
+      assert.equal(
+        (await patch({ kcal: changedKcal, ...changes })).status,
+        200,
+      );
+    }
+    const answer = await admin.request(answerPath, post({ id, answer: label }));
+    if (scenario === "entry completed") {
+      assert.equal(answer.status, 200);
+      const { entry } = await (await patch({ portion_note: "Serving" })).json();
+      assert.partialDeepStrictEqual(entry, {
+        kcal: 100,
+        protein_g: 6,
+        carbs_g: 7,
+        fat_g: 3,
+        provenance: "estimated",
+      });
+    } else {
+      await rejection(answer, 409, "order_superseded");
+      const reopened = await ask();
+      assert.equal(reopened.status, 201);
+      assert.notEqual((await reopened.json()).id, id);
+      await rejection(
+        await admin.request(answerPath, post({ id, answer: label })),
+        409,
+        "already_answered",
+      );
+    }
   });
-  assert.equal(edited.status, 200);
-  const answer = post({ id, answer: label });
-  await rejection(
-    await admin.request(answerPath, answer),
-    409,
-    "entry_calories_changed",
-  );
-  assert.equal(
-    (await admin.request(entryPath, { method: "DELETE" })).status,
-    200,
-  );
-  assert.equal(await log("replacement"), entryId);
-  await rejection(await admin.request(answerPath, answer), 404, "not_found");
-});
+}
