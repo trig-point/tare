@@ -155,7 +155,13 @@ export function confirmationInputs(
         JSON.stringify([
           barcode,
           foodIdentity,
-          ...(owned ? [owned.kcal] : []),
+          ...(owned
+            ? [owned.kcal]
+            : label
+              ? [label.kcal]
+              : manual
+                ? [manual.kcal]
+                : []),
           food === label ? "label" : food === manual ? "manual" : null,
         ]),
       )
@@ -204,6 +210,15 @@ export function lineReadiness(
     ((draft.candidates?.length ?? 0) > 1 ||
       draft.lookup?.result === "ambiguous");
   if (!food) blockers.push("missing_food");
+  if (
+    !draft.food_id &&
+    provenance.picked_source === "operator_pick" &&
+    draft.picked_source &&
+    context.pickedBasis &&
+    (context.pickedBasis.serving_size !== draft.picked_source.serving_size ||
+      context.pickedBasis.serving_unit !== draft.picked_source.serving_unit)
+  )
+    blockers.push("serving_basis_mismatch");
   if (draft.food_id && !owned) blockers.push("missing_owned_food");
   if (
     !food &&

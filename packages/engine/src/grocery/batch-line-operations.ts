@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { writeTransaction } from "../db.ts";
-import { editOwnedFood } from "../foods/create.ts";
+import {
+  checkOwnedFood,
+  editOwnedFood,
+  ownedFoodValues,
+} from "../foods/create.ts";
 import { resolveGrocyOwner } from "../grocy/config.ts";
 import {
   addSourceFood,
@@ -23,7 +27,7 @@ import { readConnection } from "../queries/pantry/read-connection.ts";
 import { selectSourceFood } from "../queries/select-source-food.ts";
 import { selectSourceFoodByKey } from "../queries/select-source-food-by-key.ts";
 import { groceryBarcode } from "./barcode.ts";
-import { evidenceSchema } from "./batch-lines.ts";
+import { evidenceSchema, stockIntentSchema } from "./batch-lines.ts";
 import {
   batchOutput,
   batchResponse,
@@ -48,6 +52,18 @@ const versions = z.strictObject({
 const choiceSchema = z.union([
   z.strictObject({ source: z.enum(["off", "usda"]), source_food_id: id }),
   z.strictObject({ source: z.literal("usda"), fdc_id: id }),
+]);
+const labelInput = evidenceSchema.shape.label
+  .unwrap()
+  .omit({ provenance: true })
+  .extend({ source: z.string().trim().min(1).max(255) });
+const manualInput = evidenceSchema.shape.manual_nutrients
+  .unwrap()
+  .omit({ provenance: true });
+const [existingUnit, newUnit] = stockIntentSchema.shape.unit.options;
+const stockUnitInput = z.union([
+  existingUnit.extend({ name: stockIntentSchema.shape.stock_unit }),
+  newUnit,
 ]);
 const shared = { ...browser, method: "POST" as const, output: batchOutput };
 const path = "/api/pantry/groceries/batch";
@@ -397,6 +413,71 @@ export const groceryBatchLineOperations = [
           throw new OperationError(400, "unverified_zero_kcal");
       });
       return line.commit(undefined);
+    },
+  }),
+  defineOperation({
+    ...shared,
+    name: "attach_grocery_line_label",
+    path: `${path}/label`,
+    input: versions.extend(labelInput.shape),
+    handler(input, context) {
+      const line = batchLine(input, context, true);
+      line.guard(JSON.stringify(input));
+      const {
+        batch_id: _batchId,
+        batch_revision: _batchRevision,
+        line: _number,
+        line_revision: _revision,
+        ...label
+      } = input;
+      return line.commit({ label: { ...label, provenance: "label" } });
+    },
+  }),
+  defineOperation({
+    ...shared,
+    name: "set_grocery_line_nutrients",
+    path: `${path}/nutrients`,
+    input: versions.extend(manualInput.shape),
+    handler(input, context) {
+      const line = batchLine(input, context, true);
+      line.guard(JSON.stringify(input));
+      if (input.kcal === 0)
+        throw new OperationError(400, "unverified_zero_kcal");
+      const {
+        batch_id: _batchId,
+        batch_revision: _batchRevision,
+        line: _number,
+        line_revision: _revision,
+        ...nutrients
+      } = input;
+      return line.commit({
+        manual_nutrients: { ...nutrients, provenance: "estimated" },
+      });
+    },
+  }),
+  defineOperation({
+    ...shared,
+    name: "confirm_grocery_line_stock_unit",
+    path: `${path}/stock-unit`,
+    input: versions.extend({ unit: stockUnitInput }),
+    handler(input, context) {
+      const line = batchLine(input, context, true);
+      line.guard(JSON.stringify(input));
+      const { amount, stock_intent, food_id, picked_source } = line.draft;
+      if (!stock_intent || amount == null) return invalid();
+      if (picked_source && !food_id)
+        checkOwnedFood(
+          context.database,
+          ownedFoodValues({ ...picked_source, provenance: "label" }),
+        );
+      const selection = input.unit;
+      const stock_unit =
+        "id" in selection ? selection.name : selection.create.name;
+      const unit = "id" in selection ? { id: selection.id } : selection;
+      return line.commit(
+        { stock_confirmation: { amount, unit: stock_unit, unit_target: unit } },
+        { stock_intent: { ...stock_intent, stock_unit, unit } },
+      );
     },
   }),
 ];
