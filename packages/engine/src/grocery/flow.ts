@@ -1152,6 +1152,7 @@ export function createGroceryService({
       track(propose(userId, input, options)),
     hasLineEvidence: mapping.hasLineEvidence,
     productLocationReads,
+    proposalReads,
     proposeLinkedReads: (
       userId: number,
       input: Input,

@@ -174,7 +174,10 @@ function decodeLine(line: Line) {
   };
 }
 
-function resolveFood(database: Database, { user_id, generation }: Batch) {
+export function resolveFood(
+  database: Database,
+  { user_id, generation }: Batch,
+) {
   const scope = { user_id, generation };
   const read = (id: number) => {
     const owned = selectFood(database, { id, user_id });

@@ -61,6 +61,7 @@ type GrocyRoute =
  */
 export function grocyFetch(routes: Record<string, GrocyRoute>) {
   const calls: string[] = [];
+  const methods: string[] = [];
   let paused:
     | {
         matches: (path: string) => boolean;
@@ -71,6 +72,7 @@ export function grocyFetch(routes: Record<string, GrocyRoute>) {
   const fetch = async (url: string | URL | Request, init?: RequestInit) => {
     const path = new URL(String(url)).pathname.replace(/^\/api/, "");
     calls.push(path);
+    methods.push(init?.method ?? (url instanceof Request ? url.method : "GET"));
     if (paused?.matches(path)) {
       const { reached, release } = paused;
       paused = undefined;
@@ -108,7 +110,7 @@ export function grocyFetch(routes: Record<string, GrocyRoute>) {
     };
     return { reached: reached.promise, release: released.resolve };
   };
-  return { fetch, calls, routes, hold };
+  return { fetch, calls, methods, routes, hold };
 }
 
 /** Grocy stock: product 7 holds 10, 9 holds 3, 10 holds 5, and 8 is active but empty; every unit is 2. */
