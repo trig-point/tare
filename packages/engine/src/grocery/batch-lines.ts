@@ -110,6 +110,10 @@ export function confirmationInputs(
   { draft, provenance }: Pick<Line, "draft" | "provenance">,
   owned: SelectFoodResult | null,
   live: ReadBindingTokenResult | null,
+  pickedBasis?: {
+    serving_size: number | null;
+    serving_unit: string | null;
+  },
 ) {
   const label = provenance.label === "label" ? draft.label : undefined;
   const manual =
@@ -117,7 +121,10 @@ export function confirmationInputs(
       ? draft.manual_nutrients
       : undefined;
   const picked =
-    provenance.picked_source === "operator_pick"
+    provenance.picked_source === "operator_pick" &&
+    (pickedBasis === undefined ||
+      (pickedBasis?.serving_size === draft.picked_source?.serving_size &&
+        pickedBasis?.serving_unit === draft.picked_source?.serving_unit))
       ? draft.picked_source
       : undefined;
   const food = draft.food_id ? owned : (label ?? manual ?? picked);
@@ -148,10 +155,12 @@ export function confirmationInputs(
         JSON.stringify([
           barcode,
           foodIdentity,
+          ...(owned ? [owned.kcal] : []),
           food === label ? "label" : food === manual ? "manual" : null,
         ]),
       )
-    : draft.food_id
+    : draft.food_id ||
+        (draft.picked_source && provenance.picked_source === "operator_pick")
       ? undefined
       : scanKcalFingerprint;
   const kcalInputs = { kcalFingerprint, scanKcalFingerprint };
@@ -178,6 +187,7 @@ export function lineReadiness(
     current: boolean;
     owned: SelectFoodResult | null;
     live: ReadBindingTokenResult | null;
+    pickedBasis?: Parameters<typeof confirmationInputs>[3];
     conflicts: readonly string[];
     overlaps: readonly string[];
   },
@@ -186,7 +196,7 @@ export function lineReadiness(
   const { draft, provenance } = line;
   const blockers = [...conflicts];
   const { food, fingerprint, bindingChanged, kcalFingerprint } =
-    confirmationInputs(line, owned, live);
+    confirmationInputs(line, owned, live, context.pickedBasis);
   if (bindingChanged && (line.state === "draft" || line.state === "ready"))
     blockers.push("binding_changed");
   const ambiguous =
