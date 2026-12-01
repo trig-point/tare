@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { ApiError, liveRefresh } from "./api.ts";
+import { type BodyUnits, weightUnit } from "./body-units.ts";
 import { type LoadUnit, setInput, setRow } from "./health-api.ts";
 import {
   Button,
@@ -38,11 +39,13 @@ import {
 export function WorkoutGuideEntry({
   person,
   day,
+  units,
   online,
   refresh,
 }: {
   person: number;
   day: string | undefined;
+  units: BodyUnits;
   online: boolean;
   refresh: () => Promise<unknown>;
 }) {
@@ -98,6 +101,7 @@ export function WorkoutGuideEntry({
         <GuideSession
           person={person}
           workout={active}
+          units={units}
           online={online}
           refresh={refresh}
           close={() => setActive(null)}
@@ -163,12 +167,14 @@ export function GuideTile({
 function GuideSession({
   person,
   workout,
+  units,
   online,
   refresh,
   close,
 }: {
   person: number;
   workout: ScheduledWorkout;
+  units: BodyUnits;
   online: boolean;
   refresh: () => Promise<unknown>;
   close: () => void;
@@ -285,7 +291,7 @@ function GuideSession({
     activity.isFetching ||
     activity.isError ||
     saved === undefined;
-  const fallbackUnit = sessionLoadUnit(workout);
+  const fallbackUnit = sessionLoadUnit(workout, weightUnit(units));
   const occurrences = new Map<string, number>();
   const setsByExercise = new Map<string, SavedWorkout["sets"]>();
   for (const set of saved?.sets ?? []) {
@@ -548,13 +554,13 @@ function GuideSet({
   done: (row: ReturnType<typeof prescribedSet>) => void;
   undo: () => void;
 }) {
-  const [input, setInput] = useState<ReturnType<typeof prescribedSet> | null>(
+  const [input, setInput] = useState<{ reps: string; load: string } | null>(
     null,
   );
   const base = prescribedSet(movement, fallbackUnit);
   const row = marked
     ? setRow(marked)
-    : (input ?? followSet(base, previous, number));
+    : { ...followSet(base, previous, number), ...input };
   const inputId = useId();
   return (
     <form
@@ -576,7 +582,9 @@ function GuideSet({
           max="1000"
           value={row.reps}
           disabled={busy || !!marked || !next || failed}
-          onChange={(event) => setInput({ ...row, reps: event.target.value })}
+          onChange={(event) =>
+            setInput({ load: row.load, reps: event.target.value })
+          }
         />
       </label>
       <label htmlFor={`${inputId}-load`}>
@@ -590,7 +598,9 @@ function GuideSet({
           step="any"
           value={row.load}
           disabled={busy || !!marked || !next || failed}
-          onChange={(event) => setInput({ ...row, load: event.target.value })}
+          onChange={(event) =>
+            setInput({ reps: row.reps, load: event.target.value })
+          }
         />
       </label>
       {failed ? (

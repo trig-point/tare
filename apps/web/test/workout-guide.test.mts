@@ -59,6 +59,12 @@ const input = setInput(prescribedSet(movement));
 test("the planned load opens as a pin, pound or kilogram set", () => {
   for (const [load, expected] of [
     ["pin 10", ["10", "pin"]],
+    ["pin10", ["10", "pin"]],
+    ["pin 10-12", ["", "kg"]],
+    ["pin, find in-session", ["", "pin"]],
+    ["Pin", ["", "pin"]],
+    ["pin", ["", "pin"]],
+    [" pinned cable ", ["", "kg"]],
     ["10 lb", ["10", "lb"]],
     ["50 lb per hand", ["50", "lb"]],
     ["50 lb/hand", ["50", "lb"]],
@@ -75,12 +81,12 @@ test("the planned load opens as a pin, pound or kilogram set", () => {
       load,
     })),
   };
-  const unit = sessionLoadUnit(session);
+  const unit = sessionLoadUnit(session, "kg");
   assert.deepEqual(
     session.movements.map((planned) => prescribedSet(planned, unit).load_unit),
     ["lb", "pin", "lb", "lb"],
   );
-  assert.equal(sessionLoadUnit({ ...workout, movements: [] }), "kg");
+  assert.equal(sessionLoadUnit({ ...workout, movements: [] }, "kg"), "kg");
   const stored = {
     ...{ set_index: 1, exercise: "Lat pulldown", set_type: "working" },
     ...{ reps: 10, load: 10, load_unit: "pin", load_kg: null },
@@ -95,6 +101,28 @@ test("the planned load opens as a pin, pound or kilogram set", () => {
   const warmup = { ...stored, load: 25, load_unit: "kg" as const };
   const working = followSet(pounds, warmup, 1);
   assert.deepEqual([working.load, working.load_unit], ["50", "lb"]);
+});
+
+test("unitless sessions use the profile unit and explicit loads take precedence", () => {
+  const loads = ["find in-session", "bodyweight", "30", "pin"];
+  const session = {
+    ...workout,
+    movements: loads.map((load) => ({ ...movement, load })),
+  };
+  const pounds = { ...movement, load: "10 lb" };
+  const kilos = { ...movement, load: "10 kg" };
+  assert.equal(sessionLoadUnit({ ...workout, movements: [kilos] }, "lb"), "kg");
+  assert.equal(
+    sessionLoadUnit({ ...workout, movements: [pounds] }, "kg"),
+    "lb",
+  );
+  const tie = { ...workout, movements: [pounds, kilos] };
+  for (const unit of ["lb", "kg"] as const) {
+    assert.equal(sessionLoadUnit(session, unit), unit);
+    assert.equal(sessionLoadUnit(tie, unit), "kg");
+    assert.equal(prescribedSet(pounds, unit).load_unit, "lb");
+    assert.equal(prescribedSet(kilos, unit).load_unit, "kg");
+  }
 });
 
 test("Done uses the card rest or 90 seconds and opens short at three sessions", () => {
@@ -250,6 +278,7 @@ test("the guide offers each version by where and logs the chosen one", async (co
   const entry = createElement(WorkoutGuideEntry, {
     person: admin.user.id,
     day: scheduled.day,
+    units: "metric",
     online: true,
     refresh: async () => {},
   });
