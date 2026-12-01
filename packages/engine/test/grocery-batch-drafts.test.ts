@@ -289,8 +289,10 @@ test("batch writes require the configured owner and a current connection", (cont
   const next = draft();
   database.prepare("INSERT INTO pantry_backup_marker (id) VALUES (1)").run();
   recoverRequests(database, clock);
-  assert.throws(() => draft(version(next)), connectionChanged);
-  assert.equal(read()?.connection, "changed");
+  assert.throws(() => draft(version(next)), stale);
+  const restored = read();
+  assert.equal(restored?.connection, "changed");
+  assert.throws(() => draft(version(restored)), connectionChanged);
   end("close");
   database.prepare("UPDATE pantry_connection SET reset_required = 1").run();
   assert.throws(() => draft(), { code: "pantry_reset_required" });

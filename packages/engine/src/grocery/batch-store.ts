@@ -16,6 +16,7 @@ import { insertBatch } from "../queries/grocery/insert-batch.ts";
 import { insertBatchLine } from "../queries/grocery/insert-batch-line.ts";
 import { listBatchLines } from "../queries/grocery/list-batch-lines.ts";
 import { listBatchReservations } from "../queries/grocery/list-batch-reservations.ts";
+import { listSteps } from "../queries/grocery/list-steps.ts";
 import { readBindingToken } from "../queries/grocery/read-binding-token.ts";
 import { removeBatchLine } from "../queries/grocery/remove-batch-line.ts";
 import { revokeBatchLease } from "../queries/grocery/revoke-batch-lease.ts";
@@ -561,6 +562,79 @@ export function upsertBatchLine(
   });
 }
 
+export function reconcileGroceryLine(
+  database: Database,
+  input: Owner &
+    Timing &
+    BatchVersion & {
+      line: number;
+      lineRevision: number;
+      evidence: "closure" | "purchase_recorded";
+      executeInFlight: () => boolean;
+    },
+) {
+  return writeTransaction(database, (scope) => {
+    const database = scopeDatabase(scope);
+    if (resolveGrocyOwner(database, input.config) !== input.userId)
+      throw new OperationError(403, "forbidden");
+    const key = { user_id: input.userId, batch_id: input.batchId };
+    const batch = selectBatch(database, key);
+    if (
+      !batch ||
+      batch.state !== "active" ||
+      batch.revision !== input.batchRevision
+    )
+      changed();
+    const line = listBatchLines(database, key).find(
+      ({ number }) => number === input.line,
+    );
+    if (!line || line.revision !== input.lineRevision) changed();
+    if (input.executeInFlight()) busy();
+    const requests = listBatchReservations(database, key).filter(
+      ({ line_number }) => line_number === line.number,
+    );
+    if (
+      requests.some(
+        ({ request_state }) =>
+          request_state === "open" || request_state === "binding_pending",
+      )
+    )
+      busy();
+    const purchase = input.evidence === "purchase_recorded";
+    if (
+      !line.restore_hold ||
+      purchase !== requests.some(({ purchased }) => purchased) ||
+      (!purchase &&
+        requests.some(
+          ({ request_id }) =>
+            request_id !== null &&
+            listSteps(database, { request_id }).some(
+              ({ state }) => state === "sending" || state === "uncertain",
+            ),
+        ))
+    )
+      throw new OperationError(409, "grocery_line_locked");
+    const outcome = { state: purchase ? "finished" : "cancelled", settle: 1 };
+    const settled = closeBatchLine(database, outcome, {
+      ...outcome,
+      batch_id: batch.id,
+      number: line.number,
+    });
+    if (!settled.changes) throw new OperationError(409, "grocery_line_locked");
+    updateBatchHeader(database, { state: "active" }, key);
+    return snapshot(
+      database,
+      { ...batch, revision: batch.revision + 1 },
+      matches(
+        batch,
+        connection(database, input)?.generation,
+        currentNonce(database),
+      ),
+      todayFor(input),
+    );
+  });
+}
+
 export function endGroceryBatch(
   database: Database,
   input: Owner &
@@ -627,12 +701,17 @@ export function endGroceryBatch(
           abandonSteps(database, { now }, { request_id });
         }
       }
-      for (const { number } of lines)
-        closeBatchLine(
-          database,
-          { state: purchased.has(number) ? "finished" : "cancelled" },
-          { batch_id: batch.id, number },
-        );
+      for (const { number } of lines) {
+        const outcome = {
+          state: purchased.has(number) ? "finished" : "cancelled",
+          settle: 0,
+        };
+        closeBatchLine(database, outcome, {
+          ...outcome,
+          batch_id: batch.id,
+          number,
+        });
+      }
     }
     revokeBatchLease(database, key);
     updateBatchHeader(database, { state: "closed" }, key);

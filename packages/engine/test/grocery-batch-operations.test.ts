@@ -12,7 +12,12 @@ import { readBatchLease } from "../src/queries/grocery/read-batch-lease.ts";
 import { readConnection } from "../src/queries/pantry/read-connection.ts";
 import * as auth from "./auth-support.ts";
 import { test } from "./support/hang-ceiling.ts";
-import { createPantryService, grocy, json } from "./support/pantry-fake.ts";
+import {
+  createPantryService,
+  grocy,
+  grocyFetch,
+  json,
+} from "./support/pantry-fake.ts";
 import { disabledStock } from "./support/stock.ts";
 import { twoUsers } from "./support/two-users.ts";
 
@@ -51,9 +56,10 @@ async function setup(context: TestContext, mode: Mode, available = true) {
   });
   const { database, admin } = result;
   const options = { database, config: grocy, ownerId: admin.user.id, clock };
+  const vendor = grocyFetch({});
   const grocery = createGroceryService({
     ...options,
-    client: createGroceryClient(options),
+    client: createGroceryClient({ ...options, fetch: vendor.fetch }),
     refresh: async () => {},
   });
   const pantry = createPantryService(options);
@@ -62,7 +68,7 @@ async function setup(context: TestContext, mode: Mode, available = true) {
     json(admin, path + suffix, body);
   const draft = async (input = {}) =>
     (await request("/draft", { ...newDraft, ...input })).body.batch;
-  return { ...result, config, refreshAll, request, draft };
+  return { ...result, config, refreshAll, request, draft, grocery, vendor };
 }
 
 for (const mode of ["access", "fallback"] as const)
@@ -81,10 +87,17 @@ for (const mode of ["access", "fallback"] as const)
     assert.deepEqual(missing, error(503, "pantry_unavailable"));
     for (const action of ends) {
       const batch = action === ends[0] ? initial : await fixture.draft();
+      const database = fixture.database;
+      database.exec("UPDATE grocery_batch_lines SET restore_hold = 1");
       const state = action === "discard" ? "discarded" : "closed";
       const ended = await fixture.request(`/${action}`, version(batch));
       const body = { batch_id: batch.id, state };
       assert.deepEqual(ended, { status: 200, body });
+      const stored = database.prepare(
+        "SELECT state FROM grocery_batch_lines WHERE batch_id = ?",
+      );
+      const expected = action === "discard" ? undefined : "cancelled";
+      assert.equal(stored.pluck().get(batch.id), expected);
     }
     assert.equal(fixture.refreshAll.mock.callCount(), 0);
     const read = await fixture.admin.request(path);
@@ -145,13 +158,7 @@ test("late USDA key withholds read and draft text while preserving the close rev
   assert.equal((await request("/close", version(drafted))).status, 200);
 });
 
-test("close rolls back an earlier abandon while sending, then permits a replaced reset after recovery", async (context) => {
-  const { database, admin, request, draft } = await setup(context, "fallback");
-  const batch = await draft(version(await draft()));
-  const userId = admin.user.id;
-  const now = Number(clock.now());
-  const fence = acquireGroceryBatchLease(database, userId, batch.id, now);
-  assert.ok(fence);
+function seedRequests(database: Awaited<ReturnType<typeof setup>>["database"]) {
   database.exec(`
     UPDATE grocery_batch_lines SET state = 'executing', plan = '{}';
     INSERT INTO foods (user_id, name, provenance) SELECT user_id, 'Example grains', 'estimated' FROM grocery_batches;
@@ -167,6 +174,16 @@ test("close rolls back an earlier abandon while sending, then permits a replaced
       SELECT id, 1, 'stock_add', 'adopted', '123', NULL, NULL, NULL, updated_at FROM grocery_requests WHERE mutation_id LIKE '%001'
       UNION ALL SELECT id, 1, 'stock_add', 'sending', NULL, mutation_id, 7, 0, updated_at FROM grocery_requests WHERE mutation_id LIKE '%002';
   `);
+}
+
+test("close rolls back an earlier abandon while sending, then permits a replaced reset after recovery", async (context) => {
+  const { database, admin, request, draft } = await setup(context, "fallback");
+  const batch = await draft(version(await draft()));
+  const userId = admin.user.id;
+  const now = Number(clock.now());
+  const fence = acquireGroceryBatchLease(database, userId, batch.id, now);
+  assert.ok(fence);
+  seedRequests(database);
   const first = "00000000-0000-4000-8000-000000000001";
   const second = "00000000-0000-4000-8000-000000000002";
   const decision = { request_mutation_id: first, mutation_id: randomUUID() };
@@ -206,4 +223,105 @@ test("owner can remove a draft after retrying with the current line revision", a
   assert.equal(removed.status, 200);
   assert.deepEqual(removed.body.batch.lines, []);
   assert.equal(removed.body.batch.revision, batch.revision + 1);
+});
+
+test("restore holds sendable lines before clearing the marker and reconciliation requires evidence", async (context) => {
+  const { database, draft, request, grocery, vendor } = await setup(
+    context,
+    "fallback",
+  );
+  await draft(version(await draft()));
+  seedRequests(database);
+  for (let number = 3; number <= 6; number++)
+    await draft(version((await request()).body.batch));
+  database.exec(`
+    UPDATE grocery_batch_lines SET state = 'ready' WHERE number = 3;
+    UPDATE grocery_batch_lines SET state = 'finished', plan = '{}' WHERE number = 5;
+    UPDATE grocery_batch_lines SET state = 'cancelled' WHERE number = 6;
+    INSERT INTO grocery_batches (user_id, state, generation, restore_nonce)
+      SELECT user_id, 'closed', generation, restore_nonce FROM grocery_batches;
+    INSERT INTO grocery_batch_lines (batch_id, number, state)
+      SELECT id, 1, 'draft' FROM grocery_batches WHERE state = 'closed';
+  `);
+  const read = async () => (await request()).body.batch;
+  const reconcile = (
+    batch: Awaited<ReturnType<typeof read>>,
+    line: number,
+    evidence = "closure",
+    patch = {},
+  ) =>
+    request("/reconcile", {
+      ...version(batch),
+      line,
+      line_revision: batch.lines[line - 1].revision,
+      evidence,
+      ...patch,
+    });
+  const locked = error(409, "grocery_line_locked");
+  const busy = error(409, "grocery_batch_busy");
+  const stale = error(409, "grocery_batch_changed");
+  const before = await read();
+  assert.deepEqual(await reconcile(before, 4), locked);
+  recoverRequests(database, clock);
+  assert.deepEqual(await read(), before);
+  database.exec("INSERT INTO pantry_backup_marker VALUES (1)");
+  recoverRequests(database, clock);
+  const held = await read();
+  const marker = database.prepare("SELECT id FROM pantry_backup_marker");
+  const holds = database.prepare(
+    "SELECT restore_hold FROM grocery_batch_lines ORDER BY batch_id, number",
+  );
+  assert.deepEqual(
+    [marker.get(), holds.pluck().all()],
+    [undefined, [1, 1, 1, 1, 0, 0, 0]],
+  );
+  assert.equal(held.revision, before.revision + 1);
+  for (const [index, old] of before.lines.entries())
+    assert.equal(held.lines[index].revision - old.revision, Number(index < 4));
+  const removal = {
+    ...version(held),
+    line: 4,
+    line_revision: held.lines[3].revision,
+  };
+  const edit = { ...removal, fields: {} };
+  const changed = await request("/draft", edit);
+  assert.deepEqual(changed, error(409, "grocery_connection_changed"));
+  database.exec(
+    "UPDATE grocery_batches SET restore_nonce = (SELECT nonce FROM grocery_restore_nonce) WHERE state = 'active'",
+  );
+  const removed = await request("/remove", removal);
+  assert.deepEqual(removed, error(409, "grocery_line_locked"));
+  const current = await read();
+  assert.equal(current.connection, "current");
+  const { eligible, restore_hold } = current.lines[3];
+  assert.deepEqual([eligible, restore_hold], [false, 1]);
+  const inflight = context.mock.method(grocery, "executeInFlight", () => true);
+  assert.deepEqual(await reconcile(held, 4), busy);
+  inflight.mock.restore();
+  assert.deepEqual(await reconcile(held, 1, "purchase_recorded"), busy);
+  for (const patch of [
+    { line: 7 },
+    { line_revision: 0 },
+    { batch_revision: before.revision },
+  ])
+    assert.deepEqual(await reconcile(held, 4, "closure", patch), stale);
+  assert.equal((await reconcile(held, 4, "retry")).status, 400);
+  assert.deepEqual(await reconcile(held, 4, "purchase_recorded"), locked);
+  database.exec(
+    "UPDATE grocery_requests SET state = 'abandoned' WHERE id = 2; UPDATE grocery_requests SET state = 'completed' WHERE id = 1",
+  );
+  assert.deepEqual(await reconcile(held, 2), locked);
+  assert.deepEqual(await reconcile(held, 2, "purchase_recorded"), locked);
+  assert.deepEqual(await reconcile(held, 1), locked);
+  assert.deepEqual(await read(), current);
+  const closed = (await reconcile(held, 4)).body.batch;
+  const purchased = (await reconcile(closed, 1, "purchase_recorded")).body
+    .batch;
+  const outcomes = [0, 1, 3].map((index) => {
+    const { state, restore_hold } = purchased.lines[index];
+    return `${state}:${restore_hold}`;
+  });
+  assert.deepEqual(outcomes, ["finished:0", "executing:1", "cancelled:0"]);
+  assert.equal(purchased.revision, held.revision + 2);
+  assert.deepEqual(vendor.calls, []);
 });

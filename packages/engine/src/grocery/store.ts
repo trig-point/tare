@@ -9,9 +9,11 @@ import { OperationError } from "../operations/registry.ts";
 import { abandonRequest } from "../queries/grocery/abandon-request.ts";
 import { abandonSteps } from "../queries/grocery/abandon-steps.ts";
 import { adoptStep } from "../queries/grocery/adopt-step.ts";
+import { bumpRestoredBatches } from "../queries/grocery/bump-restored-batches.ts";
 import { claimStep } from "../queries/grocery/claim-step.ts";
 import { countOpen } from "../queries/grocery/count-open.ts";
 import { finalizeStep } from "../queries/grocery/finalize-step.ts";
+import { holdRestoredBatchLines } from "../queries/grocery/hold-restored-batch-lines.ts";
 import { insertBindingAbsent } from "../queries/grocery/insert-binding-absent.ts";
 import { insertDecision } from "../queries/grocery/insert-decision.ts";
 import { insertRequest } from "../queries/grocery/insert-request.ts";
@@ -596,6 +598,8 @@ export function recoverGroceries(scope: WriteScope, now: string) {
   const database = scopeDatabase(scope);
   recoverSteps(database, { now });
   rotateNonce(database, { nonce: randomUUID().replaceAll("-", "") });
+  holdRestoredBatchLines(database);
+  bumpRestoredBatches(database);
   stampRestoreTime(database, { now });
 }
 

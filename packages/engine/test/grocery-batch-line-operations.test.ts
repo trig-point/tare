@@ -478,7 +478,7 @@ test("egress refuses before lookup and withholds a batch when a key is configure
 test("grocery line routes are owner-only browser operations", async (context) => {
   const harness = await setup(context, "access");
   const { post, initial, member, app, admin, config } = harness;
-  await auth.mcpSession(context, harness, admin.user.id);
+  const client = await auth.mcpSession(context, harness, admin.user.id);
   const headers = auth.assertionHeader(
     await auth.signAccessToken({ sub: "", common_name: "example-agent" }),
   );
@@ -491,6 +491,7 @@ test("grocery line routes are owner-only browser operations", async (context) =>
     ["label", "attach_grocery_line_label", labelValues],
     ["nutrients", "set_grocery_line_nutrients", serving],
     ["stock-unit", "confirm_grocery_line_stock_unit", { unit }],
+    ["reconcile", "reconcile_grocery_line", { evidence: "closure" }],
   ] as const;
   for (const [action, operation, fields] of inputs) {
     const route = `${path}/${action}`;
@@ -507,7 +508,9 @@ test("grocery line routes are owner-only browser operations", async (context) =>
     ];
     assert.ok(agents.every(({ name }) => name !== operation));
   }
-  for (const [action, , fields] of inputs.slice(-3, -1))
+  const { tools } = await client.listTools();
+  assert.ok(tools.every(({ name }) => name !== "reconcile_grocery_line"));
+  for (const [action, , fields] of inputs.slice(-4, -2))
     await invalid(post(action, initial, { ...fields, unknown: true }));
   Object.assign(config, { grocy: null });
   for (const [action, , fields] of inputs)
