@@ -50,7 +50,8 @@ async function fixture(context: Parameters<typeof mappingHarness>[0]) {
   const record = (lines = [orderLine(0), orderLine(1)]) =>
     post("", { ...orderPayload, lines });
   const list = () => post("/read");
-  const stage = () => post("/lines/setup", { ...target(1), input: setup });
+  const stage = (input = setup) =>
+    post("/lines/setup", { ...target(1), input });
   const attach = async () => {
     const { setup_hash } = await stage();
     return post("/lines/attach", {
@@ -65,9 +66,12 @@ async function fixture(context: Parameters<typeof mappingHarness>[0]) {
 
 test("list returns summaries and hashes through HTTP and Access MCP with a closed output", async (context) => {
   const harness = await fixture(context);
-  const { record, list, stage, post, database, grocery, userId } = harness;
+  const { record, list, stage, post, database, grocery, userId, routes } =
+    harness;
+  routes["/objects/locations/8"] = { id: 8, name: "Shelf", active: 1 };
+  const stagedSetup = { ...setup, location: { id: 8 } };
   await record();
-  const { setup_hash } = await stage();
+  const { setup_hash } = await stage(stagedSetup);
   assert.partialDeepStrictEqual((await list()).lines[0], {
     match: "staged",
     reason: "setup_needed",
@@ -87,7 +91,7 @@ test("list returns summaries and hashes through HTTP and Access MCP with a close
     before,
   );
   const proposal = await grocery.proposeLinked(userId, {
-    ...setup,
+    ...stagedSetup,
     barcode: null,
     amount: 0.5000005,
     purchased_date: "2026-11-30",
@@ -100,7 +104,8 @@ test("list returns summaries and hashes through HTTP and Access MCP with a close
       {
         match: "attached",
         revision: 3,
-        summary: { amount: 0.5000005 },
+        reason: null,
+        summary: { amount: 0.5000005, location: { id: 8 } },
         plan_hash: sha256(canonical(proposal.plan)),
       },
       { match: "unmapped", revision: 1, reason: "setup_needed" },
@@ -208,7 +213,11 @@ test("live mapping and ignore supersede attachments and live product facts contr
   const read = async () => (await list()).lines[0];
   const product = routes["/objects/products/:id"] as object;
   routes["/objects/products/:id"] = { ...product, location_id: 8 };
-  assert.equal((await read()).reason, "product_changed");
+  assert.partialDeepStrictEqual(await read(), {
+    match: "attached",
+    reason: null,
+    summary: { location: { id: 3 } },
+  });
   routes["/objects/products/:id"] = { ...product, active: 0 };
   assert.equal((await read()).reason, "product_inactive");
   routes["/objects/products/:id"] = product;

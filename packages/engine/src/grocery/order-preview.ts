@@ -184,7 +184,7 @@ export async function deriveOrderLine(
       user_id,
       { ...setup, ...evidence.input },
       options,
-      true,
+      classification === "mapped",
     );
     if (classification === "attached" && grocery.hasLineEvidence(user_id, keys))
       return waiting("held", "stale");
