@@ -42,7 +42,8 @@ function validateFood(values: OwnedFoodValues, sourceDatabase?: Database) {
   const name = values.name.trim();
   const unit = values.serving_unit.trim();
   const source = values.source?.trim() ?? null;
-  if (!name || !unit || source === "")
+  const restaurant = values.restaurant?.trim() ?? null;
+  if (!name || !unit || source === "" || restaurant === "")
     throw new OperationError(400, "invalid_request");
   const numbers = numbersFrom(values);
   validateNumbers(numbers);
@@ -75,7 +76,6 @@ function validateFood(values: OwnedFoodValues, sourceDatabase?: Database) {
     "food",
   );
   if (!nutrition.ok) throw new OperationError(400, "invalid_request");
-  const restaurant = values.restaurant ?? null;
   return { name, source, restaurant, numbers, row: nutrition.row };
 }
 

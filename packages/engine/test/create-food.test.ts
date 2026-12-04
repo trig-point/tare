@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
+import { checkOwnedFood, ownedFoodValues } from "../src/foods/create.ts";
 import { insertSourceFood } from "../src/queries/insert-source-food.ts";
 import { test } from "./support/hang-ceiling.ts";
 import { twoUsers } from "./support/two-users.ts";
@@ -95,11 +96,16 @@ test("create_food rejects unusable label values without leaving a food or receip
 });
 
 test("a restaurant food logs as eating out by default until its restaurant is cleared", async (context) => {
-  const { admin, post } = await setup(context);
+  const { admin, database, post } = await setup(context);
   const create = (restaurant: string) =>
     post("/api/foods", { ...rice, restaurant });
   for (const blank of ["", "  "])
     assert.equal((await create(blank)).error?.code, "invalid_request");
+  const values = ownedFoodValues({ ...rice, provenance: "label" });
+  assert.throws(
+    () => checkOwnedFood(database, { ...values, restaurant: " " }),
+    { code: "invalid_request" },
+  );
   const { food } = await create("Example Grill");
   const log = async (client_id: string, eating_out?: boolean) => {
     const body = { client_id, food_id: food.id, servings: 1, eating_out };
@@ -108,9 +114,27 @@ test("a restaurant food logs as eating out by default until its restaurant is cl
   };
   assert.deepEqual(await log("default"), ["menu", 1]);
   assert.deepEqual(await log("switched-off", false), ["menu", 0]);
-  const patch = { method: "PATCH", body: JSON.stringify({ restaurant: null }) };
-  const cleared = await admin.request(`/api/foods/${food.id}`, patch);
-  assert.equal((await cleared.json()).food.restaurant, null);
+  const source = database.prepare(`INSERT INTO source_foods (source, source_key,
+    name, kcal, provenance, fetched_at) VALUES ('usda', 'example-label',
+    'Example label food', 160, 'label', '2026-01-01T00:00:00.000Z') RETURNING id`);
+  const identity = database.prepare(
+    "UPDATE foods SET meal_key = ?, source_food_id = ? WHERE id = ?",
+  );
+  for (const [mealKey, sourceId] of [
+    ["example-kit", null],
+    [null, source.pluck().get()],
+  ]) {
+    identity.run(mealKey, sourceId, food.id);
+    assert.deepEqual(await log(`kept-${mealKey ?? sourceId}`), ["label", 0]);
+  }
+  identity.run(null, null, food.id);
+  const edit = async (body: unknown) => {
+    const patch = { method: "PATCH", body: JSON.stringify(body) };
+    return (await (await admin.request(`/api/foods/${food.id}`, patch)).json())
+      .food;
+  };
+  assert.equal((await edit({ kcal: 170 })).restaurant, "Example Grill");
+  assert.equal((await edit({ restaurant: null })).restaurant, null);
   assert.deepEqual(await log("cleared"), ["label", 0]);
   assert.equal(await log("refused", true), "eating_out_not_allowed");
 });
