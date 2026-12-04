@@ -3,6 +3,7 @@ import type { Database } from "better-sqlite3";
 export type SearchOwnFoodsParams = {
   user_id: number;
   words: any;
+  phrase: string;
 };
 
 export type SearchOwnFoodsResult = {
@@ -28,11 +29,21 @@ export function searchOwnFoods(
 	  WHERE regular_meals.user_id = foods.user_id AND regular_meals.food_id = foods.id
 	    AND regular_meals.archived_at IS NOT NULL
 	)
-	ORDER BY name, id
+	ORDER BY
+	  -- Exact and whole-phrase matches rank first, so the 20-row limit drops looser ones.
+	  CASE
+	    WHEN name LIKE ? ESCAPE '!' THEN 0
+	    WHEN name LIKE '%' || ? || '%' ESCAPE '!' THEN 1
+	    ELSE 2
+	  END,
+	  name, id
 	LIMIT 20;
 	
 	`;
-  const rows = db.prepare(sql).raw(true).all([params.user_id, params.words]);
+  const rows = db
+    .prepare(sql)
+    .raw(true)
+    .all([params.user_id, params.words, params.phrase, params.phrase]);
 
   return rows.map((data) => mapArrayToSearchOwnFoodsResult(data));
 }

@@ -279,10 +279,25 @@ test("food search matches every word of a name in the person's own foods and cac
       "INSERT INTO regular_meals (user_id, food_id, baseline, archived_at, created_at) VALUES (?, 2, 'label', ?, ?)",
     )
     .run(admin.user.id, "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
-  for (const name of ["rice soup", "ric_", "%", "soup"])
+  for (const name of ["rice soup", "ric_", "%", "soup", "!rice"])
     assert.deepEqual(await search(admin, name), []);
   assert.deepEqual(await search(member, "rice"), [
     match("food", 3, "Example brown rice", "1 cup"),
     cached,
   ]);
+  for (const name of ["Rice example", "Long rice example"]) {
+    food.run(admin.user.id, name, null, null);
+    cache.run(name, name);
+  }
+  const ranked = { name: "search_foods", arguments: { name: "rice EXAMPLE" } };
+  assert.deepEqual((await agent.callTool(ranked)).structuredContent, {
+    foods: [
+      match("food", 4, "Rice example", null),
+      match("food", 5, "Long rice example", null),
+      jasmine,
+      match("source_food", 3, "Rice example", null),
+      match("source_food", 4, "Long rice example", null),
+      cached,
+    ],
+  });
 });

@@ -153,15 +153,16 @@ export const dayReadOperations = [
       ),
     }),
     handler(input, context) {
-      const words = JSON.stringify(
-        input.name.split(/\s+/).map((word) => word.replace(/[!%_]/g, "!$&")),
-      );
+      const literal = (text: string) => text.replace(/[!%_]/g, "!$&");
+      const phrase = literal(input.name);
+      const words = JSON.stringify(input.name.split(/\s+/).map(literal));
       const serving = (size: number | null, unit: string | null) =>
         size === null ? null : `${size} ${unit ?? ""}`.trim();
       const person = operationPerson(context);
       const own = searchOwnFoods(context.database, {
         user_id: person.id,
         words,
+        phrase,
       }).map((food) => ({
         reference: { kind: "food" as const, id: food.id },
         ...foodChoiceEatingOut(context.database, person.id, food.id, null),
@@ -170,7 +171,7 @@ export const dayReadOperations = [
         brand: null,
         serving: serving(food.serving_size, food.serving_unit),
       }));
-      const cached = searchSourceFoods(context.database, { words }).map(
+      const cached = searchSourceFoods(context.database, { words, phrase }).map(
         (food) => ({
           reference: { kind: "source_food" as const, id: food.id },
           ...foodChoiceEatingOut(context.database, person.id, null, food.id),
