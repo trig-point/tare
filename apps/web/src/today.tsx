@@ -15,6 +15,7 @@ import {
 import { refreshDays } from "./days-api.ts";
 import { DueDoses } from "./due-doses.tsx";
 import { EatingOutSwitch } from "./eating-out.tsx";
+import { GoalHeatMap } from "./goal-heat-map.tsx";
 import { BodyCard } from "./health.tsx";
 import type { OutboxReplay } from "./outbox-replay.ts";
 import type { QueueEntry } from "./outbox-store.ts";
@@ -103,6 +104,13 @@ export function Today({
         online={online}
         timezone={today.data?.timezone}
       />
+      {today.data && (
+        <GoalHeatMap
+          person={person.id}
+          today={today.data.day}
+          online={online}
+        />
+      )}
       {/* The bare Radix root and panels carry no data-slot, so Body keeps its base styles. */}
       <Tabs.Root
         defaultValue="food"
