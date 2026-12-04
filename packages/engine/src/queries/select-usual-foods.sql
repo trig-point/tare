@@ -1,5 +1,5 @@
 WITH recent AS (
-  SELECT food_id, source_food_id, servings, eaten_at
+  SELECT food_id, source_food_id, coalesce(servings, 1) AS servings, eaten_at
   FROM intake_entries
   WHERE user_id = :user_id AND day >= :since AND day <= :until
     AND (food_id IS NOT NULL OR source_food_id IS NOT NULL)

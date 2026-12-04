@@ -37,6 +37,8 @@ test("usual foods rank by times logged in the window, per person, with the usual
     "INSERT INTO intake_entries (client_id, user_id, food_id, source_food_id, servings, day, eaten_at, provenance, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, @at, 'label', @at, @at)",
   );
   const logs = [
+    // Linked one-off entries have no servings and count as one serving.
+    [admin, 2, oats, null, null, today],
     [admin, 2, oats, null, 2, today],
     [admin, 1, oats, null, 1, today],
     [admin, 2, null, apple, 0.5, today],
@@ -60,7 +62,7 @@ test("usual foods rank by times logged in the window, per person, with the usual
       row.serving,
     ]),
     [
-      ["Example oats", 3, 2, { amount: 40, unit: "g" }],
+      ["Example oats", 5, 1, { amount: 40, unit: "g" }],
       ["Example apple", 2, 0.5, null],
       ["Example toast", 1, 1, { amount: 40, unit: "g" }],
     ],

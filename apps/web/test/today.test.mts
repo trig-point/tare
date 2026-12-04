@@ -5,6 +5,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { twoUsers } from "../../../packages/engine/test/support/two-users.ts";
 import { formatBodyWeight } from "../src/body-units.ts";
+import { loggedByReference } from "../src/food-api.ts";
 import { OutboxReplay } from "../src/outbox-replay.ts";
 import { openOutboxStore } from "../src/outbox-store.ts";
 import { questionsKey } from "../src/questions-api.ts";
@@ -14,7 +15,6 @@ import {
   enqueueWeight,
   intakeChanges,
   intakeSchema,
-  loggedByReference,
   nutrients,
   readToday,
   settledSince,

@@ -256,6 +256,8 @@ test("today's foods list each food once, newest first, per serving", () => {
     entry(2, { name: "Quick add", servings: null }),
     entry(3, { source_food_id: 9, servings: 2, kcal: 300, protein_g: null }),
     entry(4, { food_id: 5, name: "Example oats", servings: 0.5, kcal: 90 }),
+    // A linked one-off entry is newest but never stands in for the food.
+    entry(5, { food_id: 5, name: "Edited one-off", servings: null }),
   ]);
   assert.deepEqual(
     foods.map((food) => [food.reference, food.name, food.kcal, food.protein_g]),

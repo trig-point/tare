@@ -275,6 +275,7 @@ function writeIntake(
     | {
         provenance: ReturnType<typeof resolveProvenance>;
         kcal_basis: ReturnType<typeof adHocBasis>;
+        defaultTag: boolean;
       }
     | undefined;
   if ("reference" in input) {
@@ -282,14 +283,20 @@ function writeIntake(
       throw new OperationError(400, "invalid_kcal_basis");
   } else {
     const provenance = resolveProvenance(input.claim, null);
+    const restaurant = input.restaurant !== undefined;
+    if (restaurant && input.packaged_food)
+      throw new OperationError(400, "invalid_request");
+    const basis = adHocBasis(
+      input.kcal_basis,
+      input.numbers.kcal,
+      provenance === "label",
+      input.packaged_food === true,
+    );
+    // Classify as referenceEatingOut will classify the saved restaurant food.
     adHoc = {
       provenance,
-      kcal_basis: adHocBasis(
-        input.kcal_basis,
-        input.numbers.kcal,
-        provenance === "label",
-        input.packaged_food === true,
-      ),
+      kcal_basis: restaurant && basis === "label" ? "menu" : basis,
+      defaultTag: restaurant,
     };
   }
   const replay = selectIntakeByClient(database, {
@@ -324,7 +331,6 @@ function writeIntake(
       name: input.name.trim(),
       ...adHoc,
       source: input.claim.source ?? null,
-      defaultTag: false,
     };
     if (!snapshot.name) throw new OperationError(400, "invalid_request");
   }

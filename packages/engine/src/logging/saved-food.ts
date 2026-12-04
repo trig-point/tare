@@ -12,8 +12,9 @@ export type OneOffFood = Numbers & {
 };
 export type SavedFood = "created" | "reused" | "name_taken";
 
-const sameRestaurant = (left: string | null, right: string | null) =>
-  left === null || right === null ? left === right : sameName(left, right);
+// A request without a restaurant matches any; one that names a restaurant must match it.
+const sameRestaurant = (saved: string | null, requested: string | null) =>
+  requested === null || (saved !== null && sameName(saved, requested));
 
 /** Links a one-off entry to an owned food: reuses a same-name food with the same values, never saves a second food under a taken name. */
 export function saveOneOffFood(

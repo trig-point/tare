@@ -11,7 +11,7 @@ export type SelectUsualFoodsResult = {
   food_id: number | null;
   source_food_id: number | null;
   times: number;
-  servings: number | null;
+  servings: number;
   name: string | null;
   brand: string | null;
   serving_size: number | null;
@@ -26,7 +26,7 @@ export function selectUsualFoods(
 ): SelectUsualFoodsResult[] {
   const sql = `
 	WITH recent AS (
-	  SELECT food_id, source_food_id, servings, eaten_at
+	  SELECT food_id, source_food_id, coalesce(servings, 1) AS servings, eaten_at
 	  FROM intake_entries
 	  WHERE user_id = ? AND day >= ? AND day <= ?
 	    AND (food_id IS NOT NULL OR source_food_id IS NOT NULL)

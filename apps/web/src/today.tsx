@@ -15,6 +15,7 @@ import {
 import { refreshDays } from "./days-api.ts";
 import { DueDoses } from "./due-doses.tsx";
 import { EatingOutSwitch } from "./eating-out.tsx";
+import { loggedByReference } from "./food-api.ts";
 import { BodyCard } from "./health.tsx";
 import type { OutboxReplay } from "./outbox-replay.ts";
 import type { QueueEntry } from "./outbox-store.ts";
@@ -31,7 +32,6 @@ import {
   type Intake,
   intakeChanges,
   intakeTagChanges,
-  loggedByReference,
   nutrientLabels,
   nutrients,
   refreshToday,

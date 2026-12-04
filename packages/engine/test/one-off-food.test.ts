@@ -36,13 +36,14 @@ test("a one-off entry saves its food once and later logs of the name reuse it", 
   const foodId = foods()[0]?.id;
   assert.partialDeepStrictEqual(first, {
     saved_food: "created",
-    entry: { food_id: foodId, servings: null, eating_out: 0 },
+    entry: { food_id: foodId, servings: null, eating_out: 1 },
   });
   const name = ` ${fries.name.toUpperCase()} `;
-  const second = await send({ ...fries, name, client_id: "second" });
+  const override = { name, eating_out: false, client_id: "second" };
+  const second = await send({ ...fries, ...override });
   assert.deepEqual(
-    [second.saved_food, second.entry.food_id],
-    ["reused", foodId],
+    [second.saved_food, second.entry.food_id, second.entry.eating_out],
+    ["reused", foodId, 0],
   );
   const replay = await send({ ...fries, client_id: "second" });
   assert.equal("saved_food" in replay, false);
@@ -53,7 +54,7 @@ test("a one-off entry saves its food once and later logs of the name reuse it", 
   assert.equal(foods().length, 1);
 });
 
-test("a taken name with other values saves nothing", async (context) => {
+test("a taken name with other values saves nothing, and a restaurant classifies the entry", async (context) => {
   const { send, foods } = await setup(context);
   await send({ ...fries, client_id: "saved" });
   for (const [index, change] of [
@@ -68,6 +69,20 @@ test("a taken name with other values saves nothing", async (context) => {
     );
   }
   assert.equal(foods().length, 1);
+  const { restaurant: _restaurant, ...bare } = fries;
+  assert.equal(
+    (await send({ ...bare, client_id: "bare" })).saved_food,
+    "reused",
+  );
+  const pie = { ...fries, name: "Example pie", provenance: "label" };
+  const label = await send({ ...pie, kcal_basis: undefined, client_id: "pie" });
+  assert.deepEqual(
+    [label.entry.kcal_basis, label.entry.eating_out],
+    ["menu", 1],
+  );
+  const packaged = { ...pie, kcal_basis: undefined, packaged_food: true };
+  const refusedPackage = await send({ ...packaged, client_id: "packaged" });
+  assert.equal(refusedPackage.error.code, "invalid_request");
   const reference = { food_id: 1, servings: 1, restaurant: "Example diner" };
   const refused = await send({ ...reference, client_id: "reference" });
   assert.equal(refused.error.code, "invalid_request");
