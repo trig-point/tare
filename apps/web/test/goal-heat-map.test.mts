@@ -4,7 +4,13 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { upsertSignal } from "../../../packages/engine/src/queries/upsert-signal.ts";
 import { twoUsers } from "../../../packages/engine/test/support/two-users.ts";
-import { goalRange, goalShade, goalsQuery } from "../src/goals-api.ts";
+import {
+  dayName,
+  goalRange,
+  goalShade,
+  goalsQuery,
+  stepDay,
+} from "../src/goals-api.ts";
 import { refreshToday } from "../src/today-api.ts";
 import { test } from "./support.mts";
 import "./tsx.mts";
@@ -27,29 +33,43 @@ test("the grid reads the engine's goal days and marks a day with every goal met"
   const days = await query.queryFn({ signal: new AbortController().signal });
   assert.equal(days.length, 25 * 7 + 4);
   const client = new QueryClient();
+  const render = (online: boolean) =>
+    renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(GoalHeatMap, {
+          person: admin.user.id,
+          today: "2026-01-01",
+          online,
+        }),
+      ),
+    );
+  assert.match(render(true), /aria-label="Daily goals" aria-busy="true"/);
   client.setQueryData(query.queryKey, days);
-  const html = renderToStaticMarkup(
-    createElement(
-      QueryClientProvider,
-      { client },
-      createElement(GoalHeatMap, {
-        person: admin.user.id,
-        today: "2026-01-01",
-        online: false,
-      }),
+  const html = render(false);
+  assert.equal(html.match(/data-slot="goal-day"/g)?.length, days.length);
+  assert.equal(html.match(/data-complete/g)?.length, 1);
+  // Only the chosen day, today by default, is in the Tab order.
+  assert.equal(html.match(/tabindex="0"/g)?.length, 1);
+  assert.match(
+    html,
+    new RegExp(
+      `tabindex="0" aria-label="${dayName("2026-01-01")}: 1 of 1 goals met" aria-pressed="true"`,
     ),
   );
-  assert.equal(html.match(/<button/g)?.length, days.length);
-  assert.equal(html.match(/data-complete/g)?.length, 1);
   assert.match(
     html,
-    /aria-label="Thu, Jan 1: 1 of 1 goals met" aria-pressed="true"/,
+    new RegExp(
+      `tabindex="-1" aria-label="${dayName("2025-12-31")}: 0 of 1 goals met" aria-pressed="false"`,
+    ),
   );
   assert.match(
     html,
-    /aria-label="Wed, Dec 31: 0 of 1 goals met" aria-pressed="false"/,
+    /<button(?![^>]*disabled="")[^>]*aria-label="Previous day"/,
   );
-  assert.match(html, /aria-label="Met".*Water/s);
+  assert.match(html, /<button(?=[^>]*disabled="")[^>]*aria-label="Next day"/);
+  assert.match(html, /<span class="sr-only">Met<\/span><span[^>]*>Water/);
 
   await refreshToday(client, admin.user.id);
   assert.equal(client.getQueryState(query.queryKey)?.isInvalidated, true);
@@ -70,6 +90,7 @@ test("goal ranges start on a Monday and shades grow with the share met", () => {
     [false, false],
     [true, false, false, false, false],
     [true, true, true, false, false],
+    [true, true, true, true, false],
     [true, true],
   ].map((met) => {
     const { level, complete } = goalShade(day(met));
@@ -80,6 +101,17 @@ test("goal ranges start on a Monday and shades grow with the share met", () => {
     [0, false],
     [1, false],
     [3, false],
+    [3, false],
     [4, true],
   ]);
+  assert.deepEqual(
+    ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "a"].map(
+      (key) => stepDay(key, 10, 20),
+    ),
+    [9, 11, 3, 17, 0, 19, undefined],
+  );
+  assert.deepEqual(
+    [stepDay("ArrowLeft", 3, 20), stepDay("ArrowRight", 17, 20)],
+    [0, 19],
+  );
 });

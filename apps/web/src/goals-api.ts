@@ -30,12 +30,42 @@ export function goalRange(today: string) {
 export function goalShade(day: GoalDay) {
   const met = day.goals.filter((goal) => goal.met).length;
   const applied = day.goals.length;
+  const complete = applied > 0 && met === applied;
   return {
     met,
     applied,
-    level: met === 0 ? 0 : Math.ceil((met / applied) * 4),
-    complete: applied > 0 && met === applied,
+    level: complete
+      ? 4
+      : met === 0
+        ? 0
+        : Math.min(3, Math.ceil((met / applied) * 4)),
+    complete,
   };
+}
+
+export function dayName(day: string) {
+  return new Date(`${day}T12:00:00Z`).toLocaleDateString([], {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+}
+
+const keySteps: Record<string, number> = {
+  ArrowUp: -1,
+  ArrowDown: 1,
+  ArrowLeft: -7,
+  ArrowRight: 7,
+};
+/** The day a grid key moves to; columns are weeks, so left and right move a week. */
+export function stepDay(key: string, index: number, count: number) {
+  if (key === "Home") return 0;
+  if (key === "End") return count - 1;
+  const step = keySteps[key];
+  return step === undefined
+    ? undefined
+    : Math.max(0, Math.min(count - 1, index + step));
 }
 
 export const goalsKey = (person: number) => ["daily-goals", person] as const;
