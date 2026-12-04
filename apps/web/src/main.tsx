@@ -222,7 +222,7 @@ function SessionHome({
   const status = (
     <output className="queue-status">
       {view.status === "Synced" ? (
-        <span title="Synced" className="flex">
+        <span className="flex text-ink-3">
           <CloudCheck aria-hidden="true" size={20} />
           <span className="sr-only">Synced</span>
         </span>

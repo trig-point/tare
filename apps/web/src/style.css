@@ -456,7 +456,7 @@
     gap: 0.75rem;
   }
   .queue-status {
-    color: var(--color-ink-3);
+    color: var(--color-ink-2);
     font-size: var(--step--1);
   }
   .topbar-actions {
