@@ -1,6 +1,7 @@
 import { agentTokenOperations } from "../auth/agent-tokens.ts";
 import { authOperations } from "../auth/routes.ts";
 import { calendarOperations } from "../calendar/operations.ts";
+import { goalOperations } from "../days/goals.ts";
 import { dayReadOperations } from "../days/operations.ts";
 import { daySignOffOperations } from "../days/sign-off.ts";
 import { foodOperations } from "../foods/create.ts";
@@ -37,6 +38,7 @@ export const operations: Operation[] = [
   ...loggingOperations,
   ...dayReadOperations,
   ...daySignOffOperations,
+  ...goalOperations,
   ...trendOperations,
   ...lookupOperations,
   ...questionOperations,
