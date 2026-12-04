@@ -122,7 +122,7 @@ test("logging HTTP writes preserve snapshots, replay, ownership and patch semant
     servings: 3,
   });
   assert.deepEqual([replay.entry, replay.created], [catalog.entry, false]);
-  database
+  const { lastInsertRowid } = database
     .prepare(
       "INSERT INTO foods (user_id, name, kcal, kcal_low, kcal_high, provenance, source) VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
@@ -135,7 +135,7 @@ test("logging HTTP writes preserve snapshots, replay, ownership and patch semant
       "label",
       "Example box",
     );
-  const foodId = Number(database.prepare("SELECT id FROM foods").pluck().get());
+  const foodId = Number(lastInsertRowid);
   assert.equal(
     (
       await send("/api/intake", {

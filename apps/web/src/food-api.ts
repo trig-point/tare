@@ -343,13 +343,16 @@ export async function enqueueNumbers(
   );
 }
 
+/** A one-off entry may link its saved food, so servings, not food_id, marks a logged reference. */
+export const loggedByReference = (entry: Intake) => entry.servings !== null;
 /** Food-backed entries already loaded for today, newest first, one row per food. */
 export function todayFoods(entries: Intake[]): FoodChoice[] {
   const foods = [...entries]
     .sort((left, right) => right.eaten_at.localeCompare(left.eaten_at))
     .flatMap((entry): FoodChoice[] => {
       const id = entry.food_id ?? entry.source_food_id;
-      if (id === null || entry.name === null) return [];
+      if (id === null || entry.name === null || !loggedByReference(entry))
+        return [];
       const perServing = (value: number | null) =>
         value === null || !entry.servings ? null : value / entry.servings;
       return [

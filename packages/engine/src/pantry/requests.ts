@@ -129,7 +129,7 @@ export function createPantryStock({
   return {
     record(scope, personId, entry, created) {
       const database = scopeDatabase(scope);
-      if (entry.food_id === null && entry.source_food_id === null) return null;
+      if (entry.servings === null) return null;
       if (created) {
         // A lifetime client match means this log replays a deleted intake: name that request, never consume again.
         const [retained] = readRequestByClient(database, {

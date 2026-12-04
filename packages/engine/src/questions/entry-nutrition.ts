@@ -81,18 +81,22 @@ export function entryNutritionKind(
           (answer.fiber_g === undefined ? null : answer.fiber_g * ratio),
         updated_at: clock.now().toISOString(),
       };
-      if (entry.food_id === null && entry.source_food_id === null) {
+      if (entry.servings === null) {
         updated.provenance = resolveProvenance(
           { provenance: "label", source: answer.source },
           null,
         );
         updated.source = answer.source;
-        updated.kcal_basis = adHocBasis(
-          undefined,
-          updated.kcal,
-          true,
-          entry.packaged_food === 1,
-        );
+        // A restaurant's label numbers stay a menu.
+        updated.kcal_basis =
+          entry.kcal_basis === "menu" && entry.provenance === "label"
+            ? "menu"
+            : adHocBasis(
+                undefined,
+                updated.kcal,
+                true,
+                entry.packaged_food === 1,
+              );
         updated.eating_out = eatingOutValue(
           undefined,
           entry.eating_out === 1,

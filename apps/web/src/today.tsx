@@ -15,6 +15,7 @@ import {
 import { refreshDays } from "./days-api.ts";
 import { DueDoses } from "./due-doses.tsx";
 import { EatingOutSwitch } from "./eating-out.tsx";
+import { loggedByReference } from "./food-api.ts";
 import { GoalHeatMap } from "./goal-heat-map.tsx";
 import { BodyCard } from "./health.tsx";
 import type { OutboxReplay } from "./outbox-replay.ts";
@@ -587,8 +588,7 @@ function IntakeForm({
   cancel: () => void;
 }) {
   const [original] = useState(entry);
-  const reference =
-    original.food_id !== null || original.source_food_id !== null;
+  const reference = loggedByReference(original);
   const [values, setValues] = useState(() =>
     Object.fromEntries(
       nutrients.map((key) => [

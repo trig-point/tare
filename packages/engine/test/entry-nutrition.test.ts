@@ -34,6 +34,9 @@ test("entry questions refuse foreign and complete entries and fill missing kcal"
     protein_g: 6,
     kcal_low: null,
     kcal_high: null,
+    // The entry links its saved food and still takes the one-off label path.
+    provenance: "label",
+    food_id: 1,
   });
 });
 
@@ -99,6 +102,19 @@ test("entry answers preserve completed rows and close deleted or replaced rows",
     fat_g: 3,
     provenance: "estimated",
   });
+
+  // A restaurant's label numbers stay a menu after an answer fills the macros.
+  const restaurant = { restaurant: "Example diner", provenance: "label" };
+  const menu = await entryQuestion(admin, "menu", 100, {
+    ...restaurant,
+    source: "Example menu",
+  });
+  assert.equal((await menu.answer(menu.id)).status, 200);
+  const answered = await (await menu.patch({ portion_note: "Serving" })).json();
+  assert.deepEqual(
+    [answered.entry.kcal_basis, answered.entry.eating_out],
+    ["menu", 1],
+  );
 
   for (const clientId of ["deleted", "replaced"]) {
     const pending = await entryQuestion(admin, clientId, 100);

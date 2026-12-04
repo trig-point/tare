@@ -5,6 +5,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { twoUsers } from "../../../packages/engine/test/support/two-users.ts";
 import { formatBodyWeight } from "../src/body-units.ts";
+import { loggedByReference } from "../src/food-api.ts";
 import { OutboxReplay } from "../src/outbox-replay.ts";
 import { openOutboxStore } from "../src/outbox-store.ts";
 import { questionsKey } from "../src/questions-api.ts";
@@ -255,6 +256,8 @@ test("pending markers are shown without duplicate synced entries", async (contex
 });
 test("edit updates totals and weight values", async (context) => {
   const setupData = await setup(context);
+  assert.equal(setupData.entry.food_id, 1);
+  assert.equal(loggedByReference(setupData.entry), false);
   await changeIntake(setupData.entry.id, { kcal: 250 });
   assert.equal((await setupData.read()).totals.kcal.total, 250);
   const response = await fetch("/api/weights", {
