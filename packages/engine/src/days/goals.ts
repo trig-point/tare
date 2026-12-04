@@ -4,7 +4,7 @@ import type { Person } from "../auth/middleware.ts";
 import { personDayBounds } from "../calendar/time.ts";
 import type { Config } from "../config.ts";
 import { localDay, shiftDay } from "../logging/day.ts";
-import { medicationRows, readDose } from "../medications/read.ts";
+import { medicationRows } from "../medications/read.ts";
 import { tareDay } from "../medications/store.ts";
 import {
   defineOperation,
@@ -78,17 +78,17 @@ function dayTargets(
 function medicationGoals(
   database: Database,
   person: Person,
-  now: string,
 ): Map<string, Goal[]> {
   const byDay = new Map<string, Goal[]>();
   for (const medication of listMedications(database)) {
     const { holds, doses } = medicationRows(database, medication.id);
     const applied = new Map<string, boolean>();
     for (const dose of doses) {
-      const view = readDose(dose, medication, holds, person, now);
-      if (view.status === "held") continue;
-      const day = tareDay(dose.slot_at, person);
-      applied.set(day, (applied.get(day) ?? true) && view.status === "taken");
+      // Checked on the day itself: stopping a medication turns held doses into skipped ones.
+      const day = tareDay(dose.scheduled_at, person);
+      if (holds.some((hold) => hold.from_date <= day && day <= hold.to_date))
+        continue;
+      applied.set(day, (applied.get(day) ?? true) && dose.status === "taken");
     }
     for (const [day, met] of applied) {
       const goals = byDay.get(day) ?? [];
@@ -126,7 +126,7 @@ export function readDailyGoals(
     selectActivities(database, owner),
     (row) => row.day,
   );
-  const medications = medicationGoals(database, person, now.toISOString());
+  const medications = medicationGoals(database, person);
   const targetOn = dayTargets(database, person, range, today, now, config);
   const schedule = readSchedule(database, person.id);
   return daysIn(range).map((day) => {
@@ -143,14 +143,16 @@ export function readDailyGoals(
     const entries = intake.get(day) ?? [];
     const totals = ledgerTotals(entries);
     if (target) {
-      goals.push({
-        goal: "protein",
-        medication_id: null,
-        label: "Protein",
-        met: totals.protein_g.known_subtotal >= target.protein_g,
-      });
+      const protein = totals.protein_g.known_subtotal;
+      // An entry missing a nutrient leaves a total short of its target unjudged.
+      if (protein >= target.protein_g || totals.protein_g.complete)
+        goals.push({
+          goal: "protein",
+          medication_id: null,
+          label: "Protein",
+          met: protein >= target.protein_g,
+        });
       const kcal = totals.kcal.known_subtotal;
-      // An entry without kcal leaves an under-target total unjudged.
       if (!entries.length || kcal > target.kcal || totals.kcal.complete)
         goals.push({
           goal: "kcal",
