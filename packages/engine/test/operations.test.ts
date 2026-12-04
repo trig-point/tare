@@ -72,6 +72,7 @@ test("registry constrains public and administrator operations and inventories ev
       "add_day_note",
       "list_unsigned_days",
       "read_day",
+      "read_daily_goals",
       "weight_history",
       "body_fat_history",
       "save_body_scan",
