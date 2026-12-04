@@ -6,6 +6,7 @@ import { numbersFrom } from "../src/logging/schemas.ts";
 import {
   assertionHeader,
   fixture,
+  mcpSession,
   requestedWith,
   signAccessToken,
 } from "./auth-support.ts";
@@ -234,8 +235,9 @@ for (const mode of ["fallback", "access"] as const)
     );
   });
 
-test("food search matches part of a name in the person's own foods and cached foods", async (context) => {
-  const { database, admin, member } = await twoUsers(context, "fallback");
+test("food search matches every word of a name in the person's own foods and cached foods", async (context) => {
+  const setup = await twoUsers(context, "access");
+  const { database, admin, member } = setup;
   const food = database.prepare(
     "INSERT INTO foods (user_id, name, serving_size, serving_unit, provenance) VALUES (?, ?, ?, ?, 'label')",
   );
@@ -265,12 +267,37 @@ test("food search matches part of a name in the person's own foods and cached fo
     assert.equal(response.status, 200);
     return (await response.json()).foods;
   };
-  assert.deepEqual(await search(admin, "RICE"), [
-    match("food", 1, "Jasmine rice (Example), dry", "45 g"),
-    cached,
-  ]);
+  const jasmine = match("food", 1, "Jasmine rice (Example), dry", "45 g");
+  assert.deepEqual(await search(admin, "RICE"), [jasmine, cached]);
+  const agent = await mcpSession(context, setup, admin.user.id);
+  const words = { name: "search_foods", arguments: { name: "dry JASMINE" } };
+  assert.deepEqual((await agent.callTool(words)).structuredContent, {
+    foods: [jasmine],
+  });
+  database
+    .prepare(
+      "INSERT INTO regular_meals (user_id, food_id, baseline, archived_at, created_at) VALUES (?, 2, 'label', ?, ?)",
+    )
+    .run(admin.user.id, "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
+  for (const name of ["rice soup", "ric_", "%", "soup", "!rice"])
+    assert.deepEqual(await search(admin, name), []);
   assert.deepEqual(await search(member, "rice"), [
     match("food", 3, "Example brown rice", "1 cup"),
     cached,
   ]);
+  for (const name of ["Rice example", "Long rice example"]) {
+    food.run(admin.user.id, name, null, null);
+    cache.run(name, name);
+  }
+  const ranked = { name: "search_foods", arguments: { name: "rice EXAMPLE" } };
+  assert.deepEqual((await agent.callTool(ranked)).structuredContent, {
+    foods: [
+      match("food", 4, "Rice example", null),
+      match("food", 5, "Long rice example", null),
+      jasmine,
+      match("source_food", 3, "Rice example", null),
+      match("source_food", 4, "Long rice example", null),
+      cached,
+    ],
+  });
 });

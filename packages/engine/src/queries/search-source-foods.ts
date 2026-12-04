@@ -1,7 +1,8 @@
 import type { Database } from "better-sqlite3";
 
 export type SearchSourceFoodsParams = {
-  pattern: string;
+  words: any;
+  phrase: string;
 };
 
 export type SearchSourceFoodsResult = {
@@ -19,12 +20,25 @@ export function searchSourceFoods(
 ): SearchSourceFoodsResult[] {
   const sql = `
 	SELECT id, source, name, brand, serving_size, serving_unit FROM source_foods
-	WHERE name LIKE '%' || ? || '%' ESCAPE '!'
-	ORDER BY name, id
+	WHERE NOT EXISTS (
+	  SELECT 1 FROM json_each(CAST(? AS TEXT)) AS word
+	  WHERE source_foods.name NOT LIKE '%' || word.value || '%' ESCAPE '!'
+	)
+	ORDER BY
+	  -- Exact and whole-phrase matches rank first, so the 20-row limit drops looser ones.
+	  CASE
+	    WHEN name LIKE ? ESCAPE '!' THEN 0
+	    WHEN name LIKE '%' || ? || '%' ESCAPE '!' THEN 1
+	    ELSE 2
+	  END,
+	  name, id
 	LIMIT 20;
 	
 	`;
-  const rows = db.prepare(sql).raw(true).all([params.pattern]);
+  const rows = db
+    .prepare(sql)
+    .raw(true)
+    .all([params.words, params.phrase, params.phrase]);
 
   return rows.map((data) => mapArrayToSearchSourceFoodsResult(data));
 }
