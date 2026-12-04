@@ -35,13 +35,15 @@ export type OwnedFoodValues = Numbers & {
   provenance: "label" | "estimated";
   source: string | null;
   source_food_id: number | null;
+  restaurant?: string | null;
 };
 
 function validateFood(values: OwnedFoodValues, sourceDatabase?: Database) {
   const name = values.name.trim();
   const unit = values.serving_unit.trim();
   const source = values.source?.trim() ?? null;
-  if (!name || !unit || source === "")
+  const restaurant = values.restaurant?.trim() ?? null;
+  if (!name || !unit || source === "" || restaurant === "")
     throw new OperationError(400, "invalid_request");
   const numbers = numbersFrom(values);
   validateNumbers(numbers);
@@ -74,7 +76,7 @@ function validateFood(values: OwnedFoodValues, sourceDatabase?: Database) {
     "food",
   );
   if (!nutrition.ok) throw new OperationError(400, "invalid_request");
-  return { name, source, numbers, row: nutrition.row };
+  return { name, source, restaurant, numbers, row: nutrition.row };
 }
 
 /** Every check insertOwnedFood makes, without writing; throws the same errors. */
@@ -89,7 +91,10 @@ export function insertOwnedFood(
   values: OwnedFoodValues,
 ) {
   const database = scopeDatabase(scope);
-  const { name, source, numbers, row } = checkOwnedFood(database, values);
+  const { name, source, restaurant, numbers, row } = checkOwnedFood(
+    database,
+    values,
+  );
   const food = insertFood(database, {
     ...numbers,
     ...row,
@@ -97,6 +102,7 @@ export function insertOwnedFood(
     name,
     source,
     source_food_id: values.source_food_id,
+    restaurant,
   });
   if (!food) throw new Error("Food insert returned no row");
   return food;
@@ -126,6 +132,16 @@ export const ownedFoodValues = (
   source: input.source ?? null,
   source_food_id: input.source_food_id ?? null,
 });
+const savedFoodInput = ownedFoodInput.extend({
+  restaurant: text.nullable().optional(),
+});
+// The key appears only when set, so requests without one keep their replay hash.
+const savedFoodValues = (
+  input: zod.output<typeof savedFoodInput>,
+): OwnedFoodValues =>
+  input.restaurant == null
+    ? ownedFoodValues(input)
+    : { ...ownedFoodValues(input), restaurant: input.restaurant };
 const foodView = zod.strictObject({
   id: zod.number().int().positive(),
   name: zod.string(),
@@ -135,6 +151,7 @@ const foodView = zod.strictObject({
   provenance: zod.enum(["label", "estimated"]),
   source: zod.string().nullable(),
   source_food_id: zod.number().int().positive().nullable(),
+  restaurant: zod.string().nullable(),
 });
 
 const foodOutput = zod.strictObject({ food: foodView, created: zod.boolean() });
@@ -188,18 +205,18 @@ function saveFoodOnce(
 const createFood = defineOperation({
   name: "create_food",
   description:
-    "Create a food with confirmed nutrition for one serving. kcal is required; send null when unknown. Replaying a mutation_id returns the same food.",
+    "Create a food with confirmed nutrition for one serving. kcal is required; send null when unknown. Set restaurant for a restaurant dish so its entries default to eating out. Replaying a mutation_id returns the same food.",
   modes: ["access", "fallback"],
   callerClass: "browser_and_agent",
   admin: false,
   method: "POST",
   path: "/api/foods",
   bodyLimit: 8192,
-  input: ownedFoodInput.extend({ mutation_id: zod.uuid() }),
+  input: savedFoodInput.extend({ mutation_id: zod.uuid() }),
   output: foodOutput,
   handler(input, context) {
     const userId = operationPerson(context).id;
-    const values = ownedFoodValues(input);
+    const values = savedFoodValues(input);
     const requestHash = createHash("sha256")
       .update(JSON.stringify(values))
       .digest("hex");
@@ -218,7 +235,7 @@ const servingBasisIssue =
   "Serving size and unit can't change; create a new food instead.";
 const servingBasisError = `${servingBasisCode}: ${servingBasisIssue}`;
 
-const editFields = ownedFoodInput
+const editFields = savedFoodInput
   .omit({ source_food_id: true, serving_size: true, serving_unit: true })
   .partial();
 const editFoodInput = zod
@@ -260,14 +277,14 @@ export function editOwnedFood(
     ]);
   const { id: _id, ...stored } = viewOfFood(food);
   const merged = { ...stored, ...fields };
-  const parsed = ownedFoodInput.safeParse(merged);
+  const parsed = savedFoodInput.safeParse(merged);
   if (!parsed.success) throw new OperationError(400, "invalid_request");
-  const { name, source, numbers, row } = validateFood(
-    ownedFoodValues(parsed.data),
+  const { name, source, restaurant, numbers, row } = validateFood(
+    savedFoodValues(parsed.data),
   );
   const [updated] = updateOwnedFood(
     database,
-    { ...numbers, provenance: row.provenance, name, source },
+    { ...numbers, provenance: row.provenance, name, source, restaurant },
     owner,
   );
   if (!updated) throw new Error("Food update returned no row");
@@ -277,7 +294,7 @@ export function editOwnedFood(
 const editFood = defineOperation({
   name: "edit_food",
   description:
-    "Correct a saved food. Omitted fields keep their values. Create a new food for a different serving size or unit. Past logs keep their nutrition.",
+    "Correct a saved food. Omitted fields keep their values; send restaurant: null to clear a restaurant. Create a new food for a different serving size or unit. Past logs keep their nutrition.",
   modes: ["access", "fallback"],
   callerClass: "browser_and_agent",
   admin: false,

@@ -69,6 +69,7 @@ test("two weighed ingredients produce a food with the batch nutrition per 100 g"
     provenance: "estimated",
     source: "Home recipe: 2 ingredients, 400 g cooked",
     source_food_id: null,
+    restaurant: null,
   });
   assert.equal(saved.body.created, true);
   const logged = await json(admin, "/api/intake", {
