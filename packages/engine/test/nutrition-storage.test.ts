@@ -88,6 +88,7 @@ test("nutrition mapping crosses SQLite source_foods and new own foods without lo
     kcal_high: null,
     source: null,
     source_food_id: null,
+    restaurant: null,
   });
   assert.ok(food);
   const identified: NutritionRecord = {

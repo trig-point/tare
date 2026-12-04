@@ -14,6 +14,8 @@ const rice = {
   provenance: "label",
   source: "Example package label",
 };
+const riceHashBeforeRestaurants =
+  "22a4b42d1a4ef94d6e26aefcaeabcb209107ea6e1f1720f29ad49fe089ba6f67";
 async function setup(context: TestContext) {
   const users = await twoUsers(context, "fallback");
   const post = async (path: string, body: unknown, person = users.admin) => {
@@ -34,9 +36,11 @@ async function setup(context: TestContext) {
 }
 
 test("create_food stores owned foods with replayable, owner-scoped receipts", async (context) => {
-  const { member, post, counts } = await setup(context);
+  const { database, member, post, counts } = await setup(context);
   const created = await post("/api/foods", rice);
   assert.equal(created.status, 201);
+  const receipt = database.prepare("SELECT request_hash FROM food_receipts");
+  assert.equal(receipt.pluck().get(), riceHashBeforeRestaurants);
   assert.equal(created.food.serving_unit, "cup");
   const upper = { ...rice, mutation_id: rice.mutation_id.toUpperCase() };
   for (const replay of [rice, upper])
@@ -88,4 +92,25 @@ test("create_food rejects unusable label values without leaving a food or receip
   assert.deepEqual(counts(), { foods: 0, receipts: 0 });
   const matching = { ...fromEvidence, serving_size: 100, serving_unit: "g" };
   assert.equal((await post("/api/foods", matching)).status, 201);
+});
+
+test("a restaurant food logs as eating out by default until its restaurant is cleared", async (context) => {
+  const { admin, post } = await setup(context);
+  const create = (restaurant: string) =>
+    post("/api/foods", { ...rice, restaurant });
+  for (const blank of ["", "  "])
+    assert.equal((await create(blank)).error?.code, "invalid_request");
+  const { food } = await create("Example Grill");
+  const log = async (client_id: string, eating_out?: boolean) => {
+    const body = { client_id, food_id: food.id, servings: 1, eating_out };
+    const { entry, error } = await post("/api/intake", body);
+    return entry ? [entry.kcal_basis, entry.eating_out] : error.code;
+  };
+  assert.deepEqual(await log("default"), ["menu", 1]);
+  assert.deepEqual(await log("switched-off", false), ["menu", 0]);
+  const patch = { method: "PATCH", body: JSON.stringify({ restaurant: null }) };
+  const cleared = await admin.request(`/api/foods/${food.id}`, patch);
+  assert.equal((await cleared.json()).food.restaurant, null);
+  assert.deepEqual(await log("cleared"), ["label", 0]);
+  assert.equal(await log("refused", true), "eating_out_not_allowed");
 });

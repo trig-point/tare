@@ -15,6 +15,7 @@ export type InsertFoodParams = {
   provenance: string;
   source: string | null;
   source_food_id: number | null;
+  restaurant: string | null;
 };
 
 export type InsertFoodResult = {
@@ -37,6 +38,7 @@ export type InsertFoodResult = {
   meal_name: string | null;
   chef: string | null;
   meal_key: string | null;
+  restaurant: string | null;
 };
 
 export function insertFood(
@@ -44,8 +46,8 @@ export function insertFood(
   params: InsertFoodParams,
 ): InsertFoodResult | null {
   const sql = `
-	INSERT INTO foods (user_id, name, serving_size, serving_unit, kcal, protein_g, carbs_g, fat_g, fiber_g, kcal_low, kcal_high, provenance, source, source_food_id)
-	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *;
+	INSERT INTO foods (user_id, name, serving_size, serving_unit, kcal, protein_g, carbs_g, fat_g, fiber_g, kcal_low, kcal_high, provenance, source, source_food_id, restaurant)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *;
 	
 	`;
   const res = db
@@ -66,6 +68,7 @@ export function insertFood(
       params.provenance,
       params.source,
       params.source_food_id,
+      params.restaurant,
     ]);
 
   return res ? mapArrayToInsertFoodResult(res) : null;
@@ -92,6 +95,7 @@ function mapArrayToInsertFoodResult(data: any) {
     meal_name: data[16],
     chef: data[17],
     meal_key: data[18],
+    restaurant: data[19],
   };
   return result;
 }

@@ -587,3 +587,16 @@ test("0066 upgrades a file database and preserves the order", (context) => {
   assert.deepEqual(database.prepare(tables).pluck().all(), names);
   assert.deepEqual(database.pragma("foreign_key_check"), []);
 });
+test("0069 leaves stored foods without a restaurant and rejects a blank one", (context) => {
+  const database = upgrade(context, 68);
+  database.exec(`
+    INSERT INTO users (username, timezone, created_at) VALUES ('example-person', 'UTC', '2026-01-01T00:00:00.000Z');
+    INSERT INTO foods (user_id, name, provenance) SELECT id, 'Example bowl', 'label' FROM users;
+  `);
+  applyMigrations(database);
+  const restaurants = database.prepare("SELECT restaurant FROM foods").pluck();
+  assert.deepEqual(restaurants.all(), [null]);
+  const mark = database.prepare("UPDATE foods SET restaurant = ?");
+  for (const blank of ["", " Example Grill"])
+    assert.throws(() => mark.run(blank), /CHECK constraint failed/);
+});

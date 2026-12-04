@@ -31,6 +31,12 @@ export function referenceEatingOut(
   orderMeal = false,
 ): { kcal_basis: SnapshotBasis; defaultTag: boolean } {
   const owned = "user_id" in food ? food : null;
+  // A restaurant's published numbers are a menu, not a package label.
+  if (owned?.restaurant != null)
+    return {
+      kcal_basis: owned.provenance === "label" ? "menu" : "other",
+      defaultTag: true,
+    };
   if (
     orderMeal ||
     (owned &&

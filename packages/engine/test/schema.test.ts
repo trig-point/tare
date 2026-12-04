@@ -81,6 +81,7 @@ function fixture(context: TestContext) {
       provenance: "estimated",
       source: null,
       source_food_id: null,
+      restaurant: null,
       ...overrides,
     });
   const entry = (overrides: Partial<InsertIntakeEntryParams> = {}) =>

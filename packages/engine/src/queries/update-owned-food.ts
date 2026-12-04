@@ -11,6 +11,7 @@ export type UpdateOwnedFoodData = {
   kcal_high: number | null;
   provenance: string;
   source: string | null;
+  restaurant: string | null;
 };
 
 export type UpdateOwnedFoodParams = {
@@ -33,6 +34,7 @@ export type UpdateOwnedFoodResult = {
   provenance: string;
   source: string | null;
   source_food_id: number | null;
+  restaurant: string | null;
 };
 
 export function updateOwnedFood(
@@ -43,9 +45,10 @@ export function updateOwnedFood(
   const sql = `
 	UPDATE foods SET name = ?,
 	  kcal = ?, protein_g = ?, carbs_g = ?, fat_g = ?, fiber_g = ?,
-	  kcal_low = ?, kcal_high = ?, provenance = ?, source = ?
+	  kcal_low = ?, kcal_high = ?, provenance = ?, source = ?,
+	  restaurant = ?
 	WHERE user_id = ? AND id = ? RETURNING id, name, serving_size, serving_unit, kcal, protein_g, carbs_g, fat_g,
-	  fiber_g, kcal_low, kcal_high, provenance, source, source_food_id;
+	  fiber_g, kcal_low, kcal_high, provenance, source, source_food_id, restaurant;
 	
 	`;
   const rows = db
@@ -62,6 +65,7 @@ export function updateOwnedFood(
       data.kcal_high,
       data.provenance,
       data.source,
+      data.restaurant,
       params.user_id,
       params.id,
     ]);
@@ -85,6 +89,7 @@ function mapArrayToUpdateOwnedFoodResult(data: any) {
     provenance: data[11],
     source: data[12],
     source_food_id: data[13],
+    restaurant: data[14],
   };
   return result;
 }
