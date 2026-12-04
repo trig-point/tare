@@ -6,7 +6,7 @@ main:has(.you-screen) {
   grid-template-columns: minmax(0, 1fr);
   gap: var(--spacing-6);
   padding-bottom: var(--spacing-6);
-  grid-template-areas: "weight" "body-fat" "profile";
+  grid-template-areas: "weight" "body-fat";
 }
 .you-weight {
   grid-area: weight;
@@ -14,14 +14,10 @@ main:has(.you-screen) {
 .you-body-fat {
   grid-area: body-fat;
 }
-.you-profile {
-  grid-area: profile;
-}
 @media (min-width: 48rem) {
   .you-grid {
     grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
-    grid-template-rows: auto 1fr;
-    grid-template-areas: "weight body-fat" "profile body-fat";
+    grid-template-areas: "weight body-fat";
     column-gap: var(--spacing-6);
   }
   .you-body-fat {

@@ -46,10 +46,12 @@ export function AccountSettings({
   session,
   online,
   signOut,
+  body,
 }: {
   session: Session;
   online: boolean;
   signOut?: ReactNode;
+  body?: ReactNode;
 }) {
   const account = useQuery({
     queryKey: accountKey(session.user.id),
@@ -61,7 +63,7 @@ export function AccountSettings({
     <section id="settings" aria-label="Settings" className="settings-screen">
       <div className="settings-head">
         <h1>Settings</h1>
-        <p className={hint}>Account and connections</p>
+        <p className={hint}>Profile, account and connections</p>
       </div>
       {account.isError && <p role="alert">Couldn’t load settings</p>}
       {!account.data && !account.isError && !online && (
@@ -69,6 +71,7 @@ export function AccountSettings({
       )}
       <div className="settings-grid">
         <div className="settings-column">
+          {body}
           {loading && <Skeleton label="Loading settings" className="h-72" />}
           {account.data && (
             <DayBoundaryForm account={account.data} online={online} />
