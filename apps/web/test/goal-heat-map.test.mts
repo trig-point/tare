@@ -70,9 +70,28 @@ test("the grid reads the engine's goal days and marks a day with every goal met"
   );
   assert.match(html, /<button(?=[^>]*disabled="")[^>]*aria-label="Next day"/);
   assert.match(html, /<span class="sr-only">Met<\/span><span[^>]*>Water/);
+  assert.match(
+    html,
+    /aria-live="polite" aria-atomic="true"[^>]*>[^<]*1 of 1 met/,
+  );
 
   await refreshToday(client, admin.user.id);
   assert.equal(client.getQueryState(query.queryKey)?.isInvalidated, true);
+
+  // A failed refetch keeps the cached grid beside the alert.
+  client.setQueryData(query.queryKey, [
+    {
+      day: "2026-01-01",
+      goals: [{ goal: "water", label: "Water", met: false }],
+    },
+  ]);
+  client
+    .getQueryCache()
+    .find({ queryKey: query.queryKey })
+    ?.setState({ status: "error", error: new Error("Example failure") });
+  const failed = render(false);
+  assert.match(failed, /data-slot="goal-day".*role="alert"/s);
+  assert.match(failed, /<li class="[^"]*text-ink-2">/);
 });
 
 test("goal ranges start on a Monday and shades grow with the share met", () => {

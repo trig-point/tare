@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Check, ChevronLeft, ChevronRight, Minus } from "lucide-react";
-import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useState } from "react";
 import {
   dayName,
   type GoalDay,
@@ -32,37 +32,37 @@ export function GoalHeatMap({
 }) {
   const goals = useQuery({ ...goalsQuery(person, today), enabled: online });
   const [chosen, setChosen] = useState<string>();
-  const scroller = useRef<HTMLDivElement>(null);
-  const scrolled = useRef(false);
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   const days = goals.data;
+  const found = days?.findIndex((day) => day.day === chosen) ?? -1;
+  const shownIndex = found === -1 ? (days?.length ?? 0) - 1 : found;
+  const shown = days?.[shownIndex];
+  const shownDay = shown?.day;
   useEffect(() => {
-    // Opens on the latest weeks once; a refresh keeps the viewed position.
-    if (!days || !scroller.current || scrolled.current) return;
-    scrolled.current = true;
-    scroller.current.scrollLeft = scroller.current.scrollWidth;
-  }, [days]);
-  if (goals.isError)
-    return (
-      <p role="alert" className="mt-3">
-        Couldn’t load goals
-      </p>
-    );
+    // Runs for each new scroller element and each new chosen day, not on a refetch, so a refresh keeps the position.
+    if (scroller && shownDay) reveal(scroller);
+  }, [scroller, shownDay]);
+  const alert = goals.isError && (
+    <p role="alert" className="mt-3">
+      Couldn’t load goals
+    </p>
+  );
   if (!days)
-    return online ? (
-      <section aria-label="Daily goals" aria-busy="true" className={card}>
-        <div className="h-[124px] animate-pulse rounded-(--radius) bg-bg-sunk" />
-        <div className="mt-3 h-14" />
-      </section>
-    ) : null;
-  const found = days.findIndex((day) => day.day === chosen);
-  const shownIndex = found === -1 ? days.length - 1 : found;
-  const shown = days[shownIndex];
+    return (
+      alert ||
+      (online ? (
+        <section aria-label="Daily goals" aria-busy="true" className={card}>
+          <div className="h-[124px] animate-pulse rounded-(--radius) bg-bg-sunk" />
+          <div className="mt-3 h-14" />
+        </section>
+      ) : null)
+    );
   const choose = (next: number) => {
     const day = days[next];
     if (day) setChosen(day.day);
   };
-  const move = (event: KeyboardEvent<HTMLButtonElement>) => {
-    const next = stepDay(event.key, shownIndex, days.length);
+  const move = (event: KeyboardEvent<HTMLButtonElement>, from: number) => {
+    const next = stepDay(event.key, from, days.length);
     if (next === undefined) return;
     event.preventDefault();
     choose(next);
@@ -72,7 +72,7 @@ export function GoalHeatMap({
   };
   return (
     <section aria-label="Daily goals" className={card}>
-      <div ref={scroller} className="overflow-x-auto p-1">
+      <div ref={setScroller} className="overflow-x-auto p-1.5">
         <div className="grid w-max grid-flow-col grid-rows-7 gap-[3px]">
           {days.map((day, dayIndex) => (
             <GoalSquare
@@ -80,7 +80,7 @@ export function GoalHeatMap({
               day={day}
               chosen={dayIndex === shownIndex}
               choose={() => choose(dayIndex)}
-              move={move}
+              move={(event) => move(event, dayIndex)}
             />
           ))}
         </div>
@@ -96,8 +96,22 @@ export function GoalHeatMap({
           }
         />
       )}
+      {alert}
     </section>
   );
+}
+
+/** Scrolls the chosen square into the scroller's view without moving focus or the page. */
+function reveal(scroller: HTMLDivElement) {
+  const square = scroller.querySelector('[aria-pressed="true"]');
+  if (!square) return;
+  const view = scroller.getBoundingClientRect();
+  const box = square.getBoundingClientRect();
+  const margin = 8;
+  if (box.left < view.left + margin)
+    scroller.scrollLeft += box.left - view.left - margin;
+  else if (box.right > view.right - margin)
+    scroller.scrollLeft += box.right - view.right + margin;
 }
 
 function GoalSquare({
@@ -127,7 +141,6 @@ function GoalSquare({
       )}
       style={{ background: shades[level] }}
       onClick={choose}
-      onMouseEnter={choose}
       onKeyDown={move}
     >
       {complete && (
@@ -154,7 +167,11 @@ function GoalList({
   return (
     <div className="mt-3">
       <div className="flex items-center gap-1">
-        <p className="m-0 grow text-step--1 text-ink-2">
+        <p
+          aria-live="polite"
+          aria-atomic="true"
+          className="m-0 grow text-step--1 text-ink-2"
+        >
           {dayName(day.day)} · {met} of {applied} met
         </p>
         <Button
@@ -184,7 +201,7 @@ function GoalList({
             key={`${goal.goal}-${goal.label}`}
             className={cn(
               "flex min-w-0 items-center gap-1 [overflow-wrap:anywhere]",
-              goal.met ? "text-ink" : "text-ink-3",
+              goal.met ? "text-ink" : "text-ink-2",
             )}
           >
             {goal.met ? (
