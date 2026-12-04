@@ -131,7 +131,8 @@ export const dayReadOperations = [
   defineOperation({
     ...shared,
     name: "search_foods",
-    callerClass: "browser",
+    description:
+      "Find saved and cached foods whose names contain every word, in any order. Log a result with its reference id as food_id, or as source_food_id when kind is source_food. find_food needs the exact name.",
     method: "POST",
     path: "/api/foods/search",
     bodyLimit: 1024,
@@ -152,13 +153,15 @@ export const dayReadOperations = [
       ),
     }),
     handler(input, context) {
-      const pattern = input.name.replace(/[!%_]/g, "!$&");
+      const words = JSON.stringify(
+        input.name.split(/\s+/).map((word) => word.replace(/[!%_]/g, "!$&")),
+      );
       const serving = (size: number | null, unit: string | null) =>
         size === null ? null : `${size} ${unit ?? ""}`.trim();
       const person = operationPerson(context);
       const own = searchOwnFoods(context.database, {
         user_id: person.id,
-        pattern,
+        words,
       }).map((food) => ({
         reference: { kind: "food" as const, id: food.id },
         ...foodChoiceEatingOut(context.database, person.id, food.id, null),
@@ -167,7 +170,7 @@ export const dayReadOperations = [
         brand: null,
         serving: serving(food.serving_size, food.serving_unit),
       }));
-      const cached = searchSourceFoods(context.database, { pattern }).map(
+      const cached = searchSourceFoods(context.database, { words }).map(
         (food) => ({
           reference: { kind: "source_food" as const, id: food.id },
           ...foodChoiceEatingOut(context.database, person.id, null, food.id),

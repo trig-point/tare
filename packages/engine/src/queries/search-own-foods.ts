@@ -2,7 +2,7 @@ import type { Database } from "better-sqlite3";
 
 export type SearchOwnFoodsParams = {
   user_id: number;
-  pattern: string;
+  words: any;
 };
 
 export type SearchOwnFoodsResult = {
@@ -18,7 +18,11 @@ export function searchOwnFoods(
 ): SearchOwnFoodsResult[] {
   const sql = `
 	SELECT id, name, serving_size, serving_unit FROM foods
-	WHERE user_id = ? AND name LIKE '%' || ? || '%' ESCAPE '!'
+	WHERE user_id = ?
+	AND NOT EXISTS (
+	  SELECT 1 FROM json_each(CAST(? AS TEXT)) AS word
+	  WHERE foods.name NOT LIKE '%' || word.value || '%' ESCAPE '!'
+	)
 	AND NOT EXISTS (
 	  SELECT 1 FROM regular_meals
 	  WHERE regular_meals.user_id = foods.user_id AND regular_meals.food_id = foods.id
@@ -28,7 +32,7 @@ export function searchOwnFoods(
 	LIMIT 20;
 	
 	`;
-  const rows = db.prepare(sql).raw(true).all([params.user_id, params.pattern]);
+  const rows = db.prepare(sql).raw(true).all([params.user_id, params.words]);
 
   return rows.map((data) => mapArrayToSearchOwnFoodsResult(data));
 }
