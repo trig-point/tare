@@ -319,24 +319,12 @@ function YouScreen() {
         <div className="you-body-fat">
           <BodyFatCard person={session.user.id} online={online} />
         </div>
-        <div className="you-profile">
-          <BodyUnitsSetting
-            person={session.user.id}
-            online={online}
-            units={units}
-          />
-          <ProfileSection
-            person={session.user.id}
-            online={online}
-            units={units}
-          />
-        </div>
       </div>
     </section>
   );
 }
 function SettingsScreen() {
-  const { runtime, session, online } = useApp();
+  const { runtime, session, online, units } = useApp();
   const navigate = useNavigate();
   const signOut = useMutation({
     mutationFn: () => runtime.sessions.signOut(session),
@@ -355,6 +343,20 @@ function SettingsScreen() {
       <AccountSettings
         session={session}
         online={online}
+        body={
+          <>
+            <BodyUnitsSetting
+              person={session.user.id}
+              online={online}
+              units={units}
+            />
+            <ProfileSection
+              person={session.user.id}
+              online={online}
+              units={units}
+            />
+          </>
+        }
         signOut={
           <div>
             <AccountRow
