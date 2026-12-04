@@ -20,6 +20,7 @@ import {
   referenceEatingOut,
 } from "./eating-out.ts";
 import { type Claim, resolveProvenance } from "./provenance.ts";
+import { saveOneOffFood } from "./saved-food.ts";
 import {
   type Numbers,
   numbersFrom,
@@ -77,7 +78,13 @@ export type IntakeInput = {
       claim: Pick<Claim, "provenance">;
       estimatedRange?: ServingRange | null;
     }
-  | { name: string; numbers: Numbers; claim: Claim }
+  | {
+      name: string;
+      numbers: Numbers;
+      claim: Claim;
+      saveFood?: true;
+      restaurant?: string;
+    }
 );
 export function referenceSnapshot(
   scope: WriteScope,
@@ -292,6 +299,7 @@ function writeIntake(
   if (replay) return { entry: replay, created: false };
   if (input.client_id.startsWith(mealPartPrefix) && !mealPartFood)
     throw new OperationError(400, "invalid_request");
+  const saveFood = !("reference" in input) && input.saveFood ? input : null;
   const instant = clock.now();
   const now = instant.toISOString();
   const eaten_at = canonicalInstant(input.eaten_at ?? now);
@@ -326,6 +334,20 @@ function writeIntake(
     defaultTag && !mealPartFood,
     !input.packaged_food && snapshot.kcal_basis !== "label",
   );
+  let saved: ReturnType<typeof saveOneOffFood> | undefined;
+  if (saveFood) {
+    const { provenance } = snapshot;
+    if (provenance === "verified")
+      throw new Error("A one-off entry cannot be verified");
+    saved = saveOneOffFood(scope, person.id, {
+      ...numbersFrom(snapshot),
+      name: snapshot.name,
+      provenance,
+      source: snapshot.source,
+      restaurant: saveFood.restaurant ?? null,
+    });
+  }
+  const linkedFood = saved?.food_id ?? null;
   const day = localDay(eaten_at, person.timezone, person.day_start_hour);
   const plan = selectedTemplate(database, person, day, instant);
   const slot =
@@ -348,11 +370,12 @@ function writeIntake(
     food_id:
       "reference" in input && input.reference.kind === "food"
         ? input.reference.id
-        : null,
+        : linkedFood,
     source_food_id:
       "reference" in input && input.reference.kind === "source_food"
         ? input.reference.id
         : null,
+    // A one-off entry keeps null servings when it links its saved food, so it stays editable as one-off.
     servings: "reference" in input ? input.servings : null,
     eaten_at,
     day,
@@ -369,5 +392,9 @@ function writeIntake(
       client_id: input.client_id,
     });
   if (!entry) throw new Error("Intake insert returned no entry");
-  return { entry, created: inserted !== null };
+  return {
+    entry,
+    created: inserted !== null,
+    ...(saved && { saved_food: saved.saved_food }),
+  };
 }

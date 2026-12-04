@@ -219,6 +219,8 @@ export function settledSince(
     settled: [...previousPending].some((clientId) => !pending.has(clientId)),
   };
 }
+/** A one-off entry may link its saved food, so servings, not food_id, marks a logged reference. */
+export const loggedByReference = (entry: Intake) => entry.servings !== null;
 export function intakeChanges(
   entry: Intake,
   values: Record<string, string>,

@@ -159,7 +159,9 @@ for (const mode of ["fallback", "access"] as const)
     );
     assert.equal(
       database
-        .prepare<[], { count: number }>("SELECT count(*) AS count FROM foods")
+        .prepare<[], { count: number }>(
+          "SELECT count(*) AS count FROM foods WHERE name <> 'Example snack'",
+        )
         .get()?.count,
       1,
     );

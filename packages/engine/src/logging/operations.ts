@@ -49,7 +49,7 @@ const logFood = defineOperation({
   ...base,
   name: "log_food",
   description:
-    "Use eat_meal for meal kits. Ask with ask_entry_nutrition for missing label values. Never estimate nutrition. Use one food_id or source_food_id with servings and no name, source or nutrients. For ad hoc food, omit servings and provide a name and at least one of kcal, protein_g, carbs_g, fat_g or fiber_g. Use amount_estimated: true for a guessed portion, with both servings bounds or neither. Omit provenance for an estimated amount. Eligible restaurant meals default to eating out. Use eating_out to override. For ad hoc entries, send packaged_food for a package or kcal_basis with non-null kcal for a posted menu.",
+    "Use eat_meal for meal kits. Ask with ask_entry_nutrition for missing label values. Never estimate nutrition. Use one food_id or source_food_id with servings and no name, source or nutrients. For ad hoc food, omit servings and provide a name and at least one of kcal, protein_g, carbs_g, fat_g or fiber_g. Use amount_estimated: true for a guessed portion, with both servings bounds or neither. Omit provenance for an estimated amount. Eligible restaurant meals default to eating out. Use eating_out to override. For ad hoc entries, send packaged_food for a package or kcal_basis with non-null kcal for a posted menu. An ad hoc entry is also saved as a food with restaurant if sent, and links to it; the same name with the same values reuses that food. saved_food is name_taken when another food already has the name, and the entry stays unlinked.",
   method: "POST",
   path: "/api/intake",
   input: logFoodInput,
@@ -57,6 +57,7 @@ const logFood = defineOperation({
   output: zod.object({
     entry: intakeReadRow,
     created: zod.boolean(),
+    saved_food: zod.enum(["created", "reused", "name_taken"]).optional(),
     stock: stockResult.optional(),
   }),
   handler(input, context) {
@@ -86,6 +87,7 @@ const logFood = defineOperation({
               name: input.name as string,
               numbers: numbersFrom(input),
               claim: { provenance: input.provenance, source: input.source },
+              saveFood: true,
             },
         context.clock,
         operationStock(context),
@@ -150,8 +152,7 @@ const editIntake = defineOperation({
         if (!updated) throw new Error("Eating-out update returned no entry");
         return { entry: intakeRead(context.database, updated) };
       }
-      const reference =
-        stored.food_id !== null || stored.source_food_id !== null;
+      const reference = stored.servings !== null;
       const estimated = stored.amount_estimated === 1;
       const changesRange =
         input.servings_low !== undefined || input.servings_high !== undefined;

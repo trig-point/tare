@@ -86,6 +86,10 @@ test("food logs record stock over HTTP and MCP, and edits and deletes report it"
     "stock" in (await call({ client_id: "ad-hoc", name: "Snack", kcal: 90 })),
     false,
   );
+  // The second log links the saved food, now bound, and still consumes nothing.
+  harness.bindAll();
+  const again = { client_id: "ad-hoc-again", name: "Snack", kcal: 90 };
+  assert.equal("stock" in (await call(again)), false);
   const theirs = harness.addFood(member.user.id);
   const other = await send(member, "/api/intake", {
     client_id: "other",

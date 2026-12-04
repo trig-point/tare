@@ -14,6 +14,7 @@ import {
   enqueueWeight,
   intakeChanges,
   intakeSchema,
+  loggedByReference,
   nutrients,
   readToday,
   settledSince,
@@ -255,6 +256,8 @@ test("pending markers are shown without duplicate synced entries", async (contex
 });
 test("edit updates totals and weight values", async (context) => {
   const setupData = await setup(context);
+  assert.equal(setupData.entry.food_id, 1);
+  assert.equal(loggedByReference(setupData.entry), false);
   await changeIntake(setupData.entry.id, { kcal: 250 });
   assert.equal((await setupData.read()).totals.kcal.total, 250);
   const response = await fetch("/api/weights", {

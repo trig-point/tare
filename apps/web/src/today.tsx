@@ -31,6 +31,7 @@ import {
   type Intake,
   intakeChanges,
   intakeTagChanges,
+  loggedByReference,
   nutrientLabels,
   nutrients,
   refreshToday,
@@ -579,8 +580,7 @@ function IntakeForm({
   cancel: () => void;
 }) {
   const [original] = useState(entry);
-  const reference =
-    original.food_id !== null || original.source_food_id !== null;
+  const reference = loggedByReference(original);
   const [values, setValues] = useState(() =>
     Object.fromEntries(
       nutrients.map((key) => [

@@ -34,6 +34,9 @@ test("entry questions refuse foreign and complete entries and fill missing kcal"
     protein_g: 6,
     kcal_low: null,
     kcal_high: null,
+    // The entry links its saved food and still takes the one-off label path.
+    provenance: "label",
+    food_id: 1,
   });
 });
 

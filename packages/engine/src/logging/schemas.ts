@@ -66,6 +66,7 @@ export const logFoodInput = zod
     amount_estimated: zod.literal(true).optional(),
     ...servingBounds,
     name: text.optional(),
+    restaurant: text.optional(),
   })
   .superRefine((input, context) => {
     const references =
@@ -97,6 +98,7 @@ export const logFoodInput = zod
       if (
         input.name !== undefined ||
         input.source !== undefined ||
+        input.restaurant !== undefined ||
         nutrientKeys.some((key) => input[key] !== undefined)
       )
         context.addIssue({

@@ -81,7 +81,7 @@ export function entryNutritionKind(
           (answer.fiber_g === undefined ? null : answer.fiber_g * ratio),
         updated_at: clock.now().toISOString(),
       };
-      if (entry.food_id === null && entry.source_food_id === null) {
+      if (entry.servings === null) {
         updated.provenance = resolveProvenance(
           { provenance: "label", source: answer.source },
           null,
