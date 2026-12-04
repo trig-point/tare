@@ -293,7 +293,9 @@ function writeIntake(
       input.packaged_food === true,
     );
     // Classify as referenceEatingOut will classify the saved restaurant food.
-    const menu = restaurant && provenance === "label" && !input.kcal_basis;
+    const menu = restaurant && provenance === "label";
+    if (menu && input.kcal_basis === "other")
+      throw new OperationError(400, "invalid_kcal_basis");
     adHoc = {
       provenance,
       kcal_basis: menu ? "menu" : basis,

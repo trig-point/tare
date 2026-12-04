@@ -4,7 +4,7 @@ import { test } from "./support/hang-ceiling.ts";
 import { twoUsers } from "./support/two-users.ts";
 
 const fries = {
-  name: "Anytime Breakfast Burritos French fries",
+  name: "Example breakfast fries",
   kcal: 400,
   protein_g: 5,
   kcal_low: 350,
@@ -93,6 +93,8 @@ test("a taken name with other values saves nothing, and a restaurant classifies 
   }
   const claimed = await send({ ...pie, client_id: "claimed" });
   assert.equal(claimed.entry.kcal_basis, "menu");
+  const other = { ...pie, kcal_basis: "other", client_id: "other" };
+  assert.equal((await send(other)).error.code, "invalid_kcal_basis");
   const box = { name: "Example crackers", kcal: 120, packaged_food: true };
   const boxFood = (await send({ ...box, client_id: "box" })).entry.food_id;
   const tagged = { food_id: boxFood, servings: 1, eating_out: true };
