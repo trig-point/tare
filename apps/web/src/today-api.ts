@@ -6,6 +6,7 @@ import { type BodyUnits, weightToKg } from "./body-units.ts";
 import { foodChoiceFields } from "./eating-out-fields.ts";
 import { todayFoods, usualFoodsQuery } from "./food-api.ts";
 import { rememberFoodChoiceTags } from "./food-choice-tags.ts";
+import { goalsKey } from "./goals-api.ts";
 import type { OutboxReplay, QueueSnapshot } from "./outbox-replay.ts";
 import { planKey } from "./plan-api.ts";
 
@@ -309,6 +310,7 @@ export async function refreshToday(client: QueryClient, personId: number) {
     ["signals", personId],
     scheduledWorkoutKey(personId),
     usualFoodsQuery(personId).queryKey,
+    goalsKey(personId),
   ];
   // An in-flight first read is reused by invalidation, so cancel it first.
   await Promise.all(
