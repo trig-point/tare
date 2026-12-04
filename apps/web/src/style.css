@@ -456,9 +456,17 @@
     gap: 0.75rem;
   }
   .queue-status {
-    padding: 0.75rem 0;
-    border-bottom: 1px solid var(--color-border);
-    color: var(--color-ink-2);
+    color: var(--color-ink-3);
+    font-size: var(--step--1);
+  }
+  .topbar-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-2);
+  }
+  /* The shell holds the screens; their own sections carry the spacing. */
+  .app-shell {
+    padding-top: 0;
   }
   .rejected-entries article {
     margin: 2rem 0;

@@ -11,7 +11,7 @@ import {
   useNavigate,
   useRouterState,
 } from "@tanstack/react-router";
-import { ChevronLeft, MessageCircle, Settings } from "lucide-react";
+import { ChevronLeft, CloudCheck, MessageCircle, Settings } from "lucide-react";
 import {
   createContext,
   type FormEvent,
@@ -19,6 +19,7 @@ import {
   useEffect,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { AddFood } from "./add-food.tsx";
 import { ApiError, type Session } from "./api.ts";
@@ -89,6 +90,7 @@ function useApp() {
 }
 function App() {
   const [attempt, setAttempt] = useState(0);
+  const [statusSlot, setStatusSlot] = useState<HTMLElement | null>(null);
   return (
     <main>
       <header className="topbar">
@@ -98,28 +100,41 @@ function App() {
           </span>
           Tare
         </span>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            {/* aria-disabled rather than disabled keeps the button focusable, so its tooltip is reachable. */}
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-disabled="true"
-              aria-label="Chat"
-              className="chat-entry"
-            >
-              <MessageCircle />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>Chat is coming</TooltipContent>
-        </Tooltip>
+        <span className="topbar-actions">
+          <span ref={setStatusSlot} className="contents" />
+          <Tooltip>
+            <TooltipTrigger asChild>
+              {/* aria-disabled rather than disabled keeps the button focusable, so its tooltip is reachable. */}
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-disabled="true"
+                aria-label="Chat"
+                className="chat-entry"
+              >
+                <MessageCircle />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>Chat is coming</TooltipContent>
+          </Tooltip>
+        </span>
       </header>
       <UpdateNotice />
-      <RuntimeShell key={attempt} retry={() => setAttempt(attempt + 1)} />
+      <RuntimeShell
+        key={attempt}
+        retry={() => setAttempt(attempt + 1)}
+        statusSlot={statusSlot}
+      />
     </main>
   );
 }
-function RuntimeShell({ retry }: { retry: () => void }) {
+function RuntimeShell({
+  retry,
+  statusSlot,
+}: {
+  retry: () => void;
+  statusSlot: HTMLElement | null;
+}) {
   const [runtime, setRuntime] = useState<Runtime | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -162,14 +177,20 @@ function RuntimeShell({ retry }: { retry: () => void }) {
           </button>
         </section>
       ) : runtime ? (
-        <SessionHome runtime={runtime} />
+        <SessionHome runtime={runtime} statusSlot={statusSlot} />
       ) : (
         <output>Loading...</output>
       )}
     </>
   );
 }
-function SessionHome({ runtime }: { runtime: Runtime }) {
+function SessionHome({
+  runtime,
+  statusSlot,
+}: {
+  runtime: Runtime;
+  statusSlot: HTMLElement | null;
+}) {
   const session = useQuery(runtime.sessions.query());
   const [queue, setQueue] = useState<QueueSnapshot | null>(null);
   const [online, setOnline] = useState(browserOnline);
@@ -198,18 +219,28 @@ function SessionHome({ runtime }: { runtime: Runtime }) {
     if (person !== undefined && savedUnits !== undefined)
       cacheBodyUnits(person, savedUnits);
   }, [person, savedUnits]);
+  const status = (
+    <output className="queue-status">
+      {view.status === "Synced" ? (
+        <span title="Synced" className="flex">
+          <CloudCheck aria-hidden="true" size={20} />
+          <span className="sr-only">Synced</span>
+        </span>
+      ) : (
+        view.status
+      )}
+      {view.pending > 0 && view.status !== `${view.pending} pending` && (
+        <span>{view.pending} pending</span>
+      )}
+      {view.rejected > 0 && view.status !== `${view.rejected} rejected` && (
+        <span>{view.rejected} rejected</span>
+      )}
+      {view.signIn && <a href="/api/sign-in">Sign in</a>}
+    </output>
+  );
   return (
-    <section>
-      <output className="queue-status">
-        {view.status}
-        {view.pending > 0 && view.status !== `${view.pending} pending` && (
-          <span>{view.pending} pending</span>
-        )}
-        {view.rejected > 0 && view.status !== `${view.rejected} rejected` && (
-          <span>{view.rejected} rejected</span>
-        )}
-        {view.signIn && <a href="/api/sign-in">Sign in</a>}
-      </output>
+    <section className="app-shell">
+      {statusSlot ? createPortal(status, statusSlot) : status}
       {view.storageWarning && <p>Storage may be cleared</p>}
       {view.screen === "loading" && <output>Loading...</output>}
       {view.screen === "offline" && <p>You’re offline.</p>}
