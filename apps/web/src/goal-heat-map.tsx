@@ -52,7 +52,7 @@ export function GoalHeatMap({
       alert ||
       (online ? (
         <section aria-label="Daily goals" aria-busy="true" className={card}>
-          <div className="h-[124px] animate-pulse rounded-(--radius) bg-bg-sunk" />
+          <div className="h-[124px] motion-safe:animate-pulse rounded-(--radius) bg-bg-sunk" />
           <div className="mt-3 h-14" />
         </section>
       ) : null)
@@ -136,7 +136,7 @@ function GoalSquare({
       aria-label={`${dayName(day.day)}: ${met} of ${applied} goals met`}
       aria-pressed={chosen}
       className={cn(
-        "grid size-3.5 place-items-center rounded-[2px] p-0 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-accent",
+        "grid size-3.5 place-items-center rounded-[2px] p-0 ring-1 ring-border ring-inset focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-accent",
         chosen && "outline-2 outline-offset-1 outline-ink",
       )}
       style={{ background: shades[level] }}
