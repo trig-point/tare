@@ -24,6 +24,7 @@ export type SelectOwnFoodCandidatesResult = {
   meal_name: string | null;
   chef: string | null;
   meal_key: string | null;
+  restaurant: string | null;
 };
 
 export function selectOwnFoodCandidates(
@@ -66,6 +67,7 @@ function mapArrayToSelectOwnFoodCandidatesResult(data: any) {
     meal_name: data[16],
     chef: data[17],
     meal_key: data[18],
+    restaurant: data[19],
   };
   return result;
 }

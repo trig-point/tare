@@ -148,6 +148,7 @@ const saveRegularMeal = defineOperation({
         const food = insertFood(context.database, {
           ...values,
           source_food_id: null,
+          restaurant: null,
         });
         if (!food) throw new Error("Meal food insert returned no row");
         id = food.id;
