@@ -41,26 +41,35 @@ test("daily goals judge each applied goal from stored data, for the caller only"
     call("/api/intake", { client_id, name: "Example meal", ...nutrients });
   const activity = (day: string, kind: string) =>
     call("/api/activities", { timing: "date_only", day, kind, sets: [] });
+  const signal = (day: string, metric: string, value: number, source: string) =>
+    upsertSignal(database, {
+      ...{ user_id: admin.user.id, day, metric, value, source },
+      updated_at: now.toISOString(),
+    });
+  // Fourteen days of Oura burn, then a heavy day that earns the 500 kcal cap.
+  for (let day = 18; day <= 31; day++)
+    signal(`2025-12-${day}`, "active_calories", 300, "oura");
+  signal("2026-01-02", "active_calories", 1000, "oura");
 
   now = new Date("2026-01-01T10:00:00.000Z");
   await food("example-one", { kcal: 1800, protein_g: 160 });
   await call("/api/medications/doses/log", { dose: first.id });
-  upsertSignal(database, {
-    ...{ user_id: admin.user.id, day: "2026-01-01", metric: "water" },
-    ...{ value: 500, source: "agent", updated_at: now.toISOString() },
-  });
+  signal("2026-01-01", "water", 500, "agent");
   await activity("2026-01-01", "strength");
   now = new Date("2026-01-02T10:00:00.000Z");
   await food("example-two", { kcal: 2500, protein_g: 100 });
+  await food("example-two-drink", { kcal: 0 });
   await call("/api/medications/doses/skip", { dose: second.id });
   await activity("2026-01-02", "walk");
   now = new Date("2026-01-03T10:00:00.000Z");
   await food("example-three", { protein_g: 50 });
+  await food("example-three-snack", { kcal: 100 });
   now = new Date("2026-01-04T10:00:00.000Z");
   await call("/api/medications/holds/save", {
     ...{ medication_id: medication.id },
     ...{ from_date: "2026-01-04", to_date: "2026-01-04" },
   });
+  await call("/api/medications/save", { id: medication.id, active: false });
 
   const read = async (person: typeof admin, range: string) => {
     const response = await person.request(`/api/daily-goals/${range}`);
@@ -75,11 +84,14 @@ test("daily goals judge each applied goal from stored data, for the caller only"
     // Nothing logged on a cardio day.
     "2025-12-31 water=false protein=false kcal=false workout=false",
     "2026-01-01 water=true medication=true protein=true kcal=true workout=true",
-    // A walk does not count on a lift day.
-    "2026-01-02 water=false medication=false protein=false kcal=false workout=false",
-    // The newer target applies; an entry without kcal leaves calories unjudged.
+    // The activity bonus lifts the target to 2500; protein short of target with
+    // a protein-less entry is unjudged; a walk does not count on a lift day.
+    "2026-01-02 water=false medication=false kcal=true workout=false",
+    // The newer target applies; known protein reaches it despite a gap, and
+    // calories under target with a kcal-less entry are unjudged.
     "2026-01-03 water=false medication=false protein=true workout=false",
-    // Rest day, held dose, and no profile for today's live target.
+    // Rest day, a held dose that stays held after the medication stops, and no
+    // profile for today's live target.
     "2026-01-04 water=false",
   ]);
   const response = await admin.request(
