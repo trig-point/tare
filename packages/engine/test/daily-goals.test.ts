@@ -23,13 +23,23 @@ test("daily goals judge each applied goal from stored data, for the caller only"
   const { medication } = await call("/api/medications/save", {
     name: "Example Supplement",
     days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
-    times: ["09:00"],
+    times: ["09:00", "18:00"],
   });
-  const [first, second] = listDoses(database, { medication_id: medication.id });
-  assert.ok(first && second);
-  await call("/api/workout-schedule", exampleSchedule());
+  const dose = (slot_date: string, slot_time: string) =>
+    listDoses(database, { medication_id: medication.id }).find(
+      (row) => row.slot_date === slot_date && row.slot_time === slot_time,
+    )?.id;
+  await call(
+    "/api/workout-schedule",
+    exampleSchedule({
+      planned: [
+        { date: "2025-12-30", kind: "cardio", label: "Example ride" },
+        { date: "2026-01-02", session: "push_b" },
+      ],
+    }),
+  );
   for (const [computed_at, protein_g] of [
-    ["2026-01-01T00:00:00.000Z", 150],
+    ["2025-12-30T00:00:00.000Z", 150],
     ["2026-01-03T05:00:00.000Z", 40],
   ] as const)
     insertTargetResult(database, {
@@ -37,8 +47,10 @@ test("daily goals judge each applied goal from stored data, for the caller only"
       ...{ trigger: "weekly", basis: "formula" },
       ...{ tdee_kcal: null, low_kcal: null, high_kcal: null },
     });
-  const food = (client_id: string, nutrients: Record<string, number>) =>
-    call("/api/intake", { client_id, name: "Example meal", ...nutrients });
+  const food = (
+    client_id: string,
+    nutrients: Record<string, number | string>,
+  ) => call("/api/intake", { client_id, name: "Example meal", ...nutrients });
   const activity = (day: string, kind: string) =>
     call("/api/activities", { timing: "date_only", day, kind, sets: [] });
   const signal = (day: string, metric: string, value: number, source: string) =>
@@ -50,16 +62,48 @@ test("daily goals judge each applied goal from stored data, for the caller only"
   for (let day = 18; day <= 31; day++)
     signal(`2025-12-${day}`, "active_calories", 300, "oura");
   signal("2026-01-02", "active_calories", 1000, "oura");
+  await food("example-over", {
+    ...{ kcal: 2100, protein_g: 100 },
+    eaten_at: "2025-12-30T12:00:00.000Z",
+  });
+  await activity("2025-12-30", "walk");
+  signal("2025-12-30", "water", 0, "agent");
+  // The member's own entries on a day the admin left empty must not leak.
+  for (const [path, body] of [
+    ["/api/intake", { client_id: "example-member-meal", name: "Example meal" }],
+    ["/api/activities", { timing: "date_only", day: "2025-12-31", sets: [] }],
+  ] as const) {
+    const extra =
+      path === "/api/intake"
+        ? { kcal: 1000, protein_g: 200, eaten_at: "2025-12-31T12:00:00.000Z" }
+        : { kind: "strength" };
+    const response = await member.request(path, {
+      method: "POST",
+      body: JSON.stringify({ ...body, ...extra }),
+    });
+    assert.ok(response.status < 300, path);
+  }
 
   now = new Date("2026-01-01T10:00:00.000Z");
   await food("example-one", { kcal: 1800, protein_g: 160 });
-  await call("/api/medications/doses/log", { dose: first.id });
+  await call("/api/medications/doses/log", {
+    dose: dose("2026-01-01", "09:00"),
+  });
   signal("2026-01-01", "water", 500, "agent");
   await activity("2026-01-01", "strength");
   now = new Date("2026-01-02T10:00:00.000Z");
   await food("example-two", { kcal: 2500, protein_g: 100 });
   await food("example-two-drink", { kcal: 0 });
-  await call("/api/medications/doses/skip", { dose: second.id });
+  await call("/api/medications/doses/log", {
+    dose: dose("2026-01-01", "18:00"),
+  });
+  await call("/api/medications/doses/skip", {
+    dose: dose("2026-01-02", "09:00"),
+  });
+  now = new Date("2026-01-02T19:00:00.000Z");
+  await call("/api/medications/doses/log", {
+    dose: dose("2026-01-02", "18:00"),
+  });
   await activity("2026-01-02", "walk");
   now = new Date("2026-01-03T10:00:00.000Z");
   await food("example-three", { protein_g: 50 });
@@ -80,12 +124,16 @@ test("daily goals judge each applied goal from stored data, for the caller only"
         `${day.day} ${day.goals.map((goal) => `${goal.goal}=${goal.met}`).join(" ")}`,
     );
   };
-  assert.deepEqual(await read(admin, "2025-12-31/2026-01-04"), [
+  assert.deepEqual(await read(admin, "2025-12-30/2026-01-04"), [
+    // Over the kcal target and complete protein below it; a zero water row;
+    // a walk counts on a planned cardio day.
+    "2025-12-30 water=false protein=false kcal=false workout=true",
     // Nothing logged on a cardio day.
     "2025-12-31 water=false protein=false kcal=false workout=false",
     "2026-01-01 water=true medication=true protein=true kcal=true workout=true",
     // The activity bonus lifts the target to 2500; protein short of target with
-    // a protein-less entry is unjudged; a walk does not count on a lift day.
+    // a protein-less entry is unjudged; a walk does not count on a lift day;
+    // one dose skipped and one taken misses the medication.
     "2026-01-02 water=false medication=false kcal=true workout=false",
     // The newer target applies; known protein reaches it despite a gap, and
     // calories under target with a kcal-less entry are unjudged.
