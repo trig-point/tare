@@ -80,6 +80,24 @@ test("a taken name with other values saves nothing, and a restaurant classifies 
     [label.entry.kcal_basis, label.entry.eating_out],
     ["menu", 1],
   );
+  // Edits that keep the label claim keep the menu basis and the tag.
+  const path = `/api/intake/${label.entry.id}`;
+  const claim = { provenance: "label", source: pie.source };
+  for (const change of [
+    { kcal: 450, kcal_basis: "menu" },
+    { kcal: 440 },
+    { protein_g: 6 },
+  ]) {
+    const { entry } = await send({ ...claim, ...change }, path, "PATCH");
+    assert.deepEqual([entry.kcal_basis, entry.eating_out], ["menu", 1]);
+  }
+  const claimed = await send({ ...pie, client_id: "claimed" });
+  assert.equal(claimed.entry.kcal_basis, "menu");
+  const box = { name: "Example crackers", kcal: 120, packaged_food: true };
+  const boxFood = (await send({ ...box, client_id: "box" })).entry.food_id;
+  const tagged = { food_id: boxFood, servings: 1, eating_out: true };
+  const boxed = await send({ ...tagged, client_id: "boxed" });
+  assert.equal(boxed.error.code, "eating_out_not_allowed");
   const packaged = { ...pie, kcal_basis: undefined, packaged_food: true };
   const refusedPackage = await send({ ...packaged, client_id: "packaged" });
   assert.equal(refusedPackage.error.code, "invalid_request");

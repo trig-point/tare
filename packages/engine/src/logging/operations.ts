@@ -245,15 +245,24 @@ const editIntake = defineOperation({
           input.source === undefined ? stored.source : input.source;
       }
       const replacesKcal = !reference && input.kcal !== undefined;
+      // A restaurant's label numbers stay a menu while the entry keeps label provenance.
+      const menuLabel =
+        !reference &&
+        stored.kcal_basis === "menu" &&
+        stored.provenance === "label" &&
+        merged.provenance === "label";
       const label =
         !reference &&
         changesNumbers &&
+        !menuLabel &&
         (stored.kcal_basis === "label" ||
           (stored.kcal_basis === "legacy" && stored.provenance === "label") ||
           input.provenance === "label");
       if (replacesKcal || label) {
         merged.kcal_basis = adHocBasis(
-          kcal_basis,
+          menuLabel && merged.kcal !== null
+            ? (kcal_basis ?? "menu")
+            : kcal_basis,
           merged.kcal,
           label,
           stored.packaged_food === 1,

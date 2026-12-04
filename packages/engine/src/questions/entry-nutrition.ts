@@ -87,12 +87,16 @@ export function entryNutritionKind(
           null,
         );
         updated.source = answer.source;
-        updated.kcal_basis = adHocBasis(
-          undefined,
-          updated.kcal,
-          true,
-          entry.packaged_food === 1,
-        );
+        // A restaurant's label numbers stay a menu.
+        updated.kcal_basis =
+          entry.kcal_basis === "menu" && entry.provenance === "label"
+            ? "menu"
+            : adHocBasis(
+                undefined,
+                updated.kcal,
+                true,
+                entry.packaged_food === 1,
+              );
         updated.eating_out = eatingOutValue(
           undefined,
           entry.eating_out === 1,

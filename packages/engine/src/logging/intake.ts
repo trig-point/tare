@@ -289,13 +289,14 @@ function writeIntake(
     const basis = adHocBasis(
       input.kcal_basis,
       input.numbers.kcal,
-      provenance === "label",
+      provenance === "label" && !restaurant,
       input.packaged_food === true,
     );
     // Classify as referenceEatingOut will classify the saved restaurant food.
+    const menu = restaurant && provenance === "label" && !input.kcal_basis;
     adHoc = {
       provenance,
-      kcal_basis: restaurant && basis === "label" ? "menu" : basis,
+      kcal_basis: menu ? "menu" : basis,
       defaultTag: restaurant,
     };
   }
@@ -348,8 +349,9 @@ function writeIntake(
     saved = saveOneOffFood(scope, person.id, {
       ...numbersFrom(snapshot),
       name: snapshot.name,
-      provenance,
-      source: snapshot.source,
+      // Package numbers are a label, so later logs of the food stay untaggable.
+      provenance: input.packaged_food ? "label" : provenance,
+      source: snapshot.source ?? (input.packaged_food ? "Package label" : null),
       restaurant: saveFood.restaurant ?? null,
     });
   }
