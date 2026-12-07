@@ -18,6 +18,7 @@ import { listBatchLines } from "../queries/grocery/list-batch-lines.ts";
 import { listBatchReservations } from "../queries/grocery/list-batch-reservations.ts";
 import { listSteps } from "../queries/grocery/list-steps.ts";
 import { readBindingToken } from "../queries/grocery/read-binding-token.ts";
+import { redraftBatchLine } from "../queries/grocery/redraft-batch-line.ts";
 import { removeBatchLine } from "../queries/grocery/remove-batch-line.ts";
 import { revokeBatchLease } from "../queries/grocery/revoke-batch-lease.ts";
 import { selectBatch } from "../queries/grocery/select-batch.ts";
@@ -38,8 +39,8 @@ import {
   linkingConflicts,
   stockIntentSchema,
 } from "./batch-lines.ts";
-import { groceryInput, openRequestOverlaps } from "./flow.ts";
-import { currentRestore } from "./store.ts";
+import { groceryInput, groceryPlan, openRequestOverlaps } from "./flow.ts";
+import { currentRestore, type readGrocery } from "./store.ts";
 
 const {
   amount,
@@ -580,6 +581,63 @@ export function upsertBatchLine(
       restore,
     );
   });
+}
+
+export function redraftRecoveredLine(
+  database: Database,
+  key: { user_id: number; batch_id: number; number: number },
+  request: NonNullable<ReturnType<typeof readGrocery>>,
+  proof: string,
+  timing: Timing,
+  unsafeText: (text: string) => boolean,
+) {
+  const batch = selectBatch(database, key);
+  const line = listBatchLines(database, key).find(
+    ({ number }) => number === key.number,
+  );
+  const draft = line && decodeLine(line).draft;
+  if (!batch || !line || !draft?.stock_intent) changed();
+  const plan = groceryPlan.parse(JSON.parse(request.request.plan));
+  const target = <Kind extends "unit" | "location" | "product">(kind: Kind) => {
+    const objectId = request.steps.find(
+      (step) =>
+        step.kind === kind &&
+        (step.state === "confirmed" || step.state === "adopted"),
+    )?.object_id;
+    return objectId ? { id: objectId } : plan[kind];
+  };
+  const stock_intent = {
+    ...draft.stock_intent,
+    unit: target("unit"),
+    location: target("location"),
+    product: target("product"),
+  };
+  const stock = draft.stock_confirmation;
+  const values = mergeDraft(
+    resolveFood(database, batch),
+    line,
+    "browser",
+    {
+      food_id: request.request.food_id,
+      stock_intent,
+      kcal: null,
+      quantity_per_serving: plan.quantity_per_serving,
+    },
+    unsafeText,
+    todayFor(timing),
+    stock
+      ? { stock_confirmation: { ...stock, unit_target: stock_intent.unit } }
+      : undefined,
+  );
+  const provenance = { ...JSON.parse(values.provenance), stock_add: proof };
+  if (
+    !redraftBatchLine(
+      database,
+      { ...values, provenance: JSON.stringify(provenance) },
+      key,
+    ).changes
+  )
+    changed();
 }
 
 export function reconcileGroceryLine(

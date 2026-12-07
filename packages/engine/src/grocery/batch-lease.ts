@@ -68,7 +68,7 @@ export function assertGroceryRequestAccess(
   mutationId: string,
   fence: BatchFence | undefined,
   now: number,
-  mode: "execute" | "reconcile" = "execute",
+  mode: "execute" | "reconcile" | "abandon" = "execute",
 ) {
   const [reservation] = readBatchReservation(database, {
     user_id: userId,
@@ -89,13 +89,15 @@ export function assertGroceryRequestAccess(
     !readBatchLease(database, { ...fence, now }).length
   )
     throw new OperationError(409, "grocery_batch_reserved");
+  if (mode === "abandon") return reservation;
   const connection = readConnection(database);
   if (
     !connection ||
     connection.reset_required ||
     connection.user_id !== userId ||
     reservation.generation !== connection.generation ||
-    reservation.restore_nonce !== readNonce(database)?.nonce
+    (reservation.restore_nonce !== readNonce(database)?.nonce &&
+      !(mode === "reconcile" && reservation.restore_hold))
   )
     throw new OperationError(409, "grocery_connection_changed");
   return reservation;

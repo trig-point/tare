@@ -1,7 +1,12 @@
 import { createHash } from "node:crypto";
 import type { Database } from "better-sqlite3";
 import { z } from "zod";
-import { scopeDatabase, writeTransaction } from "../db.ts";
+import {
+  afterCommit,
+  scopeDatabase,
+  type WriteScope,
+  writeTransaction,
+} from "../db.ts";
 import {
   checkOwnedFood,
   ownedFoodInput,
@@ -672,7 +677,7 @@ export function createGroceryService({
   const queueRefresh = () =>
     void refresh().catch(() => report("pantry_refresh_failed"));
 
-  function bind(mutationId: string, fence?: BatchFence) {
+  function bind(mutationId: string, fence?: BatchFence, scope?: WriteScope) {
     const found = store.readGrocery(database, owner, mutationId);
     if (found?.request.state !== "binding_pending") return null;
     const plan = groceryPlan.parse(JSON.parse(found.request.plan));
@@ -694,6 +699,7 @@ export function createGroceryService({
           },
         },
         clock,
+        scope,
       );
       return null;
     } catch (caught) {
@@ -1085,6 +1091,7 @@ export function createGroceryService({
     steps: Steps,
     number: number,
     proof: { object_id?: number; transaction_id?: string },
+    options?: OperationOptions,
   ) {
     const target = steps.find((step) => step.number === number);
     if (target?.state !== "uncertain")
@@ -1097,7 +1104,11 @@ export function createGroceryService({
     const objectId = proof.object_id ?? 0;
     let matches = false;
     if (target.kind === "stock_add") {
-      const read = await client.transaction(owner, proof.transaction_id ?? "");
+      const read = await client.transaction(
+        owner,
+        proof.transaction_id ?? "",
+        options,
+      );
       // Any definite Grocy answer that is not this purchase is a mismatch, not an outage.
       if (
         read?.status !== "ok" &&
@@ -1108,20 +1119,21 @@ export function createGroceryService({
       matches =
         !!rows &&
         target.product_id === productId &&
-        rows.every((row) => row.id > (target.stock_log_max ?? 0)) &&
+        target.stock_log_max !== null &&
+        rows.every((row) => row.id > (target.stock_log_max ?? Infinity)) &&
         purchaseMatches(rows, productId, addOf(plan, locationId));
     } else if (target.kind === "unit" && "create" in plan.unit) {
-      const unit = await maybe(client.unit(owner, objectId));
+      const unit = await maybe(client.unit(owner, objectId, options));
       matches =
         unit?.active === 1 &&
         unit.name === plan.unit.create.name &&
         unit.name_plural === plan.unit.create.name_plural;
     } else if (target.kind === "location" && "create" in plan.location) {
-      const location = await maybe(client.location(owner, objectId));
+      const location = await maybe(client.location(owner, objectId, options));
       matches =
         location?.active === 1 && location.name === plan.location.create.name;
     } else if (target.kind === "product" && "create" in plan.product) {
-      const product = await maybe(client.product(owner, objectId));
+      const product = await maybe(client.product(owner, objectId, options));
       matches =
         product?.active === 1 &&
         product.name === plan.product.create.name &&
@@ -1136,7 +1148,7 @@ export function createGroceryService({
         product.min_stock_amount === 0 &&
         product.enable_tare_weight_handling === 0;
     } else if (target.kind === "barcode" && plan.barcode) {
-      const barcode = await maybe(client.barcode(owner, objectId));
+      const barcode = await maybe(client.barcode(owner, objectId, options));
       matches =
         barcode?.product_id === productId &&
         barcode.barcode === plan.barcode.code &&
@@ -1147,6 +1159,88 @@ export function createGroceryService({
     return target.kind === "stock_add"
       ? { transaction_id: proof.transaction_id ?? "", product_id: productId }
       : { object_id: objectId };
+  }
+
+  type Recorded = NonNullable<ReturnType<typeof store.readGrocery>>;
+  type Proof = Parameters<typeof verify>[3];
+  async function batchCandidates(
+    userId: number,
+    found: Recorded,
+    number: number,
+    options: OperationOptions,
+  ) {
+    admit(userId);
+    const plan = groceryPlan.parse(JSON.parse(found.request.plan));
+    const target = found.steps.find((step) => step.number === number);
+    const matches = async (proof: Proof) => {
+      try {
+        await verify(plan, found.steps, number, proof, options);
+        return true;
+      } catch (error) {
+        if (
+          error instanceof OperationError &&
+          error.code === "grocery_proof_mismatch"
+        )
+          return false;
+        throw error;
+      }
+    };
+    if (
+      target?.kind === "stock_add" &&
+      target.product_id &&
+      target.stock_log_max !== null
+    ) {
+      const { rows, complete } = await live(
+        client.purchasesAfter(
+          owner,
+          target.product_id,
+          target.stock_log_max,
+          10,
+          options,
+        ),
+      );
+      const ids = [
+        ...new Set(rows.map(({ transaction_id }) => transaction_id)),
+      ];
+      const match = await Promise.all(
+        ids.map((transaction_id) => matches({ transaction_id })),
+      );
+      return {
+        object_ids: [],
+        transaction_ids: ids.filter((_id, index) => match[index]),
+        complete,
+      };
+    }
+    const { unit, location, product, barcode } = plan;
+    let objects: { id: number }[] = [];
+    if (target?.kind === "unit" && "create" in unit)
+      objects = await live(client.unitNamed(owner, unit.create.name, options));
+    if (target?.kind === "location" && "create" in location)
+      objects = await live(
+        client.locationNamed(owner, location.create.name, options),
+      );
+    if (target?.kind === "product" && "create" in product)
+      objects = await live(
+        client.productNamed(owner, product.create.name, options),
+      );
+    if (target?.kind === "barcode" && barcode)
+      objects = await live(client.barcodeRows(owner, barcode.code, options));
+    const object_id = objects[0]?.id;
+    return {
+      object_ids:
+        object_id && (await matches({ object_id })) ? [object_id] : [],
+      transaction_ids: [],
+      complete: true,
+    };
+  }
+
+  function adoptBatchProof(
+    scope: WriteScope,
+    input: Parameters<typeof store.adoptGroceryStep>[1],
+  ) {
+    const adopted = store.adoptGroceryStep(database, input, clock, scope);
+    if (adopted.state === "binding_pending" && !adopted.replayed)
+      afterCommit(scope, queueRefresh, () => report("pantry_refresh_failed"));
   }
 
   async function adopt(
@@ -1354,6 +1448,24 @@ export function createGroceryService({
     execute,
     executeReserved,
     runFrozen,
+    batchCandidates: (...args: Parameters<typeof batchCandidates>) =>
+      track(batchCandidates(...args)),
+    verifyBatchProof(
+      userId: number,
+      found: Recorded,
+      proof: Proof & { number: number },
+      options: OperationOptions,
+    ) {
+      admit(userId);
+      const plan = groceryPlan.parse(JSON.parse(found.request.plan));
+      return track(verify(plan, found.steps, proof.number, proof, options));
+    },
+    adoptBatchProof,
+    bindBatchPurchase: (
+      scope: WriteScope,
+      mutationId: string,
+      fence: BatchFence,
+    ) => bind(mutationId, fence, scope),
     adopt: async (
       userId: number,
       input: Parameters<typeof adopt>[1],

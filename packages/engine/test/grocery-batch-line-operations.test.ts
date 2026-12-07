@@ -527,6 +527,11 @@ test("grocery line routes are owner-only browser operations", async (context) =>
     ["reconcile", "reconcile_grocery_line", { evidence: "closure" }],
     ["confirm", "confirm_grocery_batch", {}],
     ["run", "run_grocery_batch_line", { line: 1 }],
+    [
+      "recovery",
+      "recover_grocery_batch_line",
+      { decision: { action: "candidates" } },
+    ],
   ] as const;
   const inputFor = (action: string, fields: object) => ({
     ...(["confirm", "run"].includes(action)
@@ -1328,6 +1333,32 @@ test("the grocery service refuses unfenced access to the runner's request", asyn
     refused,
   );
   assert.throws(() => grocery.abandon(actor, decision), refused);
+  const stalled = await currentBatch(harness);
+  const recovery = (action: string, fields = {}) =>
+    harness.post("recovery", stalled, { decision: { action, ...fields } });
+  assert.deepEqual((await recovery("candidates")).body.recovery.actions, [
+    "retry_binding",
+    "abandon",
+  ]);
+  database
+    .prepare(
+      "INSERT INTO pantry_bindings VALUES (?, 1, 'food', ?, 7, 1, 100, 'valid', ?)",
+    )
+    .run(actor, saved.request.food_id, randomUUID());
+  await denied(recovery("retry_binding"), 409, "grocery_binding_changed");
+  await denied(
+    recovery("redraft", { mutation_id: randomUUID() }),
+    409,
+    "grocery_line_locked",
+  );
+  const abandoned = await recovery("abandon", { mutation_id: randomUUID() });
+  assert.equal(ok(abandoned).lines[0].state, "finished");
+  assert.equal(abandoned.body.recovery.outcome, "purchased_unbound");
+  assert.equal(
+    scalar(harness, "SELECT retired FROM grocery_batch_request_ids"),
+    0,
+  );
+  assert.deepEqual(adds, [7]);
 });
 
 test("retry linked successor after its barcode or stock unit changes", async (context) => {
@@ -1562,4 +1593,118 @@ test("unit drift blocks before provisioning a location or a barcode", async (con
     assert.equal(scalar(harness, "SELECT count(*) FROM grocery_requests"), 0);
     assert.ok(!harness.vendor.methods.includes("POST"));
   }
+});
+
+test("grocery recovery candidates require a matching object", async (context) => {
+  const harness = await setup(context);
+  const { product, adds } = stockVendor(harness);
+  const batch = await frozenBatch(harness, 1);
+  let created = false;
+  harness.vendor.routes["/objects/products"] = ({
+    body,
+  }: {
+    body: unknown;
+  }) => {
+    if (!body) return created ? [product] : [];
+    created = true;
+    return Response.json({}, { status: 500 });
+  };
+  await refuseRun(harness, batch, "http");
+  const stalled = await currentBatch(harness);
+  const candidates = () =>
+    harness.post("recovery", stalled, {
+      decision: { action: "candidates" },
+    });
+  product.location_id = 2;
+  assert.deepEqual(
+    (await candidates()).body.recovery.candidates.object_ids,
+    [],
+  );
+  product.location_id = 1;
+  assert.deepEqual(
+    (await candidates()).body.recovery.candidates.object_ids,
+    [7],
+  );
+  const adopted = await harness.post("recovery", stalled, {
+    decision: {
+      action: "adopt",
+      number: 1,
+      object_id: 7,
+      mutation_id: randomUUID(),
+    },
+  });
+  ok(adopted);
+  assert.deepEqual(adds, []);
+  const redrafted = await harness.post("recovery", adopted.body.batch, {
+    decision: { action: "redraft", mutation_id: randomUUID() },
+  });
+  const line = ok(redrafted).lines[0];
+  assert.equal(line.provenance.stock_add, "unclaimed");
+  assert.deepEqual(line.draft.stock_intent.product, { id: 7 });
+  assert.equal(
+    scalar(harness, "SELECT retired FROM grocery_batch_request_ids"),
+    1,
+  );
+  const reconfirmed = ok(await harness.confirm(redrafted.body.batch));
+  ok(await run(harness, reconfirmed));
+  assert.equal(scalar(harness, "SELECT count(*) FROM foods"), 1);
+  assert.deepEqual(adds, [7]);
+});
+
+test("grocery recovery holds an uncertain purchase and records a manually entered receipt", async (context) => {
+  const harness = await setup(context);
+  stockVendor(harness);
+  const batch = await frozenBatch(harness, 1);
+  const receipt = {
+    id: 1,
+    product_id: 7,
+    amount: 100,
+    transaction_id: "testReceipt",
+    transaction_type: "purchase",
+    location_id: 1,
+    best_before_date: "2999-12-31",
+    purchased_date: auth.issuedAt.toISOString().slice(0, 10),
+    undone: 0,
+  };
+  harness.vendor.routes["/stock/products/:id/add"] = Response.json(
+    {},
+    { status: 500 },
+  );
+  await refuseRun(harness, batch, "http");
+  const writes = posts(harness);
+  const held = await harness.post("recovery", await currentBatch(harness), {
+    decision: { action: "abandon", mutation_id: randomUUID() },
+  });
+  assert.equal(ok(held).lines[0].restore_hold, 1);
+  assert.equal(held.body.recovery.outcome, "held");
+  await refuseRun(harness, held.body.batch, "grocery_line_locked");
+  const unrelated = {
+    ...receipt,
+    transaction_id: "differentAmount",
+    amount: 1,
+  };
+  harness.vendor.routes["/objects/stock_log"] = [unrelated];
+  harness.vendor.routes["/stock/transactions/differentAmount"] = [unrelated];
+  const candidates = await harness.post("recovery", held.body.batch, {
+    decision: { action: "candidates" },
+  });
+  assert.deepEqual(candidates.body.recovery.candidates.transaction_ids, []);
+  harness.vendor.routes["/stock/transactions/testReceipt"] = [receipt];
+  const result = await harness.post("recovery", held.body.batch, {
+    decision: {
+      action: "adopt",
+      number: 3,
+      transaction_id: "testReceipt",
+      mutation_id: randomUUID(),
+    },
+  });
+  assert.equal(ok(result).lines[0].state, "finished");
+  assert.equal(
+    scalar(
+      harness,
+      "SELECT transaction_id FROM grocery_steps WHERE state = 'adopted'",
+    ),
+    "testReceipt",
+  );
+  assert.equal(posts(harness), writes);
 });

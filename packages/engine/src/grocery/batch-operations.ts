@@ -7,6 +7,11 @@ import {
 } from "../operations/registry.ts";
 import { configuredEgressPredicate } from "../pantry/egress.ts";
 import { confirmGroceryBatch } from "./batch-confirm.ts";
+import {
+  recoverBatchLine,
+  recoveryDecision,
+  recoveryOutput,
+} from "./batch-recovery.ts";
 import { runGroceryBatchLine } from "./batch-runner.ts";
 import {
   endGroceryBatch,
@@ -59,6 +64,7 @@ const draftInput = z.strictObject({
   fields: fieldsSchema,
 });
 const endInput = z.strictObject({ batch_id: id, batch_revision: revision });
+const recoveryInput = endInput.extend({ line, line_revision: revision });
 const endOutput = z.strictObject({
   batch_id: id,
   state: z.enum(["discarded", "closed"]),
@@ -101,6 +107,32 @@ export function batchResponse(
 }
 
 export const groceryBatchOperations = [
+  defineOperation({
+    ...browser,
+    name: "recover_grocery_batch_line",
+    method: "POST",
+    path: `${path}/recovery`,
+    input: recoveryInput.extend({ decision: recoveryDecision }),
+    output: batchOutput.extend({ recovery: recoveryOutput }),
+    async handler(input, context) {
+      const unsafeEgress = configuredEgressPredicate(context.config);
+      const { snapshot, recovery } = await recoverBatchLine(context.database, {
+        ...batchServices(context),
+        batchId: input.batch_id,
+        batchRevision: input.batch_revision,
+        line: input.line,
+        lineRevision: input.line_revision,
+        decision: input.decision,
+        options: { ...context.execution, unsafeEgress },
+      });
+      if (unsafeEgress(JSON.stringify(recovery)))
+        throw new OperationError(503, "pantry_response_withheld");
+      return {
+        status: 200,
+        body: { ...batchResponse(snapshot, unsafeEgress), recovery },
+      };
+    },
+  }),
   defineOperation({
     ...browser,
     name: "run_grocery_batch_line",

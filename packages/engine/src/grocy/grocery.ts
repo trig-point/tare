@@ -285,6 +285,7 @@ export function createGroceryClient(dependencies: GrocyDependencies) {
       productId: number,
       afterId: number,
       limit: number,
+      call?: VendorRequest,
     ) =>
       request(
         userId,
@@ -319,9 +320,15 @@ export function createGroceryClient(dependencies: GrocyDependencies) {
           Number.isSafeInteger(limit) &&
           limit > 0 &&
           limit <= 100,
+        undefined,
+        call,
       ),
     /** All rows of one transaction, including undone ones. */
-    transaction: (userId: number, transactionId: string) =>
+    transaction: (
+      userId: number,
+      transactionId: string,
+      call?: VendorRequest,
+    ) =>
       request(
         userId,
         transactionIdSchema.safeParse(transactionId).success
@@ -334,6 +341,8 @@ export function createGroceryClient(dependencies: GrocyDependencies) {
             rows.every((row) => row.transaction_id === transactionId),
           ),
         transactionIdSchema.safeParse(transactionId).success,
+        undefined,
+        call,
       ),
     createUnit: (
       userId: number,
