@@ -1680,16 +1680,27 @@ test("grocery recovery holds an uncertain purchase and records a manually entere
   await refuseRun(harness, held.body.batch, "grocery_line_locked");
   const unrelated = {
     ...receipt,
+    id: 2,
     transaction_id: "differentAmount",
     amount: 1,
   };
-  harness.vendor.routes["/objects/stock_log"] = [unrelated];
+  harness.vendor.routes["/objects/stock_log"] = [receipt, unrelated];
+  harness.vendor.routes["/stock/transactions/testReceipt"] = [receipt];
   harness.vendor.routes["/stock/transactions/differentAmount"] = [unrelated];
   const candidates = await harness.post("recovery", held.body.batch, {
     decision: { action: "candidates" },
   });
-  assert.deepEqual(candidates.body.recovery.candidates.transaction_ids, []);
-  harness.vendor.routes["/stock/transactions/testReceipt"] = [receipt];
+  assert.deepEqual(candidates.body.recovery.candidates.transaction_ids, [
+    "testReceipt",
+  ]);
+  const refused = await requestRecovery(harness, held.body.batch, {
+    action: "abandon",
+    mutation_id: randomUUID(),
+  });
+  assert.deepEqual(
+    [refused.status, refused.body.error],
+    [409, { code: "grocery_line_locked", issues: ["testReceipt"] }],
+  );
   const result = await harness.post("recovery", held.body.batch, {
     decision: {
       action: "adopt",
@@ -1707,4 +1718,124 @@ test("grocery recovery holds an uncertain purchase and records a manually entere
     "testReceipt",
   );
   assert.equal(posts(harness), writes);
+});
+
+const requestRecovery = (
+  harness: Harness,
+  batch: Batch,
+  decision: object,
+  line = 1,
+) => harness.request("/recovery", { ...versions(batch, line), decision });
+
+for (const scenario of ["dependent line", "uncertain object"] as const) {
+  test(`recovery redraft refuses ${scenario === "dependent line" ? "a" : "an"} ${scenario}`, async (context) => {
+    const harness = await setup(context);
+    const { product } = stockVendor(harness);
+    const batch = await frozenBatch(
+      harness,
+      scenario === "dependent line" ? 2 : 1,
+    );
+    let created = false;
+    harness.vendor.routes["/objects/products"] = ({
+      body,
+    }: {
+      body: unknown;
+    }) => {
+      if (!body) return created ? [product] : [];
+      created = true;
+      return Response.json({}, { status: 500 });
+    };
+    await refuseRun(harness, batch, "http");
+    let stalled = await currentBatch(harness);
+    if (scenario === "dependent line")
+      stalled = ok(
+        await requestRecovery(harness, stalled, {
+          action: "adopt",
+          number: 1,
+          object_id: 7,
+          mutation_id: randomUUID(),
+        }),
+      );
+    const result = await requestRecovery(harness, stalled, {
+      action: "redraft",
+      mutation_id: randomUUID(),
+    });
+    assert.deepEqual(
+      [result.status, result.body.error?.code],
+      [409, "grocery_line_locked"],
+    );
+    const available = await requestRecovery(harness, stalled, {
+      action: "candidates",
+    });
+    assert.ok(!available.body.recovery.actions.includes("redraft"));
+    assert.equal(
+      scalar(harness, "SELECT sum(retired) FROM grocery_batch_request_ids"),
+      0,
+    );
+  });
+}
+
+async function holdPurchase(harness: Harness) {
+  stockVendor(harness);
+  const batch = await frozenBatch(harness, 2);
+  harness.vendor.routes["/stock/products/:id/add"] = Response.json(
+    {},
+    { status: 500 },
+  );
+  await refuseRun(harness, batch, "http");
+  return ok(
+    await requestRecovery(harness, await currentBatch(harness), {
+      action: "abandon",
+      mutation_id: randomUUID(),
+    }),
+  );
+}
+
+test("recovery abandon closes a held purchase after a complete empty read", async (context) => {
+  const harness = await setup(context);
+  const batch = await holdPurchase(harness);
+  const abandon = () =>
+    requestRecovery(harness, batch, {
+      action: "abandon",
+      mutation_id: randomUUID(),
+    });
+  const unmatched = Array.from({ length: 11 }, (_entry, index) => ({
+    id: index + 1,
+    product_id: 7,
+    amount: 1,
+    transaction_id: "otherReceipt",
+    transaction_type: "purchase",
+    location_id: 1,
+    best_before_date: "2999-12-31",
+    purchased_date: auth.issuedAt.toISOString().slice(0, 10),
+    undone: 0,
+  }));
+  harness.vendor.routes["/objects/stock_log"] = unmatched;
+  harness.vendor.routes["/stock/transactions/otherReceipt"] = unmatched;
+  const capped = await abandon();
+  assert.deepEqual(
+    [capped.status, capped.body.error],
+    [409, { code: "grocery_line_locked", issues: [] }],
+  );
+  harness.vendor.routes["/objects/stock_log"] = [];
+  const result = await abandon();
+  assert.equal(ok(result).lines[0].state, "cancelled");
+  assert.equal(result.body.batch.lines[0].restore_hold, 0);
+  assert.equal(result.body.batch.lines[1].state, "ready");
+  assert.equal(
+    scalar(harness, "SELECT state FROM grocery_requests"),
+    "abandoned",
+  );
+});
+
+test("recovery close preserves a held uncertain purchase", async (context) => {
+  const harness = await setup(context);
+  const batch = await holdPurchase(harness);
+  await denied(
+    harness.request("/close", version(batch)),
+    409,
+    "grocery_batch_busy",
+  );
+  assert.equal((await currentBatch(harness)).lines[0].restore_hold, 1);
+  assert.equal(scalar(harness, "SELECT state FROM grocery_requests"), "open");
 });

@@ -761,8 +761,20 @@ export function endGroceryBatch(
         request_state === "open" || request_state === "binding_pending",
     );
     if (
-      input.action !== "close" &&
-      (open.length || lines.some(({ state }) => state === "executing"))
+      input.action === "close"
+        ? reservations.some(
+            ({ line_number, request_id }) =>
+              request_id !== null &&
+              lines.some(
+                ({ number, restore_hold }) =>
+                  number === line_number && restore_hold,
+              ) &&
+              listSteps(database, { request_id }).some(
+                ({ kind, state }) =>
+                  kind === "stock_add" && state === "uncertain",
+              ),
+          )
+        : open.length || lines.some(({ state }) => state === "executing")
     )
       busy();
     if (input.action === "discard") {

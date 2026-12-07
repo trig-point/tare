@@ -88,15 +88,18 @@ function checkedLine(database: Database, input: Input) {
     user_id: input.userId,
     number: line.number,
   };
-  const target = readBatchLinePlans(database, key).find(
-    ({ number }) => number === line.number,
-  );
+  const plans = readBatchLinePlans(database, key);
+  const target = plans.find(({ number }) => number === line.number);
   const request = target?.mutation_id
     ? readGrocery(database, input.userId, target.mutation_id)
     : null;
   const stock = request?.steps.find(({ kind }) => kind === "stock_add");
   const purchased = stock?.state === "confirmed" || stock?.state === "adopted";
   const uncertain = request?.steps.find(({ state }) => state === "uncertain");
+  const current =
+    request &&
+    groceryRequestIsCurrent(database, request.request, currentNonce(database));
+  const heldPurchase = !!line.restore_hold && stock?.state === "uncertain";
   const noPurchase =
     stock?.state === "rejected"
       ? "rejected"
@@ -107,11 +110,7 @@ function checkedLine(database: Database, input: Input) {
           : "not_sent"
         : null;
   const actions: NonNullable<Recovery["actions"]> = [];
-  if (
-    line.state === "executing" &&
-    request &&
-    groceryRequestIsCurrent(database, request.request, currentNonce(database))
-  ) {
+  if (line.state === "executing" && current) {
     if (
       request.request.state === "open" &&
       uncertain &&
@@ -124,17 +123,40 @@ function checkedLine(database: Database, input: Input) {
   if (
     (line.state === "executing" || line.restore_hold) &&
     !request?.steps.some(({ state }) => state === "sending") &&
-    !(stock?.state === "uncertain" && line.restore_hold)
+    (!heldPurchase ||
+      (current &&
+        request.request.state === "open" &&
+        stock.stock_log_max !== null))
   ) {
     actions.push("abandon");
-    if (batch.connection === "current" && !line.restore_hold && noPurchase)
+    if (
+      batch.connection === "current" &&
+      !line.restore_hold &&
+      noPurchase &&
+      !uncertain &&
+      !plans.some(
+        ({ state, predecessors }) =>
+          state !== "finished" &&
+          state !== "cancelled" &&
+          (JSON.parse(predecessors) as number[]).includes(line.number),
+      )
+    )
       actions.push("redraft");
   }
   const step =
     uncertain && actions.includes("adopt")
       ? { number: uncertain.number, kind: uncertain.kind }
       : null;
-  return { key, request, stock, purchased, actions, noPurchase, step };
+  return {
+    key,
+    request,
+    stock,
+    purchased,
+    actions,
+    noPurchase,
+    step,
+    heldPurchase,
+  };
 }
 
 export async function recoverBatchLine(database: Database, input: Input) {
@@ -164,6 +186,32 @@ export async function recoverBatchLine(database: Database, input: Input) {
   }
 
   if (!before.actions.includes(decision.action)) throw locked();
+  const abandonCandidates =
+    decision.action === "abandon" &&
+    before.heldPurchase &&
+    before.request &&
+    before.stock
+      ? await grocery.batchCandidates(
+          input.userId,
+          before.request,
+          before.stock.number,
+          input.options,
+        )
+      : null;
+  if (
+    abandonCandidates &&
+    (!abandonCandidates.complete || abandonCandidates.transaction_ids.length)
+  ) {
+    checkedLine(database, input);
+    if (input.options.unsafeEgress(JSON.stringify(abandonCandidates)))
+      throw new OperationError(503, "pantry_response_withheld");
+    throw new OperationError(
+      409,
+      "grocery_line_locked",
+      {},
+      abandonCandidates.transaction_ids,
+    );
+  }
   const verify = async () => {
     if (decision.action !== "adopt") return null;
     if (!before.request || before.step?.number !== decision.number)
@@ -186,8 +234,15 @@ export async function recoverBatchLine(database: Database, input: Input) {
   if (!fence) throw busy();
   try {
     const recovery = writeTransaction(database, (scope): Recovery => {
-      const { key, request, stock, purchased, actions, noPurchase } =
-        checkedLine(scopeDatabase(scope), input);
+      const {
+        key,
+        request,
+        stock,
+        purchased,
+        actions,
+        noPurchase,
+        heldPurchase,
+      } = checkedLine(scopeDatabase(scope), input);
       if (!actions.includes(decision.action)) throw locked();
       const mutationId = request?.request.mutation_id;
       const update = (result: Recovery) => {
@@ -209,8 +264,15 @@ export async function recoverBatchLine(database: Database, input: Input) {
         if ("object_id" in proof) return update({ outcome: "adopted" });
       }
       if (decision.action === "abandon" && stock?.state === "uncertain") {
-        if (!holdBatchLine(database, key).changes) throw locked();
-        return update({ outcome: "held" });
+        if (!heldPurchase) {
+          if (!holdBatchLine(database, key).changes) throw locked();
+          return update({ outcome: "held" });
+        }
+        if (
+          !abandonCandidates ||
+          stock.stock_log_max !== before.stock?.stock_log_max
+        )
+          throw locked();
       }
       if (decision.action === "abandon" || decision.action === "redraft") {
         if (request && request.request.state !== "completed")
