@@ -83,7 +83,24 @@ test("wasm reader loads the engine-served file and decodes a sample EAN-13", asy
     new URL("fixtures/ean13-2001234567893.png", import.meta.url),
   );
   const found = await detector.detect(new Blob([image], { type: "image/png" }));
-  assert.equal(retailCode(found), "2001234567893");
+  assert.deepEqual(retailCode(found), {
+    value: "2001234567893",
+    format: "ean_13",
+  });
+});
+
+test("the scanner reports retail formats and unknown", () => {
+  const rawValue = "12345678";
+  for (const format of ["ean_13", "upc_a", "ean_8", "upc_e"] as const)
+    assert.deepEqual(retailCode([{ rawValue, format }]), {
+      value: rawValue,
+      format,
+    });
+  assert.equal(retailCode([{ rawValue }])?.format, "unknown");
+  assert.equal(
+    retailCode([{ rawValue, format: "qr_code" }])?.format,
+    "unknown",
+  );
 });
 
 test("scan problems render their own message with manual entry kept", () => {

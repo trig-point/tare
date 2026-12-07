@@ -3,6 +3,7 @@ import { ChevronDown, RefreshCw } from "lucide-react";
 import { type FormEvent, type ReactNode, useRef, useState } from "react";
 import { ApiError, liveRefresh } from "./api.ts";
 import { type FoodMatch, foodMatchesQuery } from "./food-api.ts";
+import { GroceryBatchSection } from "./grocery-batch.tsx";
 import { clientId } from "./outbox-store.ts";
 import {
   type Decision,
@@ -323,6 +324,9 @@ export function PantryView({
                 Bindings <Badge>{pantry.bindings.length}</Badge>
               </TabsTrigger>
             )}
+            <TabsTrigger value="groceries" className={trigger}>
+              Groceries
+            </TabsTrigger>
             <TabsTrigger value="requests" className={trigger}>
               Requests{" "}
               {open !== null && (
@@ -371,6 +375,9 @@ export function PantryView({
               />
             </TabsContent>
           )}
+          <TabsContent value="groceries" forceMount className={panel}>
+            <GroceryBatchSection person={person} online={online} />
+          </TabsContent>
           <TabsContent value="requests" forceMount className={panel}>
             <Requests
               requests={requests}

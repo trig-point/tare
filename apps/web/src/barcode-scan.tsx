@@ -1,7 +1,8 @@
 import { ScanBarcode } from "lucide-react";
-import { type RefObject, useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useId, useRef, useState } from "react";
 import wasmUrl from "zxing-wasm/reader/zxing_reader.wasm?url";
 import {
+  type BarcodeScan,
   cameraConstraints,
   cameraProblem,
   createDetector,
@@ -16,10 +17,14 @@ import { Button, Input } from "./shared/ui/index.ts";
 const press =
   "transition-transform duration-(--motion-press) ease-move active:scale-[0.97]";
 
-type Props = { online: boolean; onCode: (code: string) => void };
+type Props = { online: boolean; onCode: (code: BarcodeScan) => void };
 
 export function BarcodeScanner({ online, onCode }: Props) {
-  const [code, setCode] = useState("");
+  const [entry, setEntry] = useState<BarcodeScan>({
+    value: "",
+    format: "unknown",
+  });
+  const inputId = useId();
   const [scanning, setScanning] = useState(false);
   const [problem, setProblem] = useState<ScanProblem | null>(null);
   const [torch, setTorch] = useState<MediaStreamTrack | null>(null);
@@ -63,7 +68,7 @@ export function BarcodeScanner({ online, onCode }: Props) {
           const found = retailCode(await detector.detect(element));
           if (stopped) return;
           if (found) {
-            setCode(found);
+            setEntry(found);
             finish(null);
             if (onlineNow.current) latest.current(found);
             return;
@@ -83,14 +88,15 @@ export function BarcodeScanner({ online, onCode }: Props) {
 
   return (
     <ScannerPanel
-      code={code}
+      code={entry.value}
+      inputId={inputId}
       online={online}
       scanning={scanning}
       problem={problem}
       torch={torch !== null}
       torchOn={torchOn}
       video={video}
-      setCode={setCode}
+      setCode={(value) => setEntry({ value, format: "unknown" })}
       start={() => {
         setProblem(null);
         setScanning(true);
@@ -107,13 +113,14 @@ export function BarcodeScanner({ online, onCode }: Props) {
             () => setTorch(null),
           );
       }}
-      submit={() => onCode(code.trim())}
+      submit={() => onCode({ ...entry, value: entry.value.trim() })}
     />
   );
 }
 
 export function ScannerPanel(props: {
   code: string;
+  inputId?: string;
   online: boolean;
   scanning: boolean;
   problem: ScanProblem | null;
@@ -170,12 +177,15 @@ export function ScannerPanel(props: {
           props.submit();
         }}
       >
-        <label htmlFor="barcode-code" className="text-sm font-medium">
+        <label
+          htmlFor={props.inputId ?? "barcode-code"}
+          className="text-sm font-medium"
+        >
           Barcode number
         </label>
         <div className="flex gap-2">
           <Input
-            id="barcode-code"
+            id={props.inputId ?? "barcode-code"}
             inputMode="numeric"
             autoComplete="off"
             className="numeric"

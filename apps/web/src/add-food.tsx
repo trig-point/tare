@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment, type ReactNode, useMemo, useState } from "react";
 import type { Session } from "./api.ts";
+import type { BarcodeScan } from "./barcode.ts";
 import { BarcodeScanner } from "./barcode-scan.tsx";
 import { EatingOutSwitch, useFoodChoiceTag } from "./eating-out.tsx";
 import {
@@ -75,8 +76,8 @@ export function AddFood({ person, replay, online }: Props) {
     retry: 0,
   });
   const barcode = useMutation({
-    mutationFn: async (code: string) => {
-      const foods = await lookupBarcode(code);
+    mutationFn: async (scan: BarcodeScan) => {
+      const foods = await lookupBarcode(scan);
       rememberFoodChoiceTags(client, person.id, foods);
       return foods;
     },
