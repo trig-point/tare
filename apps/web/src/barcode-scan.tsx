@@ -158,7 +158,7 @@ export function ScannerPanel(props: {
             className={press}
             onClick={props.toggleTorch}
           >
-            {props.torchOn ? "Torch off" : "Torch on"}
+            {props.torchOn ? "Turn flashlight off" : "Turn flashlight on"}
           </Button>
         )}
       </div>
