@@ -5,11 +5,11 @@ import type { BarcodeScan } from "./barcode.ts";
 import { BarcodeScanner } from "./barcode-scan.tsx";
 import { EatingOutSwitch, useFoodChoiceTag } from "./eating-out.tsx";
 import {
-  type CatalogResult,
-  catalogQuery,
   enqueueFood,
   enqueueNumbers,
   type FoodChoice,
+  type FoodMatch,
+  foodMatchesQuery,
   lookupBarcode,
   matchingFoods,
   mergeChoices,
@@ -63,10 +63,7 @@ export function AddFood({ person, replay, online }: Props) {
     [online, usual.isError, person.id],
   );
   const usualList = usual.data ?? saved;
-  const catalog = useQuery({
-    ...catalogQuery(person.id, name),
-    enabled: online && term !== "",
-  });
+  const savedSearch = useQuery(addFoodSearchQuery(person.id, term, online));
   const lookup = useMutation({
     mutationFn: async (name: string) => {
       const foods = await searchOnline(name);
@@ -87,19 +84,15 @@ export function AddFood({ person, replay, online }: Props) {
   const photo = (probe.data ?? savedPhotoProbe(person.id)) !== false;
   const shown = !photo && tab === "photo" ? "search" : tab;
   const searched = lookup.variables === term ? lookup : undefined;
-  const catalogMatches =
-    catalog.data?.result === "match" ? catalog.data.foods : [];
   const recent = todayFoods(today.data?.entries ?? []);
   const refreshTags = useFoodChoiceTags(person.id);
-  const choices = mergeChoices(
+  const choices = searchChoices(
+    savedSearch.data ?? [],
     matchingFoods(usualList ?? [], term),
-    catalogMatches,
     searched?.data ?? [],
   );
-  const catalogMissed =
-    term !== "" &&
-    catalog.data !== undefined &&
-    catalog.data.result !== "match";
+  const savedSearchMissed =
+    savedSearch.data?.length === 0 && choices.length === 0;
   const onLogged = (food: string) => {
     setLogged(`Logged ${food}`);
     setName("");
@@ -158,6 +151,7 @@ export function AddFood({ person, replay, online }: Props) {
             id="food-search"
             type="search"
             autoComplete="off"
+            maxLength={200}
             placeholder="Search by name"
             value={name}
             onChange={(event) => {
@@ -182,17 +176,14 @@ export function AddFood({ person, replay, online }: Props) {
           ) : (
             <>
               {!online && (
-                <p className={hint}>Catalog search unavailable offline</p>
+                <p className={hint}>Saved search unavailable offline</p>
               )}
-              {catalog.isError && <p role="alert">Couldn’t search foods</p>}
-              {catalog.isPending && online && <RowSkeleton />}
-              {catalog.data && (
-                <CatalogMiss
-                  result={catalog.data.result}
-                  enterManually={() => setManual(term)}
-                />
-              )}
+              {savedSearch.isError && <p role="alert">Couldn’t search foods</p>}
+              {savedSearch.isPending && online && <RowSkeleton />}
               {choices.length > 0 && rows(choices, "Matches")}
+              {savedSearchMissed && (
+                <Miss text="No match" enterManually={() => setManual(term)} />
+              )}
               {online && (
                 <Button
                   type="button"
@@ -201,7 +192,9 @@ export function AddFood({ person, replay, online }: Props) {
                     press,
                     "-mx-2 justify-self-start px-2 text-accent",
                   )}
-                  disabled={searched?.isPending ?? false}
+                  disabled={
+                    savedSearch.isLoading || (searched?.isPending ?? false)
+                  }
                   onClick={() => lookup.mutate(term)}
                 >
                   {searched?.isPending ? "Searching..." : "Search online"}
@@ -211,7 +204,7 @@ export function AddFood({ person, replay, online }: Props) {
               {searched?.data?.length === 0 && (
                 <OnlineMiss
                   enterManually={
-                    catalogMissed ? undefined : () => setManual(term)
+                    savedSearchMissed ? undefined : () => setManual(term)
                   }
                 />
               )}
@@ -437,15 +430,34 @@ function FoodRow({
   );
 }
 
-export function CatalogMiss({
-  result,
-  enterManually,
-}: {
-  result: CatalogResult["result"];
-  enterManually: () => void;
-}) {
-  if (result === "match") return null;
-  return <Miss text="No match" enterManually={enterManually} />;
+export function addFoodSearchQuery(
+  person: number,
+  term: string,
+  online: boolean,
+) {
+  return { ...foodMatchesQuery(person, term), enabled: online && term !== "" };
+}
+
+export function searchChoices(
+  saved: FoodMatch[],
+  usual: FoodChoice[],
+  online: FoodChoice[],
+) {
+  const details = mergeChoices(usual, online);
+  const savedChoices = saved.map((food) => {
+    const choice = details.find(
+      (candidate) =>
+        candidate.reference.kind === food.reference.kind &&
+        candidate.reference.id === food.reference.id,
+    );
+    return {
+      ...choice,
+      ...food,
+      kcal: choice?.kcal ?? null,
+      protein_g: choice?.protein_g ?? null,
+    };
+  });
+  return mergeChoices(savedChoices, details);
 }
 
 export function OnlineMiss({ enterManually }: { enterManually?: () => void }) {

@@ -165,25 +165,6 @@ export function matchingFoods(foods: FoodChoice[], term: string) {
   return foods.filter((food) => food.name.toLocaleLowerCase().includes(needle));
 }
 
-export function catalogQuery(person: number, name: string) {
-  const term = name.trim();
-  return {
-    queryKey: ["find_food", person, term] as const,
-    queryFn: async ({
-      client,
-      signal,
-    }: {
-      client: QueryClient;
-      signal: AbortSignal;
-    }) => {
-      const result = await findFood(term, signal);
-      if (result.result === "match")
-        rememberFoodChoiceTags(client, person, result.foods);
-      return result;
-    },
-  };
-}
-
 const foodMatchesSchema = z.object({
   foods: z.array(
     z.object({
@@ -191,6 +172,7 @@ const foodMatchesSchema = z.object({
         kind: z.enum(["food", "source_food"]),
         id: z.number().int().positive(),
       }),
+      ...foodChoiceFields,
       source: z.enum(["usda", "off"]).nullable(),
       name: z.string(),
       brand: z.string().nullable(),
@@ -204,14 +186,23 @@ export function foodMatchesQuery(person: number, name: string) {
   const term = name.trim();
   return {
     queryKey: ["search_foods", person, term] as const,
-    queryFn: async ({ signal }: { signal: AbortSignal }) =>
-      foodMatchesSchema.parse(
+    queryFn: async ({
+      client,
+      signal,
+    }: {
+      client: QueryClient;
+      signal: AbortSignal;
+    }) => {
+      const result = foodMatchesSchema.parse(
         await api("/api/foods/search", {
           method: "POST",
           body: JSON.stringify({ name: term }),
           signal,
         }),
-      ).foods,
+      );
+      rememberFoodChoiceTags(client, person, result.foods);
+      return result.foods;
+    },
   };
 }
 

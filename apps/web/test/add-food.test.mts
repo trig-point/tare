@@ -6,7 +6,6 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { upsertSourceFood } from "../../../packages/engine/src/queries/upsert-source-food.ts";
 import { twoUsers } from "../../../packages/engine/test/support/two-users.ts";
 import {
-  catalogQuery,
   enqueueFood,
   enqueueNumbers,
   type FoodChoice,
@@ -25,9 +24,8 @@ import "fake-indexeddb/auto";
 import { test } from "./support.mts";
 import "./tsx.mts";
 
-const { AddFood, CatalogMiss, OnlineMiss, QuickAdd } = await import(
-  "../src/add-food.tsx"
-);
+const { AddFood, addFoodSearchQuery, OnlineMiss, QuickAdd, searchChoices } =
+  await import("../src/add-food.tsx");
 const onlineFood = {
   source_food_id: 7,
   source: "usda" as const,
@@ -61,36 +59,32 @@ function stubSearch(
   return paths;
 }
 
-test("typing calls find_food only", async (context) => {
-  const setup = await twoUsers(context, "fallback");
-  const { source_food_id: _id, ...row } = onlineFood;
-  upsertSourceFood(setup.database, row);
-  const paths: string[] = [];
-  context.mock.method(
-    globalThis,
-    "fetch",
-    (path: string, init: RequestInit) => {
-      paths.push(path);
-      return setup.admin.request(path, init);
-    },
-  );
+test("typed Add food search requests saved matches and ranks them first", async (context) => {
+  const { admin, database } = await twoUsers(context, "fallback");
+  const name = "Example Meadow Protein Shake";
+  database
+    .prepare(
+      "INSERT INTO foods (user_id, name, provenance) VALUES (?, ?, 'label')",
+    )
+    .run(admin.user.id, name);
+  const fetcher = context.mock.method(globalThis, "fetch", admin.request);
   const client = new QueryClient();
-  const typed = "Example rolled oats";
-  const results = [];
-  for (let length = 1; length <= typed.length; length++)
-    results.push(
-      await client.fetchQuery(
-        catalogQuery(setup.admin.user.id, typed.slice(0, length)),
-      ),
+  const online = {
+    ...exampleChoice,
+    reference: { kind: "source_food" as const, id: 1 },
+  };
+  for (const term of ["meadow", "protein shake", "Protein Shake meadow"]) {
+    const saved = await client.fetchQuery(
+      addFoodSearchQuery(admin.user.id, term, true),
     );
-  const last = results.at(-1);
-  assert.ok(last);
-  assert.equal(paths.length, typed.length);
-  assert.ok(paths.every((path) => path === "/api/foods/find"));
-  assert.equal(last.result, "match");
+    assert.deepEqual(
+      searchChoices(saved, [], [online]).map((food) => food.name),
+      [name, online.name],
+    );
+  }
   assert.deepEqual(
-    last.foods.map((food) => [food.name, food.reference.kind, food.kcal]),
-    [["Example rolled oats", "source_food", 150]],
+    fetcher.mock.calls.map(({ arguments: [path] }) => path),
+    Array(3).fill("/api/foods/search"),
   );
 });
 
@@ -118,14 +112,7 @@ test("search online calls once and offers only exact matches", async (context) =
   assert.deepEqual(mergeChoices([online], [other]), [online, other]);
 });
 
-test("a miss offers manual entry", () => {
-  const render = (result: "match" | "ambiguous" | "no_match") =>
-    renderToStaticMarkup(
-      createElement(CatalogMiss, { result, enterManually: () => {} }),
-    );
-  for (const result of ["no_match", "ambiguous"] as const)
-    assert.match(render(result), /No match.*Enter manually/);
-  assert.equal(render("match"), "");
+test("an online miss can offer manual entry", () => {
   assert.match(
     renderToStaticMarkup(
       createElement(OnlineMiss, { enterManually: () => {} }),
