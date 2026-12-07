@@ -32,6 +32,14 @@ function setup(context: Parameters<typeof fixture>[0]) {
       const key = { ...lineKey, expected_revision };
       return orders.setGroceryOrderLineIgnored(options, key, ignored);
     },
+    reopen(expected_line_revision: number) {
+      return orders.reconcileOrderLine(options, {
+        ...lineKey,
+        expected_revision: 1,
+        expected_line_revision,
+        decision: "reopen",
+      });
+    },
     rows: (order_id: number) => readOrderLines(database, { order_id }),
     restart(now = data.cutoff, marked = true) {
       if (marked) markBackup(database);
@@ -69,21 +77,25 @@ test("amend changes open lines, appends and keeps original replay", (context) =>
   assert.deepEqual(amend([], 2), { ...amended, repeat: true });
   assert.deepEqual(record({ lines }), { ...amended, repeat: true });
 });
-test("amend keeps open lines and applies restore admission only to appends", (context) => {
-  const { record, amend, rows, restart } = setup(context);
+test("restore holds existing lines and admission applies to edits and appends", (context) => {
+  const { record, amend, rows, restart, reopen } = setup(context);
   const { order_id } = record();
   const purchasedDate = rows(order_id)[0]?.purchased_date;
   restart(data.delivered);
   const edited = { ...data.orderLine(0), name: "Revised item" };
-  const result = amend([edited]);
-  assert.equal(result.lines[0]?.state, "open", "edited line stays open");
+  assert.equal(rows(order_id)[0]?.state, "held");
+  assert.throws(() => amend([edited]), { code: "grocery_line_locked" });
+  const released = reopen(2);
+  const result = amend([edited, data.orderLine(1)], released.revision);
+  assert.deepEqual(
+    result.lines.map(({ state }) => state),
+    ["held", "held"],
+  );
   assert.equal(
     rows(order_id)[0]?.purchased_date,
     purchasedDate,
     "purchase date stays fixed",
   );
-  assert.deepEqual(amend([edited], 2), { ...result, repeat: true });
-  assert.equal(amend([data.orderLine(1)], 2).lines[1]?.state, "held");
 });
 test("amend refuses a stale revision", (context) => {
   const { record, amend } = setup(context);
