@@ -4,7 +4,6 @@ export type ClaimStepData = {
   claim_token: string | null;
   product_id: number | null;
   stock_log_max: number | null;
-  stock_marker: string | null;
   now: string;
 };
 
@@ -27,7 +26,7 @@ export function claimStep(
   params: ClaimStepParams,
 ): ClaimStepResult[] {
   const sql = `
-	UPDATE grocery_steps SET state = 'sending', reason = NULL, claim_token = ?, product_id = ?, stock_log_max = ?, stock_marker = coalesce(stock_marker, ?), updated_at = ?
+	UPDATE grocery_steps SET state = 'sending', reason = NULL, claim_token = ?, product_id = ?, stock_log_max = ?, updated_at = ?
 	WHERE request_id = ? AND number = ? AND state = 'pending'
 	  AND EXISTS (SELECT 1 FROM grocery_requests WHERE id = ? AND state = 'open')
 	  AND NOT EXISTS (SELECT 1 FROM grocery_steps AS earlier WHERE earlier.request_id = ? AND earlier.number < ? AND earlier.state NOT IN ('confirmed', 'adopted'))
@@ -41,7 +40,6 @@ export function claimStep(
       data.claim_token,
       data.product_id,
       data.stock_log_max,
-      data.stock_marker,
       data.now,
       params.request_id,
       params.number,

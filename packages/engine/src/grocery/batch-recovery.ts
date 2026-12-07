@@ -110,9 +110,8 @@ function checkedLine(database: Database, input: Input) {
   const noPurchase =
     stock?.state === "rejected"
       ? "rejected"
-      : stock?.state === "pending" &&
-          (stock.stock_marker === null || stock.reason !== null)
-        ? stock.stock_marker === null
+      : stock?.state === "pending"
+        ? stock.reason === null
           ? "unclaimed"
           : "not_sent"
         : null;
@@ -225,7 +224,8 @@ export async function recoverBatchLine(database: Database, input: Input) {
         !purchase ||
         !("transaction_id" in decision) ||
         purchase.transaction_id !== decision.transaction_id ||
-        purchase.product_id !== before.stock?.product_id
+        (before.stock?.product_id != null &&
+          purchase.product_id !== before.stock.product_id)
       )
         throw new OperationError(409, "grocery_proof_mismatch");
       return purchase;

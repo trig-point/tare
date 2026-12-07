@@ -234,11 +234,13 @@ export function insertGroceryRequest(
     created_at: now,
   });
   if (!request) throw new Error("Grocery insert returned no row");
+  // A backup taken during preflight needs the marker before the claim.
   input.steps.forEach((kind, index) => {
     insertStep(database, {
       request_id: request.id,
       number: index + 1,
       kind,
+      stock_marker: kind === "stock_add" ? `tare-${randomUUID()}` : null,
       updated_at: now,
     });
   });
@@ -249,9 +251,6 @@ export function insertGroceryRequest(
   };
 }
 
-/**
- * A stock add's claim commits its marker before dispatch so a backup can recover the receipt.
- */
 export function claimGroceryStep(
   database: Database,
   step: { request_id: number; number: number },
@@ -287,7 +286,6 @@ export function claimGroceryStep(
         claim_token: randomUUID(),
         product_id: add?.product_id ?? null,
         stock_log_max: add?.stock_log_max ?? null,
-        stock_marker: add ? `tare-${randomUUID()}` : null,
         now: now.toISOString(),
       },
       step,

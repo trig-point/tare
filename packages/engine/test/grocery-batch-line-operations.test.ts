@@ -1740,8 +1740,7 @@ async function uncertainPurchase(harness: Harness) {
   return currentBatch(harness);
 }
 
-function purchaseReceipt(harness: Harness) {
-  const note = stockMarker(harness);
+function purchaseReceipt(harness: Harness, note = stockMarker(harness)) {
   harness.vendor.routes[stockLog] = ({
     search,
   }: {
@@ -1913,27 +1912,33 @@ for (const cause of ["missing marker", "connection reset"] as const) {
   });
 }
 
-test("a backup taken during dispatch recovers the purchase by its stored marker", async (context) => {
+test("a backup taken before claim recovers the purchase by its stored marker", async (context) => {
   const harness = await setup(context);
   stockVendor(harness);
   const batch = await frozenBatch(harness, 1);
   const directory = await mkdtemp(join(tmpdir(), "tare-marker-backup-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const file = join(directory, "tare.sqlite");
-  harness.vendor.routes[addPath] = async () => {
+  harness.vendor.routes[stockLog] = async () => {
+    assert.equal(stockState(harness), "pending");
     await harness.database.backup(file);
+    return [];
+  };
+  let decision: ReturnType<typeof purchaseReceipt> | undefined;
+  harness.vendor.routes[addPath] = ({ body }: { body: { note: string } }) => {
+    assert.match(body.note, /^tare-[a-f0-9-]{36}$/);
+    decision = purchaseReceipt(harness, body.note);
     return Response.json({}, { status: 500 });
   };
   await refuseRun(harness, batch, "http");
+  assert.ok(decision);
 
   const { database, close } = openDatabase(file);
   context.after(close);
   const userId = harness.admin.user.id;
-  assert.equal(stockState({ ...harness, database }), "sending");
-  assert.equal(stockMarker({ ...harness, database }), stockMarker(harness));
+  assert.equal(stockState({ ...harness, database }), "pending");
   markBackup(database);
   recoverRequests(database, clock);
-  const decision = purchaseReceipt(harness);
   const restoredClock = {
     now: () => new Date(clock.now().getTime() + leaseMilliseconds),
   };
