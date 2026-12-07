@@ -1,5 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { ApiError, liveRefresh } from "./api.ts";
 import { type BodyUnits, weightUnit } from "./body-units.ts";
 import { type LoadUnit, setInput, setRow } from "./health-api.ts";
@@ -22,13 +31,13 @@ import {
   guideRestAfterSave,
   movementBlocks,
   newGuideSet,
-  openGuideChoice,
   opensShort,
   type PlannedMovement,
   pendingGuideAction,
   prescribedSet,
   readGuideActivity,
   readScheduledWorkout,
+  readSelectedWorkout,
   restSeconds,
   type SavedWorkout,
   type ScheduledWorkout,
@@ -36,6 +45,53 @@ import {
   sessionLoadUnit,
   undoGuideSet,
 } from "./workout-guide.ts";
+import {
+  clearPastGuideStates,
+  type GuideState,
+  guideNavigation,
+  guideSearchKey,
+  guideStateKey,
+  readGuideState,
+  sessionFromGuideSearch,
+  writeGuideState,
+} from "./workout-guide-state.ts";
+
+type GuideEntryProps = {
+  person: number;
+  day: string | undefined;
+  units: BodyUnits;
+  online: boolean;
+  refresh: () => Promise<unknown>;
+};
+
+export function RoutedWorkoutGuideEntry(props: GuideEntryProps) {
+  const search = useRouterState({
+    select: ({ location }): string | null => {
+      const workout: unknown = location.search.workout;
+      return typeof workout === "string" ? workout : null;
+    },
+  });
+  const router = useRouter();
+  const navigate = useNavigate({ from: "/" });
+  const select = useCallback(
+    (workout: string | null) => {
+      const location = router.state.location;
+      if (
+        location.pathname !== "/" ||
+        (workout === null && location.search.workout !== search)
+      )
+        return;
+      void navigate(guideNavigation(location.search, workout));
+    },
+    [navigate, router, search],
+  );
+  const { day } = props;
+  useEffect(() => {
+    if (day && search !== null && sessionFromGuideSearch(search, day) === null)
+      select(null);
+  }, [day, search, select]);
+  return <WorkoutGuideEntry {...props} search={search} select={select} />;
+}
 
 export function WorkoutGuideEntry({
   person,
@@ -43,12 +99,11 @@ export function WorkoutGuideEntry({
   units,
   online,
   refresh,
-}: {
-  person: number;
-  day: string | undefined;
-  units: BodyUnits;
-  online: boolean;
-  refresh: () => Promise<unknown>;
+  search,
+  select,
+}: GuideEntryProps & {
+  search: string | null;
+  select: (key: string | null) => void;
 }) {
   const schedule = useQuery({
     ...liveRefresh,
@@ -56,33 +111,32 @@ export function WorkoutGuideEntry({
     queryFn: ({ signal }) => readScheduledWorkout(signal),
     enabled: online && day !== undefined,
   });
-  const [active, setActive] = useState<ScheduledWorkout | null>(null);
-  const latest = useRef({ day, request: 0 });
-  const choose = useMutation({
-    networkMode: "always",
-    mutationFn: (choice: {
-      workout: ScheduledWorkout;
-      key: string;
-      request: number;
-    }) => openGuideChoice(choice.workout, choice.key),
-    onSuccess: (chosen, { request }) => {
-      if (
-        request === latest.current.request &&
-        chosen.day === latest.current.day
-      )
-        setActive((open) => open ?? chosen);
-    },
-  });
-  const { reset } = choose;
-  useEffect(() => {
-    latest.current = { day, request: latest.current.request + 1 };
-    reset();
-  }, [day, reset]);
   const today = schedule.data;
   const scheduled =
     today && today.day === day && today.movements.length ? today : null;
+  const session = day ? sessionFromGuideSearch(search, day) : null;
+  const selected = useQuery({
+    queryKey: ["selected-guide", person, day, session],
+    queryFn: ({ signal }) => readSelectedWorkout(signal, session),
+    enabled: online && session !== null,
+    initialData:
+      scheduled && guideSearchKey(scheduled) === search ? scheduled : undefined,
+    staleTime: Infinity,
+    gcTime: 0,
+  });
+  const chosen = selected.data;
+  useEffect(() => {
+    if (session !== null && chosen === null) select(null);
+  }, [session, chosen, select]);
+  const active =
+    session !== null && chosen?.day === day && chosen?.movements.length
+      ? chosen
+      : null;
+  useEffect(() => {
+    if (day) clearPastGuideStates(person, day);
+  }, [person, day]);
   if (!scheduled && !active)
-    return schedule.isError ? (
+    return schedule.isError || selected.isError ? (
       <output className="body-note">Couldn’t load workout</output>
     ) : null;
   return (
@@ -90,22 +144,24 @@ export function WorkoutGuideEntry({
       scheduled={scheduled}
       active={active}
       online={online}
-      pending={choose.isPending}
-      failed={choose.isError}
-      open={setActive}
+      pending={selected.isFetching}
+      failed={selected.isError}
+      open={(workout) => select(guideSearchKey(workout))}
       choose={(workout, key) => {
-        latest.current.request += 1;
-        choose.mutate({ workout, key, request: latest.current.request });
+        const next = guideSearchKey({ ...workout, session: key });
+        if (next === search && selected.isError) void selected.refetch();
+        else select(next);
       }}
     >
       {active && (
         <GuideSession
+          key={guideStateKey(person, active)}
           person={person}
           workout={active}
           units={units}
           online={online}
           refresh={refresh}
-          close={() => setActive(null)}
+          close={() => select(null)}
         />
       )}
     </GuideTile>
@@ -193,7 +249,17 @@ function GuideSession({
     refetchOnMount: "always",
   });
   const { refetch } = activity;
-  const [rest, setRest] = useState<number | null>(null);
+  const storageKey = guideStateKey(person, workout);
+  const [guide, setGuide] = useState<GuideState | null>(() =>
+    readGuideState(storageKey),
+  );
+  useLayoutEffect(() => {
+    if (guide) writeGuideState(storageKey, guide);
+  }, [storageKey, guide]);
+  const finish = () => {
+    writeGuideState(storageKey, null);
+    close();
+  };
   const [confirm, setConfirm] = useState<SavedWorkout | null>(null);
   type Action = { row: string; activity: SavedWorkout | null } & (
     | {
@@ -208,7 +274,7 @@ function GuideSession({
   const [message, setMessage] = useState<string | null>(null);
   const settle = () => {
     client.setQueryData(queryKey, null);
-    close();
+    finish();
     void refresh();
   };
   const scope = { id: JSON.stringify(queryKey) };
@@ -229,7 +295,8 @@ function GuideSession({
       client.setQueryData(queryKey, result.activity);
       setFailed(null);
       setMessage(result.saved ? null : "Not saved");
-      setRest(guideRestAfterSave(result.saved, action, Date.now));
+      const rest = guideRestAfterSave(result.saved, action, Date.now);
+      setGuide((current) => ({ rest, cards: current?.cards ?? {} }));
     },
     onError: (error, action) => {
       if (closeStaleGuide(error, settle)) return;
@@ -303,9 +370,18 @@ function GuideSession({
     const offset = occurrences.get(exercise) ?? 0;
     occurrences.set(exercise, offset + movement.sets);
     const sets = setsByExercise.get(exercise) ?? [];
+    const cardKey = JSON.stringify([exercise, offset]);
+    const full = guide?.cards[cardKey] ?? !opensShort(movement);
     return (
       <Movement
-        key={JSON.stringify([exercise, offset])}
+        key={cardKey}
+        full={full}
+        toggle={() =>
+          setGuide((current) => ({
+            rest: current?.rest ?? null,
+            cards: { ...current?.cards, [cardKey]: !full },
+          }))
+        }
         movement={movement}
         showRest={startsRest}
       >
@@ -364,9 +440,7 @@ function GuideSession({
     >
       <header className="body-head">
         <DialogTitle>{workout.name}</DialogTitle>
-        {rest !== null && (
-          <RestTimer key={rest} end={rest} onEnd={() => setRest(null)} />
-        )}
+        {guide?.rest != null && <RestTimer key={guide.rest} end={guide.rest} />}
       </header>
       <div className="guide-movements">
         {online && activity.isError && (
@@ -424,7 +498,7 @@ function GuideSession({
               disabled={blocked}
               onClick={() => {
                 if (saved || failed) discard.mutate(null);
-                else close();
+                else finish();
               }}
             >
               Discard
@@ -432,7 +506,7 @@ function GuideSession({
             <Button
               disabled={busy || failed !== null}
               onClick={() => {
-                close();
+                finish();
                 void refresh();
               }}
             >
@@ -444,33 +518,32 @@ function GuideSession({
     </DialogContent>
   );
 }
-function RestTimer({ end, onEnd }: { end: number; onEnd: () => void }) {
+function RestTimer({ end }: { end: number }) {
   const [remaining, setRemaining] = useState(() => restSeconds(end, Date.now));
-  const ended = useRef(false);
-  const wasRunning = useRef(remaining > 0);
+  const done = remaining === 0;
+  const running = useRef(!done);
   useEffect(() => {
+    if (done) return;
     const update = () => {
       const seconds = restSeconds(end, Date.now);
       setRemaining(seconds);
-      if (seconds === 0 && !ended.current) {
-        ended.current = true;
-        if (wasRunning.current && document.visibilityState === "visible")
-          navigator.vibrate?.(200);
-        onEnd();
+      if (seconds === 0 && running.current) {
+        running.current = false;
+        if (document.visibilityState === "visible") navigator.vibrate?.(200);
       }
     };
-    update();
     const interval = window.setInterval(update, 200);
     document.addEventListener("visibilitychange", update);
     return () => {
       window.clearInterval(interval);
       document.removeEventListener("visibilitychange", update);
     };
-  }, [end, onEnd]);
+  }, [end, done]);
   return (
     <span className="guide-rest" role="timer">
-      Rest {Math.floor(remaining / 60)}:
-      {String(remaining % 60).padStart(2, "0")}
+      {remaining === 0
+        ? "Rest done"
+        : `Rest ${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, "0")}`}
     </span>
   );
 }
@@ -478,13 +551,16 @@ function RestTimer({ end, onEnd }: { end: number; onEnd: () => void }) {
 function Movement({
   movement,
   showRest,
+  full,
+  toggle,
   children,
 }: {
   movement: PlannedMovement;
   showRest: boolean;
+  full: boolean;
+  toggle: () => void;
   children: ReactNode;
 }) {
-  const [full, setFull] = useState(() => !opensShort(movement));
   const card = movement.card;
   const rest = card?.rest_seconds ?? DEFAULT_REST_SECONDS;
   return (
@@ -537,11 +613,7 @@ function Movement({
               ))}
             </>
           )}
-          <Button
-            variant="outline"
-            aria-expanded={full}
-            onClick={() => setFull(!full)}
-          >
+          <Button variant="outline" aria-expanded={full} onClick={toggle}>
             {full ? "Show short card" : "Show full card"}
           </Button>
         </>
