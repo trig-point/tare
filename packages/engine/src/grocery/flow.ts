@@ -12,7 +12,11 @@ import {
   ownedFoodInput,
   ownedFoodValues,
 } from "../foods/create.ts";
-import type { GrocyFailure, GrocyResult } from "../grocy/client.ts";
+import {
+  type GrocyFailure,
+  type GrocyResult,
+  grocyDeadlineMs,
+} from "../grocy/client.ts";
 import type { GrocyConfig } from "../grocy/config.ts";
 import {
   type createGroceryClient,
@@ -28,6 +32,7 @@ import { readDecision } from "../queries/grocery/read-decision.ts";
 import { readRequestById } from "../queries/grocery/read-request-by-id.ts";
 import { readConnection } from "../queries/pantry/read-connection.ts";
 import { selectFood } from "../queries/select-food.ts";
+import { vendorSignal } from "../sources/vendor-request.ts";
 import { groceryBarcode } from "./barcode.ts";
 import { assertGroceryRequestAccess, type BatchFence } from "./batch-lease.ts";
 import { grocyRead, runGrocy } from "./grocy-reads.ts";
@@ -1172,9 +1177,9 @@ export function createGroceryService({
     admit(userId);
     const plan = groceryPlan.parse(JSON.parse(found.request.plan));
     const target = found.steps.find((step) => step.number === number);
-    const matches = async (proof: Proof) => {
+    const matches = async (proof: Proof, readOptions = options) => {
       try {
-        await verify(plan, found.steps, number, proof, options);
+        await verify(plan, found.steps, number, proof, readOptions);
         return true;
       } catch (error) {
         if (
@@ -1190,26 +1195,43 @@ export function createGroceryService({
       target.product_id &&
       target.stock_log_max !== null
     ) {
-      const { rows, complete } = await live(
-        client.purchasesAfter(
+      const signal = vendorSignal(options, grocyDeadlineMs);
+      const readOptions = { ...options, signal };
+      const seen = new Set<string>();
+      const transaction_ids: string[] = [];
+      let after = target.stock_log_max;
+      while (!signal.aborted) {
+        const page = await client.purchasesAfter(
           owner,
           target.product_id,
-          target.stock_log_max,
+          after,
           10,
-          options,
-        ),
-      );
-      const ids = [
-        ...new Set(rows.map(({ transaction_id }) => transaction_id)),
-      ];
-      const match = await Promise.all(
-        ids.map((transaction_id) => matches({ transaction_id })),
-      );
-      return {
-        object_ids: [],
-        transaction_ids: ids.filter((_id, index) => match[index]),
-        complete,
-      };
+          readOptions,
+        );
+        if (page?.status !== "ok") break;
+        try {
+          for (const { transaction_id } of page.value.rows) {
+            if (seen.has(transaction_id)) continue;
+            seen.add(transaction_id);
+            if (await matches({ transaction_id }, readOptions))
+              transaction_ids.push(transaction_id);
+          }
+        } catch (error) {
+          if (
+            error instanceof OperationError &&
+            error.code === "pantry_read_failed"
+          )
+            break;
+          throw error;
+        }
+        if (signal.aborted) break;
+        if (page.value.complete)
+          return { object_ids: [], transaction_ids, complete: true };
+        const last = page.value.rows.at(-1);
+        if (!last) break;
+        after = last.id;
+      }
+      return { object_ids: [], transaction_ids, complete: false };
     }
     const { unit, location, product, barcode } = plan;
     let objects: { id: number }[] = [];

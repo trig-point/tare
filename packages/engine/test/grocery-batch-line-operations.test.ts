@@ -17,6 +17,8 @@ import {
 } from "../src/operations/index.ts";
 import { OperationError } from "../src/operations/registry.ts";
 import { isGroceryOperation, isPantryOperation } from "../src/pantry/egress.ts";
+import { recoverRequests } from "../src/pantry/requests.ts";
+import { markBackup } from "../src/queries/pantry/mark-backup.ts";
 import { createOffAdapter } from "../src/sources/off.ts";
 import { createUsdaAdapter } from "../src/sources/usda.ts";
 import * as auth from "./auth-support.ts";
@@ -1815,7 +1817,7 @@ test("recovery abandon closes a held purchase after a complete empty read", asyn
   const capped = await abandon();
   assert.deepEqual(
     [capped.status, capped.body.error],
-    [409, { code: "grocery_line_locked", issues: [] }],
+    [409, { code: "grocery_purchase_read_retry", issues: [] }],
   );
   harness.vendor.routes["/objects/stock_log"] = [];
   const result = await abandon();
@@ -1838,4 +1840,103 @@ test("recovery close preserves a held uncertain purchase", async (context) => {
   );
   assert.equal((await currentBatch(harness)).lines[0].restore_hold, 1);
   assert.equal(scalar(harness, "SELECT state FROM grocery_requests"), "open");
+});
+
+test("recovery abandons a restore-held stock step that was never claimed", async (context) => {
+  const harness = await setup(context);
+  const { database, vendor } = harness;
+  const { adds } = stockVendor(harness);
+  const batch = await frozenBatch(harness, 1);
+  vendor.routes["/objects/stock_log"] = Response.json({}, { status: 500 });
+  await refuseRun(harness, batch, "pantry_read_failed");
+  markBackup(database);
+  recoverRequests(database, clock);
+  assert.deepEqual(
+    database
+      .prepare(
+        "SELECT state, stock_log_max FROM grocery_steps WHERE kind = 'stock_add'",
+      )
+      .get(),
+    { state: "uncertain", stock_log_max: null },
+  );
+  const held = await currentBatch(harness);
+  const vendorCalls = vendor.calls.length;
+  const available = await requestRecovery(harness, held, {
+    action: "candidates",
+  });
+  assert.deepEqual(available.body.recovery.actions, ["abandon"]);
+  const result = await requestRecovery(harness, held, {
+    action: "abandon",
+    mutation_id: randomUUID(),
+  });
+  const line = ok(result).lines[0];
+  assert.deepEqual([line.state, line.restore_hold], ["cancelled", 0]);
+  assert.equal(
+    scalar(harness, "SELECT state FROM grocery_requests"),
+    "abandoned",
+  );
+  assert.equal(vendor.calls.length, vendorCalls);
+  assert.deepEqual(adds, []);
+});
+
+test("recovery reads every purchase page before allowing held abandon", async (context) => {
+  const harness = await setup(context);
+  const batch = await holdPurchase(harness);
+  const rows = Array.from({ length: 12 }, (_entry, index) => ({
+    id: index + 1,
+    product_id: 7,
+    amount: index === 11 ? 100 : 1,
+    transaction_id: index === 11 ? "matchingReceipt" : "otherReceipt",
+    transaction_type: "purchase",
+    location_id: 1,
+    best_before_date: "2999-12-31",
+    purchased_date: auth.issuedAt.toISOString().slice(0, 10),
+    undone: 0,
+  }));
+  const cursors: number[] = [];
+  const deadline = new AbortController();
+  let expire = false;
+  harness.vendor.routes["/objects/stock_log"] = ({
+    search,
+  }: {
+    search: URLSearchParams;
+  }) => {
+    const cursor = Number(
+      search
+        .getAll("query[]")
+        .find((filter) => filter.startsWith("id>"))
+        ?.slice(3),
+    );
+    cursors.push(cursor);
+    if (expire && cursor > 0) deadline.abort();
+    return rows
+      .filter(({ id }) => id > cursor)
+      .slice(0, Number(search.get("limit")));
+  };
+  harness.vendor.routes["/stock/transactions/otherReceipt"] = rows.slice(0, 11);
+  harness.vendor.routes["/stock/transactions/matchingReceipt"] = rows.slice(11);
+  const abandon = () =>
+    requestRecovery(harness, batch, {
+      action: "abandon",
+      mutation_id: randomUUID(),
+    });
+  const matched = await abandon();
+  assert.deepEqual(
+    [matched.status, matched.body.error],
+    [409, { code: "grocery_line_locked", issues: ["matchingReceipt"] }],
+  );
+  assert.deepEqual(cursors, [0, 10]);
+  rows.pop();
+  const deadlineMock = context.mock.method(
+    AbortSignal,
+    "timeout",
+    () => deadline.signal,
+  );
+  expire = true;
+  await denied(abandon(), 409, "grocery_purchase_read_retry");
+  deadlineMock.mock.restore();
+  expire = false;
+  assert.equal(scalar(harness, "SELECT state FROM grocery_requests"), "open");
+  const result = await abandon();
+  assert.equal(ok(result).lines[0].state, "cancelled");
 });

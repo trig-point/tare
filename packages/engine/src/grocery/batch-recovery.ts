@@ -99,7 +99,10 @@ function checkedLine(database: Database, input: Input) {
   const current =
     request &&
     groceryRequestIsCurrent(database, request.request, currentNonce(database));
-  const heldPurchase = !!line.restore_hold && stock?.state === "uncertain";
+  const heldPurchase =
+    !!line.restore_hold &&
+    stock?.state === "uncertain" &&
+    stock.stock_log_max !== null;
   const noPurchase =
     stock?.state === "rejected"
       ? "rejected"
@@ -123,10 +126,7 @@ function checkedLine(database: Database, input: Input) {
   if (
     (line.state === "executing" || line.restore_hold) &&
     !request?.steps.some(({ state }) => state === "sending") &&
-    (!heldPurchase ||
-      (current &&
-        request.request.state === "open" &&
-        stock.stock_log_max !== null))
+    (!heldPurchase || (current && request.request.state === "open"))
   ) {
     actions.push("abandon");
     if (
@@ -207,7 +207,9 @@ export async function recoverBatchLine(database: Database, input: Input) {
       throw new OperationError(503, "pantry_response_withheld");
     throw new OperationError(
       409,
-      "grocery_line_locked",
+      abandonCandidates.complete
+        ? "grocery_line_locked"
+        : "grocery_purchase_read_retry",
       {},
       abandonCandidates.transaction_ids,
     );
@@ -263,7 +265,11 @@ export async function recoverBatchLine(database: Database, input: Input) {
         });
         if ("object_id" in proof) return update({ outcome: "adopted" });
       }
-      if (decision.action === "abandon" && stock?.state === "uncertain") {
+      if (
+        decision.action === "abandon" &&
+        stock?.state === "uncertain" &&
+        stock.stock_log_max !== null
+      ) {
         if (!heldPurchase) {
           if (!holdBatchLine(database, key).changes) throw locked();
           return update({ outcome: "held" });
