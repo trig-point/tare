@@ -79,6 +79,23 @@ export async function readScheduledWorkout(
     .parse(await api(path, { signal })).today;
 }
 
+export async function readSelectedWorkout(
+  signal: AbortSignal,
+  session: string | null,
+) {
+  try {
+    return await readScheduledWorkout(signal, session || undefined);
+  } catch (error) {
+    if (
+      error instanceof ApiError &&
+      error.status === 400 &&
+      error.code === "session_not_scheduled"
+    )
+      return null;
+    throw error;
+  }
+}
+
 export function guideChoices(workout: ScheduledWorkout) {
   if (!workout.session || !workout.alternates.length) return [];
   return [

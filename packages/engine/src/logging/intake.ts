@@ -71,6 +71,7 @@ export type IntakeInput = {
   packaged_food?: boolean;
   historicalImport?: true;
   orderMeal?: boolean;
+  photoPart?: true;
 } & (
   | {
       reference: Reference;
@@ -82,7 +83,14 @@ export type IntakeInput = {
       name: string;
       numbers: Numbers;
       claim: Claim;
-      saveFood?: true;
+      saveFood?:
+        | true
+        | {
+            numbers: Numbers;
+            servings: number;
+            serving_size: number;
+            serving_unit: string;
+          };
       restaurant?: string;
     }
 );
@@ -307,7 +315,11 @@ function writeIntake(
     client_id: input.client_id,
   });
   if (replay) return { entry: replay, created: false };
-  if (input.client_id.startsWith(mealPartPrefix) && !mealPartFood)
+  if (
+    input.client_id.startsWith(mealPartPrefix) &&
+    !mealPartFood &&
+    !input.photoPart
+  )
     throw new OperationError(400, "invalid_request");
   const saveFood = !("reference" in input) && input.saveFood ? input : null;
   const instant = clock.now();
@@ -344,18 +356,26 @@ function writeIntake(
     !input.packaged_food && snapshot.kcal_basis !== "label",
   );
   let saved: ReturnType<typeof saveOneOffFood> | undefined;
+  const labelServing =
+    saveFood?.saveFood === true ? undefined : saveFood?.saveFood;
   if (saveFood) {
     const { provenance } = snapshot;
     if (provenance === "verified")
       throw new Error("A one-off entry cannot be verified");
-    saved = saveOneOffFood(scope, person.id, {
-      ...numbersFrom(snapshot),
-      name: snapshot.name,
-      // Package numbers are a label, so later logs of the food stay untaggable.
-      provenance: input.packaged_food ? "label" : provenance,
-      source: snapshot.source ?? (input.packaged_food ? "Package label" : null),
-      restaurant: saveFood.restaurant ?? null,
-    });
+    saved = saveOneOffFood(
+      scope,
+      person.id,
+      {
+        ...(labelServing?.numbers ?? numbersFrom(snapshot)),
+        name: snapshot.name,
+        // Package numbers are a label, so later logs of the food stay untaggable.
+        provenance: input.packaged_food ? "label" : provenance,
+        source:
+          snapshot.source ?? (input.packaged_food ? "Package label" : null),
+        restaurant: saveFood.restaurant ?? null,
+      },
+      labelServing,
+    );
   }
   const linkedFood = saved?.food_id ?? null;
   const day = localDay(eaten_at, person.timezone, person.day_start_hour);
@@ -385,8 +405,12 @@ function writeIntake(
       "reference" in input && input.reference.kind === "source_food"
         ? input.reference.id
         : null,
-    // A one-off entry keeps null servings when it links its saved food, so it stays editable as one-off.
-    servings: "reference" in input ? input.servings : null,
+    servings:
+      "reference" in input
+        ? input.servings
+        : linkedFood === null
+          ? null
+          : (labelServing?.servings ?? null),
     eaten_at,
     day,
     slot_template_id: slot?.template_id ?? null,

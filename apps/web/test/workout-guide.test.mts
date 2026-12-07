@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  createMemoryHistory,
+  defaultStringifySearch,
+} from "@tanstack/react-router";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { twoUsers } from "../../../packages/engine/test/support/two-users.ts";
@@ -21,6 +25,7 @@ import {
   prescribedSet,
   readGuideActivity,
   readScheduledWorkout,
+  readSelectedWorkout,
   restEnd,
   restSeconds,
   type ScheduledWorkout,
@@ -28,6 +33,15 @@ import {
   sessionLoadUnit,
   undoGuideSet,
 } from "../src/workout-guide.ts";
+import {
+  clearPastGuideStates,
+  guideNavigation,
+  guideSearchKey,
+  guideStateKey,
+  readGuideState,
+  sessionFromGuideSearch,
+  writeGuideState,
+} from "../src/workout-guide-state.ts";
 import "./tsx.mts";
 
 const { GuideTile, WorkoutGuideEntry } = await import(
@@ -283,6 +297,8 @@ test("the guide offers each version by where and logs the chosen one", async (co
     units: "metric",
     online: true,
     refresh: async () => {},
+    search: null,
+    select: () => {},
   });
   const tile = (markup: string) => [
     /<strong>([^<]*)<\/strong>/.exec(markup)?.[1],
@@ -415,4 +431,109 @@ test("only a successful Done on the last movement starts rest", () => {
     ),
     null,
   );
+});
+
+test("restores only the workout named in today's URL", () => {
+  const search = guideSearchKey(workout);
+  assert.equal(sessionFromGuideSearch(search, workout.day), workout.session);
+  assert.equal(sessionFromGuideSearch(search, "2099-01-02"), null);
+  assert.equal(sessionFromGuideSearch(null, workout.day), null);
+});
+
+test("restores cards and the original rest deadline, then clears finished and past guides", (context) => {
+  const entries = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      get length() {
+        return entries.size;
+      },
+      key: (index: number) => [...entries.keys()][index],
+      getItem: (key: string) => entries.get(key) ?? null,
+      setItem: (key: string, value: string) => entries.set(key, value),
+      removeItem: (key: string) => entries.delete(key),
+    },
+  });
+  context.after(() => Reflect.deleteProperty(globalThis, "localStorage"));
+  const key = guideStateKey(1, workout);
+  const otherPerson = guideStateKey(2, workout);
+  const alternate = guideStateKey(1, { ...workout, session: "alternate" });
+  assert.equal(readGuideState(key), null);
+  entries.set(key, "{");
+  assert.equal(readGuideState(key), null);
+  const state = { rest: 10_000, cards: { "Step up": true } };
+  for (const entry of [key, otherPerson, alternate])
+    writeGuideState(entry, state);
+  assert.deepEqual(readGuideState(key), state);
+  assert.equal(
+    restSeconds(readGuideState(key)?.rest ?? -1, () => 6_500),
+    4,
+  );
+  assert.equal(
+    restSeconds(readGuideState(key)?.rest ?? -1, () => 10_001),
+    0,
+  );
+  writeGuideState(key, null);
+  assert.equal(readGuideState(key), null);
+  assert.deepEqual(readGuideState(alternate), state);
+  clearPastGuideStates(1, "2099-01-02");
+  assert.equal(readGuideState(alternate), null);
+  assert.deepEqual(readGuideState(otherPerson), state);
+});
+
+test("workout storage can be unavailable", (context) => {
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    get() {
+      throw new Error("Storage denied");
+    },
+  });
+  context.after(() => Reflect.deleteProperty(globalThis, "localStorage"));
+  const key = guideStateKey(1, workout);
+  assert.equal(readGuideState(key), null);
+  writeGuideState(key, { rest: null, cards: {} });
+  writeGuideState(key, null);
+  clearPastGuideStates(1, workout.day);
+});
+
+test("Back after replacing a workout choice and finishing leaves the guide closed", () => {
+  const history = createMemoryHistory();
+  const go = (workout: string | null) => {
+    const search = Object.fromEntries(
+      new URLSearchParams(history.location.search),
+    );
+    const options = guideNavigation(search, workout);
+    const href = `/${defaultStringifySearch(options.search)}`;
+    if (options.replace) history.replace(href);
+    else history.push(href);
+  };
+  go("2026-01-05:upper_a");
+  go("2026-01-05:upper_a_home");
+  go(null);
+  assert.equal(history.location.href, "/");
+  history.back();
+  assert.equal(history.location.href, "/");
+});
+
+test("a same-day stale workout is treated as absent without retrying", async (context) => {
+  const fetch = context.mock.method(globalThis, "fetch", async () =>
+    Response.json(
+      { error: { code: "session_not_scheduled" } },
+      { status: 400 },
+    ),
+  );
+  const client = new QueryClient();
+  context.after(() => client.clear());
+  let retryDecisions = 0;
+  const selected = await client.fetchQuery({
+    queryKey: ["selected-guide", workout.day, "old_session"],
+    queryFn: ({ signal }) => readSelectedWorkout(signal, "old_session"),
+    retry: () => {
+      retryDecisions += 1;
+      return false;
+    },
+  });
+  assert.equal(selected, null);
+  assert.equal(retryDecisions, 0);
+  assert.equal(fetch.mock.callCount(), 1);
 });

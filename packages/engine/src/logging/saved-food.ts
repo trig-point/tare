@@ -21,6 +21,7 @@ export function saveOneOffFood(
   scope: WriteScope,
   userId: number,
   values: OneOffFood,
+  explicitServing?: { serving_size: number; serving_unit: string },
 ): { food_id: number | null; saved_food: SavedFood } {
   const database = scopeDatabase(scope);
   const named = selectOwnFoodCandidates(database, { user_id: userId }).filter(
@@ -29,6 +30,9 @@ export function saveOneOffFood(
   // The entry keeps its own snapshot, so any owned food with identical values is safe to link.
   const match = named.find(
     (food) =>
+      (!explicitServing ||
+        (food.serving_size === explicitServing.serving_size &&
+          food.serving_unit === explicitServing.serving_unit)) &&
       food.provenance === values.provenance &&
       sameRestaurant(food.restaurant, values.restaurant) &&
       nutrientKeys.every((key) => food[key] === values[key]),
@@ -37,9 +41,8 @@ export function saveOneOffFood(
   if (named.length > 0) return { food_id: null, saved_food: "name_taken" };
   const food = insertOwnedFood(scope, userId, {
     ...values,
-    // One entry is one serving of its food, so the numbers carry over unscaled.
-    serving_size: 1,
-    serving_unit: "serving",
+    serving_size: explicitServing?.serving_size ?? 1,
+    serving_unit: explicitServing?.serving_unit ?? "serving",
     source_food_id: null,
   });
   return { food_id: food.id, saved_food: "created" };

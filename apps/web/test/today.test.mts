@@ -58,6 +58,7 @@ async function render(
   records: Parameters<typeof Today>[0]["records"] = [],
   questions?: unknown[],
   units?: Parameters<typeof Today>[0]["units"],
+  path = "/",
 ) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
@@ -74,7 +75,7 @@ async function render(
       component: () =>
         createElement(Today, { person, records, online: false, units }),
     }),
-    history: createMemoryHistory(),
+    history: createMemoryHistory({ initialEntries: [path] }),
   });
   await router.load();
   return renderToStaticMarkup(
@@ -98,7 +99,17 @@ test("today renders engine totals and provenance", async (context) => {
     assert.match(html, pair);
   assert.match(html, /Example meal.*estimated/s);
   assert.match(html, /Calories left.*Unknown.*Protein left.*Unknown/s);
-  assert.match(html, /role="tab"[^>]*>Food<.*role="tab"[^>]*>Body</s);
+  assert.match(html, /role="tab"[^>]*aria-selected="true"[^>]*>Food</);
+  const workoutDay = await setupData.read();
+  const workoutHtml = await render(
+    setupData.person,
+    workoutDay,
+    [],
+    undefined,
+    undefined,
+    `/?workout=${workoutDay.day}:upper_a`,
+  );
+  assert.match(workoutHtml, /role="tab"[^>]*aria-selected="true"[^>]*>Body</);
   assert.doesNotMatch(
     await render(setupData.person, await setupData.read(), [], []),
     /questions/,
