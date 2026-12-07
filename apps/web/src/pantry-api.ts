@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ApiError, api } from "./api.ts";
+import type { BarcodeScan } from "./barcode.ts";
 
 const unit = z.object({
   id: z.number(),
@@ -194,3 +195,109 @@ export const failureText = (error: unknown) =>
     Object.hasOwn(messages, error.code) &&
     messages[error.code]) ||
   "Couldn’t save";
+
+const ordersPath = "/api/pantry/groceries/orders";
+const orderKey = z.object({
+  issuer: z.enum(["instacart", "doordash"]),
+  source_order_id: z.string(),
+});
+export type GroceryOrderKey = z.infer<typeof orderKey>;
+const orderIndex = z.object({
+  orders: z.array(
+    orderKey.extend({
+      placed_at: z.string().nullable(),
+      delivered_at: z.string().nullable(),
+    }),
+  ),
+});
+const target = z.union([
+  z.object({ id: z.number() }),
+  z.object({ name: z.string() }),
+]);
+const orderPlan = z.object({
+  product: target,
+  unit: target,
+  location: target,
+  amount: z.number(),
+  purchased_date: z.string(),
+  best_before_date: z.string(),
+});
+export type GroceryOrderPlan = z.infer<typeof orderPlan>;
+const orderLine = z.object({
+  source_line_id: z.string(),
+  name: z.string(),
+  revision: z.number(),
+  state: z.enum([
+    "open",
+    "held",
+    "ignored",
+    "frozen",
+    "binding_pending",
+    "needs_attention",
+    "stocked",
+  ]),
+  match: z.enum([
+    "mapped",
+    "unmapped",
+    "held",
+    "ignored",
+    "staged",
+    "attached",
+  ]),
+  reason: z.string().nullable(),
+  pending: z.boolean(),
+  summary: orderPlan.optional(),
+});
+export type GroceryOrderLine = z.infer<typeof orderLine>;
+const orderDetails = z.object({
+  revision: z.number(),
+  lines: z.array(orderLine),
+});
+const orderPreview = z.object({
+  snapshot_id: z.number().nullable(),
+  snapshot_hash: z.string().nullable(),
+  revision: z.number(),
+  plans: z.array(
+    z.object({ line_ids: z.array(z.string()), summary: orderPlan }),
+  ),
+  waiting: z.array(
+    z.object({ source_line_id: z.string(), reason: z.string() }),
+  ),
+});
+export type GroceryOrderPreview = z.infer<typeof orderPreview>;
+export type GrocerySelection = GroceryOrderKey & {
+  expected_revision: number;
+  line_ids: string[];
+};
+type GroceryLineTarget = GroceryOrderKey & {
+  expected_revision: number;
+  source_line_id: string;
+};
+const orderPost = (suffix: string, body: unknown, signal?: AbortSignal) =>
+  api(ordersPath + suffix, {
+    method: "POST",
+    body: JSON.stringify(body),
+    signal,
+  });
+
+export const readGroceryOrders = async (signal?: AbortSignal) =>
+  orderIndex.parse(await orderPost("/list", {}, signal)).orders;
+export const readGroceryOrder = async (
+  order: GroceryOrderKey,
+  signal?: AbortSignal,
+) => orderDetails.parse(await orderPost("/read", order, signal));
+export const previewGroceryOrder = async (
+  selection: GrocerySelection,
+  signal?: AbortSignal,
+) => orderPreview.parse(await orderPost("/preview", selection, signal));
+export const confirmGroceryOrder = (
+  selection: GrocerySelection,
+  approval: { snapshot_id: number; snapshot_hash: string },
+) => orderPost("/confirm", { ...selection, ...approval });
+export const ignoreGroceryOrderLine = (line: GroceryLineTarget) =>
+  orderPost("/lines/ignore", line);
+export const scanGroceryOrderLine = (
+  line: GroceryLineTarget,
+  scan: BarcodeScan,
+) =>
+  orderPost("/lines/scan", { ...line, code: scan.value, format: scan.format });

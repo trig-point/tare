@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { OperationError } from "../operations/registry.ts";
+import { listOrders } from "../queries/grocery/list-orders.ts";
 import { readCurrentLineAttachment } from "../queries/grocery/read-current-line-attachment.ts";
 import { readLineAttachment } from "../queries/grocery/read-line-attachment.ts";
 import { readOrder } from "../queries/grocery/read-order.ts";
@@ -26,6 +27,7 @@ import {
 import {
   groceryOrderOutput,
   ignoreGroceryOrderInput,
+  type OrderContext,
   recordGroceryOrderInput,
   type StoredLine,
 } from "./orders.ts";
@@ -35,6 +37,16 @@ export const listOrderInput = recordGroceryOrderInput.pick({
   source_order_id: true,
 });
 type OrderKey = z.output<typeof listOrderInput>;
+export const orderIndexOutput = z.object({
+  orders: z.array(
+    listOrderInput.extend({
+      placed_at: recordGroceryOrderInput.shape.placed_at,
+      delivered_at: recordGroceryOrderInput.shape.delivered_at,
+    }),
+  ),
+});
+export const listGroceryOrders = ({ database, user_id }: OrderContext) =>
+  orderIndexOutput.parse({ orders: listOrders(database, { user_id }) });
 const descriptor = z.union([
   z.strictObject({ id: z.number().int().positive() }),
   z.strictObject({ name: z.string() }),
@@ -59,6 +71,7 @@ const match = z.enum([
 ]);
 const lineOutput = z.strictObject({
   ...groceryOrderOutput.shape.lines.element.shape,
+  name: recordGroceryOrderInput.shape.lines.element.shape.name,
   match,
   reason: z.string().nullable(),
   pending: z.boolean(),
@@ -270,6 +283,7 @@ export async function listGroceryOrder(context: SetupContext, key: OrderKey) {
     );
     lines.push({
       source_line_id: line.source_line_id,
+      name: line.name,
       revision: line.revision,
       state: lineOutput.shape.state.parse(line.state),
       match,
