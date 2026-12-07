@@ -55,6 +55,25 @@ const productsSchema = z.object({
 });
 export type PantryProducts = z.infer<typeof productsSchema>;
 
+const stockTarget = z.object({
+  id: z.number().int().positive(),
+  name: z.string(),
+});
+const stockTargetsSchema = z.object({
+  generation: z.number().int().positive(),
+  units: z.array(stockTarget),
+  locations: z.array(stockTarget),
+});
+export type StockTargets = z.infer<typeof stockTargetsSchema>;
+
+export const readStockTargets = async (
+  generation: number,
+  signal?: AbortSignal,
+) =>
+  stockTargetsSchema.parse(
+    await api(`/api/pantry/stock-targets/${generation}`, { signal }),
+  );
+
 const stockRequest = z.object({
   request_id: z.string(),
   state: z.enum([

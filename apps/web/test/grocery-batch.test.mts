@@ -164,6 +164,33 @@ test("draft stock targets can be edited, picked from the catalog, or removed", (
   assert.deepEqual(purchaseFields(data, saved)?.stock_intent, saved);
 });
 
+test("purchase details offer existing unit and location IDs", () => {
+  const unit = { id: 8, name: "bag" };
+  const location = { id: 9, name: "Cupboard" };
+  const markup = renderToStaticMarkup(
+    createElement(GroceryBatchCard, {
+      batch: { ...batch, lines: [{ ...line, draft: { stock_intent: stock } }] },
+      targets: { units: [unit], locations: [location] },
+      disabled: false,
+      busy: false,
+      complete: false,
+      error: null,
+      change: () => {},
+      run: () => {},
+    }),
+  );
+  assert.match(markup, /<option value="8">bag<\/option>/);
+  assert.match(markup, /<option value="9">Cupboard<\/option>/);
+  const picked = purchaseFields(new FormData(), stock, undefined, undefined, {
+    unit,
+    location,
+  })?.stock_intent;
+  assert.deepEqual(
+    [picked?.unit, picked?.stock_unit, picked?.location],
+    [{ id: 8 }, "bag", { id: 9 }],
+  );
+});
+
 test("stock confirmation waits for the purchased amount and names the amount and unit", () => {
   const draft = { ...line, draft: { amount: 2, stock_intent: stock } };
   const unit = "stock_unit_needs_confirmation";
