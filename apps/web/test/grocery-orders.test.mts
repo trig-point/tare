@@ -144,3 +144,20 @@ test("ignore and scan target the same line and revision", async (context) => {
     ["scan", { ...target, code: "12345670", format: "ean_8" }],
   ]);
 });
+
+test("scanning an unknown barcode format omits format", async (context) => {
+  const target = { ...order, expected_revision: 1, source_line_id: "line-2" };
+  const bodies: unknown[] = [];
+  context.mock.method(
+    globalThis,
+    "fetch",
+    (_path: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)));
+      return Response.json({});
+    },
+  );
+
+  await scanGroceryOrderLine(target, { value: "12345670", format: "unknown" });
+
+  assert.deepEqual(bodies, [{ ...target, code: "12345670" }]);
+});

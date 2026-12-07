@@ -300,4 +300,8 @@ export const scanGroceryOrderLine = (
   line: GroceryLineTarget,
   scan: BarcodeScan,
 ) =>
-  orderPost("/lines/scan", { ...line, code: scan.value, format: scan.format });
+  orderPost("/lines/scan", {
+    ...line,
+    code: scan.value,
+    format: scan.format === "unknown" ? undefined : scan.format,
+  });
