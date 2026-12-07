@@ -60,7 +60,7 @@ const logFood = defineOperation({
     saved_food: zod.enum(["created", "reused", "name_taken"]).optional(),
     stock: stockResult.optional(),
   }),
-  handler(input, context) {
+  handler({ barcode, ...input }, context) {
     const { stock, ...body } = writeTransaction(context.database, (scope) =>
       insertIntake(
         scope,
@@ -95,6 +95,7 @@ const logFood = defineOperation({
                       servings: 1,
                       serving_size: input.serving_size,
                       serving_unit: input.serving_unit,
+                      ...(barcode === undefined ? {} : { barcode }),
                     }
                   : true,
             },

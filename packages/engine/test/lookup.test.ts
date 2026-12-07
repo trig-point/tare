@@ -325,7 +325,10 @@ test("new food from a scan attaches with the intake and rolls both back on confl
     method: "POST",
     body: JSON.stringify({ barcode }),
   });
-  assert.equal((await match.json()).foods[0].food_id, entry.food_id);
+  assert.equal(match.status, 200);
+  const found = await match.json();
+  assert.equal(found.result, "match");
+  assert.equal(found.foods[0]?.food_id, entry.food_id);
   assert.equal((await send("scan-food-first", "Example drink")).status, 200);
   const conflict = await send("scan-food-second", "Example tonic");
   assert.equal(conflict.status, 409);

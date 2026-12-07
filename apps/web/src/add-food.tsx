@@ -232,7 +232,10 @@ export function AddFood({ person, replay, online }: Props) {
           <BarcodeScanner
             online={online}
             onEdit={(value) => {
-              if (scan && value.trim() !== scan.value) barcode.reset();
+              if (scan && value.trim() !== scan.value) {
+                barcode.reset();
+                resetManual();
+              }
             }}
             onCode={(scan) => {
               resetManual();

@@ -91,9 +91,9 @@ export type IntakeInput = {
             servings: number;
             serving_size: number;
             serving_unit: string;
+            barcode?: string;
           };
       restaurant?: string;
-      barcode?: string;
     }
 );
 export function referenceSnapshot(
@@ -378,10 +378,16 @@ function writeIntake(
       },
       explicitServing,
     );
-    if (saveFood.barcode !== undefined) {
+    if (explicitServing?.barcode !== undefined) {
       if (saved.food_id === null)
         throw new OperationError(409, "food_name_taken");
-      attachFoodBarcode(scope, person.id, saved.food_id, saveFood.barcode, now);
+      attachFoodBarcode(
+        scope,
+        person.id,
+        saved.food_id,
+        explicitServing.barcode,
+        now,
+      );
     }
   }
   const linkedFood = saved?.food_id ?? null;

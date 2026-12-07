@@ -721,7 +721,7 @@ test("scan miss actions identify the exact barcode they use", () => {
   assert.match(html, /Barcode 2001234567893/);
 });
 
-test("editing the scanner field hides the previous miss actions", async (context) => {
+test("editing the scanner field hides the previous miss actions and closes the scanned food form", async (context) => {
   const { renderFlow, find } = await scanFlow(context);
   const { BarcodeScanner, ScannerPanel } = await import(
     "../src/barcode-scan.tsx"
@@ -741,12 +741,20 @@ test("editing the scanner field hides the previous miss actions", async (context
         find(tree, "ScanMiss"),
         "the submitted barcode has miss actions",
       );
+      find(tree, "ScanMiss")?.createFood?.();
+    } else if (stage === 2) {
+      assert.equal(find(tree, "NumbersForm")?.barcode, "2001234567893");
       field.onChange({ target: { value: "0299123456782" } });
     } else {
       assert.equal(
         find(tree, "ScanMiss"),
         undefined,
         "the edited barcode has no miss actions",
+      );
+      assert.equal(
+        find(tree, "NumbersForm"),
+        undefined,
+        "the old barcode form closes",
       );
     }
     return null;
@@ -758,5 +766,5 @@ test("editing the scanner field hides the previous miss actions", async (context
       createElement(Driver),
     ),
   );
-  assert.ok(stage > 1);
+  assert.equal(stage, 3);
 });
