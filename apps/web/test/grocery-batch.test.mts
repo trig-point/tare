@@ -123,9 +123,9 @@ test("the browser card hides text refused by the server egress predicate", async
 test("blank best before clears the date unless No expiry is checked", () => {
   const data = new FormData();
   data.set("best_before_date", "");
-  assert.equal(purchaseFields(data, stock).best_before_date, null);
+  assert.equal(purchaseFields(data, stock)?.best_before_date, null);
   data.set("never", "on");
-  assert.equal(purchaseFields(data, stock).best_before_date, "never");
+  assert.equal(purchaseFields(data, stock)?.best_before_date, "never");
 });
 
 test("draft stock targets can be edited, picked from the catalog, or removed", () => {
@@ -145,20 +145,21 @@ test("draft stock targets can be edited, picked from the catalog, or removed", (
     location: "Cupboard",
   }))
     data.set(name, value);
-  assert.deepEqual(purchaseFields(data, stock).stock_intent, {
+  assert.deepEqual(purchaseFields(data, stock)?.stock_intent, {
     ...stock,
     product: { create: { name: "Renamed oats" } },
     stock_unit: "tin",
     unit: { create: { name: "tin", name_plural: "tins" } },
     location: { create: { name: "Cupboard" } },
   });
-  const picked = purchaseFields(data, stock, catalogProduct).stock_intent;
+  const picked = purchaseFields(data, stock, catalogProduct, 7)?.stock_intent;
+  assert.ok(picked);
   assert.deepEqual(
     [picked.product, picked.unit, picked.stock_unit],
     [{ id: 7 }, { id: 8 }, "bag"],
   );
   const saved = { ...picked, stock_unit: "bag", location: { id: 9 } };
-  assert.deepEqual(purchaseFields(data, saved).stock_intent, saved);
+  assert.deepEqual(purchaseFields(data, saved)?.stock_intent, saved);
 });
 
 test("stock confirmation waits for the purchased amount and names the amount and unit", () => {
@@ -187,4 +188,22 @@ test("the draft explains blockers and marks the receipt inputs", async (context)
   assert.match(markup, />Confirm stock units per serving</);
   assert.match(markup, /Purchased quantity<span[^>]*>From receipt<\/span>/);
   assert.equal(markup.split("From receipt").length, 2);
+});
+
+test("an executing line can resume through Add to pantry unless held", () => {
+  const executing = { ...line, state: "executing" as const };
+  assert.match(render({ ...batch, lines: [executing] }), />Add to pantry</);
+  assert.doesNotMatch(
+    render({ ...batch, lines: [{ ...executing, restore_hold: 1 }] }),
+    />Add to pantry</,
+  );
+});
+
+test("purchase save refuses a pending product absent from the catalog", () => {
+  const data = new FormData();
+  assert.equal(purchaseFields(data, stock, undefined, 7), null);
+  assert.deepEqual(
+    purchaseFields(data, stock, catalogProduct, 7)?.stock_intent.product,
+    { id: 7 },
+  );
 });

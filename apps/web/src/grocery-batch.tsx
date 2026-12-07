@@ -21,6 +21,9 @@ type Products = PantryProducts["products"];
 type BatchChange = () => Promise<GroceryBatch | null>;
 type Action = (change: BatchChange) => void;
 
+const canRunLine = ({ state, restore_hold }: GroceryLine) =>
+  !restore_hold && (state === "ready" || state === "executing");
+
 export function GroceryBatchSection({
   person,
   online,
@@ -54,9 +57,7 @@ export function GroceryBatchSection({
     mutation.mutate(async () => {
       let current: GroceryBatch | null = batch;
       try {
-        for (const line of batch.lines.filter(
-          ({ state }) => state === "ready",
-        )) {
+        for (const line of batch.lines.filter(canRunLine)) {
           if (!current || current.withheld || current.connection !== "current")
             break;
           current = await changeGroceryBatch("run", current, line);
@@ -161,7 +162,10 @@ export function GroceryBatchCard({
   );
   const drafts = active.filter(({ state }) => state === "draft");
   const confirmable = !stalled && drafts.every(({ eligible }) => eligible);
-  const runnable = !stalled && active.length > 0 && !drafts.length;
+  const runnable =
+    !lines.some(({ restore_hold }) => restore_hold) &&
+    lines.some(canRunLine) &&
+    (!drafts.length || lines.some(({ state }) => state === "executing"));
   const editable =
     !batch || (current && !stalled && lines.length === drafts.length);
   const added = lines.filter(({ state }) => state === "finished").length;
@@ -319,6 +323,7 @@ function DetailsForm({
   disabled,
   fields,
   productPicker,
+  saveDisabled = false,
   flag,
   save,
 }: {
@@ -327,6 +332,7 @@ function DetailsForm({
   disabled: boolean;
   fields: FieldProps[];
   productPicker?: React.ReactNode;
+  saveDisabled?: boolean;
   flag: { name: string; label: string; checked: boolean };
   save: (data: FormData) => void;
 }) {
@@ -337,7 +343,8 @@ function DetailsForm({
         className="mt-2 grid max-w-none gap-3"
         onSubmit={(event) => {
           event.preventDefault();
-          save(new FormData(event.currentTarget));
+          if (!disabled && !saveDisabled)
+            save(new FormData(event.currentTarget));
         }}
       >
         <fieldset disabled={disabled} className="grid gap-3 sm:grid-cols-2">
@@ -354,7 +361,7 @@ function DetailsForm({
             {flag.label}
           </label>
         </fieldset>
-        <Button disabled={disabled} variant="secondary">
+        <Button disabled={disabled || saveDisabled} variant="secondary">
           {submit}
         </Button>
       </form>
@@ -369,11 +376,20 @@ const nutrients = [
   ["fiber_g", "Fiber (g)"],
 ] as const;
 
+const pendingProductUnavailable = (
+  pendingProductId: number | undefined,
+  resolvedProduct: Products[number] | undefined,
+) =>
+  pendingProductId !== undefined &&
+  resolvedProduct?.product_id !== pendingProductId;
+
 export function purchaseFields(
   data: FormData,
   intent: GroceryLine["draft"]["stock_intent"],
   changedProduct?: Products[number],
+  pendingProductId?: number,
 ) {
+  if (pendingProductUnavailable(pendingProductId, changedProduct)) return null;
   const name = text(data, "name");
   const unit = text(data, "unit");
   const location = text(data, "location");
@@ -437,16 +453,25 @@ function DraftActions({
     productTarget && "id" in productTarget ? productTarget.id : undefined;
   const [productId, setProductId] = useState(existingProduct);
   const selected = products.find(({ product_id }) => product_id === productId);
-  const changedProduct =
-    selected && selected.product_id !== existingProduct ? selected : undefined;
+  const pendingProductId =
+    productId !== existingProduct ? productId : undefined;
+  const changedProduct = pendingProductId === undefined ? undefined : selected;
+  const missingProduct = pendingProductUnavailable(
+    pendingProductId,
+    changedProduct,
+  );
   const unitId = unitTarget && "id" in unitTarget ? unitTarget : undefined;
   const fromReceipt = (name: string) => line.provenance[name] === "suggestion";
-  const saveDetails = (data: FormData) =>
-    change(() =>
-      changeGroceryBatch("draft", batch, line, {
-        fields: purchaseFields(data, intent, changedProduct),
-      }),
+  const saveDetails = (data: FormData) => {
+    const fields = purchaseFields(
+      data,
+      intent,
+      changedProduct,
+      pendingProductId,
     );
+    if (fields)
+      change(() => changeGroceryBatch("draft", batch, line, { fields }));
+  };
   const saveNutrition = (data: FormData) =>
     change(() =>
       saveGroceryNutrition(
@@ -489,6 +514,7 @@ function DraftActions({
         title="Purchase details"
         submit="Save purchase details"
         disabled={disabled}
+        saveDisabled={missingProduct}
         fields={[
           textField("name", "Item name", draft.name),
           numberField("amount", "Purchased quantity", draft.amount),
@@ -545,7 +571,7 @@ function DraftActions({
           fromReceipt: fromReceipt(field.name ?? ""),
         }))}
         productPicker={
-          products.length > 0 && (
+          (products.length > 0 || missingProduct) && (
             <label className="grid gap-1 text-sm">
               Pantry product
               <select
@@ -559,6 +585,11 @@ function DraftActions({
                   !products.some(
                     ({ product_id }) => product_id === existingProduct,
                   ) && <option value={existingProduct}>Saved product</option>}
+                {missingProduct && (
+                  <option value={pendingProductId}>
+                    Selected product unavailable
+                  </option>
+                )}
                 {products.map((product) => (
                   <option key={product.product_id} value={product.product_id}>
                     {product.name} ({product.stock_unit.name})
