@@ -50,6 +50,7 @@ const lineSchema = z.object({
   lifecycle: z.enum(["unresolved", "ambiguous", "ready"]),
   eligible: z.boolean(),
   restore_hold: z.union([z.literal(0), z.literal(1)]),
+  provenance: z.record(z.string(), z.string()),
   blockers: z.array(z.string()),
   purchased_date: z.string(),
   draft: fields.extend({
@@ -90,6 +91,7 @@ export async function readGroceryBatch(signal?: AbortSignal) {
 
 type LineAction =
   | "draft"
+  | "remove"
   | "scan"
   | "pick"
   | "label"

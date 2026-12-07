@@ -376,7 +376,16 @@ export function PantryView({
             </TabsContent>
           )}
           <TabsContent value="groceries" forceMount className={panel}>
-            <GroceryBatchSection person={person} online={online} />
+            <GroceryBatchSection
+              person={person}
+              online={online}
+              products={
+                catalog?.state === "ready" &&
+                catalog.generation === pantry.generation
+                  ? catalog.products
+                  : []
+              }
+            />
           </TabsContent>
           <TabsContent value="requests" forceMount className={panel}>
             <Requests

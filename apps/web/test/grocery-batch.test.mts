@@ -11,7 +11,9 @@ import {
 import { test } from "./support.mts";
 import "./tsx.mts";
 
-const { GroceryBatchCard } = await import("../src/grocery-batch.tsx");
+const { GroceryBatchCard, purchaseFields } = await import(
+  "../src/grocery-batch.tsx"
+);
 const line = {
   number: 1,
   revision: 1,
@@ -32,10 +34,24 @@ const batch = {
   withheld: false,
   lines: [line],
 } satisfies GroceryBatch;
-const render = (batch: GroceryBatch | null) =>
+const catalogProduct = {
+  product_id: 7,
+  name: "Catalog oats",
+  amount: 2,
+  stock_unit: { id: 8, name: "bag", name_plural: "bags" },
+};
+const stock = {
+  unit: { create: { name: "box", name_plural: "boxes" } },
+  product: { create: { name: "Old oats" } },
+  location: { create: { name: "Shelf" } },
+  stock_unit: "box",
+  binding: null,
+};
+const render = (batch: GroceryBatch | null, products = [catalogProduct]) =>
   renderToStaticMarkup(
     createElement(GroceryBatchCard, {
       batch,
+      products,
       disabled: false,
       busy: false,
       complete: false,
@@ -60,6 +76,7 @@ test("all batch mutations send the browser request header", async (context) => {
   );
   const actions = [
     "draft",
+    "remove",
     "scan",
     "pick",
     "label",
@@ -101,4 +118,73 @@ test("the browser card hides text refused by the server egress predicate", async
   const markup = render(await readGroceryBatch());
   assert.match(markup, /Grocery details withheld/);
   assert.doesNotMatch(markup, /synthetic-vendor-key/);
+});
+
+test("blank best before clears the date unless No expiry is checked", () => {
+  const data = new FormData();
+  data.set("best_before_date", "");
+  assert.equal(purchaseFields(data, stock).best_before_date, null);
+  data.set("never", "on");
+  assert.equal(purchaseFields(data, stock).best_before_date, "never");
+});
+
+test("draft stock targets can be edited, picked from the catalog, or removed", () => {
+  const markup = render({
+    ...batch,
+    lines: [{ ...line, draft: { stock_intent: stock } }],
+  });
+  for (const saved of ["box", "boxes", "Shelf"])
+    assert.ok(markup.includes(`value="${saved}"`));
+  assert.match(markup, /Catalog oats \(bag\)/);
+  assert.match(markup, />Remove item</);
+  const data = new FormData();
+  for (const [name, value] of Object.entries({
+    name: "Renamed oats",
+    unit: "tin",
+    plural: "tins",
+    location: "Cupboard",
+  }))
+    data.set(name, value);
+  assert.deepEqual(purchaseFields(data, stock).stock_intent, {
+    ...stock,
+    product: { create: { name: "Renamed oats" } },
+    stock_unit: "tin",
+    unit: { create: { name: "tin", name_plural: "tins" } },
+    location: { create: { name: "Cupboard" } },
+  });
+  const picked = purchaseFields(data, stock, catalogProduct).stock_intent;
+  assert.deepEqual(
+    [picked.product, picked.unit, picked.stock_unit],
+    [{ id: 7 }, { id: 8 }, "bag"],
+  );
+  const saved = { ...picked, stock_unit: "bag", location: { id: 9 } };
+  assert.deepEqual(purchaseFields(data, saved).stock_intent, saved);
+});
+
+test("stock confirmation waits for the purchased amount and names the amount and unit", () => {
+  const draft = { ...line, draft: { amount: 2, stock_intent: stock } };
+  const unit = "stock_unit_needs_confirmation";
+  const withBlockers = (...blockers: string[]) =>
+    render({ ...batch, lines: [{ ...draft, blockers }] });
+  assert.doesNotMatch(
+    withBlockers(unit, "amount_needs_confirmation"),
+    />Confirm 2 box</,
+  );
+  assert.match(withBlockers(unit), />Confirm 2 box</);
+});
+
+test("the draft explains blockers and marks the receipt inputs", async (context) => {
+  const withReceipt = {
+    ...line,
+    provenance: { amount: "suggestion" },
+    blockers: ["serving_quantity_needs_confirmation"],
+    draft: { amount: 2 },
+  };
+  context.mock.method(globalThis, "fetch", () =>
+    Response.json({ batch: { ...batch, lines: [withReceipt] } }),
+  );
+  const markup = render(await readGroceryBatch());
+  assert.match(markup, />Confirm stock units per serving</);
+  assert.match(markup, /Purchased quantity<span[^>]*>From receipt<\/span>/);
+  assert.equal(markup.split("From receipt").length, 2);
 });

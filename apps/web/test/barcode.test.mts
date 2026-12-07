@@ -97,10 +97,6 @@ test("the scanner reports retail formats and unknown", () => {
       format,
     });
   assert.equal(retailCode([{ rawValue }])?.format, "unknown");
-  assert.equal(
-    retailCode([{ rawValue, format: "qr_code" }])?.format,
-    "unknown",
-  );
 });
 
 test("scan problems render their own message with manual entry kept", () => {

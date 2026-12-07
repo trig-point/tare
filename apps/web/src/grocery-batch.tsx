@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ComponentProps, useId } from "react";
+import { type ComponentProps, useId, useState } from "react";
 import { ApiError } from "./api.ts";
 import { BarcodeScanner } from "./barcode-scan.tsx";
 import {
@@ -13,8 +13,10 @@ import {
   saveGroceryNutrition,
   scanGroceryLine,
 } from "./grocery-batch-api.ts";
-import { pantryKey, productsKey } from "./pantry-api.ts";
+import { type PantryProducts, pantryKey, productsKey } from "./pantry-api.ts";
 import { Button, Input } from "./shared/ui/index.ts";
+
+type Products = PantryProducts["products"];
 
 type BatchChange = () => Promise<GroceryBatch | null>;
 type Action = (change: BatchChange) => void;
@@ -22,9 +24,11 @@ type Action = (change: BatchChange) => void;
 export function GroceryBatchSection({
   person,
   online,
+  products,
 }: {
   person: number;
   online: boolean;
+  products: Products;
 }) {
   const client = useQueryClient();
   const queryKey = groceryBatchKey(person);
@@ -68,6 +72,7 @@ export function GroceryBatchSection({
   return (
     <GroceryBatchCard
       batch={batchQuery.data}
+      products={products}
       disabled={!online || mutation.isPending || batchQuery.isFetching}
       busy={mutation.isPending}
       error={mutation.isError ? mutationMessage(mutation.error) : null}
@@ -97,12 +102,43 @@ function stateLabel(line: GroceryLine) {
   return line.lifecycle === "ambiguous" ? "Choose a match" : "Needs details";
 }
 
+const blockerText = new Map(
+  Object.entries({
+    binding_changed: "Pantry binding changed",
+    missing_food: "Choose or enter a food",
+    serving_basis_mismatch: "Serving size changed",
+    missing_owned_food: "Saved food is missing",
+    lookup_definite_miss: "No food match",
+    lookup_needs_label: "Enter nutrition from the label",
+    missing_kcal: "Enter calories",
+    unverified_zero_kcal: "Verify zero calories from the label",
+    amount_needs_confirmation: "Confirm the purchased quantity",
+    serving_quantity_needs_confirmation: "Confirm stock units per serving",
+    missing_serving_basis: "Enter a serving size and unit",
+    missing_stock_intent: "Enter pantry stock details",
+    stock_unit_needs_confirmation: "Confirm the stock unit",
+    unit_needs_browser_entry: "Confirm how servings convert to stock units",
+    missing_best_before: "Enter a best-before date or select No expiry",
+    future_purchase_date: "Purchase date is in the future",
+    best_before_purchase: "Best-before date is before purchase",
+    dates_need_confirmation: "Confirm the dates",
+    open_request_overlap: "An open pantry request overlaps this item",
+    created_unit_conflict: "Stock unit names conflict",
+    product_conflict: "Pantry products conflict",
+    stock_unit_conflict: "Stock units conflict",
+    serving_quantity_conflict: "Stock units per serving conflict",
+    barcode_amount_conflict: "Quantities for this barcode conflict",
+    created_product_location_conflict: "Storage locations conflict",
+  }),
+);
+
 export function GroceryBatchCard({
   batch,
   disabled,
   busy,
   error,
   complete,
+  products = [],
   change,
   run,
 }: {
@@ -111,6 +147,7 @@ export function GroceryBatchCard({
   busy: boolean;
   error: string | null;
   complete: boolean;
+  products?: Products;
   change: Action;
   run: (batch: GroceryBatch) => void;
 }) {
@@ -165,11 +202,26 @@ export function GroceryBatchCard({
                   {stateLabel(line)}
                 </span>
               </div>
+              {line.state === "draft" && line.blockers.length > 0 && (
+                <ul className="m-0 text-sm text-ink-2">
+                  {Array.from(
+                    new Set(
+                      line.blockers.map(
+                        (code) =>
+                          blockerText.get(code) ?? "Review item details",
+                      ),
+                    ),
+                  ).map((message) => (
+                    <li key={message}>{message}</li>
+                  ))}
+                </ul>
+              )}
               {batch && current && !stalled && line.state === "draft" && (
                 <DraftActions
                   key={line.revision}
                   batch={batch}
                   line={line}
+                  products={products}
                   disabled={disabled}
                   change={change}
                 />
@@ -218,13 +270,17 @@ const text = (data: FormData, name: string) =>
   String(data.get(name) ?? "").trim();
 const numeric = (data: FormData, name: string) => Number(text(data, name));
 
-type FieldProps = ComponentProps<typeof Input> & { label: string };
+type FieldProps = ComponentProps<typeof Input> & {
+  label: string;
+  fromReceipt?: boolean;
+};
 
-function Field({ label, ...input }: FieldProps) {
+function Field({ label, fromReceipt, ...input }: FieldProps) {
   const id = useId();
   return (
     <label htmlFor={id} className="grid gap-1 text-sm">
       {label}
+      {fromReceipt && <span className="text-xs text-ink-2">From receipt</span>}
       <Input
         id={id}
         required
@@ -262,6 +318,7 @@ function DetailsForm({
   submit,
   disabled,
   fields,
+  productPicker,
   flag,
   save,
 }: {
@@ -269,6 +326,7 @@ function DetailsForm({
   submit: string;
   disabled: boolean;
   fields: FieldProps[];
+  productPicker?: React.ReactNode;
   flag: { name: string; label: string; checked: boolean };
   save: (data: FormData) => void;
 }) {
@@ -286,6 +344,7 @@ function DetailsForm({
           {fields.map((field) => (
             <Field key={field.name} {...field} />
           ))}
+          {productPicker}
           <label className="flex items-center gap-2 text-sm">
             <input
               type="checkbox"
@@ -310,14 +369,60 @@ const nutrients = [
   ["fiber_g", "Fiber (g)"],
 ] as const;
 
+export function purchaseFields(
+  data: FormData,
+  intent: GroceryLine["draft"]["stock_intent"],
+  changedProduct?: Products[number],
+) {
+  const name = text(data, "name");
+  const unit = text(data, "unit");
+  const location = text(data, "location");
+  const unitId = intent?.unit && "id" in intent.unit ? intent.unit : undefined;
+  const locationTarget = intent?.location;
+  const productTarget = intent?.product;
+  return {
+    name,
+    amount: numeric(data, "amount"),
+    quantity_per_serving: numeric(data, "quantity_per_serving"),
+    purchased_date: text(data, "purchased_date"),
+    best_before_date: data.has("never")
+      ? "never"
+      : text(data, "best_before_date") || null,
+    stock_intent: {
+      unit: changedProduct
+        ? { id: changedProduct.stock_unit.id }
+        : (unitId ?? {
+            create: {
+              name: unit,
+              name_plural: text(data, "plural") || unit,
+            },
+          }),
+      product: changedProduct
+        ? { id: changedProduct.product_id }
+        : productTarget && "id" in productTarget
+          ? productTarget
+          : { create: { name } },
+      location:
+        locationTarget && "id" in locationTarget
+          ? locationTarget
+          : { create: { name: location } },
+      stock_unit:
+        changedProduct?.stock_unit.name ?? (unitId ? intent?.stock_unit : unit),
+      binding: intent?.binding ?? null,
+    },
+  };
+}
+
 function DraftActions({
   batch,
   line,
+  products,
   disabled,
   change,
 }: {
   batch: GroceryBatch;
   line: GroceryLine;
+  products: Products;
   disabled: boolean;
   change: Action;
 }) {
@@ -325,33 +430,23 @@ function DraftActions({
   const intent = draft.stock_intent;
   const serving = draft.label ?? draft.manual_nutrients ?? draft.picked_source;
   const expiry = draft.best_before_date === "never";
-  const saveDetails = (data: FormData) => {
-    const name = text(data, "name");
-    const unit = text(data, "unit");
-    const location = text(data, "location");
+  const unitTarget = intent?.unit;
+  const locationTarget = intent?.location;
+  const productTarget = intent?.product;
+  const existingProduct =
+    productTarget && "id" in productTarget ? productTarget.id : undefined;
+  const [productId, setProductId] = useState(existingProduct);
+  const selected = products.find(({ product_id }) => product_id === productId);
+  const changedProduct =
+    selected && selected.product_id !== existingProduct ? selected : undefined;
+  const unitId = unitTarget && "id" in unitTarget ? unitTarget : undefined;
+  const fromReceipt = (name: string) => line.provenance[name] === "suggestion";
+  const saveDetails = (data: FormData) =>
     change(() =>
       changeGroceryBatch("draft", batch, line, {
-        fields: {
-          name,
-          amount: numeric(data, "amount"),
-          quantity_per_serving: numeric(data, "quantity_per_serving"),
-          purchased_date: text(data, "purchased_date"),
-          best_before_date: data.has("never")
-            ? "never"
-            : text(data, "best_before_date"),
-          stock_intent: intent ?? {
-            unit: {
-              create: { name: unit, name_plural: text(data, "plural") || unit },
-            },
-            product: { create: { name } },
-            location: { create: { name: location } },
-            stock_unit: unit,
-            binding: null,
-          },
-        },
+        fields: purchaseFields(data, intent, changedProduct),
       }),
     );
-  };
   const saveNutrition = (data: FormData) =>
     change(() =>
       saveGroceryNutrition(
@@ -415,29 +510,77 @@ function DraftActions({
             required: false,
             defaultValue: expiry ? "" : (draft.best_before_date ?? ""),
           },
-          ...(intent
+          ...(changedProduct || unitId
             ? []
             : [
-                textField("unit", "Stock unit"),
+                textField(
+                  "unit",
+                  "Stock unit",
+                  unitTarget && "create" in unitTarget
+                    ? unitTarget.create.name
+                    : undefined,
+                ),
                 {
-                  ...textField("plural", "Plural stock unit"),
+                  ...textField(
+                    "plural",
+                    "Plural stock unit",
+                    unitTarget && "create" in unitTarget
+                      ? unitTarget.create.name_plural
+                      : undefined,
+                  ),
                   required: false,
                 },
-                textField("location", "Storage location"),
               ]),
-        ]}
+          ...(locationTarget && "id" in locationTarget
+            ? []
+            : [
+                textField(
+                  "location",
+                  "Storage location",
+                  locationTarget?.create.name,
+                ),
+              ]),
+        ].map((field) => ({
+          ...field,
+          fromReceipt: fromReceipt(field.name ?? ""),
+        }))}
+        productPicker={
+          products.length > 0 && (
+            <label className="grid gap-1 text-sm">
+              Pantry product
+              <select
+                value={productId ?? ""}
+                onChange={(event) =>
+                  setProductId(Number(event.target.value) || undefined)
+                }
+              >
+                {!existingProduct && <option value="">Create a product</option>}
+                {!!existingProduct &&
+                  !products.some(
+                    ({ product_id }) => product_id === existingProduct,
+                  ) && <option value={existingProduct}>Saved product</option>}
+                {products.map((product) => (
+                  <option key={product.product_id} value={product.product_id}>
+                    {product.name} ({product.stock_unit.name})
+                  </option>
+                ))}
+              </select>
+            </label>
+          )
+        }
         flag={{ name: "never", label: "No expiry", checked: expiry }}
         save={saveDetails}
       />
       {intent &&
         draft.amount &&
+        !line.blockers.includes("amount_needs_confirmation") &&
         line.blockers.includes("stock_unit_needs_confirmation") && (
           <Button
             type="button"
             disabled={disabled}
             onClick={() => change(() => confirmGroceryUnit(batch, line))}
           >
-            Confirm stock unit
+            Confirm {draft.amount} {intent.stock_unit}
           </Button>
         )}
       {(draft.name || draft.barcode) && (
@@ -475,6 +618,14 @@ function DraftActions({
         }}
         save={saveNutrition}
       />
+      <Button
+        type="button"
+        variant="outline"
+        disabled={disabled}
+        onClick={() => change(() => changeGroceryBatch("remove", batch, line))}
+      >
+        Remove item
+      </Button>
     </div>
   );
 }
