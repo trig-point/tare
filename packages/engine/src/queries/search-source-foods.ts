@@ -12,6 +12,8 @@ export type SearchSourceFoodsResult = {
   brand: string | null;
   serving_size: number | null;
   serving_unit: string | null;
+  kcal: number | null;
+  protein_g: number | null;
 };
 
 export function searchSourceFoods(
@@ -19,7 +21,7 @@ export function searchSourceFoods(
   params: SearchSourceFoodsParams,
 ): SearchSourceFoodsResult[] {
   const sql = `
-	SELECT id, source, name, brand, serving_size, serving_unit FROM source_foods
+	SELECT id, source, name, brand, serving_size, serving_unit, kcal, protein_g FROM source_foods
 	WHERE NOT EXISTS (
 	  SELECT 1 FROM json_each(CAST(? AS TEXT)) AS word
 	  WHERE source_foods.name NOT LIKE '%' || word.value || '%' ESCAPE '!'
@@ -51,6 +53,8 @@ function mapArrayToSearchSourceFoodsResult(data: any) {
     brand: data[3],
     serving_size: data[4],
     serving_unit: data[5],
+    kcal: data[6],
+    protein_g: data[7],
   };
   return result;
 }

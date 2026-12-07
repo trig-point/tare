@@ -5,11 +5,11 @@ import type { BarcodeScan } from "./barcode.ts";
 import { BarcodeScanner } from "./barcode-scan.tsx";
 import { EatingOutSwitch, useFoodChoiceTag } from "./eating-out.tsx";
 import {
-  type CatalogResult,
-  catalogQuery,
   enqueueFood,
   enqueueNumbers,
   type FoodChoice,
+  type FoodMatch,
+  foodMatchesQuery,
   lookupBarcode,
   matchingFoods,
   mergeChoices,
@@ -63,10 +63,7 @@ export function AddFood({ person, replay, online }: Props) {
     [online, usual.isError, person.id],
   );
   const usualList = usual.data ?? saved;
-  const catalog = useQuery({
-    ...catalogQuery(person.id, name),
-    enabled: online && term !== "",
-  });
+  const savedSearch = useQuery(addFoodSearchQuery(person.id, term, online));
   const lookup = useMutation({
     mutationFn: async (name: string) => {
       const foods = await searchOnline(name);
@@ -87,19 +84,16 @@ export function AddFood({ person, replay, online }: Props) {
   const photo = (probe.data ?? savedPhotoProbe(person.id)) !== false;
   const shown = !photo && tab === "photo" ? "search" : tab;
   const searched = lookup.variables === term ? lookup : undefined;
-  const catalogMatches =
-    catalog.data?.result === "match" ? catalog.data.foods : [];
   const recent = todayFoods(today.data?.entries ?? []);
   const refreshTags = useFoodChoiceTags(person.id);
-  const choices = mergeChoices(
-    matchingFoods(usualList ?? [], term),
-    catalogMatches,
+  const choices = searchChoices(
+    savedSearch.data ?? [],
+    usualList ?? [],
     searched?.data ?? [],
+    term,
   );
-  const catalogMissed =
-    term !== "" &&
-    catalog.data !== undefined &&
-    catalog.data.result !== "match";
+  const savedSearchMissed =
+    savedSearch.data?.length === 0 && choices.length === 0;
   const onLogged = (food: string) => {
     setLogged(`Logged ${food}`);
     setName("");
@@ -158,6 +152,7 @@ export function AddFood({ person, replay, online }: Props) {
             id="food-search"
             type="search"
             autoComplete="off"
+            maxLength={200}
             placeholder="Search by name"
             value={name}
             onChange={(event) => {
@@ -182,17 +177,17 @@ export function AddFood({ person, replay, online }: Props) {
           ) : (
             <>
               {!online && (
-                <p className={hint}>Catalog search unavailable offline</p>
+                <p className={hint}>Saved search unavailable offline</p>
               )}
-              {catalog.isError && <p role="alert">Couldn’t search foods</p>}
-              {catalog.isPending && online && <RowSkeleton />}
-              {catalog.data && (
-                <CatalogMiss
-                  result={catalog.data.result}
+              {savedSearch.isError && <p role="alert">Couldn’t search foods</p>}
+              {savedSearch.isPending && online && <RowSkeleton />}
+              {choices.length > 0 && rows(choices, "Matches")}
+              {(!online || savedSearch.isSuccess || savedSearch.isError) && (
+                <Miss
+                  text={savedSearchMissed ? "No match" : undefined}
                   enterManually={() => setManual(term)}
                 />
               )}
-              {choices.length > 0 && rows(choices, "Matches")}
               {online && (
                 <Button
                   type="button"
@@ -201,20 +196,16 @@ export function AddFood({ person, replay, online }: Props) {
                     press,
                     "-mx-2 justify-self-start px-2 text-accent",
                   )}
-                  disabled={searched?.isPending ?? false}
+                  disabled={
+                    savedSearch.isLoading || (searched?.isPending ?? false)
+                  }
                   onClick={() => lookup.mutate(term)}
                 >
                   {searched?.isPending ? "Searching..." : "Search online"}
                 </Button>
               )}
               {searched?.isError && <p role="alert">Couldn’t search online</p>}
-              {searched?.data?.length === 0 && (
-                <OnlineMiss
-                  enterManually={
-                    catalogMissed ? undefined : () => setManual(term)
-                  }
-                />
-              )}
+              {searched?.data?.length === 0 && <OnlineMiss />}
             </>
           )}
         </TabsContent>
@@ -437,15 +428,41 @@ function FoodRow({
   );
 }
 
-export function CatalogMiss({
-  result,
-  enterManually,
-}: {
-  result: CatalogResult["result"];
-  enterManually: () => void;
-}) {
-  if (result === "match") return null;
-  return <Miss text="No match" enterManually={enterManually} />;
+export function addFoodSearchQuery(
+  person: number,
+  term: string,
+  online: boolean,
+) {
+  return { ...foodMatchesQuery(person, term), enabled: online && term !== "" };
+}
+
+export function searchChoices(
+  saved: FoodMatch[],
+  usual: FoodChoice[],
+  online: FoodChoice[],
+  term: string,
+) {
+  const savedChoices = saved.map((food) => {
+    const sameReference = (candidate: FoodChoice) =>
+      candidate.reference.kind === food.reference.kind &&
+      candidate.reference.id === food.reference.id;
+    const usualChoice = usual.find(sameReference);
+    const onlineChoice = online.find(sameReference);
+    return {
+      ...usualChoice,
+      ...food,
+      ...onlineChoice,
+      serving:
+        onlineChoice?.serving ?? food.serving ?? usualChoice?.serving ?? null,
+      kcal: onlineChoice?.kcal ?? food.kcal ?? usualChoice?.kcal ?? null,
+      protein_g:
+        onlineChoice?.protein_g ??
+        food.protein_g ??
+        usualChoice?.protein_g ??
+        null,
+    };
+  });
+  return mergeChoices(savedChoices, matchingFoods(usual, term), online);
 }
 
 export function OnlineMiss({ enterManually }: { enterManually?: () => void }) {
@@ -456,7 +473,7 @@ function Miss({
   text,
   enterManually,
 }: {
-  text: string;
+  text: string | undefined;
   enterManually?: () => void;
 }) {
   return (

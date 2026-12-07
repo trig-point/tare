@@ -245,7 +245,7 @@ test("food search matches every word of a name in the person's own foods and cac
   food.run(admin.user.id, "Example soup", null, null);
   food.run(member.user.id, "Example brown rice", 1, "cup");
   const cache = database.prepare(
-    "INSERT INTO source_foods (source, source_key, name, brand, provenance, fetched_at) VALUES ('off', ?, ?, 'Example brand', 'label', '2026-01-01T00:00:00.000Z')",
+    "INSERT INTO source_foods (source, source_key, name, brand, kcal, protein_g, provenance, fetched_at) VALUES ('off', ?, ?, 'Example brand', 160, 4, 'label', '2026-01-01T00:00:00.000Z')",
   );
   cache.run("example-rice", "Example rice");
   cache.run("example-oats", "Example oats");
@@ -257,6 +257,8 @@ test("food search matches every word of a name in the person's own foods and cac
     name,
     brand: kind === "food" ? null : "Example brand",
     serving,
+    kcal: kind === "food" ? null : 160,
+    protein_g: kind === "food" ? null : 4,
   });
   const cached = match("source_food", 1, "Example rice", null);
   const search = async (person: typeof admin, name: string) => {
