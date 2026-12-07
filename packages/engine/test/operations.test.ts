@@ -107,6 +107,7 @@ test("registry constrains public and administrator operations and inventories ev
       "create_food",
       "edit_food",
       "save_batch_food",
+      "attach_food_barcode",
       "save_day_template",
       "save_slot_shares",
       "save_day_type",

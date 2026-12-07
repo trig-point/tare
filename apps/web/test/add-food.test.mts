@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import type { TestContext } from "node:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createElement } from "react";
+import {
+  Children,
+  createElement,
+  isValidElement,
+  type ReactNode,
+  useState,
+} from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { upsertSourceFood } from "../../../packages/engine/src/queries/upsert-source-food.ts";
 import { twoUsers } from "../../../packages/engine/test/support/two-users.ts";
@@ -24,8 +31,14 @@ import "fake-indexeddb/auto";
 import { test } from "./support.mts";
 import "./tsx.mts";
 
-const { AddFood, addFoodSearchQuery, OnlineMiss, QuickAdd, searchChoices } =
-  await import("../src/add-food.tsx");
+const {
+  AddFood,
+  addFoodSearchQuery,
+  OnlineMiss,
+  QuickAdd,
+  ScanMiss,
+  searchChoices,
+} = await import("../src/add-food.tsx");
 const onlineFood = {
   source_food_id: 7,
   source: "usda" as const,
@@ -520,4 +533,238 @@ test("new food queues offline and replays as a searchable serving", async (conte
     logs.map(({ food_id, servings }) => [food_id, servings]),
     [[matches[0]?.reference.id, 1]],
   );
+});
+
+test("a scan miss offers a saved food, label photo and new food", () => {
+  const html = renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client: new QueryClient() },
+      createElement(ScanMiss, {
+        scan: { value: "2001234567893", format: "ean_13" },
+        person: 1,
+        online: true,
+        photoAvailable: true,
+        onAttach: () => {},
+        attached: () => {},
+        takePhoto: () => {},
+        createFood: () => {},
+      }),
+    ),
+  );
+  assert.match(html, /No exact match/);
+  for (const action of [
+    "Pick saved food",
+    "Take label photo",
+    "Create new food",
+  ])
+    assert.match(html, new RegExp(`<button[^>]*>${action}</button>`));
+});
+
+test("barcode lookup makes a saved match loggable by its food id", async (context) => {
+  context.mock.method(globalThis, "fetch", async () =>
+    Response.json({
+      result: "match",
+      foods: [
+        {
+          food_id: 12,
+          name: "Example drink",
+          brand: null,
+          serving_size: 1,
+          serving_unit: "bottle",
+          kcal: 120,
+          protein_g: null,
+        },
+        onlineFood,
+      ],
+    }),
+  );
+  const choices = await lookupBarcode({
+    value: "2001234567893",
+    format: "ean_13",
+  });
+  assert.deepEqual(
+    choices.map((food) => food.reference),
+    [
+      { kind: "food", id: 12 },
+      { kind: "source_food", id: 7 },
+    ],
+  );
+});
+
+async function scanFlow(context: TestContext) {
+  const addFoodUrl = new URL(
+    "../src/add-food.tsx#scan-flow.tsx",
+    import.meta.url,
+  );
+  const queryUrl = import.meta.resolve("@tanstack/react-query");
+  const stubKey = "tareScanFlowMutation";
+  const globals = globalThis as typeof globalThis & Record<string, unknown>;
+  const hooks = registerHooks({
+    resolve(specifier, resolution, next) {
+      if (
+        resolution.parentURL === addFoodUrl.href &&
+        specifier === "@tanstack/react-query"
+      ) {
+        const source = `export { useQuery, useQueryClient } from "${queryUrl}";
+          export function useMutation() { return globalThis.${stubKey}(); }`;
+        return {
+          url: `data:text/javascript,${encodeURIComponent(source)}`,
+          shortCircuit: true,
+        };
+      }
+      return next(specifier, resolution);
+    },
+  });
+  context.after(() => {
+    hooks.deregister();
+    delete globals[stubKey];
+  });
+  const { AddFood: ScanFlow } = await import(addFoodUrl.href);
+
+  type FlowProps = {
+    children?: ReactNode;
+    manualFallback?: ReactNode;
+    enterManually?: () => void;
+    createFood?: () => void;
+    takePhoto?: () => void;
+    barcode?: string;
+    onChange?: (event: { target: { value: string } }) => void;
+  };
+  function find(tree: ReactNode, name: string): FlowProps | undefined {
+    if (!isValidElement<FlowProps>(tree)) return undefined;
+    if (typeof tree.type === "function" && tree.type.name === name)
+      return tree.props;
+    return Children.toArray(tree.props.children)
+      .map((child) => find(child, name))
+      .find(Boolean);
+  }
+
+  function renderFlow(value: string) {
+    const [previous, setPrevious] = useState(value);
+    let mutation = 0;
+    globals[stubKey] = () =>
+      ++mutation === 2 && previous !== ""
+        ? {
+            variables: { value: previous, format: "ean_13" },
+            data: [],
+            reset: () => setPrevious(""),
+          }
+        : {};
+    return ScanFlow({
+      person: { id: 1, username: "example" },
+      replay: {} as OutboxReplay,
+      online: true,
+    });
+  }
+  return { renderFlow, find };
+}
+
+test("opening manual entry from a label photo clears the prior scan barcode", async (context) => {
+  const value = "2001234567893";
+  const { renderFlow, find } = await scanFlow(context);
+  let stage = 0;
+  function Driver() {
+    const tree = renderFlow(value);
+    switch (stage++) {
+      case 0:
+        find(tree, "ScanMiss")?.createFood?.();
+        break;
+      case 1:
+        assert.equal(find(tree, "NumbersForm")?.barcode, value);
+        find(tree, "ScanMiss")?.takePhoto?.();
+        break;
+      case 2:
+        find(
+          find(tree, "PhotoMeal")?.manualFallback,
+          "Miss",
+        )?.enterManually?.();
+        break;
+      case 3:
+        assert.ok(
+          find(tree, "NumbersForm"),
+          "photo fallback opens the new-food form",
+        );
+        assert.equal(find(tree, "NumbersForm")?.barcode, undefined);
+        break;
+    }
+    return null;
+  }
+  renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client: new QueryClient() },
+      createElement(Driver),
+    ),
+  );
+  assert.equal(stage, 4);
+});
+
+test("scan miss actions identify the exact barcode they use", () => {
+  const value = "2001234567893";
+  const html = renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client: new QueryClient() },
+      createElement(ScanMiss, {
+        scan: { value, format: "ean_13" },
+        person: 1,
+        online: true,
+        photoAvailable: true,
+        onAttach: () => {},
+        attached: () => {},
+        takePhoto: () => {},
+        createFood: () => {},
+      }),
+    ),
+  );
+  assert.match(html, /Barcode 2001234567893/);
+});
+
+test("editing the scanner field hides the previous miss actions and closes the scanned food form", async (context) => {
+  const { renderFlow, find } = await scanFlow(context);
+  const { BarcodeScanner, ScannerPanel } = await import(
+    "../src/barcode-scan.tsx"
+  );
+  let stage = 0;
+  function Driver() {
+    const tree = renderFlow("2001234567893");
+    const scanner = find(tree, "BarcodeScanner");
+    assert.ok(scanner);
+    const panel = BarcodeScanner(
+      scanner as Parameters<typeof BarcodeScanner>[0],
+    );
+    const field = find(ScannerPanel(panel.props), "Input");
+    assert.ok(field?.onChange);
+    if (stage++ === 0) {
+      assert.ok(
+        find(tree, "ScanMiss"),
+        "the submitted barcode has miss actions",
+      );
+      find(tree, "ScanMiss")?.createFood?.();
+    } else if (stage === 2) {
+      assert.equal(find(tree, "NumbersForm")?.barcode, "2001234567893");
+      field.onChange({ target: { value: "0299123456782" } });
+    } else {
+      assert.equal(
+        find(tree, "ScanMiss"),
+        undefined,
+        "the edited barcode has no miss actions",
+      );
+      assert.equal(
+        find(tree, "NumbersForm"),
+        undefined,
+        "the old barcode form closes",
+      );
+    }
+    return null;
+  }
+  renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client: new QueryClient() },
+      createElement(Driver),
+    ),
+  );
+  assert.equal(stage, 3);
 });

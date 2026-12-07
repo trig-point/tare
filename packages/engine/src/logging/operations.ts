@@ -49,7 +49,7 @@ const logFood = defineOperation({
   ...base,
   name: "log_food",
   description:
-    "Use eat_meal for meal kits. Ask with ask_entry_nutrition for missing label values. Never estimate nutrition. Use one food_id or source_food_id with servings and no name, source or nutrients. For ad hoc food, omit servings and provide a name and at least one of kcal, protein_g, carbs_g, fat_g or fiber_g. For an ad hoc food, optionally send serving_size and serving_unit together to set its saved serving. Use amount_estimated: true for a guessed portion, with both servings bounds or neither. Omit provenance for an estimated amount. Eligible restaurant meals default to eating out. Use eating_out to override. For ad hoc entries, send packaged_food for a package or kcal_basis with non-null kcal for a posted menu. An ad hoc entry is also saved as a food with restaurant if sent, and links to it; the same name with the same values reuses that food. saved_food is name_taken when another food already has the name, and the entry stays unlinked.",
+    "Use eat_meal for meal kits. Ask with ask_entry_nutrition for missing label values. Never estimate nutrition. Use one food_id or source_food_id with servings and no name, source or nutrients. For ad hoc food, omit servings and provide a name and at least one of kcal, protein_g, carbs_g, fat_g or fiber_g. For an ad hoc food, optionally send serving_size and serving_unit together to set its saved serving. With both set, an optional barcode attaches to the saved food in the same write. Use amount_estimated: true for a guessed portion, with both servings bounds or neither. Omit provenance for an estimated amount. Eligible restaurant meals default to eating out. Use eating_out to override. For ad hoc entries, send packaged_food for a package or kcal_basis with non-null kcal for a posted menu. An ad hoc entry is also saved as a food with restaurant if sent, and links to it; the same name with the same values reuses that food. saved_food is name_taken when another food already has the name, and the entry stays unlinked.",
   method: "POST",
   path: "/api/intake",
   input: logFoodInput,
@@ -60,7 +60,7 @@ const logFood = defineOperation({
     saved_food: zod.enum(["created", "reused", "name_taken"]).optional(),
     stock: stockResult.optional(),
   }),
-  handler(input, context) {
+  handler({ barcode, ...input }, context) {
     const { stock, ...body } = writeTransaction(context.database, (scope) =>
       insertIntake(
         scope,
@@ -95,6 +95,7 @@ const logFood = defineOperation({
                       servings: 1,
                       serving_size: input.serving_size,
                       serving_unit: input.serving_unit,
+                      ...(barcode === undefined ? {} : { barcode }),
                     }
                   : true,
             },

@@ -31,20 +31,29 @@ const catalogSchema = z.object({
   ),
 });
 const onlineAmount = z.number().nonnegative().nullable();
-const onlineSchema = z.object({
+const lookupFood = z.object({
+  ...foodChoiceFields,
+  name: z.string(),
+  brand: z.string().nullable(),
+  serving_size: z.number().positive().nullable(),
+  serving_unit: z.string().nullable(),
+  kcal: onlineAmount,
+  protein_g: onlineAmount,
+});
+const sourceLookupFood = lookupFood.extend({
+  source_food_id: z.int().positive(),
+});
+const barcodeLookupSchema = z.object({
   result: z.enum(["match", "ambiguous", "no_match"]),
   foods: z.array(
-    z.object({
-      ...foodChoiceFields,
-      source_food_id: z.number().int().positive(),
-      name: z.string(),
-      brand: z.string().nullable(),
-      serving_size: z.number().positive().nullable(),
-      serving_unit: z.string().nullable(),
-      kcal: onlineAmount,
-      protein_g: onlineAmount,
-    }),
+    z.union([
+      lookupFood.extend({ food_id: z.int().positive() }),
+      sourceLookupFood,
+    ]),
   ),
+});
+const onlineSchema = barcodeLookupSchema.extend({
+  foods: z.array(sourceLookupFood),
 });
 
 export type FoodChoice = {
@@ -235,30 +244,45 @@ export async function findFood(
 
 // Ambiguous results are never offered: the person picks only exact matches.
 export async function searchOnline(name: string): Promise<FoodChoice[]> {
-  return onlineChoices(
-    await api("/api/lookup/search", {
-      method: "POST",
-      body: JSON.stringify({ name: name.trim() }),
-    }),
+  return lookupChoices(
+    onlineSchema.parse(
+      await api("/api/lookup/search", {
+        method: "POST",
+        body: JSON.stringify({ name: name.trim() }),
+      }),
+    ),
   );
 }
 
 export async function lookupBarcode({
   value: barcode,
 }: BarcodeScan): Promise<FoodChoice[]> {
-  return onlineChoices(
-    await api("/api/lookup/barcode", {
-      method: "POST",
-      body: JSON.stringify({ barcode }),
-    }),
+  return lookupChoices(
+    barcodeLookupSchema.parse(
+      await api("/api/lookup/barcode", {
+        method: "POST",
+        body: JSON.stringify({ barcode }),
+      }),
+    ),
   );
 }
 
-function onlineChoices(body: unknown): FoodChoice[] {
-  const response = onlineSchema.parse(body);
+export async function attachFoodBarcode(foodId: number, barcode: string) {
+  await api("/api/foods/barcode", {
+    method: "POST",
+    body: JSON.stringify({ food_id: foodId, barcode }),
+  });
+}
+
+function lookupChoices(
+  response: z.infer<typeof barcodeLookupSchema>,
+): FoodChoice[] {
   if (response.result !== "match") return [];
   return response.foods.map((food) => ({
-    reference: { kind: "source_food", id: food.source_food_id },
+    reference:
+      "food_id" in food
+        ? { kind: "food", id: food.food_id }
+        : { kind: "source_food", id: food.source_food_id },
     name: food.name,
     brand: food.brand,
     serving:
@@ -312,7 +336,7 @@ export async function enqueueNumbers(
   required: readonly string[] = [],
   eatingOut = false,
   postedMenu = false,
-  serving?: { serving_size: number; serving_unit: string },
+  serving?: { serving_size: number; serving_unit: string; barcode?: string },
 ) {
   if (required.some((key) => !values[key]?.trim()))
     throw new Error("Missing required number");

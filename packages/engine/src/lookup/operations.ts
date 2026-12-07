@@ -1,9 +1,15 @@
 import { z } from "zod";
+import { barcodeInput } from "../foods/barcodes.ts";
 import {
   foodChoiceEatingOut,
   foodChoiceFields,
 } from "../logging/eating-out.ts";
-import { defineOperation, OperationError } from "../operations/registry.ts";
+import {
+  defineOperation,
+  OperationError,
+  operationPerson,
+} from "../operations/registry.ts";
+import { selectFoodByBarcode } from "../queries/select-food-by-barcode.ts";
 import type { OnlineLookupResult } from "./index.ts";
 import {
   addSourceFood,
@@ -38,9 +44,20 @@ const sourceFood = z.strictObject({
   provenance: z.enum(["verified", "label"]),
   fetched_at: z.iso.datetime(),
 });
+const onlineFood = sourceFood.extend(foodChoiceFields);
+const savedFood = z.strictObject({
+  food_id: z.int().positive(),
+  name: z.string(),
+  brand: z.null(),
+  serving_size: z.number().positive().nullable(),
+  serving_unit: z.string().nullable(),
+  kcal: amount,
+  protein_g: amount,
+  ...foodChoiceFields,
+});
 const output = z.strictObject({
   result: z.enum(["match", "ambiguous", "no_match"]),
-  foods: z.array(sourceFood.extend(foodChoiceFields)),
+  foods: z.array(onlineFood),
   sources: z.strictObject({ usda: sourceStatus, off: sourceStatus }),
 });
 const shared = {
@@ -90,8 +107,32 @@ export const lookupOperations = [
     ...shared,
     name: "lookup_barcode",
     path: "/api/lookup/barcode",
-    input: z.strictObject({ barcode: z.string().regex(/^\d{8,14}$/) }),
+    input: z.strictObject({ barcode: barcodeInput }),
+    output: output.extend({ foods: z.array(z.union([savedFood, onlineFood])) }),
     handler: async (input, context) => {
+      const userId = operationPerson(context).id;
+      const saved = selectFoodByBarcode(context.database, {
+        user_id: userId,
+        barcode: input.barcode,
+      });
+      if (saved) {
+        const { id, ...food } = saved;
+        return {
+          status: 200,
+          body: {
+            result: "match",
+            foods: [
+              {
+                ...food,
+                food_id: id,
+                brand: null,
+                ...foodChoiceEatingOut(context.database, userId, id, null),
+              },
+            ],
+            sources: { usda: "not_called", off: "not_called" },
+          },
+        };
+      }
       if (!context.lookup) throw new OperationError(503, "lookup_unavailable");
       return {
         status: 200,
