@@ -146,10 +146,31 @@ export function GroceryBatchSection({
   );
 }
 
-function mutationMessage(error: unknown) {
+const bindingStopCodes = new Set([
+  "decision_conflict",
+  "forbidden",
+  "grocery_batch_reserved",
+  "grocery_binding_changed",
+  "grocery_connection_changed",
+  "grocery_food_changed",
+  "grocery_not_binding",
+  "grocery_not_found",
+  "grocery_product_mismatch",
+  "grocery_reserved",
+  "pantry_disabled",
+]);
+
+export function mutationMessage(error: unknown) {
   if (error instanceof DOMException && error.name === "TimeoutError")
     return "Update timed out. Check the batch and try again.";
   const code = error instanceof ApiError ? error.code : undefined;
+  if (
+    error instanceof ApiError &&
+    error.status === 409 &&
+    code &&
+    bindingStopCodes.has(code)
+  )
+    return "Binding stopped";
   if (code === "grocery_batch_changed") return "Batch changed";
   if (code === "grocery_proof_mismatch") return "Grocy ID did not match";
   if (code === "unverified_zero_kcal")

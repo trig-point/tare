@@ -174,12 +174,9 @@ export async function recoverGroceryLine(
       decision,
     }),
   });
-  const updated = parseBatch(response);
   return {
-    batch: updated,
-    recovery: updated?.withheld
-      ? {}
-      : z.object({ recovery: recoverySchema }).parse(response).recovery,
+    batch: parseBatch(response),
+    recovery: z.object({ recovery: recoverySchema }).parse(response).recovery,
   };
 }
 

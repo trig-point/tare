@@ -19,6 +19,7 @@ const {
   GroceryBatchCard,
   GroceryBatchSection,
   RecoveryControls,
+  mutationMessage,
   purchaseFields,
 } = await import("../src/grocery-batch.tsx");
 const line = {
@@ -357,7 +358,7 @@ test("a held line shows its candidates and manual entry", () => {
   assert.match(markup, />Adopt</);
 });
 
-test("abandon on a stocked line shows that the stock stays", async (context) => {
+test("a purchased_unbound response shows the stock notice when the batch closes", async (context) => {
   const decision = {
     action: "abandon",
     mutation_id: "00000000-0000-4000-8000-000000000001",
@@ -390,4 +391,21 @@ test("abandon on a stocked line shows that the stock stays", async (context) => 
 
 test("an empty recovery action list still offers another check", () => {
   assert.match(renderRecovery({ actions: [] }), />Check recovery<\/button>/);
+});
+
+test("a retry-binding conflict shows that binding stopped", async (context) => {
+  context.mock.method(globalThis, "fetch", () =>
+    Response.json(
+      { error: { code: "grocery_binding_changed" } },
+      { status: 409 },
+    ),
+  );
+  const stalled = { ...line, state: "executing" } as const;
+  await assert.rejects(
+    recoverGroceryLine(batch, stalled, { action: "retry_binding" }),
+    (error: unknown) => {
+      assert.equal(mutationMessage(error), "Binding stopped");
+      return true;
+    },
+  );
 });
