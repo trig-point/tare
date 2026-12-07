@@ -79,6 +79,7 @@ export function removableFields(
           "provenance",
           "source",
           "portion_note",
+          "barcode",
           ...nutrients,
           "kcal_low",
           "kcal_high",

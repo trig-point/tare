@@ -98,8 +98,20 @@ export function AddFood({ person, replay, online }: Props) {
   );
   const savedSearchMissed =
     savedSearch.data?.length === 0 && choices.length === 0;
+  const resetManual = () => {
+    setManual(null);
+    setManualBarcode(undefined);
+  };
+  const openManual = (initialName: string, barcode?: string) => {
+    setManualBarcode(barcode);
+    setManual(initialName);
+  };
+  const announceLogged = (message: string) => {
+    resetManual();
+    setLogged(message);
+  };
   const onLogged = (food: string) => {
-    setLogged(`Logged ${food}`);
+    announceLogged(`Logged ${food}`);
     setName("");
     lookup.reset();
     barcode.reset();
@@ -124,8 +136,7 @@ export function AddFood({ person, replay, online }: Props) {
         value={shown}
         onValueChange={(next) => {
           setTab(next);
-          setManual(null);
-          setManualBarcode(undefined);
+          resetManual();
           setLogged("");
         }}
         className="gap-0"
@@ -208,7 +219,7 @@ export function AddFood({ person, replay, online }: Props) {
               {(!online || savedSearch.isSuccess || savedSearch.isError) && (
                 <Miss
                   text={savedSearchMissed && !searched ? "No match" : undefined}
-                  enterManually={() => setManual(term)}
+                  enterManually={() => openManual(term)}
                 />
               )}
             </>
@@ -221,8 +232,7 @@ export function AddFood({ person, replay, online }: Props) {
           <BarcodeScanner
             online={online}
             onCode={(scan) => {
-              setManual(null);
-              setManualBarcode(undefined);
+              resetManual();
               setLogged("");
               barcode.mutate(scan);
             }}
@@ -231,7 +241,7 @@ export function AddFood({ person, replay, online }: Props) {
           {barcode.isError && (
             <>
               <p role="alert">Couldn’t look up barcode</p>
-              <Miss text={undefined} enterManually={() => setManual("")} />
+              <Miss text={undefined} enterManually={() => openManual("")} />
             </>
           )}
           {barcode.data?.length === 0 && scan && (
@@ -241,16 +251,17 @@ export function AddFood({ person, replay, online }: Props) {
               person={person.id}
               online={online}
               photoAvailable={photo}
-              attached={() => barcode.mutate(scan)}
+              onAttach={resetManual}
+              attached={() => {
+                resetManual();
+                barcode.mutate(scan);
+              }}
               takePhoto={() => {
-                setManual(null);
+                resetManual();
                 setPhotoRequest((request) => request + 1);
                 setTab("photo");
               }}
-              createFood={() => {
-                setManualBarcode(scan.value);
-                setManual("");
-              }}
+              createFood={() => openManual("", scan.value)}
             />
           )}
           {barcode.data &&
@@ -265,7 +276,7 @@ export function AddFood({ person, replay, online }: Props) {
           <QuickAdd
             person={person}
             replay={replay}
-            done={() => setLogged("Logged Quick add")}
+            done={() => announceLogged("Logged Quick add")}
           />
         </TabsContent>
         {photo && (
@@ -280,9 +291,9 @@ export function AddFood({ person, replay, online }: Props) {
               online={online}
               active={shown === "photo"}
               startCamera={photoRequest > 0}
-              onLogged={setLogged}
+              onLogged={announceLogged}
               manualFallback={
-                <Miss text={undefined} enterManually={() => setManual("")} />
+                <Miss text={undefined} enterManually={() => openManual("")} />
               }
             />
           </TabsContent>
@@ -296,11 +307,7 @@ export function AddFood({ person, replay, online }: Props) {
           initialName={manual}
           person={person}
           replay={replay}
-          done={(saved) => {
-            setManual(null);
-            setManualBarcode(undefined);
-            onLogged(saved);
-          }}
+          done={onLogged}
         />
       )}
       <output aria-live="polite" className={cn(hint, "min-h-5")}>
@@ -318,6 +325,7 @@ export function ScanMiss({
   person,
   online,
   photoAvailable,
+  onAttach,
   attached,
   takePhoto,
   createFood,
@@ -326,6 +334,7 @@ export function ScanMiss({
   person: number;
   online: boolean;
   photoAvailable: boolean;
+  onAttach: () => void;
   attached: () => void;
   takePhoto: () => void;
   createFood: () => void;
@@ -345,6 +354,7 @@ export function ScanMiss({
   return (
     <div className="grid gap-2">
       <p className={hint}>No exact match</p>
+      <p className={hint}>Barcode {scan.value}</p>
       <div className="flex flex-wrap gap-2">
         <Button
           type="button"
@@ -397,7 +407,10 @@ export function ScanMiss({
               type="button"
               variant="secondary"
               disabled={!online || attach.isPending}
-              onClick={() => attach.mutate(food.reference.id)}
+              onClick={() => {
+                onAttach();
+                attach.mutate(food.reference.id);
+              }}
             >
               Attach to {food.name}
             </Button>
