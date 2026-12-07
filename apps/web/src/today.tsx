@@ -43,7 +43,7 @@ import {
   totalText,
   type Weight,
 } from "./today-api.ts";
-import { WorkoutGuideEntry } from "./workout-guide-screen.tsx";
+import { RoutedWorkoutGuideEntry } from "./workout-guide-screen.tsx";
 
 export function Today({
   person,
@@ -179,7 +179,7 @@ export function Today({
         </Tabs.Content>
         <Tabs.Content value="body" forceMount className={enter}>
           {status}
-          <WorkoutGuideEntry
+          <RoutedWorkoutGuideEntry
             key={person.id}
             person={person.id}
             day={today.data?.day}
