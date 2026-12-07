@@ -174,6 +174,8 @@ const foodMatchesSchema = z.object({
       }),
       ...foodChoiceFields,
       source: z.enum(["usda", "off"]).nullable(),
+      kcal: z.number().nullable(),
+      protein_g: z.number().nullable(),
       name: z.string(),
       brand: z.string().nullable(),
       serving: z.string().nullable(),

@@ -88,8 +88,9 @@ export function AddFood({ person, replay, online }: Props) {
   const refreshTags = useFoodChoiceTags(person.id);
   const choices = searchChoices(
     savedSearch.data ?? [],
-    matchingFoods(usualList ?? [], term),
+    usualList ?? [],
     searched?.data ?? [],
+    term,
   );
   const savedSearchMissed =
     savedSearch.data?.length === 0 && choices.length === 0;
@@ -181,8 +182,11 @@ export function AddFood({ person, replay, online }: Props) {
               {savedSearch.isError && <p role="alert">Couldn’t search foods</p>}
               {savedSearch.isPending && online && <RowSkeleton />}
               {choices.length > 0 && rows(choices, "Matches")}
-              {savedSearchMissed && (
-                <Miss text="No match" enterManually={() => setManual(term)} />
+              {(!online || savedSearch.isSuccess || savedSearch.isError) && (
+                <Miss
+                  text={savedSearchMissed ? "No match" : undefined}
+                  enterManually={() => setManual(term)}
+                />
               )}
               {online && (
                 <Button
@@ -201,13 +205,7 @@ export function AddFood({ person, replay, online }: Props) {
                 </Button>
               )}
               {searched?.isError && <p role="alert">Couldn’t search online</p>}
-              {searched?.data?.length === 0 && (
-                <OnlineMiss
-                  enterManually={
-                    savedSearchMissed ? undefined : () => setManual(term)
-                  }
-                />
-              )}
+              {searched?.data?.length === 0 && <OnlineMiss />}
             </>
           )}
         </TabsContent>
@@ -442,6 +440,7 @@ export function searchChoices(
   saved: FoodMatch[],
   usual: FoodChoice[],
   online: FoodChoice[],
+  term: string,
 ) {
   const details = mergeChoices(usual, online);
   const savedChoices = saved.map((food) => {
@@ -453,11 +452,11 @@ export function searchChoices(
     return {
       ...choice,
       ...food,
-      kcal: choice?.kcal ?? null,
-      protein_g: choice?.protein_g ?? null,
+      kcal: food.kcal ?? choice?.kcal ?? null,
+      protein_g: food.protein_g ?? choice?.protein_g ?? null,
     };
   });
-  return mergeChoices(savedChoices, details);
+  return mergeChoices(savedChoices, matchingFoods(usual, term), online);
 }
 
 export function OnlineMiss({ enterManually }: { enterManually?: () => void }) {
@@ -468,7 +467,7 @@ function Miss({
   text,
   enterManually,
 }: {
-  text: string;
+  text: string | undefined;
   enterManually?: () => void;
 }) {
   return (

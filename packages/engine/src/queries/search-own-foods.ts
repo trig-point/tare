@@ -11,6 +11,8 @@ export type SearchOwnFoodsResult = {
   name: string;
   serving_size: number | null;
   serving_unit: string | null;
+  kcal: number | null;
+  protein_g: number | null;
 };
 
 export function searchOwnFoods(
@@ -18,7 +20,7 @@ export function searchOwnFoods(
   params: SearchOwnFoodsParams,
 ): SearchOwnFoodsResult[] {
   const sql = `
-	SELECT id, name, serving_size, serving_unit FROM foods
+	SELECT id, name, serving_size, serving_unit, kcal, protein_g FROM foods
 	WHERE user_id = ?
 	AND NOT EXISTS (
 	  SELECT 1 FROM json_each(CAST(? AS TEXT)) AS word
@@ -54,6 +56,8 @@ function mapArrayToSearchOwnFoodsResult(data: any) {
     name: data[1],
     serving_size: data[2],
     serving_unit: data[3],
+    kcal: data[4],
+    protein_g: data[5],
   };
   return result;
 }

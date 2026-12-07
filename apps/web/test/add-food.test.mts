@@ -64,7 +64,7 @@ test("typed Add food search requests saved matches and ranks them first", async 
   const name = "Example Meadow Protein Shake";
   database
     .prepare(
-      "INSERT INTO foods (user_id, name, provenance) VALUES (?, ?, 'label')",
+      "INSERT INTO foods (user_id, name, kcal, protein_g, provenance) VALUES (?, ?, 210, 30, 'label')",
     )
     .run(admin.user.id, name);
   const fetcher = context.mock.method(globalThis, "fetch", admin.request);
@@ -77,9 +77,20 @@ test("typed Add food search requests saved matches and ranks them first", async 
     const saved = await client.fetchQuery(
       addFoodSearchQuery(admin.user.id, term, true),
     );
+    const choices = searchChoices(saved, [], [online], term);
     assert.deepEqual(
-      searchChoices(saved, [], [online]).map((food) => food.name),
+      choices.map((food) => food.name),
       [name, online.name],
+    );
+    assert.deepEqual([choices[0]?.kcal, choices[0]?.protein_g], [210, 30]);
+    assert.equal(
+      searchChoices(
+        saved,
+        [{ ...exampleChoice, name, servings: 2 }],
+        [online],
+        term,
+      )[0]?.servings,
+      2,
     );
   }
   assert.deepEqual(
