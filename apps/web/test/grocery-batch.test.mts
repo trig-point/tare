@@ -387,3 +387,7 @@ test("abandon on a stocked line shows that the stock stays", async (context) => 
     /Stock stays in Grocy/,
   );
 });
+
+test("an empty recovery action list still offers another check", () => {
+  assert.match(renderRecovery({ actions: [] }), />Check recovery<\/button>/);
+});

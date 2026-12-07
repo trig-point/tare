@@ -21,6 +21,7 @@ import {
   saveGroceryNutrition,
   scanGroceryLine,
 } from "./grocery-batch-api.ts";
+import { clientId } from "./outbox-store.ts";
 import {
   type PantryProducts,
   pantryKey,
@@ -77,7 +78,10 @@ export function GroceryBatchSection({
   const mutation = useMutation({
     mutationFn: (change: BatchChange) => change(),
     retry: false,
-    onMutate: () => client.cancelQueries({ queryKey }),
+    onMutate: () => {
+      setRecoveryNotice(undefined);
+      return client.cancelQueries({ queryKey });
+    },
     onSuccess: (batch) => client.setQueryData(queryKey, batch),
     onError: () => client.invalidateQueries({ queryKey }),
   });
@@ -146,7 +150,7 @@ function mutationMessage(error: unknown) {
   if (error instanceof DOMException && error.name === "TimeoutError")
     return "Update timed out. Check the batch and try again.";
   const code = error instanceof ApiError ? error.code : undefined;
-  if (code === "grocery_batch_changed") return "Batch changed. Try again.";
+  if (code === "grocery_batch_changed") return "Batch changed";
   if (code === "grocery_proof_mismatch") return "Grocy ID did not match";
   if (code === "unverified_zero_kcal")
     return "Use a nutrition label for zero calories.";
@@ -406,7 +410,7 @@ function RecoveryPanel({
     ) {
       decision = { action: choice.action };
     } else {
-      const mutationId = mutationIds.current.get(key) ?? crypto.randomUUID();
+      const mutationId = mutationIds.current.get(key) ?? clientId(crypto);
       mutationIds.current.set(key, mutationId);
       decision = {
         ...choice,
@@ -414,7 +418,6 @@ function RecoveryPanel({
       };
     }
     change(async () => {
-      onResult?.({});
       const result = await recoverGroceryLine(batch, line, decision);
       mutationIds.current.delete(key);
       if (choice.action === "candidates") {
@@ -458,14 +461,14 @@ export function RecoveryControls({
   return (
     <div className="grid gap-2">
       <div className="flex flex-wrap gap-2">
-        {(!recovery || actions?.includes("candidates")) && (
+        {(!actions?.length || actions.includes("candidates")) && (
           <Button
             type="button"
             variant="outline"
             disabled={disabled}
             onClick={() => submit({ action: "candidates" })}
           >
-            {recovery ? "Refresh candidates" : "Check recovery"}
+            {actions?.length ? "Refresh candidates" : "Check recovery"}
           </Button>
         )}
         {recoveryButtons.map(
