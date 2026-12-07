@@ -10,6 +10,7 @@ import {
   enqueueFood,
   enqueueNumbers,
   type FoodChoice,
+  lookupBarcode,
   matchingFoods,
   mergeChoices,
   savedUsualFoods,
@@ -436,4 +437,15 @@ test("quick add requires calories only", () => {
     .map((match) => match[1]);
   assert.deepEqual(requiredFields, ["kcal"]);
   assert.match(html, /Fiber.*\(g, optional\)/);
+});
+
+test("add food looks up the value from a formatted scan", async (context) => {
+  stubSearch(context, "match");
+  const fetcher = context.mock.method(globalThis, "fetch", globalThis.fetch);
+  await lookupBarcode({ value: "2001234567893", format: "ean_13" });
+  const [path, options] = fetcher.mock.calls[0]?.arguments ?? [];
+  assert.equal(path, "/api/lookup/barcode");
+  assert.deepEqual(JSON.parse(String(options?.body)), {
+    barcode: "2001234567893",
+  });
 });

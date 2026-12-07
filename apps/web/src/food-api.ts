@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import { api, type Session } from "./api.ts";
+import type { BarcodeScan } from "./barcode.ts";
 import { eatingOutOverride, foodChoiceFields } from "./eating-out-fields.ts";
 import { rememberFoodChoiceTags } from "./food-choice-tags.ts";
 import type { OutboxReplay } from "./outbox-replay.ts";
@@ -249,7 +250,9 @@ export async function searchOnline(name: string): Promise<FoodChoice[]> {
   );
 }
 
-export async function lookupBarcode(barcode: string): Promise<FoodChoice[]> {
+export async function lookupBarcode({
+  value: barcode,
+}: BarcodeScan): Promise<FoodChoice[]> {
   return onlineChoices(
     await api("/api/lookup/barcode", {
       method: "POST",

@@ -1,0 +1,279 @@
+import assert from "node:assert/strict";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { batchResponse } from "../../../packages/engine/src/grocery/batch-operations.ts";
+import { createEgressPredicate } from "../../../packages/engine/src/pantry/egress.ts";
+import {
+  changeGroceryBatch,
+  type GroceryBatch,
+  groceryBatchKey,
+  readGroceryBatch,
+} from "../src/grocery-batch-api.ts";
+import { test } from "./support.mts";
+import "./tsx.mts";
+
+const { GroceryBatchCard, GroceryBatchSection, purchaseFields } = await import(
+  "../src/grocery-batch.tsx"
+);
+const line = {
+  number: 1,
+  revision: 1,
+  state: "draft",
+  lifecycle: "ready",
+  eligible: true,
+  restore_hold: 0,
+  blockers: [] as string[],
+  purchased_date: "2026-01-01",
+  draft: { name: "synthetic-vendor-key" },
+  provenance: {},
+  barcode_format: null,
+} as const;
+const batch = {
+  id: 1,
+  revision: 1,
+  connection: "current",
+  withheld: false,
+  lines: [line],
+} satisfies GroceryBatch;
+const catalogProduct = {
+  product_id: 7,
+  name: "Catalog oats",
+  amount: 2,
+  stock_unit: { id: 8, name: "bag", name_plural: "bags" },
+};
+const stock = {
+  unit: { create: { name: "box", name_plural: "boxes" } },
+  product: { create: { name: "Old oats" } },
+  location: { create: { name: "Shelf" } },
+  stock_unit: "box",
+  binding: null,
+};
+const render = (batch: GroceryBatch | null, products = [catalogProduct]) =>
+  renderToStaticMarkup(
+    createElement(GroceryBatchCard, {
+      batch,
+      products,
+      disabled: false,
+      busy: false,
+      complete: false,
+      error: null,
+      change: () => {},
+      run: () => {},
+    }),
+  );
+
+test("all batch mutations send the browser request header", async (context) => {
+  context.mock.method(
+    globalThis,
+    "fetch",
+    (_path: string, init: RequestInit) => {
+      assert.equal(init.method, "POST");
+      assert.equal(
+        new Headers(init.headers).get("X-Requested-With"),
+        "XMLHttpRequest",
+      );
+      return Response.json({ batch });
+    },
+  );
+  const actions = [
+    "draft",
+    "remove",
+    "scan",
+    "pick",
+    "label",
+    "nutrients",
+    "stock-unit",
+    "confirm",
+    "run",
+  ] as const;
+  for (const action of actions)
+    assert.equal((await changeGroceryBatch(action, batch, line))?.id, batch.id);
+});
+
+test("confirmation waits for every line and the card shows line states", () => {
+  const incomplete = {
+    ...line,
+    number: 2,
+    eligible: false,
+    lifecycle: "unresolved",
+  } as const;
+  const markup = render({ ...batch, lines: [...batch.lines, incomplete] });
+  assert.match(markup, />Ready</);
+  assert.match(markup, />Needs details</);
+  const confirmDisabled = (html: string) => {
+    const [beforeLabel, afterLabel] = html.split(">Confirm batch</button>");
+    assert.ok(afterLabel !== undefined, "missing Confirm batch button");
+    const attributes = beforeLabel?.split("<button ").at(-1);
+    return attributes?.includes(' disabled=""');
+  };
+  assert.equal(confirmDisabled(markup), true);
+  assert.equal(confirmDisabled(render(batch)), false);
+});
+
+test("the browser card hides text refused by the server egress predicate", async (context) => {
+  const unsafe = line.draft.name;
+  assert.match(render(batch), /synthetic-vendor-key/);
+  context.mock.method(globalThis, "fetch", () =>
+    Response.json(batchResponse({ batch }, createEgressPredicate(unsafe))),
+  );
+  const markup = render(await readGroceryBatch());
+  assert.match(markup, /Grocery details withheld/);
+  assert.doesNotMatch(markup, /synthetic-vendor-key/);
+});
+
+test("blank best before clears the date unless No expiry is checked", () => {
+  const data = new FormData();
+  data.set("best_before_date", "");
+  assert.equal(purchaseFields(data, stock)?.best_before_date, null);
+  data.set("never", "on");
+  assert.equal(purchaseFields(data, stock)?.best_before_date, "never");
+});
+
+test("draft stock targets can be edited, picked from the catalog, or removed", () => {
+  const markup = render({
+    ...batch,
+    lines: [{ ...line, draft: { stock_intent: stock } }],
+  });
+  for (const saved of ["box", "boxes", "Shelf"])
+    assert.ok(markup.includes(`value="${saved}"`));
+  assert.match(markup, /Catalog oats \(bag\)/);
+  assert.match(markup, />Remove item</);
+  const data = new FormData();
+  for (const [name, value] of Object.entries({
+    name: "Renamed oats",
+    unit: "tin",
+    plural: "tins",
+    location: "Cupboard",
+  }))
+    data.set(name, value);
+  assert.deepEqual(purchaseFields(data, stock)?.stock_intent, {
+    ...stock,
+    product: { create: { name: "Renamed oats" } },
+    stock_unit: "tin",
+    unit: { create: { name: "tin", name_plural: "tins" } },
+    location: { create: { name: "Cupboard" } },
+  });
+  const picked = purchaseFields(data, stock, catalogProduct, 7)?.stock_intent;
+  assert.ok(picked);
+  assert.deepEqual(
+    [picked.product, picked.unit, picked.stock_unit],
+    [{ id: 7 }, { id: 8 }, "bag"],
+  );
+  const saved = { ...picked, stock_unit: "bag", location: { id: 9 } };
+  assert.deepEqual(purchaseFields(data, saved)?.stock_intent, saved);
+});
+
+test("stock confirmation waits for the purchased amount and names the amount and unit", () => {
+  const draft = { ...line, draft: { amount: 2, stock_intent: stock } };
+  const unit = "stock_unit_needs_confirmation";
+  const withBlockers = (...blockers: string[]) =>
+    render({ ...batch, lines: [{ ...draft, blockers }] });
+  assert.doesNotMatch(
+    withBlockers(unit, "amount_needs_confirmation"),
+    />Confirm 2 box</,
+  );
+  assert.match(withBlockers(unit), />Confirm 2 box</);
+});
+
+test("the draft explains blockers and marks the receipt inputs", async (context) => {
+  const withReceipt = {
+    ...line,
+    provenance: { amount: "suggestion" },
+    blockers: ["serving_quantity_needs_confirmation"],
+    draft: { amount: 2 },
+  };
+  context.mock.method(globalThis, "fetch", () =>
+    Response.json({ batch: { ...batch, lines: [withReceipt] } }),
+  );
+  const markup = render(await readGroceryBatch());
+  assert.match(markup, />Confirm stock units per serving</);
+  assert.match(markup, /Purchased quantity<span[^>]*>From receipt<\/span>/);
+  assert.equal(markup.split("From receipt").length, 2);
+});
+
+test("an executing line can resume through Add to pantry unless held", () => {
+  const executing = { ...line, state: "executing" as const };
+  assert.match(render({ ...batch, lines: [executing] }), />Add to pantry</);
+  assert.doesNotMatch(
+    render({ ...batch, lines: [{ ...executing, restore_hold: 1 }] }),
+    />Add to pantry</,
+  );
+});
+
+test("purchase save refuses a pending product absent from the catalog", () => {
+  const data = new FormData();
+  assert.equal(purchaseFields(data, stock, undefined, 7), null);
+  assert.deepEqual(
+    purchaseFields(data, stock, catalogProduct, 7)?.stock_intent.product,
+    { id: 7 },
+  );
+});
+
+test("changing the pantry product clears the old binding", () => {
+  const saved = { ...stock, product: { id: 4 }, binding: "old-binding" };
+  assert.equal(
+    purchaseFields(new FormData(), saved, catalogProduct, 7)?.stock_intent
+      .binding,
+    null,
+  );
+});
+
+test("a saved product can be replaced with a new product", () => {
+  const saved = { ...stock, product: { id: 7 } };
+  const data = new FormData();
+  data.set("name", "New oats");
+  assert.match(
+    render({ ...batch, lines: [{ ...line, draft: { stock_intent: saved } }] }),
+    />Create a product</,
+  );
+  assert.deepEqual(
+    purchaseFields(data, saved, undefined, "create")?.stock_intent.product,
+    { create: { name: "New oats" } },
+  );
+});
+
+test("a timed-out mutation rejects so the card can refetch and retry", async (context) => {
+  const reason = new DOMException("Test deadline", "TimeoutError");
+  const deadline = context.mock.method(AbortSignal, "timeout", () =>
+    AbortSignal.abort(reason),
+  );
+  context.mock.method(
+    globalThis,
+    "fetch",
+    (_path: string, init: RequestInit) =>
+      init.signal?.aborted
+        ? Promise.reject(init.signal.reason)
+        : Promise.resolve(Response.json({ batch })),
+  );
+  await assert.rejects(changeGroceryBatch("draft", batch, line), {
+    name: "TimeoutError",
+  });
+  assert.equal(deadline.mock.callCount(), 1);
+});
+
+test("a failed refetch keeps the cached batch visible", async () => {
+  const client = new QueryClient();
+  const queryKey = groceryBatchKey(1);
+  client.setQueryData(queryKey, batch, { updatedAt: 1 });
+  await assert.rejects(
+    client.fetchQuery({
+      queryKey,
+      queryFn: () => Promise.reject(new Error("Refetch failed")),
+    }),
+  );
+  const markup = renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(GroceryBatchSection, {
+        person: 1,
+        online: true,
+        products: [],
+      }),
+    ),
+  );
+  assert.match(markup, /Grocery batch/);
+  assert.match(markup, /synthetic-vendor-key/);
+  assert.doesNotMatch(markup, /Couldn’t load grocery batch/);
+});

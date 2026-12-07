@@ -1,9 +1,13 @@
 export const retailFormats = ["ean_13", "upc_a", "ean_8", "upc_e"] as const;
 
+type RetailFormat = (typeof retailFormats)[number];
+export type BarcodeScan = { value: string; format: RetailFormat | "unknown" };
+type Detection = { rawValue: string; format?: string };
+
 export type Decoder = "native" | "wasm";
 export type ScanProblem = "denied" | "no_camera" | "constraints" | "decoder";
 type Detector = {
-  detect(source: HTMLVideoElement | Blob): Promise<{ rawValue: string }[]>;
+  detect(source: HTMLVideoElement | Blob): Promise<Detection[]>;
 };
 export type NativeDetector = {
   new (options: { formats: string[] }): Detector;
@@ -69,8 +73,16 @@ export async function createDetector(
   };
 }
 
-export function retailCode(found: { rawValue: string }[]) {
-  return found.map((barcode) => barcode.rawValue).find(isBarcode) ?? null;
+export function retailCode(found: Detection[]): BarcodeScan | null {
+  const barcode = found.find(({ rawValue }) => isBarcode(rawValue));
+  return barcode
+    ? {
+        value: barcode.rawValue,
+        format:
+          retailFormats.find((format) => format === barcode.format) ??
+          "unknown",
+      }
+    : null;
 }
 
 export function isBarcode(text: string) {
