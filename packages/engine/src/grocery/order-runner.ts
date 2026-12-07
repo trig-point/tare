@@ -75,17 +75,19 @@ function releasePlanInTransaction(
     return false;
   if (reopenPlanLines(database, { now }, key).length !== lines.length)
     throw new OperationError(409, "grocery_order_changed");
-  const confirmed = (kind: string) =>
+  const settledObject = (kind: string) =>
     found?.steps.find(
-      (step) => step.kind === kind && step.state === "confirmed",
+      (step) =>
+        step.kind === kind &&
+        (step.state === "confirmed" || step.state === "adopted"),
     )?.object_id ?? null;
   const food = found
     ? (JSON.parse(found.request.plan) as { food: { create?: unknown } }).food
     : undefined;
   const ids = {
-    unit_id: confirmed("unit"),
-    location_id: confirmed("location"),
-    product_id: confirmed("product"),
+    unit_id: settledObject("unit"),
+    location_id: settledObject("location"),
+    product_id: settledObject("product"),
     food_id: found && food?.create ? found.request.food_id : null,
   };
   for (const line of lines)

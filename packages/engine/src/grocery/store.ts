@@ -381,7 +381,7 @@ export function finalizeGroceryStep(
         if (moved.length && linked)
           settleFrozenLines(
             database,
-            { now },
+            { now, next_state: "binding_pending" },
             { runner_id: request.mutation_id },
           );
       }
@@ -536,7 +536,15 @@ export function adoptGroceryStep(
         { ...proof, request_id: request.id, number: input.number },
       );
       if (!adopted) throw new OperationError(409, "grocery_step_not_adoptable");
-      if (!purchase) return request.state;
+      if (!purchase) {
+        if (input.reserved)
+          settleFrozenLines(
+            database,
+            { now, next_state: "frozen" },
+            { runner_id: request.mutation_id },
+          );
+        return request.state;
+      }
       if (
         !reserveTransaction(database, {
           transaction_id: purchase.transaction_id,
@@ -553,7 +561,7 @@ export function adoptGroceryStep(
       if (input.reserved)
         settleFrozenLines(
           database,
-          { now },
+          { now, next_state: "binding_pending" },
           { runner_id: request.mutation_id },
         );
       return "binding_pending";

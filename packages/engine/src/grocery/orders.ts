@@ -325,7 +325,7 @@ export function amendGroceryOrder(context: OrderContext, input: AmendInput) {
           continue;
         updateOrderLine(
           database,
-          { ...current, ...line, ...admission, now },
+          { ...current, ...line, state: admission.state, now },
           { id: current.id },
         );
       }

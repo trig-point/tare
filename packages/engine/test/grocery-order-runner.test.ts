@@ -265,6 +265,63 @@ test("plain restart releases an unrequested freeze with the same nonce", async (
   );
 });
 
+test("restore closes an open reserved order request and holds its lines", async (context) => {
+  const setup = await fixture(context);
+  setup.routes[max] = new Response(null, { status: 503 });
+  await setup.stock();
+  assert.deepEqual(
+    [setup.request()?.request.state, setup.states()],
+    ["open", ["frozen2"]],
+  );
+  markBackup(setup.database);
+  recoverRequests(setup.database, restoreClock);
+  await setup.run();
+  assert.deepEqual(
+    [setup.request()?.request.state, setup.states(), setup.count()],
+    ["abandoned", ["held3"], 1],
+  );
+});
+
+test("reserved setup adoption resumes the plan and preserves the adopted unit on release", async (context) => {
+  for (const release of [false, true]) {
+    const setup = await fixture(context, "unit");
+    const { client, database, routes, id, post, request, states } = setup;
+    const create = context.mock.method(client, "createUnit", async () => ({
+      status: "uncertain",
+      reason: "transport",
+    }));
+    context.mock.method(client, "createProduct", async () =>
+      release ? { status: "rejected", reason: "http" } : confirmed(1),
+    );
+    await setup.stock();
+    assert.deepEqual(states(), ["needs_attention4"]);
+    routes["/objects/quantity_units/4"] = {
+      id: 4,
+      name: "Cup",
+      name_plural: "Cups",
+      active: 1,
+    };
+    const adopted = await post("/reserved/adopt", {
+      mutation_id: randomUUID(),
+      request_mutation_id: id(),
+      number: 1,
+      restore_nonce: store.currentNonce(database),
+      object_id: 4,
+    });
+    assert.equal(adopted.status, 200);
+    await setup.run();
+    assert.equal(create.mock.callCount(), 1);
+    assert.equal(request()?.steps[0]?.state, "adopted");
+    assert.deepEqual(states(), [release ? "open5" : "stocked4"]);
+    if (release) {
+      const attachment = database.prepare(
+        "SELECT unit_id FROM grocery_line_attachments",
+      );
+      assert.equal(attachment.pluck().get(), 4);
+    }
+  }
+});
+
 test("only the browser can release reserved work as part of reset", async (context) => {
   const setup = await fixture(context, "attached");
   const { database, admin, userId, states, request, routes } = setup;
@@ -445,6 +502,7 @@ test("attached stock uses its alternate location and guards line writes", async 
   assert.deepEqual([setup.count(), setup.states()], [2, ["stocked4"]]);
   const { database, id } = setup;
   const update = database.prepare(`UPDATE ${lineTable} SET state=?,revision=?`);
+  const settlement = { now, next_state: "binding_pending" };
   for (const [query, matching] of [
     [settleFrozenLines, "frozen"],
     [stockSettledLines, "binding_pending"],
@@ -455,7 +513,7 @@ test("attached stock uses its alternate location and guards line writes", async 
       const state = guard === "state" ? "stocked" : matching;
       const revision = guard === "revision" ? 5 : 4;
       update.run(state, revision);
-      const rows = query(database, { now }, { runner_id: id() });
+      const rows = query(database, settlement, { runner_id: id() });
       assert.equal(rows.length, guard ? 0 : 1);
     }
   }

@@ -24,9 +24,13 @@ function setup(context: Parameters<typeof fixture>[0]) {
     database,
     record: (patch: Partial<Order> = {}) =>
       orders.recordGroceryOrder(options, { ...data.orderPayload, ...patch }),
-    amend(lines: Order["lines"], expected_revision = 1) {
+    amend(
+      lines: Order["lines"],
+      expected_revision = 1,
+      timezone = options.timezone,
+    ) {
       const input = { ...data.identity, lines, expected_revision };
-      return orders.amendGroceryOrder(options, input);
+      return orders.amendGroceryOrder({ ...options, timezone }, input);
     },
     ignore: (ignored: boolean, expected_revision = 1) => {
       const key = { ...lineKey, expected_revision };
@@ -103,6 +107,19 @@ test("amend refuses a stale revision", (context) => {
   const lines = [data.orderLine(0, "2")];
   amend(lines);
   assert.throws(() => amend(lines), /grocery_order_changed/);
+});
+test("a name-only amendment preserves the purchase date after a timezone change", (context) => {
+  const { record, amend, rows } = setup(context);
+  const { order_id } = record();
+  const edited = { ...data.orderLine(0), name: "Revised item" };
+  amend([edited, data.orderLine(1)], 1, "America/Los_Angeles");
+  assert.deepEqual(
+    rows(order_id).map(({ name, purchased_date }) => [name, purchased_date]),
+    [
+      ["Revised item", "2026-11-30"],
+      ["Example product 1", "2026-11-29"],
+    ],
+  );
 });
 test("duplicate source lines fail atomically", (context) => {
   const { record } = setup(context);
