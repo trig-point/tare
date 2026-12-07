@@ -7,15 +7,20 @@ import { createEgressPredicate } from "../../../packages/engine/src/pantry/egres
 import {
   changeGroceryBatch,
   type GroceryBatch,
+  type GroceryRecovery,
   groceryBatchKey,
   readGroceryBatch,
+  recoverGroceryLine,
 } from "../src/grocery-batch-api.ts";
 import { test } from "./support.mts";
 import "./tsx.mts";
 
-const { GroceryBatchCard, GroceryBatchSection, purchaseFields } = await import(
-  "../src/grocery-batch.tsx"
-);
+const {
+  GroceryBatchCard,
+  GroceryBatchSection,
+  RecoveryControls,
+  purchaseFields,
+} = await import("../src/grocery-batch.tsx");
 const line = {
   number: 1,
   revision: 1,
@@ -49,7 +54,11 @@ const stock = {
   stock_unit: "box",
   binding: null,
 };
-const render = (batch: GroceryBatch | null, products = [catalogProduct]) =>
+const render = (
+  batch: GroceryBatch | null,
+  products = [catalogProduct],
+  recoveryNotice?: GroceryRecovery,
+) =>
   renderToStaticMarkup(
     createElement(GroceryBatchCard, {
       batch,
@@ -57,6 +66,7 @@ const render = (batch: GroceryBatch | null, products = [catalogProduct]) =>
       disabled: false,
       busy: false,
       complete: false,
+      recoveryNotice,
       error: null,
       change: () => {},
       run: () => {},
@@ -303,4 +313,77 @@ test("a failed refetch keeps the cached batch visible", async () => {
   assert.match(markup, /Grocery batch/);
   assert.match(markup, /synthetic-vendor-key/);
   assert.doesNotMatch(markup, /Couldn’t load grocery batch/);
+});
+
+const renderRecovery = (recovery: GroceryRecovery) =>
+  renderToStaticMarkup(
+    createElement(RecoveryControls, {
+      recovery,
+      disabled: false,
+      submit: () => {},
+    }),
+  );
+
+test("a stalled line offers retry binding and abandon", () => {
+  assert.match(
+    render({ ...batch, lines: [{ ...line, state: "executing" }] }),
+    /Stalled.*Check recovery/,
+  );
+  const markup = renderRecovery({ actions: ["retry_binding", "abandon"] });
+  assert.match(markup, />Retry binding</);
+  assert.match(markup, />Abandon</);
+  assert.doesNotMatch(markup, /Redraft|Adopt/);
+});
+
+test("a held line shows its candidates and manual entry", () => {
+  assert.match(
+    render({
+      ...batch,
+      lines: [{ ...line, state: "executing", restore_hold: 1 }],
+    }),
+    /On hold.*Check recovery/,
+  );
+  const markup = renderRecovery({
+    actions: ["candidates", "adopt"],
+    step: { number: 2, kind: "stock_add" },
+    candidates: {
+      object_ids: [],
+      transaction_ids: ["Stock123"],
+      complete: true,
+    },
+  });
+  assert.match(markup, /Candidates: Stock123/);
+  assert.match(markup, /Transaction ID.*name="recovery-id"/);
+  assert.match(markup, />Adopt</);
+});
+
+test("abandon on a stocked line shows that the stock stays", async (context) => {
+  const decision = {
+    action: "abandon",
+    mutation_id: "00000000-0000-4000-8000-000000000001",
+  } as const;
+  context.mock.method(
+    globalThis,
+    "fetch",
+    (path: string, init: RequestInit) => {
+      assert.equal(path, "/api/pantry/groceries/batch/recovery");
+      assert.equal(init.method, "POST");
+      assert.deepEqual(JSON.parse(String(init.body)), {
+        batch_id: batch.id,
+        batch_revision: batch.revision,
+        line: line.number,
+        line_revision: line.revision,
+        decision,
+      });
+      return Response.json({
+        batch: null,
+        recovery: { outcome: "purchased_unbound" },
+      });
+    },
+  );
+  const result = await recoverGroceryLine(batch, line, decision);
+  assert.match(
+    render(result.batch, [], result.recovery),
+    /Stock stays in Grocy/,
+  );
 });
