@@ -459,3 +459,65 @@ test("add food looks up the value from a formatted scan", async (context) => {
     barcode: "2001234567893",
   });
 });
+
+test("new food queues offline and replays as a searchable serving", async (context) => {
+  const { admin, database } = await twoUsers(context, "fallback");
+  context.mock.method(globalThis, "fetch", admin.request);
+  const store = await openOutboxStore({
+    name: `new-food-${crypto.randomUUID()}`,
+  });
+  let online = false;
+  const replay = new OutboxReplay({
+    store,
+    online: () => online,
+    channel: null,
+    events: null,
+  });
+  context.after(async () => {
+    await replay.close();
+    store.close();
+  });
+  await store.cacheSession(0, { user: admin.user, mode: "fallback" });
+  const name = "Example Oat Milk";
+  await enqueueNumbers(
+    replay,
+    admin.user,
+    name,
+    { protein_g: "4" },
+    [],
+    false,
+    false,
+    {
+      serving_size: 30,
+      serving_unit: "g",
+    },
+  );
+  await replay.wake();
+  assert.equal((await store.entries(admin.user.id)).length, 1);
+  online = true;
+  await replay.wake();
+  assert.deepEqual(await store.entries(admin.user.id), []);
+
+  const matches = await new QueryClient().fetchQuery(
+    addFoodSearchQuery(admin.user.id, "oat", true),
+  );
+  assert.deepEqual(
+    matches.map((food) => [food.name, food.serving, food.kcal, food.protein_g]),
+    [[name, "30 g", null, 4]],
+  );
+  assert.deepEqual(
+    database
+      .prepare("SELECT provenance, source FROM foods WHERE id = ?")
+      .get(matches[0]?.reference.id),
+    { provenance: "label", source: "Package label" },
+  );
+  const logs = database
+    .prepare<[number], { food_id: number | null; servings: number | null }>(
+      "SELECT food_id, servings FROM intake_entries WHERE user_id = ?",
+    )
+    .all(admin.user.id);
+  assert.deepEqual(
+    logs.map(({ food_id, servings }) => [food_id, servings]),
+    [[matches[0]?.reference.id, 1]],
+  );
+});

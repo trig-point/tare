@@ -312,9 +312,17 @@ export async function enqueueNumbers(
   required: readonly string[] = [],
   eatingOut = false,
   postedMenu = false,
+  serving?: { serving_size: number; serving_unit: string },
 ) {
   if (required.some((key) => !values[key]?.trim()))
     throw new Error("Missing required number");
+  if (
+    serving &&
+    (!Number.isFinite(serving.serving_size) ||
+      serving.serving_size <= 0 ||
+      !serving.serving_unit.trim())
+  )
+    throw new Error("Invalid serving");
   const numbers: Record<string, number> = {};
   for (const [key, text] of Object.entries(values)) {
     if (!text.trim()) continue;
@@ -329,7 +337,9 @@ export async function enqueueNumbers(
     {
       name: name.trim(),
       ...numbers,
-      provenance: "estimated",
+      ...(serving
+        ? { ...serving, provenance: "label", source: "Package label" }
+        : { provenance: "estimated" }),
       ...(eatingOut ? { eating_out: true } : {}),
       ...(postedMenu && numbers.kcal !== undefined
         ? { kcal_basis: "menu" }

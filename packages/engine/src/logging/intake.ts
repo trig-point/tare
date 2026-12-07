@@ -356,7 +356,7 @@ function writeIntake(
     !input.packaged_food && snapshot.kcal_basis !== "label",
   );
   let saved: ReturnType<typeof saveOneOffFood> | undefined;
-  const labelServing =
+  const explicitServing =
     saveFood?.saveFood === true ? undefined : saveFood?.saveFood;
   if (saveFood) {
     const { provenance } = snapshot;
@@ -366,7 +366,7 @@ function writeIntake(
       scope,
       person.id,
       {
-        ...(labelServing?.numbers ?? numbersFrom(snapshot)),
+        ...(explicitServing?.numbers ?? numbersFrom(snapshot)),
         name: snapshot.name,
         // Package numbers are a label, so later logs of the food stay untaggable.
         provenance: input.packaged_food ? "label" : provenance,
@@ -374,7 +374,7 @@ function writeIntake(
           snapshot.source ?? (input.packaged_food ? "Package label" : null),
         restaurant: saveFood.restaurant ?? null,
       },
-      labelServing,
+      explicitServing,
     );
   }
   const linkedFood = saved?.food_id ?? null;
@@ -410,7 +410,7 @@ function writeIntake(
         ? input.servings
         : linkedFood === null
           ? null
-          : (labelServing?.servings ?? null),
+          : (explicitServing?.servings ?? null),
     eaten_at,
     day,
     slot_template_id: slot?.template_id ?? null,

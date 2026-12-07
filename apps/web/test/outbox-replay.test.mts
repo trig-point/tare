@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readSessionOutcome, type SessionOutcome } from "../src/outbox-http.ts";
 import type { QueueSnapshot } from "../src/outbox-replay.ts";
+import { outboxView } from "../src/outbox-view.ts";
 import {
   deferred,
   fixture,
@@ -390,4 +391,79 @@ test("storage failures remain visible and broadcast receivers reread without rep
   await instance.wake();
   assert.equal((await instance.snapshot()).type, "storage_error");
   assert.deepEqual(scheduler.delays(), [60_000]);
+});
+
+test("an offline new food name conflict settles intake and shows a notice", async (context) => {
+  const { store, replay } = await fixture(context);
+  await store.cacheSession(0, session());
+  let online = false;
+  const instance = replay({
+    online: () => online,
+    fetch: async (_path, options) => {
+      const body = JSON.parse(String(options?.body));
+      return json(
+        {
+          created: true,
+          entry: {
+            client_id: body.client_id,
+            user_id: person.id,
+            food_id: null,
+          },
+          saved_food: "name_taken",
+        },
+        201,
+      );
+    },
+  });
+  await instance.enqueue(
+    "intake",
+    {
+      name: "Example oat milk",
+      kcal: 70,
+      serving_size: 1,
+      serving_unit: "bottle",
+    },
+    person,
+  );
+  await instance.wake();
+  online = true;
+  await instance.wake();
+  const view = outboxView(undefined, await instance.snapshot(), online);
+  assert.deepEqual(view.records, []);
+  assert.equal(view.foodNameTaken, true);
+});
+
+test("a replay after a lost new food acknowledgement shows the name conflict", async (context) => {
+  const { store, replay } = await fixture(context);
+  let committedId: string | undefined;
+  const instance = replay({
+    fetch: async (_path, options) => {
+      const body = JSON.parse(String(options?.body));
+      if (committedId === undefined) {
+        committedId = body.client_id;
+        throw new Error("Acknowledgement lost");
+      }
+      return json({
+        created: false,
+        entry: { client_id: committedId, user_id: person.id, food_id: null },
+      });
+    },
+  });
+  const queued = await store.enqueue(
+    "intake",
+    {
+      name: "Example oat milk",
+      kcal: 70,
+      serving_size: 1,
+      serving_unit: "bottle",
+    },
+    person,
+  );
+  await instance.wake();
+  assert.equal(committedId, queued.client_id);
+  assert.equal((await store.entries(person.id)).length, 1);
+  await instance.wake();
+  const view = outboxView(undefined, await instance.snapshot(), true);
+  assert.deepEqual(view.records, []);
+  assert.equal(view.foodNameTaken, true);
 });

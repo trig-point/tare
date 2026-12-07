@@ -30,6 +30,7 @@ export type QueueSnapshot =
       rejected: number;
       session: SessionCache;
       last_pass: PassResult | null;
+      food_name_taken?: boolean;
       storage_warning: boolean;
       channel_error: boolean;
     }
@@ -66,6 +67,7 @@ export class OutboxReplay {
   #listeners = new Set<(snapshot: QueueSnapshot) => void>();
   #unsubscribe: () => void;
   #last: PassResult | null = null;
+  #foodNameTakenVersion?: number;
   #publishing = 0;
   #running?: Promise<void>;
   #controller?: AbortController;
@@ -137,6 +139,7 @@ export class OutboxReplay {
           this.#last.session_version === session.version
             ? this.#last
             : null,
+        food_name_taken: this.#foodNameTakenVersion === session.version,
         storage_warning: session.persistent === false,
         channel_error: this.#channelError,
       };
@@ -328,12 +331,19 @@ export class OutboxReplay {
         // acknowledgement would resend an edit as already_saved, and a lost
         // retry would skip the backoff.
         if (result.type === "acknowledged") {
-          await this.#options.store.settle(
+          const settled = await this.#options.store.settle(
             entry,
             !result.created && entry.revision > 0
               ? { error_code: "already_saved", server_row: result.entry }
               : undefined,
           );
+          if (
+            settled &&
+            entry.kind === "intake" &&
+            entry.body.serving_size !== undefined &&
+            result.entry.food_id === null
+          )
+            this.#foodNameTakenVersion = cache.version;
         } else if (result.type === "rejected")
           await this.#options.store.settle(entry, {
             error_code: result.error_code,

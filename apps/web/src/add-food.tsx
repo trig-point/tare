@@ -182,12 +182,6 @@ export function AddFood({ person, replay, online }: Props) {
               {savedSearch.isError && <p role="alert">Couldn’t search foods</p>}
               {savedSearch.isPending && online && <RowSkeleton />}
               {choices.length > 0 && rows(choices, "Matches")}
-              {(!online || savedSearch.isSuccess || savedSearch.isError) && (
-                <Miss
-                  text={savedSearchMissed ? "No match" : undefined}
-                  enterManually={() => setManual(term)}
-                />
-              )}
               {online && (
                 <Button
                   type="button"
@@ -206,6 +200,12 @@ export function AddFood({ person, replay, online }: Props) {
               )}
               {searched?.isError && <p role="alert">Couldn’t search online</p>}
               {searched?.data?.length === 0 && <OnlineMiss />}
+              {(!online || savedSearch.isSuccess || savedSearch.isError) && (
+                <Miss
+                  text={savedSearchMissed && !searched ? "No match" : undefined}
+                  enterManually={() => setManual(term)}
+                />
+              )}
             </>
           )}
         </TabsContent>
@@ -215,7 +215,12 @@ export function AddFood({ person, replay, online }: Props) {
         >
           <BarcodeScanner online={online} onCode={barcode.mutate} />
           {barcode.isPending && <RowSkeleton />}
-          {barcode.isError && <p role="alert">Couldn’t look up barcode</p>}
+          {barcode.isError && (
+            <>
+              <p role="alert">Couldn’t look up barcode</p>
+              <Miss text={undefined} enterManually={() => setManual("")} />
+            </>
+          )}
           {barcode.data?.length === 0 && (
             <OnlineMiss enterManually={() => setManual("")} />
           )}
@@ -245,6 +250,9 @@ export function AddFood({ person, replay, online }: Props) {
               online={online}
               active={shown === "photo"}
               onLogged={setLogged}
+              manualFallback={
+                <Miss text={undefined} enterManually={() => setManual("")} />
+              }
             />
           </TabsContent>
         )}
@@ -252,7 +260,7 @@ export function AddFood({ person, replay, online }: Props) {
       {manual !== null && (
         <NumbersForm
           key={manual}
-          title="Enter manually"
+          title="New food"
           initialName={manual}
           person={person}
           replay={replay}
@@ -526,28 +534,36 @@ function NumbersForm({
 }) {
   const empty = () => Object.fromEntries(nutrients.map((key) => [key, ""]));
   const [name, setName] = useState(initialName ?? "");
+  const [servingAmount, setServingAmount] = useState("1");
+  const [servingUnit, setServingUnit] = useState("");
   const [values, setValues] = useState<Record<string, string>>(empty);
   const [eatingOut, setEatingOut] = useState(false);
   const [postedMenu, setPostedMenu] = useState(false);
   const hasKcal = Boolean(values.kcal?.trim()) && Number(values.kcal) >= 0;
-  const saved = initialName === undefined ? title : name;
+  const newFood = initialName !== undefined;
   const save = useMutation({
     networkMode: "always",
     mutationFn: () =>
       enqueueNumbers(
         replay,
         person,
-        saved,
+        newFood ? name : title,
         values,
         required,
         eatingOut,
         hasKcal && postedMenu,
+        newFood
+          ? {
+              serving_size: Number(servingAmount),
+              serving_unit: servingUnit.trim(),
+            }
+          : undefined,
       ),
     onSuccess: () => {
       setValues(empty());
       setEatingOut(false);
       setPostedMenu(false);
-      done(saved.trim());
+      done(newFood ? name.trim() : title);
     },
   });
   const prefix = title.toLowerCase().replace(" ", "-");
@@ -564,7 +580,7 @@ function NumbersForm({
         disabled={save.isPending}
         className="m-0 grid gap-3 border-0 p-0"
       >
-        {initialName !== undefined && (
+        {newFood && (
           <>
             <legend className="mb-3 p-0 text-(length:--step-2) font-semibold">
               {title}
@@ -577,28 +593,70 @@ function NumbersForm({
               <Input
                 id={`${prefix}-name`}
                 required
+                maxLength={200}
+                placeholder="Brand and name, e.g. Example Oat Milk"
                 value={name}
                 onChange={(event) => setName(event.target.value)}
               />
             </label>
+            <div className="grid grid-cols-2 gap-3">
+              <label
+                htmlFor={`${prefix}-amount`}
+                className="grid gap-1.5 text-sm font-medium"
+              >
+                Serving amount
+                <Input
+                  id={`${prefix}-amount`}
+                  type="number"
+                  inputMode="decimal"
+                  step="any"
+                  min="0"
+                  required
+                  value={servingAmount}
+                  onChange={(event) => setServingAmount(event.target.value)}
+                />
+              </label>
+              <label
+                htmlFor={`${prefix}-unit`}
+                className="grid gap-1.5 text-sm font-medium"
+              >
+                Serving unit
+                <Input
+                  id={`${prefix}-unit`}
+                  required
+                  maxLength={200}
+                  placeholder="e.g. bottle"
+                  value={servingUnit}
+                  onChange={(event) => setServingUnit(event.target.value)}
+                />
+              </label>
+            </div>
           </>
         )}
-        <EatingOutSwitch checked={eatingOut} eligible onChange={setEatingOut} />
-        <label
-          className={cn(
-            "flex items-center gap-2 text-sm",
-            !hasKcal && "invisible",
-          )}
-        >
-          <input
-            type="checkbox"
-            data-slot="checkbox"
-            className="size-4 shrink-0 accent-accent"
-            checked={hasKcal && postedMenu}
-            onChange={(event) => setPostedMenu(event.target.checked)}
-          />
-          Posted menu kcal
-        </label>
+        {!newFood && (
+          <>
+            <EatingOutSwitch
+              checked={eatingOut}
+              eligible
+              onChange={setEatingOut}
+            />
+            <label
+              className={cn(
+                "flex items-center gap-2 text-sm",
+                !hasKcal && "invisible",
+              )}
+            >
+              <input
+                type="checkbox"
+                data-slot="checkbox"
+                className="size-4 shrink-0 accent-accent"
+                checked={hasKcal && postedMenu}
+                onChange={(event) => setPostedMenu(event.target.checked)}
+              />
+              Posted menu kcal
+            </label>
+          </>
+        )}
         <div className="grid grid-cols-2 gap-3">
           {nutrients.map((key) => {
             const [label, unit] = fieldNames[key];
@@ -638,10 +696,14 @@ function NumbersForm({
           })}
         </div>
         <Button type="submit" size="lg" className={cn(press, "mt-2 w-full")}>
-          Log food
+          {newFood ? "Save and log" : "Log food"}
         </Button>
       </fieldset>
-      {save.isError && <p role="alert">Couldn’t log food</p>}
+      {save.isError && (
+        <p role="alert">
+          {newFood ? "Couldn’t save and log food" : "Couldn’t log food"}
+        </p>
+      )}
     </form>
   );
 }
