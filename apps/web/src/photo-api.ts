@@ -7,16 +7,41 @@ export const maxPhotoBytes = 5 * 1024 * 1024;
 const photoTypes = ["image/jpeg", "image/png", "image/webp"];
 
 const grams = z.number().positive();
+const nutrient = z.number().nonnegative().nullable();
+const labelSchema = z.object({
+  serving_size: z.number().positive(),
+  serving_unit: z.string().trim().min(1),
+  kcal: nutrient,
+  protein_g: nutrient,
+  carbs_g: nutrient,
+  fat_g: nutrient,
+  fiber_g: nutrient,
+});
+type PhotoLabel = z.infer<typeof labelSchema>;
+export const labelNutrients = [
+  ["kcal", "Calories"],
+  ["protein_g", "Protein (g)"],
+  ["carbs_g", "Carbs (g)"],
+  ["fat_g", "Fat (g)"],
+  ["fiber_g", "Fiber (g)"],
+] as const;
+type NutrientKey = (typeof labelNutrients)[number][0];
+type LabelDraft = Omit<PhotoLabel, NutrientKey> & Record<NutrientKey, string>;
+
+const food = { name: z.string(), search_query: z.string() };
 const estimateSchema = z.object({
   parts: z
     .array(
-      z.object({
-        name: z.string(),
-        search_query: z.string(),
-        grams,
-        grams_low: grams,
-        grams_high: grams,
-      }),
+      z.union([
+        z.object({ ...food, packaged: z.literal(true), label: labelSchema }),
+        z.object({
+          ...food,
+          packaged: z.boolean().optional(),
+          grams,
+          grams_low: grams,
+          grams_high: grams,
+        }),
+      ]),
     )
     .min(1)
     .max(12),
@@ -39,7 +64,10 @@ export type Candidate = z.infer<typeof candidatesSchema>["candidates"][number];
 const sourceFoodSchema = z.object({
   source_food_id: z.number().int().positive(),
 });
-const mealSchema = z.object({ entries: z.array(z.unknown()).min(1) });
+const mealSchema = z.object({
+  entries: z.array(z.unknown()).min(1),
+  saved_food: z.literal("name_taken").optional(),
+});
 
 export type PhotoCode =
   | "vision_no_food"
@@ -152,10 +180,36 @@ export type ReviewPart = {
   searchedName: string;
   searchQuery: string;
   grams: string;
+  servings: string | null;
+  label: LabelDraft | null;
   low: number;
   high: number;
   pick: Candidate | null;
 };
+
+function labelDraft(label: PhotoLabel): LabelDraft {
+  const text = (value: number | null) => (value === null ? "" : String(value));
+  return {
+    ...label,
+    kcal: text(label.kcal),
+    protein_g: text(label.protein_g),
+    carbs_g: text(label.carbs_g),
+    fat_g: text(label.fat_g),
+    fiber_g: text(label.fiber_g),
+  };
+}
+
+function labelNumbers(label: LabelDraft): PhotoLabel {
+  const number = (text: string) => (text.trim() === "" ? null : Number(text));
+  return {
+    ...label,
+    kcal: number(label.kcal),
+    protein_g: number(label.protein_g),
+    carbs_g: number(label.carbs_g),
+    fat_g: number(label.fat_g),
+    fiber_g: number(label.fiber_g),
+  };
+}
 
 export function reviewParts(parts: EstimatedPart[]): ReviewPart[] {
   return parts.map((part) => ({
@@ -163,9 +217,11 @@ export function reviewParts(parts: EstimatedPart[]): ReviewPart[] {
     name: part.name,
     searchedName: part.name,
     searchQuery: part.search_query,
-    grams: String(part.grams),
-    low: part.grams_low,
-    high: part.grams_high,
+    grams: "grams" in part ? String(part.grams) : "",
+    servings: part.packaged ? "1" : null,
+    label: "label" in part ? labelDraft(part.label) : null,
+    low: "grams_low" in part ? part.grams_low : 0,
+    high: "grams_high" in part ? part.grams_high : 0,
     pick: null,
   }));
 }
@@ -178,18 +234,35 @@ export function partGrams(part: ReviewPart) {
     : null;
 }
 
+function partIsReady(part: ReviewPart) {
+  const servings = Number(part.servings ?? 1);
+  if (!Number.isFinite(servings) || servings <= 0 || !part.name.trim())
+    return false;
+  if (part.label) {
+    const label = labelNumbers(part.label);
+    return (
+      labelSchema.safeParse(label).success &&
+      labelNutrients.some(([key]) => label[key] !== null)
+    );
+  }
+  return part.pick !== null && partGrams(part) !== null;
+}
+
 export function canLog(parts: ReviewPart[]) {
-  return (
-    parts.length > 0 &&
-    parts.every((part) => part.pick !== null && partGrams(part) !== null)
-  );
+  return parts.length > 0 && parts.every(partIsReady);
 }
 
 /** Grams as sent, with the estimate's range only while it still brackets them. */
 function amounts(part: ReviewPart) {
-  const grams = partGrams(part) as number;
-  return part.low <= grams && grams <= part.high
-    ? { grams, grams_low: part.low, grams_high: part.high }
+  const weighed = Number(part.grams);
+  const servings = Number(part.servings ?? 1);
+  const grams = weighed * servings;
+  return part.low <= weighed && weighed <= part.high
+    ? {
+        grams,
+        grams_low: part.low * servings,
+        grams_high: part.high * servings,
+      }
     : { grams };
 }
 
@@ -208,25 +281,31 @@ export function hidesPhoto(error: unknown) {
   return error instanceof ApiError && error.code === "vision_unavailable";
 }
 
-/** Adds each picked food to the source cache, then logs the meal. */
 export async function logMeal(mealId: string, parts: ReviewPart[]) {
   if (!canLog(parts)) throw new Error("Incomplete meal");
-  const ids = await Promise.all(
-    parts.map((part) => addSourceFood((part.pick as Candidate).fdc_id)),
+  const reviewed = await Promise.all(
+    parts.map(async (part) => {
+      if (part.label)
+        return {
+          name: part.name.trim(),
+          label: labelNumbers(part.label),
+          servings: Number(part.servings),
+        };
+      if (!part.pick) throw new Error("Missing food match");
+      return {
+        source_food_id: await addSourceFood(part.pick.fdc_id),
+        ...amounts(part),
+      };
+    }),
   );
-  const body = {
-    client_id: mealId,
-    parts: parts.map((part, index) => ({
-      source_food_id: ids[index],
-      ...amounts(part),
-    })),
-  };
-  return mealSchema.parse(
+  const body = { client_id: mealId, parts: reviewed };
+  const result = mealSchema.parse(
     await api("/api/intake/meal-parts", {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  ).entries.length;
+  );
+  return { count: result.entries.length, savedFood: result.saved_food };
 }
 
 /** The photo as sent: an accepted type under 5 MiB, otherwise a smaller JPEG. An undecodable file is rejected with 415. */

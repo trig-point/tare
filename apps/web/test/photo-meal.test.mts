@@ -38,11 +38,18 @@ const estimate = {
       grams_high: 350,
     },
     {
-      name: "Teriyaki chicken",
-      search_query: "chicken thigh cooked",
-      grams: 170,
-      grams_low: 140,
-      grams_high: 200,
+      name: "Example cocoa",
+      search_query: "cocoa",
+      packaged: true as const,
+      label: {
+        serving_size: 240,
+        serving_unit: "ml",
+        kcal: 180,
+        protein_g: 19,
+        carbs_g: 12,
+        fat_g: 6,
+        fiber_g: 0,
+      },
     },
   ],
 };
@@ -80,7 +87,10 @@ const mealReply = (path: string, init: RequestInit) => {
     const { fdc_id } = JSON.parse(String(init.body));
     return Response.json({ source_food_id: fdc_id === rice.fdc_id ? 11 : 12 });
   }
-  return Response.json({ entries: [{}, {}] }, { status: 201 });
+  return Response.json(
+    { entries: [{}, {}], saved_food: "name_taken" },
+    { status: 201 },
+  );
 };
 
 function renderView(parts: ReviewPart[], online: boolean, logging = false) {
@@ -133,25 +143,51 @@ test("a reviewed photo meal logs its picked foods", async (context) => {
   });
   const unpicked = renderView(parts, true);
   assert.match(unpicked, /value="White rice"/);
-  assert.match(unpicked, /250 to 350 g/);
+  assert.match(unpicked, /Grams.*250 to 350 g/);
+  const bottle = renderView([second], true);
+  assert.doesNotMatch(bottle, />Grams</);
+  assert.match(bottle, /Servings.*value="1"/);
+  assert.match(
+    bottle,
+    /Package label.*240 ml.*value="180".*Similar foods online/,
+  );
   assert.match(unpicked, /Rice, white, cooked/);
   assert.match(unpicked, /disabled=""[^>]*>Log meal/);
   assert.equal(canLog(parts), false);
 
+  assert.ok(second.label);
+  const decimal = {
+    ...second,
+    servings: "2",
+    label: { ...second.label, fat_g: "2." },
+  };
+  assert.match(renderView([decimal], true), /value="2\."/);
+  assert.equal(canLog([decimal]), true);
   const picked = [
     { ...first, pick: rice },
-    { ...second, pick: chicken },
+    { ...decimal, label: { ...decimal.label, fat_g: "2.5" } },
   ];
   assert.doesNotMatch(renderView(picked, true), /disabled=""[^>]*>Log meal/);
   assert.match(renderView(picked, true, true), /<fieldset disabled=""/);
-  assert.equal(await logMeal("meal-1", picked), 2);
+  assert.deepEqual(await logMeal("meal-1", picked), {
+    count: 2,
+    savedFood: "name_taken",
+  });
+  assert.equal(
+    calls.filter(({ path }) => path === "/api/lookup/source-food").length,
+    1,
+  );
   const meal = calls.at(-1);
   assert.equal(meal?.path, "/api/intake/meal-parts");
   assert.deepEqual(JSON.parse(String(meal?.init.body)), {
     client_id: "meal-1",
     parts: [
       { source_food_id: 11, grams: 300, grams_low: 250, grams_high: 350 },
-      { source_food_id: 12, grams: 170, grams_low: 140, grams_high: 200 },
+      {
+        name: second.name,
+        label: { ...estimate.parts[1]?.label, fat_g: 2.5 },
+        servings: 2,
+      },
     ],
   });
 });
@@ -160,6 +196,15 @@ test("a corrected gram amount is sent, with the range only while it fits", async
   const calls = stubApi(context, mealReply);
   const [part] = reviewParts(estimate.parts);
   assert.ok(part);
+  const packaged = { ...part, servings: "2", grams: "250", pick: rice };
+  assert.match(
+    renderView([packaged], true),
+    /Servings.*Grams per serving.*250 to 350 g.*per serving/,
+  );
+  await logMeal("packaged", [packaged]);
+  assert.deepEqual(JSON.parse(String(calls.at(-1)?.init.body)).parts, [
+    { source_food_id: 11, grams: 500, grams_low: 500, grams_high: 700 },
+  ]);
   const sentParts = async (grams: string) => {
     await logMeal("meal-2", [{ ...part, grams, pick: rice }]);
     return JSON.parse(String(calls.at(-1)?.init.body)).parts;

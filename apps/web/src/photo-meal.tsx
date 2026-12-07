@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Camera, ImageUp, X } from "lucide-react";
-import { type RefObject, useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useId, useRef, useState } from "react";
 import { ApiError, type Session } from "./api.ts";
 import {
   cameraConstraints,
@@ -14,6 +14,7 @@ import {
   drawJpeg,
   estimatePhoto,
   hidesPhoto,
+  labelNutrients,
   loggedEarlier,
   logMeal,
   mealId,
@@ -45,6 +46,7 @@ export function PhotoMeal({ person, online, active, onLogged }: Props) {
   const client = useQueryClient();
   const [camera, setCamera] = useState(false);
   const [problem, setProblem] = useState<ScanProblem | null>(null);
+  const [nameTaken, setNameTaken] = useState(false);
   const [parts, setParts] = useState<ReviewPart[]>([]);
   const video = useRef<HTMLVideoElement>(null);
   // Held only until the estimate request starts, so no photo stays in memory.
@@ -79,8 +81,10 @@ export function PhotoMeal({ person, online, active, onLogged }: Props) {
       sent.current = mealId(sent.current);
       return logMeal(sent.current, parts);
     },
-    onSuccess: (count) =>
-      finish(count === 1 ? "Logged 1 food" : `Logged ${count} foods`),
+    onSuccess: ({ count, savedFood }) => {
+      setNameTaken(savedFood === "name_taken");
+      return finish(count === 1 ? "Logged 1 food" : `Logged ${count} foods`);
+    },
     onError: (error) => {
       if (loggedEarlier(error)) return finish("Meal already logged");
     },
@@ -95,6 +99,7 @@ export function PhotoMeal({ person, online, active, onLogged }: Props) {
   };
 
   const send = (image: Blob | Promise<Blob>) => {
+    setNameTaken(false);
     photo.current = image;
     sent.current = null;
     setProblem(null);
@@ -144,6 +149,7 @@ export function PhotoMeal({ person, online, active, onLogged }: Props) {
       estimating={estimate.isPending}
       estimateError={estimate.isError ? photoMessage(estimate.error) : null}
       parts={parts}
+      nameTaken={nameTaken}
       logging={log.isPending}
       logFailed={log.isError && !loggedEarlier(log.error)}
       video={video}
@@ -182,6 +188,7 @@ export function PhotoView(props: {
   estimating: boolean;
   estimateError: string | null;
   parts: ReviewPart[];
+  nameTaken?: boolean;
   logging: boolean;
   logFailed: boolean;
   video?: RefObject<HTMLVideoElement | null>;
@@ -196,6 +203,11 @@ export function PhotoView(props: {
   const busy = !props.online || props.estimating || props.logging;
   return (
     <div className="scanner grid gap-3">
+      {props.nameTaken && (
+        <output className={cn(hint, "m-0")}>
+          Not saved: a food with this name exists
+        </output>
+      )}
       {!props.online && <p className={cn(hint, "m-0")}>Needs a connection</p>}
       <div className="flex flex-wrap gap-2">
         {props.camera ? (
@@ -336,9 +348,10 @@ function PartRow({
     if (term && term !== part.searchedName.trim())
       change({ searchedName: term, searchQuery: term, pick: null });
   };
+  const packaged = part.servings !== null;
   return (
     <li className="grid gap-3 rounded-(--radius) border border-border bg-surface p-3">
-      <div className="flex items-end gap-2">
+      <div className="flex flex-wrap items-end gap-2">
         <label
           htmlFor={`food-${part.key}`}
           className="grid min-w-0 flex-1 gap-1.5 text-sm font-medium"
@@ -356,22 +369,42 @@ function PartRow({
             }}
           />
         </label>
-        <label
-          htmlFor={`grams-${part.key}`}
-          className="grid w-24 gap-1.5 text-sm font-medium"
-        >
-          Grams
-          <Input
-            id={`grams-${part.key}`}
-            type="number"
-            step="any"
-            inputMode="decimal"
-            required
-            className="numeric text-center"
-            value={part.grams}
-            onChange={(event) => change({ grams: event.target.value })}
-          />
-        </label>
+        {packaged && (
+          <label
+            htmlFor={`servings-${part.key}`}
+            className="grid w-20 gap-1.5 text-sm font-medium"
+          >
+            Servings
+            <Input
+              id={`servings-${part.key}`}
+              type="number"
+              step="any"
+              inputMode="decimal"
+              required
+              className="numeric text-center"
+              value={part.servings ?? ""}
+              onChange={(event) => change({ servings: event.target.value })}
+            />
+          </label>
+        )}
+        {!part.label && (
+          <label
+            htmlFor={`grams-${part.key}`}
+            className="grid w-24 gap-1.5 text-sm font-medium"
+          >
+            {packaged ? "Grams per serving" : "Grams"}
+            <Input
+              id={`grams-${part.key}`}
+              type="number"
+              step="any"
+              inputMode="decimal"
+              required
+              className="numeric text-center"
+              value={part.grams}
+              onChange={(event) => change({ grams: event.target.value })}
+            />
+          </label>
+        )}
         <Button
           type="button"
           variant="ghost"
@@ -383,12 +416,18 @@ function PartRow({
           <X aria-hidden="true" />
         </Button>
       </div>
-      <p className={cn(hint, "m-0")}>
-        Estimate{" "}
-        <span className="numeric">
-          {displayNumber(part.low)} to {displayNumber(part.high)} g
-        </span>
-      </p>
+      {part.label && (
+        <LabelValues label={part.label} change={(label) => change({ label })} />
+      )}
+      {!part.label && (
+        <p className={cn(hint, "m-0")}>
+          Estimate{" "}
+          <span className="numeric">
+            {displayNumber(part.low)} to {displayNumber(part.high)} g
+          </span>
+          {packaged && " per serving"}
+        </p>
+      )}
       <Candidates
         name={part.key}
         pick={part.pick}
@@ -401,9 +440,45 @@ function PartRow({
                 ? "loading"
                 : "offline"
         }
-        choose={(pick) => change({ pick })}
+        choose={part.label ? undefined : (pick) => change({ pick })}
       />
     </li>
+  );
+}
+
+function LabelValues({
+  label,
+  change,
+}: {
+  label: NonNullable<ReviewPart["label"]>;
+  change: (label: NonNullable<ReviewPart["label"]>) => void;
+}) {
+  const id = useId();
+  return (
+    <fieldset className="m-0 grid grid-cols-3 gap-2 border-0 p-0">
+      <legend className="mb-2 p-0 text-sm font-medium">Package label</legend>
+      <p className={cn(hint, "col-span-full m-0")}>
+        Per serving ({displayNumber(label.serving_size)} {label.serving_unit})
+      </p>
+      {labelNutrients.map(([key, title]) => (
+        <label
+          key={key}
+          htmlFor={`${id}-${key}`}
+          className="grid gap-1 text-sm"
+        >
+          {title}
+          <Input
+            id={`${id}-${key}`}
+            type="text"
+            inputMode="decimal"
+            value={label[key]}
+            onChange={(event) =>
+              change({ ...label, [key]: event.target.value })
+            }
+          />
+        </label>
+      ))}
+    </fieldset>
   );
 }
 
@@ -416,8 +491,9 @@ function Candidates({
   name: string;
   pick: Candidate | null;
   state: Candidate[] | Error | "loading" | "offline";
-  choose: (pick: Candidate) => void;
+  choose?: (pick: Candidate) => void;
 }) {
+  const CandidateRow = choose ? "label" : "div";
   if (state === "offline") return null;
   if (state === "loading")
     return (
@@ -437,22 +513,28 @@ function Candidates({
   if (state.length === 0) return <p className={cn(hint, "m-0")}>No matches</p>;
   return (
     <fieldset className="m-0 grid gap-1 border-0 p-0">
-      <legend className="mb-1 p-0 text-sm font-medium">Match</legend>
+      <legend className="mb-1 p-0 text-sm font-medium">
+        Similar foods online
+      </legend>
       {state.map((candidate) => (
-        <label
+        <CandidateRow
           key={candidate.fdc_id}
           className={cn(
-            "flex min-h-11 cursor-pointer items-center gap-3 rounded-md px-2 py-1.5 transition-colors duration-(--motion-press) hover:bg-bg-sunk has-[:checked]:bg-bg-sunk",
-            press,
+            "flex min-h-11 items-center gap-3 rounded-md px-2 py-1.5",
+            choose &&
+              "cursor-pointer transition-colors duration-(--motion-press) hover:bg-bg-sunk has-[:checked]:bg-bg-sunk",
+            choose && press,
           )}
         >
-          <input
-            type="radio"
-            name={`candidate-${name}`}
-            className="m-0 size-4 w-4 shrink-0 accent-accent"
-            checked={pick?.fdc_id === candidate.fdc_id}
-            onChange={() => choose(candidate)}
-          />
+          {choose && (
+            <input
+              type="radio"
+              name={`candidate-${name}`}
+              className="m-0 size-4 w-4 shrink-0 accent-accent"
+              checked={pick?.fdc_id === candidate.fdc_id}
+              onChange={() => choose(candidate)}
+            />
+          )}
           <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
             <span className="block text-sm">{candidate.name}</span>
             <span className="block text-xs text-ink-2">
@@ -464,7 +546,7 @@ function Candidates({
               ? "Unknown"
               : `${displayNumber(candidate.kcal_per_100g)} kcal/100 g`}
           </span>
-        </label>
+        </CandidateRow>
       ))}
     </fieldset>
   );
