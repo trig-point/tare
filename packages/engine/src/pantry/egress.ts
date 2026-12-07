@@ -33,6 +33,7 @@ const groceryOperations = [
   "scan_grocery_line",
   "pick_grocery_line",
   "list_grocery_order",
+  "list_grocery_orders",
   "search_grocery_line",
   "rename_grocery_line",
   "edit_grocery_line_food_kcal",

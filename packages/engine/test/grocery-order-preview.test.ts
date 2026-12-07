@@ -64,6 +64,21 @@ async function fixture(context: Parameters<typeof mappingHarness>[0]) {
   return { ...harness, post, record, list, stage, attach };
 }
 
+test("the browser order index lists recorded orders only for the pantry owner", async (context) => {
+  const { admin, member, post, record } = await fixture(context);
+  assert.deepEqual(await post("/list", {}), { orders: [] });
+  await record();
+  const { placed_at, delivered_at } = orderPayload;
+  assert.deepEqual(await post("/list", {}), {
+    orders: [{ ...identity, placed_at, delivered_at }],
+  });
+  assert.equal((await json(member, `${root}/list`, {})).status, 403);
+  assert.equal(
+    (await json(admin, `${root}/list`, { user_id: member.user.id })).status,
+    400,
+  );
+});
+
 test("list returns summaries and hashes through HTTP and Access MCP with a closed output", async (context) => {
   const harness = await fixture(context);
   const { record, list, stage, post, database, grocery, userId, routes } =
@@ -103,6 +118,7 @@ test("list returns summaries and hashes through HTTP and Access MCP with a close
     lines: [
       {
         match: "attached",
+        name: orderLine(0).name,
         revision: 3,
         reason: null,
         summary: { amount: 0.5000005, location: { id: 8 } },

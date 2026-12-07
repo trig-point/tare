@@ -1,4 +1,4 @@
-import type { z } from "zod";
+import { z } from "zod";
 import { resolveGrocyOwner } from "../grocy/config.ts";
 import {
   defineOperation,
@@ -15,8 +15,10 @@ import {
 } from "./order-freeze.ts";
 import {
   listGroceryOrder,
+  listGroceryOrders,
   listOrderInput,
   listOrderOutput,
+  orderIndexOutput,
   previewOrderInput,
   previewOrderOutput,
 } from "./order-preview.ts";
@@ -116,6 +118,15 @@ function orderOperation<
 }
 
 export const groceryOrderOperations = [
+  orderOperation(
+    "list_grocery_orders",
+    "/list",
+    z.strictObject({}),
+    listGroceryOrders,
+    "browser",
+    undefined,
+    orderIndexOutput,
+  ),
   orderOperation(
     "reconcile_grocery_order_line",
     "/lines/reconcile",

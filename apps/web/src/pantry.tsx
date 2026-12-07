@@ -4,6 +4,7 @@ import { type FormEvent, type ReactNode, useRef, useState } from "react";
 import { ApiError, liveRefresh } from "./api.ts";
 import { type FoodMatch, foodMatchesQuery } from "./food-api.ts";
 import { GroceryBatchSection } from "./grocery-batch.tsx";
+import { GroceryOrders } from "./grocery-orders.tsx";
 import { clientId } from "./outbox-store.ts";
 import {
   type Decision,
@@ -327,6 +328,9 @@ export function PantryView({
             <TabsTrigger value="groceries" className={trigger}>
               Groceries
             </TabsTrigger>
+            <TabsTrigger value="orders" className={trigger}>
+              Orders
+            </TabsTrigger>
             <TabsTrigger value="requests" className={trigger}>
               Requests{" "}
               {open !== null && (
@@ -389,6 +393,21 @@ export function PantryView({
                   : []
               }
             />
+          </TabsContent>
+          <TabsContent value="orders" className={panel}>
+            {shown === "orders" && (
+              <GroceryOrders
+                key={person}
+                person={person}
+                online={online}
+                products={
+                  catalog?.state === "ready" &&
+                  catalog.generation === pantry.generation
+                    ? catalog.products
+                    : pantry.products
+                }
+              />
+            )}
           </TabsContent>
           <TabsContent value="requests" forceMount className={panel}>
             <Requests
