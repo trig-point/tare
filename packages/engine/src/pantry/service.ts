@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { Database } from "better-sqlite3";
 import { z } from "zod";
 import { scopeDatabase, writeTransaction } from "../db.ts";
-import { openGroceryCount } from "../grocery/store.ts";
+import { recoverFrozenPlans } from "../grocery/order-runner.ts";
+import { openSlotCount } from "../grocery/store.ts";
 import { createGrocyClient, type GrocyResult } from "../grocy/client.ts";
 import type { GrocyConfig } from "../grocy/config.ts";
 import { OperationError } from "../operations/registry.ts";
@@ -893,7 +894,7 @@ export function createPantryService({
       );
       return read(userId);
     },
-    reset(userId: number, replaced = false) {
+    reset(userId: number, replaced = false, browser = false) {
       authorize(userId);
       if (!config) return read(userId);
       const refused = writeTransaction(database, (scope) => {
@@ -901,17 +902,18 @@ export function createPantryService({
         const row = readConnection(database);
         if (!row) throw new Error("Pantry connection missing");
         if (!replaced && !row.reset_required && matches(row)) return false;
-        // Requests from any owner or generation may have reached Grocy, so all of them block.
-        // An execute in flight blocks too, and a replaced reset still stops it from claiming.
+        const active = groceryInFlight();
+        const now = clock.now().toISOString();
+        if (browser && !active) recoverFrozenPlans(scope, now, true);
+        // Requests from any owner or generation may have reached Grocy.
         if (
-          groceryInFlight() ||
+          active ||
           countUnresolvedRequests(database)?.unresolved ||
-          openGroceryCount(database)
+          openSlotCount(database)
         ) {
           if (replaced) saveConnection(database, { ...row, reset_required: 1 });
           return true;
         }
-        const now = clock.now().toISOString();
         cancelPendingRequests(database, { resolved_at: now, updated_at: now });
         clearProducts(database);
         clearBindings(database);

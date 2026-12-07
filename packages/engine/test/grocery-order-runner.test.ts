@@ -1,20 +1,29 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { TestContext } from "node:test";
-import { applyMigrations } from "../src/db.ts";
+import { createBackupJob } from "../src/backup.ts";
+import { applyMigrations, openDatabase } from "../src/db.ts";
 import { openRequestOverlaps } from "../src/grocery/flow.ts";
+import { confirmGroceryOrder } from "../src/grocery/order-freeze.ts";
 import { releaseFrozenPlan } from "../src/grocery/order-runner.ts";
+import { previewGroceryOrder } from "../src/grocery/order-snapshots.ts";
 import * as store from "../src/grocery/store.ts";
+import { recoverRequests } from "../src/pantry/requests.ts";
 import { closeReservedRequest } from "../src/queries/grocery/close-reserved-request.ts";
 import { parkPlanLines } from "../src/queries/grocery/park-plan-lines.ts";
 import { reopenLineAttachment } from "../src/queries/grocery/reopen-line-attachment.ts";
 import { reopenPlanLines } from "../src/queries/grocery/reopen-plan-lines.ts";
 import { settleFrozenLines } from "../src/queries/grocery/settle-frozen-lines.ts";
 import { stockSettledLines } from "../src/queries/grocery/stock-settled-lines.ts";
+import { markBackup } from "../src/queries/pantry/mark-backup.ts";
+import { mcpSession } from "./auth-support.ts";
 import { mappingHarness, storeKey } from "./support/grocery-mappings.ts";
 import * as order from "./support/grocery-order.ts";
 import { test } from "./support/hang-ceiling.ts";
-import { json } from "./support/pantry-fake.ts";
+import { grocy, json } from "./support/pantry-fake.ts";
 
 const now = "2026-01-01T00:00:00.000Z";
 const root = "/api/pantry/groceries/orders";
@@ -23,6 +32,7 @@ const max = "/objects/stock_log";
 const confirmed = (value: number) => ({ status: "confirmed" as const, value });
 const reservationRead = "AND mutation_id = ? LIMIT 1";
 const lineTable = "grocery_order_lines";
+const restoreClock = { now: () => new Date("2026-12-01T00:00:00Z") };
 
 async function fixture(
   context: TestContext,
@@ -119,6 +129,172 @@ test("a purchase settles once and can bind after a local failure", async (contex
   const plan = JSON.parse(request()?.request.plan ?? "null");
   await grocery.executeReserved(userId, { mutation_id: id(), plan });
   assert.deepEqual([states(), setup.count()], [["stocked2"], 2]);
+});
+
+test("a real backup holds open lines and invalidates approval after a retry", async (context) => {
+  const { database, grocery, userId, approve, pause, confirm } =
+    await fixture(context);
+  const approval = await approve();
+  const directory = mkdtempSync(join(tmpdir(), "tare-restore-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const backup = createBackupJob({
+    database,
+    directory,
+    keep: 1,
+    clock: restoreClock,
+  });
+  await backup.run({ signal: new AbortController().signal });
+  pause();
+  assert.equal((await confirm()).status, 200);
+  const [file] = readdirSync(directory);
+  assert.ok(file);
+  const restored = openDatabase(join(directory, file));
+  context.after(() => restored.close());
+  const reader = restored.database;
+  const before = store.currentNonce(reader);
+  reader.exec(
+    "CREATE TEMP TRIGGER interrupt BEFORE UPDATE ON grocery_order_lines BEGIN SELECT RAISE(ABORT, 'interrupted'); END",
+  );
+  assert.throws(() => recoverRequests(reader, restoreClock), /interrupted/);
+  assert.equal(store.currentNonce(reader), before);
+  reader.exec("DROP TRIGGER interrupt");
+  recoverRequests(reader, restoreClock);
+  const after = store.currentRestore(reader);
+  assert.notEqual(after.nonce, before);
+  recoverRequests(reader, { now: () => new Date("2026-12-02T00:00:00Z") });
+  assert.deepEqual(store.currentRestore(reader), after);
+  const setup = {
+    database: reader,
+    user_id: userId,
+    timezone: "UTC",
+    now,
+    grocery,
+    grocy,
+    options: {},
+    freezeEnabled: true,
+  };
+  await assert.rejects(confirmGroceryOrder(setup, approval), {
+    code: "grocery_snapshot_stale",
+  });
+  const { snapshot_id, waiting } = await previewGroceryOrder(setup, approval);
+  assert.equal(snapshot_id, null);
+  assert.equal(waiting[0]?.reason, "line_held");
+});
+
+test("restore tombstones unrequested work and owner decisions release held lines", async (context) => {
+  const { database, post, pause, confirm, states } = await fixture(context);
+  const ignored = { ...order.identity, source_order_id: "second-receipt" };
+  const key = { ...ignored, source_line_id: "line-0" };
+  await post("", {
+    ...order.orderPayload,
+    ...ignored,
+    lines: [order.orderLine(0), order.orderLine(1)],
+  });
+  await post("/lines/ignore", { ...key, expected_revision: 1 });
+  pause();
+  assert.equal((await confirm()).status, 200);
+  assert.equal(store.openSlotCount(database), 1);
+  markBackup(database);
+  recoverRequests(database, restoreClock);
+  const freezes = database.prepare("SELECT state FROM grocery_freezes");
+  assert.equal(freezes.pluck().get(), "released");
+  assert.deepEqual(states(), ["held3", "ignored2", "held2"]);
+  const unignored = await post("/lines/unignore", {
+    ...key,
+    expected_revision: 2,
+  });
+  assert.equal(unignored.body.lines[0]?.state, "held");
+  const reconcile = async (
+    decision: string,
+    index: number,
+    version: number,
+  ) => {
+    const identity = version === 1 ? order.identity : ignored;
+    const reply = await post("/lines/reconcile", {
+      ...identity,
+      source_line_id: `line-${index}`,
+      expected_revision: version,
+      expected_line_revision: index === 0 ? 3 : 2,
+      decision,
+    });
+    return reply.body.lines[index]?.state;
+  };
+  assert.equal(await reconcile("reopen", 0, 1), "open");
+  assert.equal(await reconcile("mark_stocked", 0, 3), "stocked");
+  assert.equal(await reconcile("ignore", 1, 4), "ignored");
+});
+
+test("a restored confirmed purchase waits for an owner decision", async (context) => {
+  const setup = await fixture(context);
+  const { database, grocery, userId, request, id, post, states } = setup;
+  database.exec(
+    "CREATE TEMP TRIGGER block_binding BEFORE UPDATE ON pantry_bindings BEGIN SELECT RAISE(IGNORE); END",
+  );
+  await setup.stock();
+  database.exec("DROP TRIGGER block_binding");
+  markBackup(database);
+  recoverRequests(database, restoreClock);
+  const plan = JSON.parse(request()?.request.plan ?? "null");
+  const reply = await grocery.executeReserved(userId, {
+    mutation_id: id(),
+    plan,
+  });
+  assert.deepEqual(
+    [reply.request?.stopped, states()],
+    ["grocery_connection_changed", ["needs_attention2"]],
+  );
+  const abandoned = await post("/reserved/abandon", {
+    mutation_id: randomUUID(),
+    request_mutation_id: id(),
+  });
+  assert.deepEqual(
+    [abandoned.status, request()?.request.state, states(), setup.count()],
+    [200, "abandoned", ["held3"], 2],
+  );
+});
+
+test("plain restart releases an unrequested freeze with the same nonce", async (context) => {
+  const { pause, confirm, database, states } = await fixture(context);
+  pause();
+  assert.equal((await confirm()).status, 200);
+  const before = store.currentRestore(database);
+  recoverRequests(database, restoreClock);
+  assert.deepEqual(
+    [states(), store.currentRestore(database)],
+    [["open3"], before],
+  );
+});
+
+test("only the browser can release reserved work as part of reset", async (context) => {
+  const setup = await fixture(context, "attached");
+  const { database, admin, userId, states, request, routes } = setup;
+  setup.grocery.saveMapping(userId, await setup.complete());
+  const deferred = setup.pause();
+  assert.equal((await setup.confirm()).status, 200);
+  deferred.mock.restore();
+  routes[max] = new Response(null, { status: 503 });
+  await setup.run();
+  assert.equal(request()?.request.state, "open");
+  const agent = await mcpSession(context, setup, userId);
+  const reset = { replaced: true };
+  const refused = await agent.callTool({
+    name: "reset_pantry_connection",
+    arguments: reset,
+  });
+  assert.deepEqual([refused.isError, states()], [true, ["frozen4"]]);
+  assert.equal(
+    (await json(admin, "/api/pantry/connection/reset", reset)).status,
+    200,
+  );
+  assert.deepEqual(
+    [request()?.request.state, states()],
+    ["abandoned", ["open5"]],
+  );
+  const cleared = database.prepare(`SELECT
+    (SELECT count(*) FROM grocery_mappings) +
+    (SELECT count(*) FROM grocery_line_attachments) +
+    (SELECT count(*) FROM grocery_staged_setups)`);
+  assert.equal(cleared.pluck().get(), 0);
 });
 
 test("uncertain adds stay held while independent plans stock", async (context) => {

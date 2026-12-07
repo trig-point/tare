@@ -11,10 +11,13 @@ import { abandonSteps } from "../queries/grocery/abandon-steps.ts";
 import { adoptStep } from "../queries/grocery/adopt-step.ts";
 import { bumpRestoredBatches } from "../queries/grocery/bump-restored-batches.ts";
 import { claimStep } from "../queries/grocery/claim-step.ts";
+import { closeRestoredOrderRequests } from "../queries/grocery/close-restored-order-requests.ts";
 import { countFrozenUnrequested } from "../queries/grocery/count-frozen-unrequested.ts";
 import { countOpen } from "../queries/grocery/count-open.ts";
 import { finalizeStep } from "../queries/grocery/finalize-step.ts";
+import { holdPlanLines } from "../queries/grocery/hold-plan-lines.ts";
 import { holdRestoredBatchLines } from "../queries/grocery/hold-restored-batch-lines.ts";
+import { holdRestoredOrderLines } from "../queries/grocery/hold-restored-order-lines.ts";
 import { insertBindingAbsent } from "../queries/grocery/insert-binding-absent.ts";
 import { insertDecision } from "../queries/grocery/insert-decision.ts";
 import { insertRequest } from "../queries/grocery/insert-request.ts";
@@ -29,6 +32,8 @@ import { readNonce } from "../queries/grocery/read-nonce.ts";
 import { readRequest } from "../queries/grocery/read-request.ts";
 import { readRequestById } from "../queries/grocery/read-request-by-id.ts";
 import { recoverSteps } from "../queries/grocery/recover-steps.ts";
+import { releaseInactiveFreeze } from "../queries/grocery/release-inactive-freeze.ts";
+import { releaseRestoredFreezes } from "../queries/grocery/release-restored-freezes.ts";
 import { replaceBinding } from "../queries/grocery/replace-binding.ts";
 import { reserveTransaction } from "../queries/grocery/reserve-transaction.ts";
 import { rotateNonce } from "../queries/grocery/rotate-nonce.ts";
@@ -36,6 +41,7 @@ import { setRequestState } from "../queries/grocery/set-request-state.ts";
 import { settleFrozenLines } from "../queries/grocery/settle-frozen-lines.ts";
 import { stampRestoreTime } from "../queries/grocery/stamp-restore-time.ts";
 import { stockSettledLines } from "../queries/grocery/stock-settled-lines.ts";
+import { clearOrderPreviews } from "../queries/pantry/clear-order-previews.ts";
 import { readConnection } from "../queries/pantry/read-connection.ts";
 import { selectFood } from "../queries/select-food.ts";
 import { batchBindingToken } from "./batch-binding.ts";
@@ -44,7 +50,7 @@ import {
   type BatchFence,
   renewGroceryBatchLease,
 } from "./batch-lease.ts";
-import { frozenPlanLive } from "./order-runner.ts";
+import { frozenPlanLive, recoverFrozenPlans } from "./order-runner.ts";
 import { isRunnerId } from "./reserved-ids.ts";
 
 type Clock = { now(): Date };
@@ -335,6 +341,11 @@ export function finalizeGroceryStep(
       const database = scopeDatabase(scope);
       const now = clock.now().toISOString();
       const request = readRequestById(database, { id: claim.request_id });
+      if (
+        !request ||
+        readConnection(database)?.generation !== request.generation
+      )
+        throw new StaleClaim();
       const linked =
         request !== null &&
         isRunnerId(request.mutation_id) &&
@@ -395,6 +406,7 @@ function decide(
     requestId: number;
     stepNumber: number | null;
     kind: "adopt" | "abandon" | "bind";
+    reserved?: boolean;
     fence?: BatchFence;
     fields: (string | number | null)[];
   },
@@ -417,8 +429,15 @@ function decide(
     const reservedDecision = isRunnerId(key.mutation_id);
     const reservedRequest = !!request && isRunnerId(request.mutation_id);
     if (
-      reservedDecision !== reservedRequest ||
-      (reservedDecision && decision.kind !== "bind")
+      decision.reserved
+        ? !reservedRequest ||
+          reservedDecision ||
+          decision.kind === "bind" ||
+          !readFreezePlan(database, { runner_id: request.mutation_id }).some(
+            (plan) => plan.user_id === decision.userId,
+          )
+        : reservedDecision !== reservedRequest ||
+          (reservedDecision && decision.kind !== "bind")
     )
       throw new OperationError(409, "grocery_reserved");
     if (request) {
@@ -472,6 +491,7 @@ export function adoptGroceryStep(
     mutationId: string;
     requestId: number;
     fence?: BatchFence;
+    reserved?: boolean;
     number: number;
     restoreNonce: string;
     proof:
@@ -530,6 +550,12 @@ export function adoptGroceryStep(
         { state: "binding_pending", now },
         { id: request.id, expected_state: "open" },
       );
+      if (input.reserved)
+        settleFrozenLines(
+          database,
+          { now },
+          { runner_id: request.mutation_id },
+        );
       return "binding_pending";
     },
   );
@@ -546,6 +572,7 @@ export function abandonGrocery(
     userId: number;
     mutationId: string;
     requestId: number;
+    reserved?: boolean;
   },
   clock: Clock,
 ) {
@@ -557,6 +584,12 @@ export function abandonGrocery(
       if (!abandonRequest(database, { now }, { id: request.id }).length)
         throw new OperationError(409, "grocery_not_abandonable");
       abandonSteps(database, { now }, { request_id: request.id });
+      if (input.reserved) {
+        const runner_id = request.mutation_id;
+        holdPlanLines(database, { now }, { runner_id });
+        const [plan] = readFreezePlan(database, { runner_id });
+        if (plan) releaseInactiveFreeze(database, { id: plan.freeze_id });
+      }
       return "abandoned";
     },
   );
@@ -604,7 +637,12 @@ export function bindGrocery(
         throw new OperationError(403, "forbidden");
       if (request.state !== "binding_pending")
         throw new OperationError(409, "grocery_not_binding");
-      if (!live(database, request, input.restoreNonce))
+      // A restored order purchase needs an owner decision even when the runner has the current nonce.
+      if (
+        !live(database, request, input.restoreNonce) ||
+        (isRunnerId(request.mutation_id) &&
+          request.restore_nonce !== input.restoreNonce)
+      )
         throw new OperationError(409, "grocery_connection_changed");
       const added = listSteps(database, { request_id: request.id }).find(
         (step) => step.kind === "stock_add",
@@ -667,10 +705,17 @@ export const groceryBinding = (database: Database, request: GroceryRequest) =>
 export function recoverGroceries(scope: WriteScope, now: string) {
   const database = scopeDatabase(scope);
   recoverSteps(database, { now });
+  if (!stampRestoreTime(database, { now }).changes) {
+    recoverFrozenPlans(scope, now);
+    return;
+  }
   rotateNonce(database, { nonce: randomUUID().replaceAll("-", "") });
   holdRestoredBatchLines(database);
   bumpRestoredBatches(database);
-  stampRestoreTime(database, { now });
+  closeRestoredOrderRequests(database, { now });
+  holdRestoredOrderLines(database, { now });
+  releaseRestoredFreezes(database);
+  clearOrderPreviews(database);
 }
 
 export const openGroceryCount = (database: Database) =>

@@ -5,5 +5,5 @@ AND NOT EXISTS (SELECT 1 FROM grocery_requests WHERE mutation_id = plan.runner_i
 AND EXISTS (
   SELECT 1 FROM grocery_freeze_lines AS frozen JOIN grocery_order_lines AS line ON line.id = frozen.line_id
   WHERE frozen.freeze_id = plan.freeze_id AND frozen.plan_number = plan.number
-    AND line.state = 'frozen' AND line.revision = frozen.line_revision
+    AND line.state IN ('frozen', 'needs_attention', 'binding_pending') AND line.revision = frozen.line_revision
 );

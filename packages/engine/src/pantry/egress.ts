@@ -42,6 +42,10 @@ const groceryOperations = [
   "confirm_grocery_line_stock_unit",
   "confirm_grocery_order",
   "read_reserved_grocery",
+  "read_reserved_grocery_request",
+  "adopt_reserved_grocery_step",
+  "abandon_reserved_grocery",
+  "reconcile_grocery_order_line",
 ];
 export const isGroceryOperation = (name: string) =>
   groceryOperations.includes(name);
