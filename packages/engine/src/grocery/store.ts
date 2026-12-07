@@ -76,6 +76,7 @@ export type StepClaim = {
   number: number;
   kind: StepKind;
   claim_token: string;
+  stock_marker: string | null;
 };
 export type StepResult =
   | GrocyResult<number>
@@ -249,8 +250,7 @@ export function insertGroceryRequest(
 }
 
 /**
- * Claims the next step for one send. A stock add must carry the product and the stock_log
- * maximum proved just before, stored with the claim. Null means the step is not claimable.
+ * A stock add's claim commits its marker before dispatch so a backup can recover the receipt.
  */
 export function claimGroceryStep(
   database: Database,
@@ -287,6 +287,7 @@ export function claimGroceryStep(
         claim_token: randomUUID(),
         product_id: add?.product_id ?? null,
         stock_log_max: add?.stock_log_max ?? null,
+        stock_marker: add ? `tare-${randomUUID()}` : null,
         now: now.toISOString(),
       },
       step,

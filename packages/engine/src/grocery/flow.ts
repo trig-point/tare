@@ -12,11 +12,7 @@ import {
   ownedFoodInput,
   ownedFoodValues,
 } from "../foods/create.ts";
-import {
-  type GrocyFailure,
-  type GrocyResult,
-  grocyDeadlineMs,
-} from "../grocy/client.ts";
+import type { GrocyFailure, GrocyResult } from "../grocy/client.ts";
 import type { GrocyConfig } from "../grocy/config.ts";
 import {
   type createGroceryClient,
@@ -32,7 +28,6 @@ import { readDecision } from "../queries/grocery/read-decision.ts";
 import { readRequestById } from "../queries/grocery/read-request-by-id.ts";
 import { readConnection } from "../queries/pantry/read-connection.ts";
 import { selectFood } from "../queries/select-food.ts";
-import { vendorSignal } from "../sources/vendor-request.ts";
 import { groceryBarcode } from "./barcode.ts";
 import { assertGroceryRequestAccess, type BatchFence } from "./batch-lease.ts";
 import { grocyRead, runGrocy } from "./grocy-reads.ts";
@@ -632,7 +627,8 @@ export function createGroceryService({
         food_id: found.request.food_id,
         generation: found.request.generation,
         steps: found.steps.map(
-          ({ product_id, stock_log_max, updated_at, ...step }) => step,
+          ({ product_id, stock_log_max, stock_marker, updated_at, ...step }) =>
+            step,
         ),
         stopped,
         candidates,
@@ -730,6 +726,7 @@ export function createGroceryService({
     plan: Plan,
     kind: store.StepKind,
     steps: Steps,
+    stockMarker: string | null,
     options?: OperationOptions,
   ) {
     const unitId = resolved(plan, steps, "unit");
@@ -761,7 +758,13 @@ export function createGroceryService({
         },
         options,
       );
-    return client.addStock(owner, productId, addOf(plan, locationId), options);
+    if (!stockMarker) throw new Error("Stock add claim is missing its marker");
+    return client.addStock(
+      owner,
+      productId,
+      { ...addOf(plan, locationId), note: stockMarker },
+      options,
+    );
   }
 
   function checkDependency<Value>(
@@ -929,7 +932,13 @@ export function createGroceryService({
         fence,
       );
       if (!claim) return "grocery_step_not_claimable";
-      const result = await send(plan, kind, found.steps, options);
+      const result = await send(
+        plan,
+        kind,
+        found.steps,
+        claim.stock_marker,
+        options,
+      );
       if (!store.finalizeGroceryStep(database, claim, result, clock))
         return "grocery_claim_lost";
       if (result?.status !== "confirmed")
@@ -1144,8 +1153,7 @@ export function createGroceryService({
         !!rows &&
         (!restoredPurchase || target.transaction_id === proof.transaction_id) &&
         target.product_id === productId &&
-        target.stock_log_max !== null &&
-        rows.every((row) => row.id > (target.stock_log_max ?? Infinity)) &&
+        rows.every((row) => row.id > (target.stock_log_max ?? 0)) &&
         purchaseMatches(rows, productId, addOf(plan, locationId));
     } else if (target.kind === "unit" && "create" in plan.unit) {
       const unit = await maybe(client.unit(owner, objectId, options));
@@ -1210,49 +1218,6 @@ export function createGroceryService({
         throw error;
       }
     };
-    if (
-      target?.kind === "stock_add" &&
-      target.product_id &&
-      target.stock_log_max !== null
-    ) {
-      const signal = vendorSignal(options, grocyDeadlineMs);
-      const readOptions = { ...options, signal };
-      const seen = new Set<string>();
-      const transaction_ids: string[] = [];
-      let after = target.stock_log_max;
-      while (!signal.aborted) {
-        const page = await client.purchasesAfter(
-          owner,
-          target.product_id,
-          after,
-          10,
-          readOptions,
-        );
-        if (page?.status !== "ok") break;
-        try {
-          for (const { transaction_id } of page.value.rows) {
-            if (seen.has(transaction_id)) continue;
-            seen.add(transaction_id);
-            if (await matches({ transaction_id }, readOptions))
-              transaction_ids.push(transaction_id);
-          }
-        } catch (error) {
-          if (
-            error instanceof OperationError &&
-            error.code === "pantry_read_failed"
-          )
-            break;
-          throw error;
-        }
-        if (signal.aborted) break;
-        if (page.value.complete)
-          return { object_ids: [], transaction_ids, complete: true };
-        const last = page.value.rows.at(-1);
-        if (!last) break;
-        after = last.id;
-      }
-      return { object_ids: [], transaction_ids, complete: false };
-    }
     const { unit, location, product, barcode } = plan;
     let objects: { id: number }[] = [];
     if (target?.kind === "unit" && "create" in unit)
@@ -1274,6 +1239,18 @@ export function createGroceryService({
       transaction_ids: [],
       complete: true,
     };
+  }
+
+  async function batchPurchase(
+    userId: number,
+    marker: string,
+    options: OperationOptions,
+  ) {
+    admit(userId);
+    const read = await client.purchaseByMarker(owner, marker, options);
+    if (read?.status !== "ok")
+      throw new OperationError(409, "grocery_purchase_read_retry");
+    return read.value[0] ?? null;
   }
 
   function adoptBatchProof(
@@ -1567,6 +1544,8 @@ export function createGroceryService({
       const plan = groceryPlan.parse(JSON.parse(found.request.plan));
       return track(verify(plan, found.steps, proof.number, proof, options));
     },
+    batchPurchase: (...args: Parameters<typeof batchPurchase>) =>
+      track(batchPurchase(...args)),
     adoptBatchProof,
     bindBatchPurchase: (
       scope: WriteScope,

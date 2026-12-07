@@ -17,7 +17,9 @@ import { insertBatchLine } from "../queries/grocery/insert-batch-line.ts";
 import { listBatchLines } from "../queries/grocery/list-batch-lines.ts";
 import { listBatchReservations } from "../queries/grocery/list-batch-reservations.ts";
 import { listSteps } from "../queries/grocery/list-steps.ts";
+import { markPurchaseUnverified } from "../queries/grocery/mark-purchase-unverified.ts";
 import { readBindingToken } from "../queries/grocery/read-binding-token.ts";
+import { readRequestById } from "../queries/grocery/read-request-by-id.ts";
 import { redraftBatchLine } from "../queries/grocery/redraft-batch-line.ts";
 import { removeBatchLine } from "../queries/grocery/remove-batch-line.ts";
 import { revokeBatchLease } from "../queries/grocery/revoke-batch-lease.ts";
@@ -40,7 +42,11 @@ import {
   stockIntentSchema,
 } from "./batch-lines.ts";
 import { groceryInput, groceryPlan, openRequestOverlaps } from "./flow.ts";
-import { currentRestore, type readGrocery } from "./store.ts";
+import {
+  currentRestore,
+  groceryRequestIsCurrent,
+  type readGrocery,
+} from "./store.ts";
 
 const {
   amount,
@@ -762,18 +768,21 @@ export function endGroceryBatch(
     );
     if (
       input.action === "close"
-        ? reservations.some(
-            ({ line_number, request_id }) =>
-              request_id !== null &&
-              lines.some(
-                ({ number, restore_hold }) =>
-                  number === line_number && restore_hold,
-              ) &&
+        ? open.some(({ request_id }) => {
+            if (request_id === null) return false;
+            const request = readRequestById(database, { id: request_id });
+            return (
+              request &&
+              connection(database, input) &&
+              groceryRequestIsCurrent(database, request, restore.nonce) &&
               listSteps(database, { request_id }).some(
-                ({ kind, state }) =>
-                  kind === "stock_add" && state === "uncertain",
-              ),
-          )
+                ({ kind, state, stock_marker }) =>
+                  kind === "stock_add" &&
+                  state === "uncertain" &&
+                  stock_marker !== null,
+              )
+            );
+          })
         : open.length || lines.some(({ state }) => state === "executing")
     )
       busy();
@@ -799,6 +808,7 @@ export function endGroceryBatch(
             !abandonRequest(database, { now }, { id: request_id }).length
           )
             busy();
+          markPurchaseUnverified(database, { request_id });
           abandonSteps(database, { now }, { request_id });
         }
       }

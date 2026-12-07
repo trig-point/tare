@@ -285,7 +285,6 @@ export function createGroceryClient(dependencies: GrocyDependencies) {
       productId: number,
       afterId: number,
       limit: number,
-      call?: VendorRequest,
     ) =>
       request(
         userId,
@@ -320,6 +319,40 @@ export function createGroceryClient(dependencies: GrocyDependencies) {
           Number.isSafeInteger(limit) &&
           limit > 0 &&
           limit <= 100,
+      ),
+    purchaseByMarker: (userId: number, marker: string, call?: VendorRequest) =>
+      request(
+        userId,
+        `/objects/stock_log?${query([`note=${marker}`, "transaction_type=purchase", "undone=0"], "id:asc", 2)}`,
+        z
+          .array(
+            groceryStockLogSchema
+              .pick({
+                transaction_id: true,
+                product_id: true,
+                transaction_type: true,
+                undone: true,
+              })
+              .extend({ note: z.literal(marker) })
+              .refine(
+                (row) =>
+                  row.transaction_type === "purchase" && row.undone === 0,
+              ),
+          )
+          .refine((rows) =>
+            rows.every(
+              (row) =>
+                row.transaction_id === rows[0]?.transaction_id &&
+                row.product_id === rows[0]?.product_id,
+            ),
+          )
+          .transform((rows) =>
+            rows.map(({ transaction_id, product_id }) => ({
+              transaction_id,
+              product_id,
+            })),
+          ),
+        /^tare-[0-9a-f-]{36}$/.test(marker),
         undefined,
         call,
       ),
@@ -513,7 +546,7 @@ export function createGroceryClient(dependencies: GrocyDependencies) {
     addStock: (
       userId: number,
       productId: number,
-      add: AddStock,
+      add: AddStock & { note?: string },
       call?: VendorRequest,
     ) =>
       request(
@@ -540,6 +573,7 @@ export function createGroceryClient(dependencies: GrocyDependencies) {
             purchased_date: add.purchased_date,
             location_id: add.location_id,
             transaction_type: "purchase",
+            note: add.note,
           },
           // Grocy 4.7.1 StockService.php:118 throws this before any write.
           refused: new Set(["Product does not exist or is inactive"]),

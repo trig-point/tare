@@ -6,7 +6,7 @@ import {
   type OperationOptions,
 } from "../operations/registry.ts";
 import { closeBatchLine } from "../queries/grocery/close-batch-line.ts";
-import { holdBatchLine } from "../queries/grocery/hold-batch-line.ts";
+import { markPurchaseUnverified } from "../queries/grocery/mark-purchase-unverified.ts";
 import { readBatchLinePlans } from "../queries/grocery/read-batch-line-plans.ts";
 import { retireBatchRequest } from "../queries/grocery/retire-batch-request.ts";
 import { updateBatchHeader } from "../queries/grocery/update-batch-header.ts";
@@ -58,7 +58,7 @@ export const recoveryOutput = z.strictObject({
   outcome: z
     .enum([
       "adopted",
-      "held",
+      "not_verified",
       "cancelled",
       "purchased_unbound",
       "finished",
@@ -98,17 +98,21 @@ function checkedLine(database: Database, input: Input) {
   const uncertain = request?.steps.find(({ state }) => state === "uncertain");
   const current =
     request &&
+    request.request.url === input.config.url &&
+    request.request.username === input.config.username &&
     groceryRequestIsCurrent(database, request.request, currentNonce(database));
-  const heldPurchase =
-    !!line.restore_hold &&
-    stock?.state === "uncertain" &&
-    stock.stock_log_max !== null;
+  const uncertainPurchase = stock?.state === "uncertain";
+  const marker =
+    current && request.request.state === "open" && uncertainPurchase
+      ? stock.stock_marker
+      : null;
+  const notVerified = uncertainPurchase && !marker;
   const noPurchase =
     stock?.state === "rejected"
       ? "rejected"
       : stock?.state === "pending" &&
-          (stock.stock_log_max === null || stock.reason !== null)
-        ? stock.stock_log_max === null
+          (stock.stock_marker === null || stock.reason !== null)
+        ? stock.stock_marker === null
           ? "unclaimed"
           : "not_sent"
         : null;
@@ -117,7 +121,7 @@ function checkedLine(database: Database, input: Input) {
     if (
       request.request.state === "open" &&
       uncertain &&
-      (uncertain.kind !== "stock_add" || uncertain.stock_log_max !== null)
+      (uncertain.kind !== "stock_add" || marker)
     )
       actions.push("candidates", "adopt");
     if (request.request.state === "binding_pending" && purchased)
@@ -125,24 +129,22 @@ function checkedLine(database: Database, input: Input) {
   }
   if (
     (line.state === "executing" || line.restore_hold) &&
-    !request?.steps.some(({ state }) => state === "sending") &&
-    (!heldPurchase || (current && request.request.state === "open"))
-  ) {
+    !request?.steps.some(({ state }) => state === "sending")
+  )
     actions.push("abandon");
-    if (
-      batch.connection === "current" &&
-      !line.restore_hold &&
-      noPurchase &&
-      !uncertain &&
-      !plans.some(
-        ({ state, predecessors }) =>
-          state !== "finished" &&
-          state !== "cancelled" &&
-          (JSON.parse(predecessors) as number[]).includes(line.number),
-      )
-    )
-      actions.push("redraft");
-  }
+  const canRedraft =
+    actions.includes("abandon") &&
+    batch.connection === "current" &&
+    !line.restore_hold &&
+    !purchased &&
+    (marker || (noPurchase && !uncertain)) &&
+    !plans.some(
+      ({ state, predecessors }) =>
+        state !== "finished" &&
+        state !== "cancelled" &&
+        (JSON.parse(predecessors) as number[]).includes(line.number),
+    );
+  if (canRedraft) actions.push("redraft");
   const step =
     uncertain && actions.includes("adopt")
       ? { number: uncertain.number, kind: uncertain.kind }
@@ -155,7 +157,8 @@ function checkedLine(database: Database, input: Input) {
     actions,
     noPurchase,
     step,
-    heldPurchase,
+    marker,
+    notVerified,
   };
 }
 
@@ -166,8 +169,30 @@ export async function recoverBatchLine(database: Database, input: Input) {
     snapshot: readGroceryBatch(database, input),
     recovery,
   });
+  const { marker, actions, step, request, purchased } = before;
+  if (decision.action !== "candidates" && !actions.includes(decision.action))
+    throw locked();
+  const purchase =
+    marker && decision.action !== "retry_binding"
+      ? await grocery.batchPurchase(input.userId, marker, input.options)
+      : null;
   if (decision.action === "candidates") {
-    const { actions, step, request, purchased } = before;
+    if (marker) {
+      if (checkedLine(database, input).marker !== marker) throw locked();
+      return finish({
+        actions: actions.filter((action) =>
+          purchase
+            ? action !== "abandon" && action !== "redraft"
+            : action !== "adopt",
+        ),
+        step,
+        candidates: {
+          object_ids: [],
+          transaction_ids: purchase ? [purchase.transaction_id] : [],
+          complete: true,
+        },
+      });
+    }
     if (request && step) {
       const candidates = await grocery.batchCandidates(
         input.userId,
@@ -179,48 +204,35 @@ export async function recoverBatchLine(database: Database, input: Input) {
       return finish({ actions, step, candidates });
     }
     const outcome =
-      purchased && request?.request.state === "abandoned"
-        ? "purchased_unbound"
-        : undefined;
+      before.notVerified || before.stock?.reason === "not_verified"
+        ? "not_verified"
+        : purchased && request?.request.state === "abandoned"
+          ? "purchased_unbound"
+          : undefined;
     return finish({ actions, step, candidates: null, outcome });
   }
 
-  if (!before.actions.includes(decision.action)) throw locked();
-  const abandonCandidates =
-    decision.action === "abandon" &&
-    before.heldPurchase &&
-    before.request &&
-    before.stock
-      ? await grocery.batchCandidates(
-          input.userId,
-          before.request,
-          before.stock.number,
-          input.options,
-        )
-      : null;
   if (
-    abandonCandidates &&
-    (!abandonCandidates.complete || abandonCandidates.transaction_ids.length)
-  ) {
-    checkedLine(database, input);
-    if (input.options.unsafeEgress(JSON.stringify(abandonCandidates)))
-      throw new OperationError(503, "pantry_response_withheld");
-    throw new OperationError(
-      409,
-      abandonCandidates.complete
-        ? "grocery_line_locked"
-        : "grocery_purchase_read_retry",
-      {},
-      abandonCandidates.transaction_ids,
-    );
-  }
+    purchase &&
+    (decision.action === "abandon" || decision.action === "redraft")
+  )
+    throw locked();
   const verify = async () => {
     if (decision.action !== "adopt") return null;
-    if (!before.request || before.step?.number !== decision.number)
-      throw locked();
+    if (!request || step?.number !== decision.number) throw locked();
+    if (marker) {
+      if (
+        !purchase ||
+        !("transaction_id" in decision) ||
+        purchase.transaction_id !== decision.transaction_id ||
+        purchase.product_id !== before.stock?.product_id
+      )
+        throw new OperationError(409, "grocery_proof_mismatch");
+      return purchase;
+    }
     return grocery.verifyBatchProof(
       input.userId,
-      before.request,
+      request,
       decision,
       input.options,
     );
@@ -239,13 +251,14 @@ export async function recoverBatchLine(database: Database, input: Input) {
       const {
         key,
         request,
-        stock,
         purchased,
         actions,
         noPurchase,
-        heldPurchase,
+        marker: currentMarker,
+        notVerified,
       } = checkedLine(scopeDatabase(scope), input);
-      if (!actions.includes(decision.action)) throw locked();
+      if (!actions.includes(decision.action) || currentMarker !== marker)
+        throw locked();
       const mutationId = request?.request.mutation_id;
       const update = (result: Recovery) => {
         updateBatchHeader(database, { state: "active" }, key);
@@ -265,22 +278,9 @@ export async function recoverBatchLine(database: Database, input: Input) {
         });
         if ("object_id" in proof) return update({ outcome: "adopted" });
       }
-      if (
-        decision.action === "abandon" &&
-        stock?.state === "uncertain" &&
-        stock.stock_log_max !== null
-      ) {
-        if (!heldPurchase) {
-          if (!holdBatchLine(database, key).changes) throw locked();
-          return update({ outcome: "held" });
-        }
-        if (
-          !abandonCandidates ||
-          stock.stock_log_max !== before.stock?.stock_log_max
-        )
-          throw locked();
-      }
       if (decision.action === "abandon" || decision.action === "redraft") {
+        if (notVerified && request)
+          markPurchaseUnverified(database, { request_id: request.request.id });
         if (request && request.request.state !== "completed")
           abandonGrocery(
             database,
@@ -295,12 +295,13 @@ export async function recoverBatchLine(database: Database, input: Input) {
             scope,
           );
         if (decision.action === "redraft") {
-          if (!request || !noPurchase) throw locked();
+          const proof = currentMarker ? "marker_absent" : noPurchase;
+          if (!request || !proof) throw locked();
           redraftRecoveredLine(
             database,
             key,
             request,
-            noPurchase,
+            proof,
             input,
             input.options.unsafeEgress,
           );
@@ -324,7 +325,13 @@ export async function recoverBatchLine(database: Database, input: Input) {
         decision.action === "abandon" &&
         purchased &&
         request?.request.state !== "completed";
-      return update({ outcome: unbound ? "purchased_unbound" : state });
+      return update({
+        outcome: unbound
+          ? "purchased_unbound"
+          : notVerified
+            ? "not_verified"
+            : state,
+      });
     });
     return finish(recovery);
   } finally {

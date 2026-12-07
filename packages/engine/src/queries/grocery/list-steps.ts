@@ -11,6 +11,7 @@ export type ListStepsResult = {
   reason: string | null;
   product_id: number | null;
   stock_log_max: number | null;
+  stock_marker: string | null;
   object_id: number | null;
   transaction_id: string | null;
   updated_at: string;
@@ -21,7 +22,7 @@ export function listSteps(
   params: ListStepsParams,
 ): ListStepsResult[] {
   const sql = `
-	SELECT number, kind, state, reason, product_id, stock_log_max, object_id, transaction_id, updated_at FROM grocery_steps WHERE request_id = ? ORDER BY number;
+	SELECT number, kind, state, reason, product_id, stock_log_max, stock_marker, object_id, transaction_id, updated_at FROM grocery_steps WHERE request_id = ? ORDER BY number;
 	
 	`;
   const rows = db.prepare(sql).raw(true).all([params.request_id]);
@@ -37,9 +38,10 @@ function mapArrayToListStepsResult(data: any) {
     reason: data[3],
     product_id: data[4],
     stock_log_max: data[5],
-    object_id: data[6],
-    transaction_id: data[7],
-    updated_at: data[8],
+    stock_marker: data[6],
+    object_id: data[7],
+    transaction_id: data[8],
+    updated_at: data[9],
   };
   return result;
 }

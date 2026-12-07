@@ -134,7 +134,6 @@ export type GrocyFailure = {
   reason: Reason;
   httpStatus?: number;
 };
-export const grocyDeadlineMs = 30_000;
 export type GrocyResult<Value> =
   | { status: "ok" | "confirmed"; value: Value }
   | GrocyFailure;
@@ -194,7 +193,7 @@ export function createGrocyTransport({
     const timer = setTimeout(() => {
       reason = "timeout";
       controller.abort();
-    }, grocyDeadlineMs);
+    }, 30_000);
     try {
       const url = new URL(`${config.url}${path}`);
       const payload = write && JSON.stringify(write.body);
