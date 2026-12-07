@@ -122,6 +122,64 @@ export async function changeGroceryBatch(
   );
 }
 
+const recoverySchema = z.object({
+  actions: z
+    .array(
+      z.enum(["candidates", "adopt", "retry_binding", "abandon", "redraft"]),
+    )
+    .optional(),
+  step: z.object({ number: id, kind: z.string() }).nullish(),
+  candidates: z
+    .object({
+      object_ids: z.array(id),
+      transaction_ids: z.array(z.string()),
+      complete: z.boolean(),
+    })
+    .nullish(),
+  stopped: z.string().optional(),
+  outcome: z
+    .enum([
+      "adopted",
+      "not_verified",
+      "cancelled",
+      "purchased_unbound",
+      "finished",
+      "redrafted",
+    ])
+    .optional(),
+});
+
+export type GroceryRecovery = z.infer<typeof recoverySchema>;
+export type GroceryRecoveryDecision =
+  | { action: "candidates" | "retry_binding" }
+  | { action: "abandon" | "redraft"; mutation_id: string }
+  | ({ action: "adopt"; mutation_id: string; number: number } & (
+      | { object_id: number }
+      | { transaction_id: string }
+    ));
+
+export async function recoverGroceryLine(
+  batch: GroceryBatch,
+  line: GroceryLine,
+  decision: GroceryRecoveryDecision,
+) {
+  const response = await api(`${path}/recovery`, {
+    method: "POST",
+    signal: AbortSignal.timeout(mutationTimeoutMs),
+    body: JSON.stringify({
+      batch_id: batch.id,
+      batch_revision: batch.revision,
+      line: line.number,
+      line_revision: line.revision,
+      decision,
+    }),
+  });
+  return {
+    batch: parseBatch(response),
+    recovery: z.object({ recovery: recoverySchema }).parse(response).recovery,
+  };
+}
+
 export function scanGroceryLine(
   batch: GroceryBatch,
   line: GroceryLine,
