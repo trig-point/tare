@@ -24,8 +24,14 @@ import "fake-indexeddb/auto";
 import { test } from "./support.mts";
 import "./tsx.mts";
 
-const { AddFood, addFoodSearchQuery, OnlineMiss, QuickAdd, searchChoices } =
-  await import("../src/add-food.tsx");
+const {
+  AddFood,
+  addFoodSearchQuery,
+  OnlineMiss,
+  QuickAdd,
+  saveNewFood,
+  searchChoices,
+} = await import("../src/add-food.tsx");
 const onlineFood = {
   source_food_id: 7,
   source: "usda" as const,
@@ -458,4 +464,65 @@ test("add food looks up the value from a formatted scan", async (context) => {
   assert.deepEqual(JSON.parse(String(options?.body)), {
     barcode: "2001234567893",
   });
+});
+
+test("new food saves, logs one serving and is searchable by name", async (context) => {
+  const { admin } = await twoUsers(context, "fallback");
+  context.mock.method(globalThis, "fetch", admin.request);
+  const store = await openOutboxStore({
+    name: `new-food-${crypto.randomUUID()}`,
+  });
+  const replay = new OutboxReplay({
+    store,
+    online: () => false,
+    channel: null,
+    events: null,
+  });
+  context.after(async () => {
+    await replay.close();
+    store.close();
+  });
+  await store.cacheSession(0, { user: admin.user, mode: "fallback" });
+  const name = "Example Oat Milk";
+  assert.equal(
+    await saveNewFood(
+      replay,
+      admin.user,
+      {
+        name,
+        serving_unit: "glass (200 mL)",
+        kcal: 125,
+        protein_g: 4,
+        carbs_g: 15,
+        fat_g: 5,
+        fiber_g: 2,
+      },
+      crypto.randomUUID(),
+    ),
+    name,
+  );
+  const entries = await store.entries(admin.user.id);
+  assert.equal(entries.length, 1);
+  const [queued] = entries;
+  assert.ok(queued);
+  const response = await admin.request("/api/intake", {
+    method: "POST",
+    body: JSON.stringify(queued.body),
+  });
+  assert.equal(response.status, 201);
+  const { entry } = await response.json();
+  assert.deepEqual(
+    [entry.name, entry.servings, entry.kcal, entry.fiber_g],
+    [name, 1, 125, 2],
+  );
+  const client = new QueryClient();
+  for (const word of name.split(" ")) {
+    const matches = await client.fetchQuery(
+      addFoodSearchQuery(admin.user.id, word, true),
+    );
+    assert.deepEqual(
+      matches.map((food) => food.reference.id),
+      [entry.food_id],
+    );
+  }
 });

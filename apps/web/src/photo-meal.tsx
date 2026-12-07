@@ -39,9 +39,16 @@ type Props = {
   online: boolean;
   active: boolean;
   onLogged: (message: string) => void;
+  manualFallback?: React.ReactNode;
 };
 
-export function PhotoMeal({ person, online, active, onLogged }: Props) {
+export function PhotoMeal({
+  person,
+  online,
+  active,
+  onLogged,
+  manualFallback,
+}: Props) {
   const client = useQueryClient();
   const [camera, setCamera] = useState(false);
   const [problem, setProblem] = useState<ScanProblem | null>(null);
@@ -146,6 +153,13 @@ export function PhotoMeal({ person, online, active, onLogged }: Props) {
       parts={parts}
       logging={log.isPending}
       logFailed={log.isError && !loggedEarlier(log.error)}
+      manualFallback={
+        !estimate.isPending &&
+        parts.length === 0 &&
+        (problem || estimate.isError || estimate.isSuccess)
+          ? manualFallback
+          : undefined
+      }
       video={video}
       openCamera={() => {
         setProblem(null);
@@ -184,6 +198,7 @@ export function PhotoView(props: {
   parts: ReviewPart[];
   logging: boolean;
   logFailed: boolean;
+  manualFallback?: React.ReactNode;
   video?: RefObject<HTMLVideoElement | null>;
   openCamera: () => void;
   closeCamera: () => void;
@@ -262,6 +277,7 @@ export function PhotoView(props: {
         <p role="alert">{scanMessages[props.problem]}</p>
       )}
       {props.estimateError && <p role="alert">{props.estimateError}</p>}
+      {props.manualFallback}
       {props.estimating ? (
         <div aria-hidden="true" className="grid gap-3">
           {[0, 1].map((row) => (
