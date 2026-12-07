@@ -266,6 +266,8 @@ test("food search results offer each match by name", () => {
       name: "Jasmine rice (Example), dry",
       brand: null,
       serving: "45 g",
+      kcal: null,
+      protein_g: null,
     },
     {
       reference: { kind: "source_food", id: 1 },
@@ -273,6 +275,8 @@ test("food search results offer each match by name", () => {
       name: "Example rice",
       brand: "Example brand",
       serving: null,
+      kcal: 160,
+      protein_g: 4,
     },
   ]);
   assert.match(text(markup), /Jasmine rice \(Example\), dry 45 g Choose/);

@@ -7,6 +7,8 @@ import {
   vendorSignal,
 } from "../sources/vendor-request.ts";
 
+import { photoLabel } from "./estimate-schema.ts";
+
 export type ImageType = "image/jpeg" | "image/png" | "image/webp";
 type VisionFailure = {
   status: "vision_failed" | "vision_rate_limited" | "vision_invalid_response";
@@ -31,16 +33,31 @@ export type VisionEstimator = (
 const prompt = [
   "Name the visible foods in this meal photo, with one part per food and at most 12 parts.",
   "Use short names (up to 120 characters) and nonblank USDA search queries (up to 200 characters).",
-  "For each part guess grams and give a plausible range with 0 < grams_low <= grams <= grams_high <= 5000.",
+  "Set packaged true for packaged or bottled items, including a photo of their label alone.",
+  "If a readable nutrition label gives a serving size, copy its per-serving kcal, protein_g, carbs_g, fat_g and fiber_g. Use null for unreadable or missing nutrients. Copy the serving amount and unit, for example 250 ml or 1 bottle. Use only printed per-serving values, never a per-container or per-100 g column unless it is also one serving.",
+  "For every part estimate grams and a plausible range (0 < grams_low <= grams <= grams_high <= 5000). For a packaged item estimate this weight for one serving. Set label to null if the serving size or every nutrient is unreadable.",
   "Return an empty parts array if no food is visible.",
 ].join(" ");
 
+const { $schema: _schema, ...labelFormat } = z.toJSONSchema(photoLabel, {
+  target: "draft-7",
+  io: "input",
+  override({ jsonSchema }) {
+    delete jsonSchema.minimum;
+    delete jsonSchema.exclusiveMinimum;
+    delete jsonSchema.minLength;
+    delete jsonSchema.maxLength;
+  },
+});
+const nullableNumber = { type: ["number", "null"] };
 const partProperties = {
   name: { type: "string" },
   search_query: { type: "string" },
-  grams: { type: "number" },
-  grams_low: { type: "number" },
-  grams_high: { type: "number" },
+  packaged: { type: "boolean" },
+  label: { anyOf: [{ type: "null" }, labelFormat] },
+  grams: nullableNumber,
+  grams_low: nullableNumber,
+  grams_high: nullableNumber,
 };
 const format = {
   type: "object",

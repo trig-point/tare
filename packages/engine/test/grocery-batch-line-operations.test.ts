@@ -15,6 +15,7 @@ import { readGroceryBatch } from "../src/grocery/batch-store.ts";
 import { createGroceryService, groceryPlan } from "../src/grocery/flow.ts";
 import { newRunnerId, runnerIdPattern } from "../src/grocery/reserved-ids.ts";
 import { readGrocery } from "../src/grocery/store.ts";
+import { createGrocyClient } from "../src/grocy/client.ts";
 import { createGroceryClient } from "../src/grocy/grocery.ts";
 import { addSourceFood } from "../src/lookup/index.ts";
 import {
@@ -118,7 +119,10 @@ async function setup(
     "/objects/products": [],
     "/objects/product_barcodes": [],
   });
-  const pantry = createPantryService(options);
+  const pantry = createPantryService({
+    ...options,
+    client: createGrocyClient({ ...options, fetch: vendor.fetch }),
+  });
   const grocery = createGroceryService({
     ...options,
     client: createGroceryClient({ ...options, fetch: vendor.fetch }),
@@ -826,6 +830,49 @@ const reservationIds = ({ database }: Harness) =>
     .prepare("SELECT mutation_id FROM grocery_batch_request_ids")
     .pluck()
     .all();
+
+test("the browser reads current stock targets and confirms their IDs without creating either", async (context) => {
+  const harness = await setup(context);
+  const { admin, database, initial, vendor, confirm } = harness;
+  const unit = { id: 1, name: "g", name_plural: "g", active: 1 };
+  const location = { id: 1, name: "Shelf", active: 1 };
+  vendor.routes["/objects/quantity_units"] = [
+    unit,
+    { ...unit, id: 2, active: 0 },
+  ];
+  vendor.routes["/objects/locations"] = [location];
+  const path = "/api/pantry/stock-targets/1";
+  const { status, body } = await json(admin, path);
+  assert.equal(status, 200);
+  assert.deepEqual(body, {
+    generation: 1,
+    units: [{ id: 1, name: "g" }],
+    locations: [{ id: 1, name: "Shelf" }],
+  });
+  const [pickedUnit] = body.units;
+  const [pickedLocation] = body.locations;
+  assert.ok(pickedUnit && pickedLocation);
+  const ready = await readyLine(harness, initial, 1, false, {
+    stock_intent: {
+      unit: { id: pickedUnit.id },
+      stock_unit: pickedUnit.name,
+      location: { id: pickedLocation.id },
+      product: { create: { name } },
+      binding: null,
+    },
+  });
+  assert.equal((await confirm(ready)).status, 200);
+  assert.ok(vendor.methods.every((method) => method === "GET"));
+  const held = vendor.hold("/objects/locations");
+  const reading = json(admin, path);
+  assert.equal(await Promise.race([held.reached, reading]), undefined);
+  database.exec("UPDATE pantry_connection SET generation = 2");
+  held.release();
+  await denied(reading, 409, "pantry_generation_changed");
+  const calls = vendor.calls.length;
+  await denied(json(admin, path), 409, "pantry_generation_changed");
+  assert.equal(vendor.calls.length, calls);
+});
 
 test("confirm freezes all eligible drafts atomically", async (context) => {
   const harness = await setup(context);

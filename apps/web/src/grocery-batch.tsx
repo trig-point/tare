@@ -1,4 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  skipToken,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { type ComponentProps, useId, useState } from "react";
 import { ApiError } from "./api.ts";
 import { BarcodeScanner } from "./barcode-scan.tsx";
@@ -13,10 +18,18 @@ import {
   saveGroceryNutrition,
   scanGroceryLine,
 } from "./grocery-batch-api.ts";
-import { type PantryProducts, pantryKey, productsKey } from "./pantry-api.ts";
+import {
+  type PantryProducts,
+  pantryKey,
+  productsKey,
+  readStockTargets,
+  type StockTargets,
+} from "./pantry-api.ts";
 import { Button, Input } from "./shared/ui/index.ts";
 
 type Products = PantryProducts["products"];
+type StockTarget = StockTargets["units"][number];
+const emptyTargets = { units: [], locations: [] };
 
 type BatchChange = () => Promise<GroceryBatch | null>;
 type Action = (change: BatchChange) => void;
@@ -27,10 +40,12 @@ const canRunLine = ({ state, restore_hold }: GroceryLine) =>
 export function GroceryBatchSection({
   person,
   online,
+  generation = null,
   products,
 }: {
   person: number;
   online: boolean;
+  generation?: number | null;
   products: Products;
 }) {
   const client = useQueryClient();
@@ -39,6 +54,20 @@ export function GroceryBatchSection({
     queryKey,
     queryFn: ({ signal }) => readGroceryBatch(signal),
     enabled: online,
+    retry: false,
+  });
+  const targets = useQuery({
+    queryKey: ["pantry-stock-targets", person, generation],
+    queryFn:
+      generation === null
+        ? skipToken
+        : ({ signal }) => readStockTargets(generation, signal),
+    enabled:
+      online &&
+      generation !== null &&
+      batchQuery.data?.connection === "current" &&
+      !batchQuery.data.withheld &&
+      batchQuery.data.lines.some(({ state }) => state === "draft"),
     retry: false,
   });
   const mutation = useMutation({
@@ -67,6 +96,9 @@ export function GroceryBatchSection({
       } finally {
         void client.invalidateQueries({ queryKey: pantryKey(person) });
         void client.invalidateQueries({ queryKey: productsKey(person) });
+        void client.invalidateQueries({
+          queryKey: ["pantry-stock-targets", person],
+        });
       }
     });
 
@@ -74,6 +106,14 @@ export function GroceryBatchSection({
     <GroceryBatchCard
       batch={batchQuery.data}
       products={products}
+      targets={
+        targets.data &&
+        targets.data.generation === generation &&
+        !targets.isError
+          ? targets.data
+          : emptyTargets
+      }
+      targetsFailed={targets.isError}
       disabled={!online || mutation.isPending || batchQuery.isFetching}
       busy={mutation.isPending}
       error={mutation.isError ? mutationMessage(mutation.error) : null}
@@ -142,6 +182,8 @@ export function GroceryBatchCard({
   error,
   complete,
   products = [],
+  targets = emptyTargets,
+  targetsFailed = false,
   change,
   run,
 }: {
@@ -151,6 +193,8 @@ export function GroceryBatchCard({
   error: string | null;
   complete: boolean;
   products?: Products;
+  targets?: Pick<StockTargets, "units" | "locations">;
+  targetsFailed?: boolean;
   change: Action;
   run: (batch: GroceryBatch) => void;
 }) {
@@ -191,6 +235,7 @@ export function GroceryBatchCard({
           {error}
         </p>
       )}
+      {targetsFailed && <p role="alert">Couldn’t load units and locations</p>}
       {batch?.withheld && <p>Grocery details withheld</p>}
       {batch?.connection === "changed" && <p>Pantry connection changed</p>}
       {lines.length > 0 && (
@@ -228,6 +273,7 @@ export function GroceryBatchCard({
                   batch={batch}
                   line={line}
                   products={products}
+                  targets={targets}
                   disabled={disabled}
                   change={change}
                 />
@@ -324,7 +370,7 @@ function DetailsForm({
   submit,
   disabled,
   fields,
-  productPicker,
+  pickers,
   saveDisabled = false,
   flag,
   save,
@@ -333,7 +379,7 @@ function DetailsForm({
   submit: string;
   disabled: boolean;
   fields: FieldProps[];
-  productPicker?: React.ReactNode;
+  pickers?: React.ReactNode;
   saveDisabled?: boolean;
   flag: { name: string; label: string; checked: boolean };
   save: (data: FormData) => void;
@@ -353,7 +399,7 @@ function DetailsForm({
           {fields.map((field) => (
             <Field key={field.name} {...field} />
           ))}
-          {productPicker}
+          {pickers}
           <label className="flex items-center gap-2 text-sm">
             <input
               type="checkbox"
@@ -390,6 +436,10 @@ export function purchaseFields(
   intent: GroceryLine["draft"]["stock_intent"],
   changedProduct?: Products[number],
   pendingProductId?: number | "create",
+  targets?: {
+    unit: StockTarget | null | undefined;
+    location: StockTarget | null | undefined;
+  },
 ) {
   const createProduct = pendingProductId === "create";
   if (
@@ -400,8 +450,16 @@ export function purchaseFields(
   const name = text(data, "name");
   const unit = text(data, "unit");
   const location = text(data, "location");
-  const unitId = intent?.unit && "id" in intent.unit ? intent.unit : undefined;
-  const locationTarget = intent?.location;
+  const unitId = targets?.unit
+    ? { id: targets.unit.id }
+    : targets?.unit !== null && intent?.unit && "id" in intent.unit
+      ? intent.unit
+      : undefined;
+  const locationTarget = targets?.location
+    ? { id: targets.location.id }
+    : targets?.location !== null
+      ? intent?.location
+      : undefined;
   const productTarget = intent?.product;
   return {
     name,
@@ -430,23 +488,64 @@ export function purchaseFields(
           ? locationTarget
           : { create: { name: location } },
       stock_unit:
-        changedProduct?.stock_unit.name ?? (unitId ? intent?.stock_unit : unit),
+        changedProduct?.stock_unit.name ??
+        targets?.unit?.name ??
+        (unitId ? intent?.stock_unit : unit),
       binding:
         changedProduct || createProduct ? null : (intent?.binding ?? null),
     },
   };
 }
 
+function StockTargetPicker({
+  target,
+  label,
+  choices,
+  choice,
+  onChange,
+}: {
+  target: "unit" | "location";
+  label: string;
+  choices: StockTarget[];
+  choice: number | "";
+  onChange: (choice: number | "") => void;
+}) {
+  if (!choices.length && choice === "") return null;
+  return (
+    <label className="grid gap-1 text-sm">
+      {label}
+      <select
+        value={choice}
+        onChange={(event) =>
+          onChange(event.target.value === "" ? "" : Number(event.target.value))
+        }
+      >
+        <option value="">Create a {target}</option>
+        {choice !== "" && !choices.some(({ id }) => id === choice) && (
+          <option value={choice}>Saved {target}</option>
+        )}
+        {choices.map(({ id, name }) => (
+          <option key={id} value={id}>
+            {name}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 function DraftActions({
   batch,
   line,
   products,
+  targets,
   disabled,
   change,
 }: {
   batch: GroceryBatch;
   line: GroceryLine;
   products: Products;
+  targets: Pick<StockTargets, "units" | "locations">;
   disabled: boolean;
   change: Action;
 }) {
@@ -470,7 +569,31 @@ function DraftActions({
     pendingProductId,
     changedProduct,
   );
-  const unitId = unitTarget && "id" in unitTarget ? unitTarget : undefined;
+  const [unitChoice, setUnitChoice] = useState<number | "">();
+  const [locationChoice, setLocationChoice] = useState<number | "">();
+  const savedUnit =
+    unitTarget && "id" in unitTarget ? unitTarget.id : undefined;
+  const savedLocation =
+    locationTarget && "id" in locationTarget ? locationTarget.id : undefined;
+  const unitChoiceId = unitChoice ?? savedUnit ?? "";
+  const locationChoiceId = locationChoice ?? savedLocation ?? "";
+  const fixedUnit =
+    productId !== undefined && (changedProduct || savedUnit !== undefined);
+  const pickedUnit =
+    fixedUnit || unitChoice === undefined
+      ? undefined
+      : unitChoice === ""
+        ? null
+        : targets.units.find(({ id }) => id === unitChoice);
+  const pickedLocation =
+    locationChoice === undefined
+      ? undefined
+      : locationChoice === ""
+        ? null
+        : targets.locations.find(({ id }) => id === locationChoice);
+  const missingTarget =
+    (!fixedUnit && typeof unitChoice === "number" && !pickedUnit) ||
+    (typeof locationChoice === "number" && !pickedLocation);
   const fromReceipt = (name: string) => line.provenance[name] === "suggestion";
   const saveDetails = (data: FormData) => {
     const fields = purchaseFields(
@@ -478,6 +601,7 @@ function DraftActions({
       intent,
       changedProduct,
       productChoice === "create" ? "create" : pendingProductId,
+      { unit: pickedUnit, location: pickedLocation },
     );
     if (fields)
       change(() => changeGroceryBatch("draft", batch, line, { fields }));
@@ -524,7 +648,7 @@ function DraftActions({
         title="Purchase details"
         submit="Save purchase details"
         disabled={disabled}
-        saveDisabled={missingProduct}
+        saveDisabled={missingProduct || missingTarget}
         fields={[
           textField("name", "Item name", draft.name),
           numberField("amount", "Purchased quantity", draft.amount),
@@ -546,7 +670,7 @@ function DraftActions({
             required: false,
             defaultValue: expiry ? "" : (draft.best_before_date ?? ""),
           },
-          ...(changedProduct || unitId
+          ...(fixedUnit || unitChoiceId !== ""
             ? []
             : [
                 textField(
@@ -567,53 +691,73 @@ function DraftActions({
                   required: false,
                 },
               ]),
-          ...(locationTarget && "id" in locationTarget
+          ...(locationChoiceId !== ""
             ? []
             : [
                 textField(
                   "location",
                   "Storage location",
-                  locationTarget?.create.name,
+                  locationTarget && "create" in locationTarget
+                    ? locationTarget.create.name
+                    : undefined,
                 ),
               ]),
         ].map((field) => ({
           ...field,
           fromReceipt: fromReceipt(field.name ?? ""),
         }))}
-        productPicker={
-          (products.length > 0 ||
-            existingProduct !== undefined ||
-            missingProduct) && (
-            <label className="grid gap-1 text-sm">
-              Pantry product
-              <select
-                value={productId ?? ""}
-                onChange={(event) =>
-                  setProductChoice(
-                    event.target.value === ""
-                      ? "create"
-                      : Number(event.target.value),
-                  )
-                }
-              >
-                <option value="">Create a product</option>
-                {!!existingProduct &&
-                  !products.some(
-                    ({ product_id }) => product_id === existingProduct,
-                  ) && <option value={existingProduct}>Saved product</option>}
-                {missingProduct && (
-                  <option value={pendingProductId}>
-                    Selected product unavailable
-                  </option>
-                )}
-                {products.map((product) => (
-                  <option key={product.product_id} value={product.product_id}>
-                    {product.name} ({product.stock_unit.name})
-                  </option>
-                ))}
-              </select>
-            </label>
-          )
+        pickers={
+          <>
+            {(products.length > 0 ||
+              existingProduct !== undefined ||
+              missingProduct) && (
+              <label className="grid gap-1 text-sm">
+                Pantry product
+                <select
+                  value={productId ?? ""}
+                  onChange={(event) =>
+                    setProductChoice(
+                      event.target.value === ""
+                        ? "create"
+                        : Number(event.target.value),
+                    )
+                  }
+                >
+                  <option value="">Create a product</option>
+                  {!!existingProduct &&
+                    !products.some(
+                      ({ product_id }) => product_id === existingProduct,
+                    ) && <option value={existingProduct}>Saved product</option>}
+                  {missingProduct && (
+                    <option value={pendingProductId}>
+                      Selected product unavailable
+                    </option>
+                  )}
+                  {products.map((product) => (
+                    <option key={product.product_id} value={product.product_id}>
+                      {product.name} ({product.stock_unit.name})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {!fixedUnit && (
+              <StockTargetPicker
+                target="unit"
+                label="Stock unit target"
+                choices={targets.units}
+                choice={unitChoiceId}
+                onChange={setUnitChoice}
+              />
+            )}
+            <StockTargetPicker
+              target="location"
+              label="Storage location target"
+              choices={targets.locations}
+              choice={locationChoiceId}
+              onChange={setLocationChoice}
+            />
+          </>
         }
         flag={{ name: "never", label: "No expiry", checked: expiry }}
         save={saveDetails}

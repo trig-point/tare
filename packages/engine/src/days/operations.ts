@@ -149,6 +149,8 @@ export const dayReadOperations = [
           name: zod.string(),
           brand: zod.string().nullable(),
           serving: zod.string().nullable(),
+          kcal: zod.number().nullable(),
+          protein_g: zod.number().nullable(),
         }),
       ),
     }),
@@ -170,6 +172,8 @@ export const dayReadOperations = [
         name: food.name,
         brand: null,
         serving: serving(food.serving_size, food.serving_unit),
+        kcal: food.kcal,
+        protein_g: food.protein_g,
       }));
       const cached = searchSourceFoods(context.database, { words, phrase }).map(
         (food) => ({
@@ -179,6 +183,8 @@ export const dayReadOperations = [
           name: food.name,
           brand: food.brand,
           serving: serving(food.serving_size, food.serving_unit),
+          kcal: food.kcal,
+          protein_g: food.protein_g,
         }),
       );
       return { status: 200, body: { foods: [...own, ...cached] } };

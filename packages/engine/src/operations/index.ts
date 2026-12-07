@@ -4,6 +4,7 @@ import { calendarOperations } from "../calendar/operations.ts";
 import { goalOperations } from "../days/goals.ts";
 import { dayReadOperations } from "../days/operations.ts";
 import { daySignOffOperations } from "../days/sign-off.ts";
+import { attachBarcodeOperation } from "../foods/barcodes.ts";
 import { foodOperations } from "../foods/create.ts";
 import { groceryBatchLineOperations } from "../grocery/batch-line-operations.ts";
 import { groceryBatchOperations } from "../grocery/batch-operations.ts";
@@ -48,6 +49,7 @@ export const operations: Operation[] = [
   ...targetNoticeOperations,
   ...regularMealOperations,
   ...foodOperations,
+  attachBarcodeOperation,
   ...planOperations,
   ...pantryOperations,
   ...groceryOperations,

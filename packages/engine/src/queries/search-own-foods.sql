@@ -1,4 +1,4 @@
-SELECT id, name, serving_size, serving_unit FROM foods
+SELECT id, name, serving_size, serving_unit, kcal, protein_g FROM foods
 WHERE user_id = :user_id
 AND NOT EXISTS (
   SELECT 1 FROM json_each(CAST(:words AS TEXT)) AS word

@@ -1,15 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment, type ReactNode, useMemo, useState } from "react";
-import type { Session } from "./api.ts";
+import { ApiError, type Session } from "./api.ts";
 import type { BarcodeScan } from "./barcode.ts";
 import { BarcodeScanner } from "./barcode-scan.tsx";
 import { EatingOutSwitch, useFoodChoiceTag } from "./eating-out.tsx";
 import {
-  type CatalogResult,
-  catalogQuery,
+  attachFoodBarcode,
   enqueueFood,
   enqueueNumbers,
   type FoodChoice,
+  type FoodMatch,
+  foodMatchesQuery,
   lookupBarcode,
   matchingFoods,
   mergeChoices,
@@ -53,6 +54,8 @@ export function AddFood({ person, replay, online }: Props) {
   const [tab, setTab] = useState("search");
   const [name, setName] = useState("");
   const [manual, setManual] = useState<string | null>(null);
+  const [manualBarcode, setManualBarcode] = useState<string>();
+  const [photoRequest, setPhotoRequest] = useState(0);
   const [logged, setLogged] = useState("");
   const term = name.trim();
   const client = useQueryClient();
@@ -63,10 +66,7 @@ export function AddFood({ person, replay, online }: Props) {
     [online, usual.isError, person.id],
   );
   const usualList = usual.data ?? saved;
-  const catalog = useQuery({
-    ...catalogQuery(person.id, name),
-    enabled: online && term !== "",
-  });
+  const savedSearch = useQuery(addFoodSearchQuery(person.id, term, online));
   const lookup = useMutation({
     mutationFn: async (name: string) => {
       const foods = await searchOnline(name);
@@ -83,25 +83,35 @@ export function AddFood({ person, replay, online }: Props) {
     },
     retry: 0,
   });
+  const scan = barcode.variables;
   const probe = useQuery({ ...photoProbeQuery(person.id), enabled: online });
   const photo = (probe.data ?? savedPhotoProbe(person.id)) !== false;
   const shown = !photo && tab === "photo" ? "search" : tab;
   const searched = lookup.variables === term ? lookup : undefined;
-  const catalogMatches =
-    catalog.data?.result === "match" ? catalog.data.foods : [];
   const recent = todayFoods(today.data?.entries ?? []);
   const refreshTags = useFoodChoiceTags(person.id);
-  const choices = mergeChoices(
-    matchingFoods(usualList ?? [], term),
-    catalogMatches,
+  const choices = searchChoices(
+    savedSearch.data ?? [],
+    usualList ?? [],
     searched?.data ?? [],
+    term,
   );
-  const catalogMissed =
-    term !== "" &&
-    catalog.data !== undefined &&
-    catalog.data.result !== "match";
+  const savedSearchMissed =
+    savedSearch.data?.length === 0 && choices.length === 0;
+  const resetManual = () => {
+    setManual(null);
+    setManualBarcode(undefined);
+  };
+  const openManual = (initialName: string, barcode?: string) => {
+    setManualBarcode(barcode);
+    setManual(initialName);
+  };
+  const announceLogged = (message: string) => {
+    resetManual();
+    setLogged(message);
+  };
   const onLogged = (food: string) => {
-    setLogged(`Logged ${food}`);
+    announceLogged(`Logged ${food}`);
     setName("");
     lookup.reset();
     barcode.reset();
@@ -126,7 +136,7 @@ export function AddFood({ person, replay, online }: Props) {
         value={shown}
         onValueChange={(next) => {
           setTab(next);
-          setManual(null);
+          resetManual();
           setLogged("");
         }}
         className="gap-0"
@@ -158,6 +168,7 @@ export function AddFood({ person, replay, online }: Props) {
             id="food-search"
             type="search"
             autoComplete="off"
+            maxLength={200}
             placeholder="Search by name"
             value={name}
             onChange={(event) => {
@@ -182,16 +193,10 @@ export function AddFood({ person, replay, online }: Props) {
           ) : (
             <>
               {!online && (
-                <p className={hint}>Catalog search unavailable offline</p>
+                <p className={hint}>Saved search unavailable offline</p>
               )}
-              {catalog.isError && <p role="alert">Couldn’t search foods</p>}
-              {catalog.isPending && online && <RowSkeleton />}
-              {catalog.data && (
-                <CatalogMiss
-                  result={catalog.data.result}
-                  enterManually={() => setManual(term)}
-                />
-              )}
+              {savedSearch.isError && <p role="alert">Couldn’t search foods</p>}
+              {savedSearch.isPending && online && <RowSkeleton />}
               {choices.length > 0 && rows(choices, "Matches")}
               {online && (
                 <Button
@@ -201,18 +206,20 @@ export function AddFood({ person, replay, online }: Props) {
                     press,
                     "-mx-2 justify-self-start px-2 text-accent",
                   )}
-                  disabled={searched?.isPending ?? false}
+                  disabled={
+                    savedSearch.isLoading || (searched?.isPending ?? false)
+                  }
                   onClick={() => lookup.mutate(term)}
                 >
                   {searched?.isPending ? "Searching..." : "Search online"}
                 </Button>
               )}
               {searched?.isError && <p role="alert">Couldn’t search online</p>}
-              {searched?.data?.length === 0 && (
-                <OnlineMiss
-                  enterManually={
-                    catalogMissed ? undefined : () => setManual(term)
-                  }
+              {searched?.data?.length === 0 && <OnlineMiss />}
+              {(!online || savedSearch.isSuccess || savedSearch.isError) && (
+                <Miss
+                  text={savedSearchMissed && !searched ? "No match" : undefined}
+                  enterManually={() => openManual(term)}
                 />
               )}
             </>
@@ -222,11 +229,46 @@ export function AddFood({ person, replay, online }: Props) {
           value="scan"
           className={cn(panel, "gap-3 data-[state=active]:grid")}
         >
-          <BarcodeScanner online={online} onCode={barcode.mutate} />
+          <BarcodeScanner
+            online={online}
+            onEdit={(value) => {
+              if (scan && value.trim() !== scan.value) {
+                barcode.reset();
+                resetManual();
+              }
+            }}
+            onCode={(scan) => {
+              resetManual();
+              setLogged("");
+              barcode.mutate(scan);
+            }}
+          />
           {barcode.isPending && <RowSkeleton />}
-          {barcode.isError && <p role="alert">Couldn’t look up barcode</p>}
-          {barcode.data?.length === 0 && (
-            <OnlineMiss enterManually={() => setManual("")} />
+          {barcode.isError && (
+            <>
+              <p role="alert">Couldn’t look up barcode</p>
+              <Miss text={undefined} enterManually={() => openManual("")} />
+            </>
+          )}
+          {barcode.data?.length === 0 && scan && (
+            <ScanMiss
+              key={scan.value}
+              scan={scan}
+              person={person.id}
+              online={online}
+              photoAvailable={photo}
+              onAttach={resetManual}
+              attached={() => {
+                resetManual();
+                barcode.mutate(scan);
+              }}
+              takePhoto={() => {
+                resetManual();
+                setPhotoRequest((request) => request + 1);
+                setTab("photo");
+              }}
+              createFood={() => openManual("", scan.value)}
+            />
           )}
           {barcode.data &&
             barcode.data.length > 0 &&
@@ -240,7 +282,7 @@ export function AddFood({ person, replay, online }: Props) {
           <QuickAdd
             person={person}
             replay={replay}
-            done={() => setLogged("Logged Quick add")}
+            done={() => announceLogged("Logged Quick add")}
           />
         </TabsContent>
         {photo && (
@@ -250,25 +292,28 @@ export function AddFood({ person, replay, online }: Props) {
             className={cn(panel, "data-[state=inactive]:hidden")}
           >
             <PhotoMeal
+              key={photoRequest}
               person={person}
               online={online}
               active={shown === "photo"}
-              onLogged={setLogged}
+              startCamera={photoRequest > 0}
+              onLogged={announceLogged}
+              manualFallback={
+                <Miss text={undefined} enterManually={() => openManual("")} />
+              }
             />
           </TabsContent>
         )}
       </Tabs>
       {manual !== null && (
         <NumbersForm
-          key={manual}
-          title="Enter manually"
+          key={manualBarcode ?? manual}
+          barcode={manualBarcode}
+          title="New food"
           initialName={manual}
           person={person}
           replay={replay}
-          done={(saved) => {
-            setManual(null);
-            onLogged(saved);
-          }}
+          done={onLogged}
         />
       )}
       <output aria-live="polite" className={cn(hint, "min-h-5")}>
@@ -278,6 +323,115 @@ export function AddFood({ person, replay, online }: Props) {
         <p className={hint}>Logs send when you reconnect.</p>
       )}
     </section>
+  );
+}
+
+export function ScanMiss({
+  scan,
+  person,
+  online,
+  photoAvailable,
+  onAttach,
+  attached,
+  takePhoto,
+  createFood,
+}: {
+  scan: BarcodeScan;
+  person: number;
+  online: boolean;
+  photoAvailable: boolean;
+  onAttach: () => void;
+  attached: () => void;
+  takePhoto: () => void;
+  createFood: () => void;
+}) {
+  const [picking, setPicking] = useState(false);
+  const [term, setTerm] = useState("");
+  const matches = useQuery(
+    addFoodSearchQuery(person, term.trim(), online && picking),
+  );
+  const foods =
+    matches.data?.filter((food) => food.reference.kind === "food") ?? [];
+  const attach = useMutation({
+    mutationFn: (foodId: number) => attachFoodBarcode(foodId, scan.value),
+    onSuccess: attached,
+    retry: 0,
+  });
+  return (
+    <div className="grid gap-2">
+      <p className={hint}>No exact match</p>
+      <p className={hint}>Barcode {scan.value}</p>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          type="button"
+          variant="secondary"
+          disabled={!online || attach.isPending}
+          aria-expanded={picking}
+          onClick={() => setPicking(!picking)}
+        >
+          Pick saved food
+        </Button>
+        <Button
+          type="button"
+          variant="secondary"
+          disabled={!online || !photoAvailable || attach.isPending}
+          onClick={takePhoto}
+        >
+          Take label photo
+        </Button>
+        <Button
+          type="button"
+          variant="secondary"
+          disabled={attach.isPending}
+          onClick={createFood}
+        >
+          Create new food
+        </Button>
+      </div>
+      {picking && (
+        <div className="grid gap-2">
+          <Input
+            type="search"
+            aria-label="Search saved foods"
+            placeholder="Search by name"
+            maxLength={200}
+            value={term}
+            disabled={attach.isPending}
+            onChange={(event) => {
+              setTerm(event.target.value);
+              attach.reset();
+            }}
+          />
+          {matches.isError && <p role="alert">Couldn’t search foods</p>}
+          {term.trim() && matches.isFetching && <RowSkeleton />}
+          {matches.isSuccess && foods.length === 0 && (
+            <p className={hint}>No saved foods found</p>
+          )}
+          {foods.map((food) => (
+            <Button
+              key={food.reference.id}
+              type="button"
+              variant="secondary"
+              disabled={!online || attach.isPending}
+              onClick={() => {
+                onAttach();
+                attach.mutate(food.reference.id);
+              }}
+            >
+              Attach to {food.name}
+            </Button>
+          ))}
+          {attach.isError && (
+            <p role="alert">
+              {attach.error instanceof ApiError &&
+              attach.error.code === "barcode_already_attached"
+                ? "Barcode belongs to another food"
+                : "Couldn’t attach barcode"}
+            </p>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -437,15 +591,41 @@ function FoodRow({
   );
 }
 
-export function CatalogMiss({
-  result,
-  enterManually,
-}: {
-  result: CatalogResult["result"];
-  enterManually: () => void;
-}) {
-  if (result === "match") return null;
-  return <Miss text="No match" enterManually={enterManually} />;
+export function addFoodSearchQuery(
+  person: number,
+  term: string,
+  online: boolean,
+) {
+  return { ...foodMatchesQuery(person, term), enabled: online && term !== "" };
+}
+
+export function searchChoices(
+  saved: FoodMatch[],
+  usual: FoodChoice[],
+  online: FoodChoice[],
+  term: string,
+) {
+  const savedChoices = saved.map((food) => {
+    const sameReference = (candidate: FoodChoice) =>
+      candidate.reference.kind === food.reference.kind &&
+      candidate.reference.id === food.reference.id;
+    const usualChoice = usual.find(sameReference);
+    const onlineChoice = online.find(sameReference);
+    return {
+      ...usualChoice,
+      ...food,
+      ...onlineChoice,
+      serving:
+        onlineChoice?.serving ?? food.serving ?? usualChoice?.serving ?? null,
+      kcal: onlineChoice?.kcal ?? food.kcal ?? usualChoice?.kcal ?? null,
+      protein_g:
+        onlineChoice?.protein_g ??
+        food.protein_g ??
+        usualChoice?.protein_g ??
+        null,
+    };
+  });
+  return mergeChoices(savedChoices, matchingFoods(usual, term), online);
 }
 
 export function OnlineMiss({ enterManually }: { enterManually?: () => void }) {
@@ -456,7 +636,7 @@ function Miss({
   text,
   enterManually,
 }: {
-  text: string;
+  text: string | undefined;
   enterManually?: () => void;
 }) {
   return (
@@ -495,6 +675,7 @@ export function QuickAdd(props: {
 function NumbersForm({
   title,
   initialName,
+  barcode,
   required = [],
   person,
   replay,
@@ -502,6 +683,7 @@ function NumbersForm({
 }: {
   title: string;
   initialName?: string;
+  barcode?: string | undefined;
   required?: Nutrient[];
   person: Session["user"];
   replay: OutboxReplay;
@@ -509,28 +691,37 @@ function NumbersForm({
 }) {
   const empty = () => Object.fromEntries(nutrients.map((key) => [key, ""]));
   const [name, setName] = useState(initialName ?? "");
+  const [servingAmount, setServingAmount] = useState("1");
+  const [servingUnit, setServingUnit] = useState("");
   const [values, setValues] = useState<Record<string, string>>(empty);
   const [eatingOut, setEatingOut] = useState(false);
   const [postedMenu, setPostedMenu] = useState(false);
   const hasKcal = Boolean(values.kcal?.trim()) && Number(values.kcal) >= 0;
-  const saved = initialName === undefined ? title : name;
+  const newFood = initialName !== undefined;
   const save = useMutation({
     networkMode: "always",
     mutationFn: () =>
       enqueueNumbers(
         replay,
         person,
-        saved,
+        newFood ? name : title,
         values,
         required,
         eatingOut,
         hasKcal && postedMenu,
+        newFood
+          ? {
+              serving_size: Number(servingAmount),
+              serving_unit: servingUnit.trim(),
+              ...(barcode === undefined ? {} : { barcode }),
+            }
+          : undefined,
       ),
     onSuccess: () => {
       setValues(empty());
       setEatingOut(false);
       setPostedMenu(false);
-      done(saved.trim());
+      done(newFood ? name.trim() : title);
     },
   });
   const prefix = title.toLowerCase().replace(" ", "-");
@@ -547,11 +738,12 @@ function NumbersForm({
         disabled={save.isPending}
         className="m-0 grid gap-3 border-0 p-0"
       >
-        {initialName !== undefined && (
+        {newFood && (
           <>
             <legend className="mb-3 p-0 text-(length:--step-2) font-semibold">
               {title}
             </legend>
+            {barcode && <p className={hint}>Barcode {barcode}</p>}
             <label
               htmlFor={`${prefix}-name`}
               className="grid gap-1.5 text-sm font-medium"
@@ -560,28 +752,70 @@ function NumbersForm({
               <Input
                 id={`${prefix}-name`}
                 required
+                maxLength={200}
+                placeholder="Brand and name, e.g. Example Oat Milk"
                 value={name}
                 onChange={(event) => setName(event.target.value)}
               />
             </label>
+            <div className="grid grid-cols-2 gap-3">
+              <label
+                htmlFor={`${prefix}-amount`}
+                className="grid gap-1.5 text-sm font-medium"
+              >
+                Serving amount
+                <Input
+                  id={`${prefix}-amount`}
+                  type="number"
+                  inputMode="decimal"
+                  step="any"
+                  min="0"
+                  required
+                  value={servingAmount}
+                  onChange={(event) => setServingAmount(event.target.value)}
+                />
+              </label>
+              <label
+                htmlFor={`${prefix}-unit`}
+                className="grid gap-1.5 text-sm font-medium"
+              >
+                Serving unit
+                <Input
+                  id={`${prefix}-unit`}
+                  required
+                  maxLength={200}
+                  placeholder="e.g. bottle"
+                  value={servingUnit}
+                  onChange={(event) => setServingUnit(event.target.value)}
+                />
+              </label>
+            </div>
           </>
         )}
-        <EatingOutSwitch checked={eatingOut} eligible onChange={setEatingOut} />
-        <label
-          className={cn(
-            "flex items-center gap-2 text-sm",
-            !hasKcal && "invisible",
-          )}
-        >
-          <input
-            type="checkbox"
-            data-slot="checkbox"
-            className="size-4 shrink-0 accent-accent"
-            checked={hasKcal && postedMenu}
-            onChange={(event) => setPostedMenu(event.target.checked)}
-          />
-          Posted menu kcal
-        </label>
+        {!newFood && (
+          <>
+            <EatingOutSwitch
+              checked={eatingOut}
+              eligible
+              onChange={setEatingOut}
+            />
+            <label
+              className={cn(
+                "flex items-center gap-2 text-sm",
+                !hasKcal && "invisible",
+              )}
+            >
+              <input
+                type="checkbox"
+                data-slot="checkbox"
+                className="size-4 shrink-0 accent-accent"
+                checked={hasKcal && postedMenu}
+                onChange={(event) => setPostedMenu(event.target.checked)}
+              />
+              Posted menu kcal
+            </label>
+          </>
+        )}
         <div className="grid grid-cols-2 gap-3">
           {nutrients.map((key) => {
             const [label, unit] = fieldNames[key];
@@ -621,10 +855,14 @@ function NumbersForm({
           })}
         </div>
         <Button type="submit" size="lg" className={cn(press, "mt-2 w-full")}>
-          Log food
+          {newFood ? "Save and log" : "Log food"}
         </Button>
       </fieldset>
-      {save.isError && <p role="alert">Couldn’t log food</p>}
+      {save.isError && (
+        <p role="alert">
+          {newFood ? "Couldn’t save and log food" : "Couldn’t log food"}
+        </p>
+      )}
     </form>
   );
 }

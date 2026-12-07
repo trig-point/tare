@@ -107,6 +107,7 @@ test("registry constrains public and administrator operations and inventories ev
       "create_food",
       "edit_food",
       "save_batch_food",
+      "attach_food_barcode",
       "save_day_template",
       "save_slot_shares",
       "save_day_type",
@@ -176,10 +177,17 @@ test("registry constrains public and administrator operations and inventories ev
       const params = Object.fromEntries(
         [...operation.path.matchAll(/:(\w+)/g)].map((match) => [
           match[1],
-          match[1] === "session" ? "example_session" : "2026-01-01",
+          match[1] === "generation"
+            ? "1"
+            : match[1] === "session"
+              ? "example_session"
+              : "2026-01-01",
         ]),
       );
-      assert.deepEqual(operation.input.parse(params), params);
+      const expected = Object.hasOwn(params, "generation")
+        ? { ...params, generation: 1 }
+        : params;
+      assert.deepEqual(operation.input.parse(params), expected);
     }
     if (operation.method === "POST" || operation.method === "PATCH")
       assert.ok(operation.bodyLimit, `${operation.name} has no body limit`);

@@ -601,6 +601,36 @@ test("0069 leaves stored foods without a restaurant and rejects a blank one", (c
     assert.throws(() => mark.run(blank), /CHECK constraint failed/);
 });
 
+test("0070 keeps saved foods and enforces one food per owner and barcode", (context) => {
+  const database = upgrade(context, 69);
+  database.exec(`
+    INSERT INTO users (id, username, timezone, created_at)
+    VALUES (1, 'example-person', 'UTC', '2026-01-01T00:00:00.000Z'),
+           (2, 'other-person', 'UTC', '2026-01-01T00:00:00.000Z');
+    INSERT INTO foods (user_id, id, name, provenance)
+    VALUES (1, 1, 'Example bowl', 'label'), (1, 2, 'Example drink', 'label'),
+           (2, 3, 'Example cake', 'label');
+  `);
+  applyMigrations(database);
+  const barcode = "2001234567893";
+  const insert = database.prepare(
+    "INSERT INTO food_barcodes VALUES (?, ?, ?, '2026-01-01T00:00:00.000Z')",
+  );
+  insert.run(1, 1, barcode);
+  assert.throws(() => insert.run(1, 2, barcode), /UNIQUE constraint failed/);
+  assert.throws(
+    () => insert.run(2, 2, barcode),
+    /FOREIGN KEY constraint failed/,
+  );
+  insert.run(2, 3, barcode);
+  insert.run(1, 1, "0299123456782");
+  database.exec("DELETE FROM foods WHERE id = 1");
+  assert.deepEqual(
+    database.prepare("SELECT user_id FROM food_barcodes").pluck().all(),
+    [2],
+  );
+});
+
 test("0071 gives existing pending stock adds distinct markers", (context) => {
   const database = upgrade(context, 70);
   database.exec(`

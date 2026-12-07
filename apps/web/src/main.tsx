@@ -242,6 +242,11 @@ function SessionHome({
     <section className="app-shell">
       {statusSlot ? createPortal(status, statusSlot) : status}
       {view.storageWarning && <p>Storage may be cleared</p>}
+      {view.foodNameTaken && (
+        <output className="block px-4 text-sm text-ink-2">
+          Not saved: a food with this name exists
+        </output>
+      )}
       {view.screen === "loading" && <output>Loading...</output>}
       {view.screen === "offline" && <p>You’re offline.</p>}
       {view.screen === "outage" && (

@@ -1,12 +1,18 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import type { TestContext } from "node:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createElement } from "react";
+import {
+  Children,
+  createElement,
+  isValidElement,
+  type ReactNode,
+  useState,
+} from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { upsertSourceFood } from "../../../packages/engine/src/queries/upsert-source-food.ts";
 import { twoUsers } from "../../../packages/engine/test/support/two-users.ts";
 import {
-  catalogQuery,
   enqueueFood,
   enqueueNumbers,
   type FoodChoice,
@@ -25,9 +31,14 @@ import "fake-indexeddb/auto";
 import { test } from "./support.mts";
 import "./tsx.mts";
 
-const { AddFood, CatalogMiss, OnlineMiss, QuickAdd } = await import(
-  "../src/add-food.tsx"
-);
+const {
+  AddFood,
+  addFoodSearchQuery,
+  OnlineMiss,
+  QuickAdd,
+  ScanMiss,
+  searchChoices,
+} = await import("../src/add-food.tsx");
 const onlineFood = {
   source_food_id: 7,
   source: "usda" as const,
@@ -61,36 +72,55 @@ function stubSearch(
   return paths;
 }
 
-test("typing calls find_food only", async (context) => {
-  const setup = await twoUsers(context, "fallback");
-  const { source_food_id: _id, ...row } = onlineFood;
-  upsertSourceFood(setup.database, row);
-  const paths: string[] = [];
-  context.mock.method(
-    globalThis,
-    "fetch",
-    (path: string, init: RequestInit) => {
-      paths.push(path);
-      return setup.admin.request(path, init);
-    },
-  );
+test("typed Add food search requests saved matches and ranks them first", async (context) => {
+  const { admin, database } = await twoUsers(context, "fallback");
+  const name = "Example Meadow Protein Shake";
+  database
+    .prepare(
+      "INSERT INTO foods (user_id, name, kcal, protein_g, provenance) VALUES (?, ?, 210, 30, 'label')",
+    )
+    .run(admin.user.id, name);
+  const fetcher = context.mock.method(globalThis, "fetch", admin.request);
   const client = new QueryClient();
-  const typed = "Example rolled oats";
-  const results = [];
-  for (let length = 1; length <= typed.length; length++)
-    results.push(
-      await client.fetchQuery(
-        catalogQuery(setup.admin.user.id, typed.slice(0, length)),
-      ),
+  const online = {
+    ...exampleChoice,
+    reference: { kind: "source_food" as const, id: 1 },
+  };
+  for (const term of ["meadow", "protein shake", "Protein Shake meadow"]) {
+    const saved = await client.fetchQuery(
+      addFoodSearchQuery(admin.user.id, term, true),
     );
-  const last = results.at(-1);
-  assert.ok(last);
-  assert.equal(paths.length, typed.length);
-  assert.ok(paths.every((path) => path === "/api/foods/find"));
-  assert.equal(last.result, "match");
+    const choices = searchChoices(saved, [], [online], term);
+    assert.deepEqual(
+      choices.map((food) => food.name),
+      [name, online.name],
+    );
+    assert.deepEqual([choices[0]?.kcal, choices[0]?.protein_g], [210, 30]);
+    assert.equal(
+      searchChoices(
+        saved,
+        [{ ...exampleChoice, name, servings: 2 }],
+        [online],
+        term,
+      )[0]?.servings,
+      2,
+    );
+  }
+  const cached = {
+    ...online,
+    source: "off" as const,
+    kcal: 90,
+    protein_g: 2,
+    serving: "25 g",
+  };
+  const [refreshed] = searchChoices([cached], [], [online], online.name);
   assert.deepEqual(
-    last.foods.map((food) => [food.name, food.reference.kind, food.kcal]),
-    [["Example rolled oats", "source_food", 150]],
+    [refreshed?.kcal, refreshed?.protein_g, refreshed?.serving],
+    [online.kcal, online.protein_g, online.serving],
+  );
+  assert.deepEqual(
+    fetcher.mock.calls.map(({ arguments: [path] }) => path),
+    Array(3).fill("/api/foods/search"),
   );
 });
 
@@ -118,14 +148,7 @@ test("search online calls once and offers only exact matches", async (context) =
   assert.deepEqual(mergeChoices([online], [other]), [online, other]);
 });
 
-test("a miss offers manual entry", () => {
-  const render = (result: "match" | "ambiguous" | "no_match") =>
-    renderToStaticMarkup(
-      createElement(CatalogMiss, { result, enterManually: () => {} }),
-    );
-  for (const result of ["no_match", "ambiguous"] as const)
-    assert.match(render(result), /No match.*Enter manually/);
-  assert.equal(render("match"), "");
+test("an online miss can offer manual entry", () => {
   assert.match(
     renderToStaticMarkup(
       createElement(OnlineMiss, { enterManually: () => {} }),
@@ -448,4 +471,300 @@ test("add food looks up the value from a formatted scan", async (context) => {
   assert.deepEqual(JSON.parse(String(options?.body)), {
     barcode: "2001234567893",
   });
+});
+
+test("new food queues offline and replays as a searchable serving", async (context) => {
+  const { admin, database } = await twoUsers(context, "fallback");
+  context.mock.method(globalThis, "fetch", admin.request);
+  const store = await openOutboxStore({
+    name: `new-food-${crypto.randomUUID()}`,
+  });
+  let online = false;
+  const replay = new OutboxReplay({
+    store,
+    online: () => online,
+    channel: null,
+    events: null,
+  });
+  context.after(async () => {
+    await replay.close();
+    store.close();
+  });
+  await store.cacheSession(0, { user: admin.user, mode: "fallback" });
+  const name = "Example Oat Milk";
+  await enqueueNumbers(
+    replay,
+    admin.user,
+    name,
+    { protein_g: "4" },
+    [],
+    false,
+    false,
+    {
+      serving_size: 30,
+      serving_unit: "g",
+    },
+  );
+  await replay.wake();
+  assert.equal((await store.entries(admin.user.id)).length, 1);
+  online = true;
+  await replay.wake();
+  assert.deepEqual(await store.entries(admin.user.id), []);
+
+  const matches = await new QueryClient().fetchQuery(
+    addFoodSearchQuery(admin.user.id, "oat", true),
+  );
+  assert.deepEqual(
+    matches.map((food) => [food.name, food.serving, food.kcal, food.protein_g]),
+    [[name, "30 g", null, 4]],
+  );
+  assert.deepEqual(
+    database
+      .prepare("SELECT provenance, source FROM foods WHERE id = ?")
+      .get(matches[0]?.reference.id),
+    { provenance: "label", source: "Package label" },
+  );
+  const logs = database
+    .prepare<[number], { food_id: number | null; servings: number | null }>(
+      "SELECT food_id, servings FROM intake_entries WHERE user_id = ?",
+    )
+    .all(admin.user.id);
+  assert.deepEqual(
+    logs.map(({ food_id, servings }) => [food_id, servings]),
+    [[matches[0]?.reference.id, 1]],
+  );
+});
+
+test("a scan miss offers a saved food, label photo and new food", () => {
+  const html = renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client: new QueryClient() },
+      createElement(ScanMiss, {
+        scan: { value: "2001234567893", format: "ean_13" },
+        person: 1,
+        online: true,
+        photoAvailable: true,
+        onAttach: () => {},
+        attached: () => {},
+        takePhoto: () => {},
+        createFood: () => {},
+      }),
+    ),
+  );
+  assert.match(html, /No exact match/);
+  for (const action of [
+    "Pick saved food",
+    "Take label photo",
+    "Create new food",
+  ])
+    assert.match(html, new RegExp(`<button[^>]*>${action}</button>`));
+});
+
+test("barcode lookup makes a saved match loggable by its food id", async (context) => {
+  context.mock.method(globalThis, "fetch", async () =>
+    Response.json({
+      result: "match",
+      foods: [
+        {
+          food_id: 12,
+          name: "Example drink",
+          brand: null,
+          serving_size: 1,
+          serving_unit: "bottle",
+          kcal: 120,
+          protein_g: null,
+        },
+        onlineFood,
+      ],
+    }),
+  );
+  const choices = await lookupBarcode({
+    value: "2001234567893",
+    format: "ean_13",
+  });
+  assert.deepEqual(
+    choices.map((food) => food.reference),
+    [
+      { kind: "food", id: 12 },
+      { kind: "source_food", id: 7 },
+    ],
+  );
+});
+
+async function scanFlow(context: TestContext) {
+  const addFoodUrl = new URL(
+    "../src/add-food.tsx#scan-flow.tsx",
+    import.meta.url,
+  );
+  const queryUrl = import.meta.resolve("@tanstack/react-query");
+  const stubKey = "tareScanFlowMutation";
+  const globals = globalThis as typeof globalThis & Record<string, unknown>;
+  const hooks = registerHooks({
+    resolve(specifier, resolution, next) {
+      if (
+        resolution.parentURL === addFoodUrl.href &&
+        specifier === "@tanstack/react-query"
+      ) {
+        const source = `export { useQuery, useQueryClient } from "${queryUrl}";
+          export function useMutation() { return globalThis.${stubKey}(); }`;
+        return {
+          url: `data:text/javascript,${encodeURIComponent(source)}`,
+          shortCircuit: true,
+        };
+      }
+      return next(specifier, resolution);
+    },
+  });
+  context.after(() => {
+    hooks.deregister();
+    delete globals[stubKey];
+  });
+  const { AddFood: ScanFlow } = await import(addFoodUrl.href);
+
+  type FlowProps = {
+    children?: ReactNode;
+    manualFallback?: ReactNode;
+    enterManually?: () => void;
+    createFood?: () => void;
+    takePhoto?: () => void;
+    barcode?: string;
+    onChange?: (event: { target: { value: string } }) => void;
+  };
+  function find(tree: ReactNode, name: string): FlowProps | undefined {
+    if (!isValidElement<FlowProps>(tree)) return undefined;
+    if (typeof tree.type === "function" && tree.type.name === name)
+      return tree.props;
+    return Children.toArray(tree.props.children)
+      .map((child) => find(child, name))
+      .find(Boolean);
+  }
+
+  function renderFlow(value: string) {
+    const [previous, setPrevious] = useState(value);
+    let mutation = 0;
+    globals[stubKey] = () =>
+      ++mutation === 2 && previous !== ""
+        ? {
+            variables: { value: previous, format: "ean_13" },
+            data: [],
+            reset: () => setPrevious(""),
+          }
+        : {};
+    return ScanFlow({
+      person: { id: 1, username: "example" },
+      replay: {} as OutboxReplay,
+      online: true,
+    });
+  }
+  return { renderFlow, find };
+}
+
+test("opening manual entry from a label photo clears the prior scan barcode", async (context) => {
+  const value = "2001234567893";
+  const { renderFlow, find } = await scanFlow(context);
+  let stage = 0;
+  function Driver() {
+    const tree = renderFlow(value);
+    switch (stage++) {
+      case 0:
+        find(tree, "ScanMiss")?.createFood?.();
+        break;
+      case 1:
+        assert.equal(find(tree, "NumbersForm")?.barcode, value);
+        find(tree, "ScanMiss")?.takePhoto?.();
+        break;
+      case 2:
+        find(
+          find(tree, "PhotoMeal")?.manualFallback,
+          "Miss",
+        )?.enterManually?.();
+        break;
+      case 3:
+        assert.ok(
+          find(tree, "NumbersForm"),
+          "photo fallback opens the new-food form",
+        );
+        assert.equal(find(tree, "NumbersForm")?.barcode, undefined);
+        break;
+    }
+    return null;
+  }
+  renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client: new QueryClient() },
+      createElement(Driver),
+    ),
+  );
+  assert.equal(stage, 4);
+});
+
+test("scan miss actions identify the exact barcode they use", () => {
+  const value = "2001234567893";
+  const html = renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client: new QueryClient() },
+      createElement(ScanMiss, {
+        scan: { value, format: "ean_13" },
+        person: 1,
+        online: true,
+        photoAvailable: true,
+        onAttach: () => {},
+        attached: () => {},
+        takePhoto: () => {},
+        createFood: () => {},
+      }),
+    ),
+  );
+  assert.match(html, /Barcode 2001234567893/);
+});
+
+test("editing the scanner field hides the previous miss actions and closes the scanned food form", async (context) => {
+  const { renderFlow, find } = await scanFlow(context);
+  const { BarcodeScanner, ScannerPanel } = await import(
+    "../src/barcode-scan.tsx"
+  );
+  let stage = 0;
+  function Driver() {
+    const tree = renderFlow("2001234567893");
+    const scanner = find(tree, "BarcodeScanner");
+    assert.ok(scanner);
+    const panel = BarcodeScanner(
+      scanner as Parameters<typeof BarcodeScanner>[0],
+    );
+    const field = find(ScannerPanel(panel.props), "Input");
+    assert.ok(field?.onChange);
+    if (stage++ === 0) {
+      assert.ok(
+        find(tree, "ScanMiss"),
+        "the submitted barcode has miss actions",
+      );
+      find(tree, "ScanMiss")?.createFood?.();
+    } else if (stage === 2) {
+      assert.equal(find(tree, "NumbersForm")?.barcode, "2001234567893");
+      field.onChange({ target: { value: "0299123456782" } });
+    } else {
+      assert.equal(
+        find(tree, "ScanMiss"),
+        undefined,
+        "the edited barcode has no miss actions",
+      );
+      assert.equal(
+        find(tree, "NumbersForm"),
+        undefined,
+        "the old barcode form closes",
+      );
+    }
+    return null;
+  }
+  renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client: new QueryClient() },
+      createElement(Driver),
+    ),
+  );
+  assert.equal(stage, 3);
 });

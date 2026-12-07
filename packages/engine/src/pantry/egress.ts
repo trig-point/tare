@@ -34,6 +34,7 @@ const groceryOperations = [
   "scan_grocery_line",
   "pick_grocery_line",
   "list_grocery_order",
+  "list_grocery_orders",
   "search_grocery_line",
   "rename_grocery_line",
   "edit_grocery_line_food_kcal",
@@ -66,6 +67,7 @@ export const isPantryOperation = (name: string) =>
     "list_pantry_requests",
     "read_pantry_link",
     "list_pantry_products",
+    "list_pantry_stock_targets",
     "reconcile_pantry_request",
     "save_shopping_minimum",
     "refresh_shopping_list",
@@ -238,7 +240,10 @@ export function pantryEgress(
   return async (context, next) => {
     const key = config?.apiKey;
     let guarded = isGuardedPath(context.req.path);
-    let grocery = context.req.path.startsWith("/api/pantry/groceries");
+    let protectLocators =
+      context.req.path.startsWith("/api/pantry/groceries") ||
+      context.req.path.startsWith("/api/pantry/stock-targets/");
+
     if (key && context.req.path === "/mcp" && context.req.method === "POST") {
       const reader = context.req.raw.clone().body?.getReader();
       if (reader) {
@@ -250,7 +255,7 @@ export function pantryEgress(
             if (chunk.done) break;
             size += chunk.value.byteLength;
             if (size > 65_536) {
-              guarded = grocery = true;
+              guarded = protectLocators = true;
               break;
             }
             chunks.push(chunk.value);
@@ -262,10 +267,10 @@ export function pantryEgress(
               .filter((request) => request?.method === "tools/call")
               .map((request) => request.params?.name);
             guarded = called.some(isGuardedOperation);
-            grocery = called.some(isGroceryOperation);
+            protectLocators = called.some(isGroceryOperation);
           }
         } catch {
-          guarded = grocery = true;
+          guarded = protectLocators = true;
         } finally {
           void reader.cancel().catch(() => {
             guarded = true;
@@ -279,7 +284,7 @@ export function pantryEgress(
         context.res = await guardPantryResponse(
           context.res,
           key,
-          grocery && config ? grocyLocators(config.url) : [],
+          protectLocators && config ? grocyLocators(config.url) : [],
         );
       } catch {
         context.res = new Response(null, {

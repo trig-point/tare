@@ -90,7 +90,7 @@ export async function refreshAnswered(
 ) {
   await Promise.all([
     client.invalidateQueries({ queryKey: questionsKey(person) }),
-    client.invalidateQueries({ queryKey: ["find_food", person] }),
+    client.invalidateQueries({ queryKey: ["search_foods", person] }),
     client.invalidateQueries({ queryKey: planKey(person) }),
     ...(diaryChanged
       ? [

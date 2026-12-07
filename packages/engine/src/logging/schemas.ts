@@ -1,4 +1,5 @@
 import { z as zod } from "zod";
+import { barcodeInput } from "../foods/barcodes.ts";
 import { OperationError } from "../operations/registry.ts";
 
 const text = zod.string().trim().min(1);
@@ -65,6 +66,9 @@ export const logFoodInput = zod
     servings: zod.number().positive().optional(),
     amount_estimated: zod.literal(true).optional(),
     ...servingBounds,
+    serving_size: zod.number().positive().optional(),
+    serving_unit: text.max(200).optional(),
+    barcode: barcodeInput.optional(),
     name: text.optional(),
     restaurant: text.optional(),
   })
@@ -88,6 +92,25 @@ export const logFoodInput = zod
       context.addIssue({
         code: "custom",
         message: "Servings needs a food reference",
+      });
+    if (
+      (input.serving_size === undefined) !==
+        (input.serving_unit === undefined) ||
+      (references > 0 && input.serving_size !== undefined)
+    )
+      context.addIssue({
+        code: "custom",
+        message: "Serving size and unit must be paired on ad hoc food",
+      });
+    if (
+      input.barcode !== undefined &&
+      (references > 0 ||
+        input.serving_size === undefined ||
+        input.serving_unit === undefined)
+    )
+      context.addIssue({
+        code: "custom",
+        message: "A barcode needs an ad hoc food with a serving size and unit",
       });
     if (references > 0) {
       if (references !== 1 || input.servings === undefined)

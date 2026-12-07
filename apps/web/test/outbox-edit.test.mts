@@ -197,3 +197,24 @@ test("clearing queued calories also removes the menu claim", () => {
       },
     );
 });
+
+test("a rejected scanned intake can remove its barcode and keep its serving", () => {
+  const body = {
+    client_id: "example-scan",
+    name: "Example drink",
+    barcode: "2001234567893",
+    kcal: 120,
+    serving_size: 1,
+    serving_unit: "bottle",
+  };
+  assert.ok(removableFields("intake", body).has("barcode"));
+  const patch = editorPatch(body, {
+    ...body,
+    kcal: "120",
+    serving_size: "1",
+    barcode: undefined,
+  });
+  const resent = { ...body, ...patch };
+  assert.equal(resent.barcode, undefined);
+  assert.equal(logFoodInput.parse(resent).serving_size, 1);
+});
