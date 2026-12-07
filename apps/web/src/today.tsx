@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useRouterState } from "@tanstack/react-router";
 import { ChevronRight, Pencil, Trash2, X } from "lucide-react";
 import { Tabs } from "radix-ui";
 import { useEffect, useRef, useState } from "react";
@@ -56,6 +56,10 @@ export function Today({
   online: boolean;
   units?: BodyUnits;
 }) {
+  const hasWorkout = useRouterState({
+    select: ({ location }) => "workout" in location.search,
+  });
+  const [view, setView] = useState(hasWorkout ? "body" : "food");
   const client = useQueryClient();
   const today = useQuery({ ...todayQuery(person.id), enabled: online });
   const questions = useQuery({
@@ -114,7 +118,8 @@ export function Today({
       )}
       {/* The bare Radix root and panels carry no data-slot, so Body keeps its base styles. */}
       <Tabs.Root
-        defaultValue="food"
+        value={hasWorkout ? "body" : view}
+        onValueChange={setView}
         className="group/tabs mt-3 flex flex-col gap-5"
       >
         <TabsList
