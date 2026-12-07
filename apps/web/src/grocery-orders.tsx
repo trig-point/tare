@@ -1,5 +1,5 @@
 import {
-  keepPreviousData,
+  hashKey,
   useMutation,
   useQuery,
   useQueryClient,
@@ -104,7 +104,9 @@ const retryStale = (failures: number, error: unknown) =>
 
 const recoveryPollMs = 5_000;
 const pollRecovery = (line: GroceryOrderLine) =>
-  line.state === "frozen" || line.state === "needs_attention";
+  line.state === "frozen" ||
+  line.state === "needs_attention" ||
+  line.state === "binding_pending";
 
 export function recoveryMessage(error: unknown) {
   if (error instanceof DOMException && error.name === "TimeoutError")
@@ -154,7 +156,12 @@ function OrderReview({
     ],
     queryFn: ({ signal }) => readReservedOrder(order, signal),
     enabled: !!details.data?.lines.some(recoveryLine),
-    placeholderData: keepPreviousData,
+    placeholderData: (previous, previousQuery) =>
+      previousQuery &&
+      hashKey(previousQuery.queryKey.slice(0, reservedKey.length)) ===
+        hashKey(reservedKey)
+        ? previous
+        : undefined,
     refetchInterval: recoveryInterval,
     retry: false,
   });
@@ -191,8 +198,13 @@ function OrderReview({
           );
       } finally {
         setScan(null);
-        await details.refetch();
-        await client.invalidateQueries({ queryKey: reservedKey });
+        if (recovery) {
+          void details.refetch();
+          void client.invalidateQueries({ queryKey: reservedKey });
+        } else {
+          await details.refetch();
+          await client.invalidateQueries({ queryKey: reservedKey });
+        }
         setPreviewVersion((version) => version + 1);
       }
     },
@@ -339,7 +351,7 @@ function OrderReview({
                       key={decision}
                       variant="outline"
                       size="sm"
-                      disabled={change.isPending || details.isFetching}
+                      disabled={change.isPending || details.isPending}
                       onClick={() =>
                         change.mutate({
                           recovery: true,
@@ -381,9 +393,7 @@ function OrderReview({
           queryKey={reservedKey}
           names={names}
           refetchInterval={recoveryInterval}
-          disabled={
-            change.isPending || details.isFetching || reserved.isFetching
-          }
+          disabled={change.isPending || details.isPending || reserved.isPending}
           run={(run) => change.mutate({ run, recovery: true })}
         />
       ))}
@@ -619,7 +629,7 @@ function ReservedRecovery({
     : /^\d+$/.test(value) &&
       Number.isSafeInteger(Number(value)) &&
       Number(value) > 0;
-  const busy = disabled || status.isFetching;
+  const busy = disabled || status.isPending;
   const decision = (key: string) => {
     const mutation_id = mutationIds.current.get(key) ?? clientId(crypto);
     mutationIds.current.set(key, mutation_id);

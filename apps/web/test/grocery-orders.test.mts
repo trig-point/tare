@@ -333,3 +333,57 @@ test("an empty held recovery has no recovery section", () => {
     /Recovery for/,
   );
 });
+
+test("background recovery reads leave proof and actions enabled", async () => {
+  const client = new QueryClient();
+  const key = ["grocery_order_reserved", 1, order];
+  const runner = "runner";
+  const reservedKey = [...key, [[line.source_line_id, "needs_attention", 1]]];
+  const statusKey = [...key, runner];
+  client.setQueryData(reservedKey, {
+    freezes: [
+      {
+        plans: [
+          {
+            runner_id: runner,
+            line_ids: [line.source_line_id],
+            request: { state: "open" },
+          },
+        ],
+      },
+    ],
+  });
+  client.setQueryData(statusKey, {
+    restore_nonce: "example",
+    recovery: {
+      adopt: { number: 1, kind: "stock_add", transaction_id: "example" },
+      abandon: true,
+      purchases: [],
+    },
+  });
+  const finish = Promise.withResolvers<never>();
+  const reads = [reservedKey, statusKey].map((queryKey) =>
+    client.fetchQuery({ queryKey, queryFn: () => finish.promise }),
+  );
+  try {
+    for (const queryKey of [reservedKey, statusKey])
+      assert.equal(client.getQueryState(queryKey)?.fetchStatus, "fetching");
+    const markup = renderCachedOrder(client, {
+      ...line,
+      state: "needs_attention",
+    });
+    const input = markup.match(/<input[^>]*value="example"[^>]*>/)?.[0];
+    assert.ok(input);
+    assert.doesNotMatch(input, /\bdisabled=/);
+    for (const label of ["Adopt", "Abandon"]) {
+      const button = markup.match(
+        new RegExp(`<button[^>]*>${label}</button>`),
+      )?.[0];
+      assert.ok(button);
+      assert.doesNotMatch(button, /\bdisabled=/);
+    }
+  } finally {
+    await client.cancelQueries();
+    await Promise.allSettled(reads);
+  }
+});
