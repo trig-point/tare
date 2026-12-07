@@ -123,7 +123,7 @@ export const groceryBatchOperations = [
         line: input.line,
         lineRevision: input.line_revision,
         decision: input.decision,
-        options: { ...context.execution, unsafeEgress },
+        options: context.execution ?? { unsafeEgress },
       });
       if (unsafeEgress(JSON.stringify(recovery)))
         throw new OperationError(503, "pantry_response_withheld");

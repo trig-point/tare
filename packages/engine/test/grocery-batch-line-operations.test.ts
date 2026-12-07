@@ -1660,6 +1660,31 @@ test("grocery recovery candidates require a matching object", async (context) =>
   assert.deepEqual(adds, [7]);
 });
 
+test("run resumes an executing line after adopting a Grocy object", async (context) => {
+  const harness = await setup(context);
+  const { adds } = stockVendor(harness);
+  const batch = await frozenBatch(harness, 1);
+  harness.vendor.routes["/objects/products"] = ({ body }: { body: unknown }) =>
+    body ? Response.json({}, { status: 500 }) : [];
+  await refuseRun(harness, batch, "http");
+  const adopted = ok(
+    await harness.post("recovery", await currentBatch(harness), {
+      decision: {
+        action: "adopt",
+        number: 1,
+        object_id: 7,
+        mutation_id: randomUUID(),
+      },
+    }),
+  );
+  ok(await run(harness, adopted));
+  assert.deepEqual(adds, [7]);
+  assert.equal(
+    scalar(harness, "SELECT state FROM grocery_batch_lines"),
+    "finished",
+  );
+});
+
 const requestRecovery = (
   harness: Harness,
   batch: Batch,

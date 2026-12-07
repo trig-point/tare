@@ -600,3 +600,32 @@ test("0069 leaves stored foods without a restaurant and rejects a blank one", (c
   for (const blank of ["", " Example Grill"])
     assert.throws(() => mark.run(blank), /CHECK constraint failed/);
 });
+
+test("0071 gives existing pending stock adds distinct markers", (context) => {
+  const database = upgrade(context, 70);
+  database.exec(`
+    INSERT INTO users (username, timezone, created_at)
+    VALUES ('example-person', 'UTC', '2026-01-01T00:00:00.000Z');
+    INSERT INTO foods (user_id, name, provenance)
+    SELECT id, 'Example bowl', 'label' FROM users;
+    INSERT INTO grocery_requests (
+      user_id, mutation_id, plan_hash, plan, generation, url, username, restore_nonce,
+      food_id, food_fingerprint, state, created_at, updated_at
+    )
+    SELECT user_id, '00000000-0000-4000-8000-00000000000' || suffix,
+           hex(zeroblob(32)), '{}', 1, 'https://pantry.example.com', 'example-person', 'fixture',
+           id, hex(zeroblob(32)), 'open', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+    FROM foods CROSS JOIN (SELECT 1 AS suffix UNION ALL SELECT 2);
+    INSERT INTO grocery_steps (request_id, number, kind, state, updated_at)
+    SELECT id, 1, 'stock_add', 'pending', updated_at FROM grocery_requests;
+  `);
+  applyMigrations(database);
+  const markers = database
+    .prepare("SELECT stock_marker FROM grocery_steps")
+    .pluck()
+    .all();
+  assert.equal(markers.length, 2);
+  for (const marker of markers)
+    assert.match(String(marker), /^tare-[0-9a-f-]{36}$/);
+  assert.equal(new Set(markers).size, 2);
+});
