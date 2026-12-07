@@ -1,12 +1,12 @@
 import { z as schema } from "zod";
 import { request, type Session, sessionSchema } from "./api.ts";
-import type { EntryBody, QueueEntry } from "./outbox-store.ts";
+import type { QueueEntry } from "./outbox-store.ts";
 
 export type SessionOutcome =
   | { type: "person"; session: Session }
   | { type: "signed_out" | "sign_in_needed" | "retry" | "offline" | "aborted" };
 export type WriteOutcome =
-  | { type: "acknowledged"; created: boolean; entry: EntryBody }
+  | ({ type: "acknowledged" } & schema.infer<typeof acknowledgment>)
   | { type: "rejected"; error_code: string }
   | { type: "retry"; identity?: true }
   | { type: "sign_in_needed" | "aborted" };
@@ -29,6 +29,7 @@ const redirects = new Set([301, 302, 303, 307, 308]);
 const acknowledgment = schema.object({
   entry: schema.record(schema.string(), schema.json()),
   created: schema.boolean(),
+  saved_food: schema.enum(["created", "reused", "name_taken"]).optional(),
 });
 const errorBody = schema.object({
   error: schema.object({ code: schema.string().min(1) }),

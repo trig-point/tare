@@ -84,6 +84,10 @@ export function outboxView(
     rejected,
     status,
     signIn: !offline && signIn,
+    foodNameTaken:
+      ready?.food_name_taken === true &&
+      session !== null &&
+      ready.session.session?.user.id === session.user.id,
     storageWarning: ready?.storage_warning ?? false,
   };
 }

@@ -337,8 +337,9 @@ export async function enqueueNumbers(
     {
       name: name.trim(),
       ...numbers,
-      ...serving,
-      provenance: "estimated",
+      ...(serving
+        ? { ...serving, provenance: "label", source: "Package label" }
+        : { provenance: "estimated" }),
       ...(eatingOut ? { eating_out: true } : {}),
       ...(postedMenu && numbers.kcal !== undefined
         ? { kcal_basis: "menu" }

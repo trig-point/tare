@@ -505,6 +505,12 @@ test("new food queues offline and replays as a searchable serving", async (conte
     matches.map((food) => [food.name, food.serving, food.kcal, food.protein_g]),
     [[name, "30 g", null, 4]],
   );
+  assert.deepEqual(
+    database
+      .prepare("SELECT provenance, source FROM foods WHERE id = ?")
+      .get(matches[0]?.reference.id),
+    { provenance: "label", source: "Package label" },
+  );
   const logs = database
     .prepare<[number], { food_id: number | null; servings: number | null }>(
       "SELECT food_id, servings FROM intake_entries WHERE user_id = ?",
