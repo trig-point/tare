@@ -83,7 +83,7 @@ const operations: {
     name: "adopt_reserved_grocery_step",
     path: "/api/pantry/groceries/orders/reserved/adopt",
     description:
-      "Verify and adopt an uncertain step for a frozen grocery plan.",
+      "Verify a reserved step or finish binding a restored purchase.",
     callerClass: "browser",
     input: adoptInput.extend({ request_mutation_id: runnerId }),
     output: groceryStatus,

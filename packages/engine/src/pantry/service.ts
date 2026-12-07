@@ -904,13 +904,20 @@ export function createPantryService({
         if (!replaced && !row.reset_required && matches(row)) return false;
         const active = groceryInFlight();
         const now = clock.now().toISOString();
-        if (browser && !active) recoverFrozenPlans(scope, now, true);
-        // Requests from any owner or generation may have reached Grocy.
-        if (
-          active ||
-          countUnresolvedRequests(database)?.unresolved ||
-          openSlotCount(database)
-        ) {
+        const blocked = new OperationError(409, "pantry_requests_unresolved");
+        try {
+          database.transaction(() => {
+            if (browser && !active) recoverFrozenPlans(scope, now, true);
+            // Requests from any owner or generation may have reached Grocy.
+            if (
+              active ||
+              countUnresolvedRequests(database)?.unresolved ||
+              openSlotCount(database)
+            )
+              throw blocked;
+          })();
+        } catch (error) {
+          if (error !== blocked) throw error;
           if (replaced) saveConnection(database, { ...row, reset_required: 1 });
           return true;
         }

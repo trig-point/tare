@@ -432,7 +432,6 @@ function decide(
       decision.reserved
         ? !reservedRequest ||
           reservedDecision ||
-          decision.kind === "bind" ||
           !readFreezePlan(database, { runner_id: request.mutation_id }).some(
             (plan) => plan.user_id === decision.userId,
           )
@@ -617,6 +616,7 @@ export function bindGrocery(
     fence?: BatchFence;
     restoreNonce: string;
     expected: { change_token: string; status: string } | null;
+    restoredPurchase?: { number: number; transactionId: string };
     binding: {
       product_id: number;
       stock_unit_id: number;
@@ -629,6 +629,7 @@ export function bindGrocery(
     database,
     {
       ...input,
+      reserved: input.restoredPurchase !== undefined,
       stepNumber: null,
       kind: "bind",
       fields: [
@@ -637,6 +638,13 @@ export function bindGrocery(
         input.binding.product_id,
         input.binding.stock_unit_id,
         input.binding.quantity_per_serving,
+        ...(input.restoredPurchase
+          ? [
+              input.restoreNonce,
+              input.restoredPurchase.number,
+              input.restoredPurchase.transactionId,
+            ]
+          : []),
       ],
     },
     clock,
@@ -645,17 +653,24 @@ export function bindGrocery(
         throw new OperationError(403, "forbidden");
       if (request.state !== "binding_pending")
         throw new OperationError(409, "grocery_not_binding");
-      // A restored order purchase needs an owner decision even when the runner has the current nonce.
+      const restored =
+        isRunnerId(request.mutation_id) &&
+        request.restore_nonce !== input.restoreNonce;
       if (
         !live(database, request, input.restoreNonce) ||
-        (isRunnerId(request.mutation_id) &&
-          request.restore_nonce !== input.restoreNonce)
+        restored !== (input.restoredPurchase !== undefined)
       )
         throw new OperationError(409, "grocery_connection_changed");
       const added = listSteps(database, { request_id: request.id }).find(
         (step) => step.kind === "stock_add",
       );
-      if (added?.product_id !== input.binding.product_id)
+      if (
+        added?.product_id !== input.binding.product_id ||
+        (input.restoredPurchase &&
+          (added.state !== "confirmed" ||
+            added.number !== input.restoredPurchase.number ||
+            added.transaction_id !== input.restoredPurchase.transactionId))
+      )
         throw new OperationError(409, "grocery_product_mismatch");
       const food = selectFood(database, {
         user_id: request.user_id,
@@ -694,7 +709,10 @@ export function bindGrocery(
         stockSettledLines(
           database,
           { now },
-          { runner_id: request.mutation_id },
+          {
+            runner_id: request.mutation_id,
+            restored_purchase: Number(restored),
+          },
         );
       return "completed";
     },
@@ -720,7 +738,8 @@ export function recoverGroceries(scope: WriteScope, now: string) {
   rotateNonce(database, { nonce: randomUUID().replaceAll("-", "") });
   holdRestoredBatchLines(database);
   bumpRestoredBatches(database);
-  closeRestoredOrderRequests(database, { now });
+  for (const { id } of closeRestoredOrderRequests(database, { now }))
+    abandonSteps(database, { now }, { request_id: id });
   holdRestoredOrderLines(database, { now });
   releaseRestoredFreezes(database);
   clearOrderPreviews(database);

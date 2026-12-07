@@ -152,10 +152,15 @@ test("a real backup holds open lines and invalidates approval after a retry", as
   context.after(() => restored.close());
   const reader = restored.database;
   const before = store.currentNonce(reader);
+  const lines = reader.prepare("SELECT * FROM grocery_order_lines ORDER BY id");
+  const requests = reader.prepare("SELECT * FROM grocery_requests ORDER BY id");
+  const snapshot = () => [lines.all(), requests.all()];
+  const original = snapshot();
   reader.exec(
-    "CREATE TEMP TRIGGER interrupt BEFORE UPDATE ON grocery_order_lines BEGIN SELECT RAISE(ABORT, 'interrupted'); END",
+    "CREATE TEMP TRIGGER interrupt BEFORE DELETE ON pantry_backup_marker BEGIN SELECT RAISE(ABORT, 'interrupted'); END",
   );
   assert.throws(() => recoverRequests(reader, restoreClock), /interrupted/);
+  assert.deepEqual(snapshot(), original);
   assert.equal(store.currentNonce(reader), before);
   reader.exec("DROP TRIGGER interrupt");
   recoverRequests(reader, restoreClock);
@@ -253,6 +258,58 @@ test("a restored confirmed purchase waits for an owner decision", async (context
   );
 });
 
+test("the owner can adopt a restored confirmed purchase without another add", async (context) => {
+  const setup = await fixture(context);
+  const { database, routes, post, states, request } = setup;
+  let receipt: object | undefined;
+  routes[add] = ({ body }: { body: object }) => {
+    receipt = {
+      ...body,
+      id: 100,
+      product_id: 1,
+      transaction_id: "9000",
+      undone: 0,
+      transaction_type: "purchase",
+    };
+    return [receipt];
+  };
+  routes["/stock/transactions/9000"] = () => [receipt];
+  database.exec(
+    "CREATE TEMP TRIGGER block_binding BEFORE UPDATE ON pantry_bindings BEGIN SELECT RAISE(IGNORE); END",
+  );
+  await setup.stock();
+  database.exec("DROP TRIGGER block_binding");
+  const oldNonce = store.currentNonce(database);
+  markBackup(database);
+  recoverRequests(database, restoreClock);
+  const input = {
+    request_mutation_id: setup.id(),
+    number: 1,
+    transaction_id: "9000",
+    restore_nonce: store.currentNonce(database),
+  };
+  const adopt = (patch = {}) =>
+    post("/reserved/adopt", { ...input, mutation_id: randomUUID(), ...patch });
+  const stale = await adopt({ restore_nonce: oldNonce });
+  assert.deepEqual(
+    [stale.body.request?.stopped, states()],
+    ["grocery_connection_changed", ["needs_attention2"]],
+  );
+  const finished = { mutation_id: randomUUID() };
+  const completed = await adopt(finished);
+  assert.deepEqual(
+    [completed.status, request()?.request.state, states(), setup.count()],
+    [200, "completed", ["stocked2"], 2],
+  );
+  assert.equal((await adopt(finished)).body.request?.state, "completed");
+  const agent = await mcpSession(context, setup, setup.userId);
+  assert.ok(
+    !(await agent.listTools()).tools.some(
+      ({ name }) => name === "adopt_reserved_grocery_step",
+    ),
+  );
+});
+
 test("plain restart releases an unrequested freeze with the same nonce", async (context) => {
   const { pause, confirm, database, states } = await fixture(context);
   pause();
@@ -279,6 +336,41 @@ test("restore closes an open reserved order request and holds its lines", async 
   assert.deepEqual(
     [setup.request()?.request.state, setup.states(), setup.count()],
     ["abandoned", ["held3"], 1],
+  );
+  assert.deepEqual(
+    setup.request()?.steps.map(({ state }) => state),
+    ["abandoned"],
+  );
+});
+
+test("a refused browser reset rolls back the release of reserved work", async (context) => {
+  const setup = await fixture(context, "pair");
+  const { database, admin, states, request, routes } = setup;
+  routes["/stock/products/2/add"] = () => {
+    throw new Error("Response lost");
+  };
+  routes[max] = ({ search }: { search: URLSearchParams }) =>
+    search.get("query[]") === "product_id=1"
+      ? new Response(null, { status: 503 })
+      : [];
+  await setup.stock();
+  assert.deepEqual(states(), ["frozen2", "needs_attention2"]);
+  const before = database
+    .prepare("SELECT id, state FROM grocery_requests ORDER BY id")
+    .all();
+  const reset = await json(admin, "/api/pantry/connection/reset", {
+    replaced: true,
+  });
+  assert.equal(reset.status, 409);
+  assert.deepEqual(
+    [request()?.request.state, states()],
+    ["open", ["frozen2", "needs_attention2"]],
+  );
+  assert.deepEqual(
+    database
+      .prepare("SELECT id, state FROM grocery_requests ORDER BY id")
+      .all(),
+    before,
   );
 });
 
@@ -503,6 +595,7 @@ test("attached stock uses its alternate location and guards line writes", async 
   const { database, id } = setup;
   const update = database.prepare(`UPDATE ${lineTable} SET state=?,revision=?`);
   const settlement = { now, next_state: "binding_pending" };
+  const key = { runner_id: id(), restored_purchase: 0 };
   for (const [query, matching] of [
     [settleFrozenLines, "frozen"],
     [stockSettledLines, "binding_pending"],
@@ -513,7 +606,7 @@ test("attached stock uses its alternate location and guards line writes", async 
       const state = guard === "state" ? "stocked" : matching;
       const revision = guard === "revision" ? 5 : 4;
       update.run(state, revision);
-      const rows = query(database, settlement, { runner_id: id() });
+      const rows = query(database, settlement, key);
       assert.equal(rows.length, guard ? 0 : 1);
     }
   }

@@ -672,9 +672,19 @@ export function createGroceryService({
   const queueRefresh = () =>
     void refresh().catch(() => report("pantry_refresh_failed"));
 
-  function bind(mutationId: string, fence?: BatchFence) {
+  function bind(
+    mutationId: string,
+    fence?: BatchFence,
+    recovery?: {
+      mutationId: string;
+      restoreNonce: string;
+      number: number;
+      transactionId: string;
+    },
+  ) {
     const found = store.readGrocery(database, owner, mutationId);
-    if (found?.request.state !== "binding_pending") return null;
+    if (!found || (found.request.state !== "binding_pending" && !recovery))
+      return null;
     const plan = groceryPlan.parse(JSON.parse(found.request.plan));
     try {
       store.bindGrocery(
@@ -682,10 +692,12 @@ export function createGroceryService({
         {
           ownerId,
           userId: owner,
-          mutationId: bindDecision(found.request.mutation_id),
+          mutationId:
+            recovery?.mutationId ?? bindDecision(found.request.mutation_id),
           requestId: found.request.id,
           fence,
-          restoreNonce: store.currentNonce(database),
+          restoreNonce: recovery?.restoreNonce ?? store.currentNonce(database),
+          restoredPurchase: recovery,
           expected: plan.binding_seen,
           binding: {
             product_id: resolved(plan, found.steps, "product"),
@@ -1085,9 +1097,15 @@ export function createGroceryService({
     steps: Steps,
     number: number,
     proof: { object_id?: number; transaction_id?: string },
+    restoredPurchase: boolean,
   ) {
     const target = steps.find((step) => step.number === number);
-    if (target?.state !== "uncertain")
+    if (
+      !target ||
+      (restoredPurchase
+        ? target.state !== "confirmed" || target.kind !== "stock_add"
+        : target.state !== "uncertain")
+    )
       throw new OperationError(409, "grocery_step_not_adoptable");
     if ((target.kind === "stock_add") !== (proof.transaction_id !== undefined))
       throw new OperationError(400, "grocery_proof_ambiguous");
@@ -1107,6 +1125,7 @@ export function createGroceryService({
       const rows = read?.status === "ok" ? read.value : null;
       matches =
         !!rows &&
+        (!restoredPurchase || target.transaction_id === proof.transaction_id) &&
         target.product_id === productId &&
         rows.every((row) => row.id > (target.stock_log_max ?? 0)) &&
         purchaseMatches(rows, productId, addOf(plan, locationId));
@@ -1188,6 +1207,11 @@ export function createGroceryService({
       user_id: userId,
       mutation_id: input.mutation_id.toLowerCase(),
     });
+    const restoredPurchase =
+      reserved &&
+      found.request.restore_nonce !== store.currentNonce(database) &&
+      (found.request.state === "binding_pending" ||
+        (found.request.state === "completed" && decided?.decision === "bind"));
     if (!decided) admit(userId);
     const proof = decided
       ? input.object_id !== undefined
@@ -1196,7 +1220,16 @@ export function createGroceryService({
             transaction_id: input.transaction_id ?? "",
             product_id: resolved(plan, found.steps, "product"),
           }
-      : await verify(plan, found.steps, input.number, input);
+      : await verify(plan, found.steps, input.number, input, restoredPurchase);
+    if (restoredPurchase && typeof proof.transaction_id === "string") {
+      const stopped = bind(found.request.mutation_id, undefined, {
+        mutationId: input.mutation_id,
+        restoreNonce: input.restore_nonce,
+        number: input.number,
+        transactionId: proof.transaction_id,
+      });
+      return view(userId, input.request_mutation_id, stopped, null, userId);
+    }
     const adopted = store.adoptGroceryStep(
       database,
       {
