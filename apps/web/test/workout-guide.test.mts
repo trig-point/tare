@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  createMemoryHistory,
+  defaultStringifySearch,
+} from "@tanstack/react-router";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { twoUsers } from "../../../packages/engine/test/support/two-users.ts";
@@ -21,6 +25,7 @@ import {
   prescribedSet,
   readGuideActivity,
   readScheduledWorkout,
+  readSelectedWorkout,
   restEnd,
   restSeconds,
   type ScheduledWorkout,
@@ -30,6 +35,7 @@ import {
 } from "../src/workout-guide.ts";
 import {
   clearPastGuideStates,
+  guideNavigation,
   guideSearchKey,
   guideStateKey,
   readGuideState,
@@ -488,4 +494,46 @@ test("workout storage can be unavailable", (context) => {
   writeGuideState(key, { rest: null, cards: {} });
   writeGuideState(key, null);
   clearPastGuideStates(1, workout.day);
+});
+
+test("Back after replacing a workout choice and finishing leaves the guide closed", () => {
+  const history = createMemoryHistory();
+  const go = (workout: string | null) => {
+    const search = Object.fromEntries(
+      new URLSearchParams(history.location.search),
+    );
+    const options = guideNavigation(search, workout);
+    const href = `/${defaultStringifySearch(options.search)}`;
+    if (options.replace) history.replace(href);
+    else history.push(href);
+  };
+  go("2026-01-05:upper_a");
+  go("2026-01-05:upper_a_home");
+  go(null);
+  assert.equal(history.location.href, "/");
+  history.back();
+  assert.equal(history.location.href, "/");
+});
+
+test("a same-day stale workout is treated as absent without retrying", async (context) => {
+  const fetch = context.mock.method(globalThis, "fetch", async () =>
+    Response.json(
+      { error: { code: "session_not_scheduled" } },
+      { status: 400 },
+    ),
+  );
+  const client = new QueryClient();
+  context.after(() => client.clear());
+  let retryDecisions = 0;
+  const selected = await client.fetchQuery({
+    queryKey: ["selected-guide", workout.day, "old_session"],
+    queryFn: ({ signal }) => readSelectedWorkout(signal, "old_session"),
+    retry: () => {
+      retryDecisions += 1;
+      return false;
+    },
+  });
+  assert.equal(selected, null);
+  assert.equal(retryDecisions, 0);
+  assert.equal(fetch.mock.callCount(), 1);
 });

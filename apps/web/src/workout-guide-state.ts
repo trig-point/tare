@@ -55,3 +55,14 @@ export function sessionFromGuideSearch(search: string | null, day: string) {
   const prefix = `${day}:`;
   return search?.startsWith(prefix) ? search.slice(prefix.length) : null;
 }
+
+export function guideNavigation(
+  search: Record<string, unknown>,
+  workout: string | null,
+) {
+  return {
+    search: { ...search, workout: workout ?? undefined },
+    replace: workout === null || "workout" in search,
+    resetScroll: false,
+  };
+}

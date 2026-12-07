@@ -37,6 +37,7 @@ import {
   prescribedSet,
   readGuideActivity,
   readScheduledWorkout,
+  readSelectedWorkout,
   restSeconds,
   type SavedWorkout,
   type ScheduledWorkout,
@@ -47,6 +48,7 @@ import {
 import {
   clearPastGuideStates,
   type GuideState,
+  guideNavigation,
   guideSearchKey,
   guideStateKey,
   readGuideState,
@@ -79,11 +81,7 @@ export function RoutedWorkoutGuideEntry(props: GuideEntryProps) {
         (workout === null && location.search.workout !== search)
       )
         return;
-      void navigate({
-        search: { ...location.search, workout: workout ?? undefined },
-        replace: workout === null,
-        resetScroll: false,
-      });
+      void navigate(guideNavigation(location.search, workout));
     },
     [navigate, router, search],
   );
@@ -119,7 +117,7 @@ export function WorkoutGuideEntry({
   const session = day ? sessionFromGuideSearch(search, day) : null;
   const selected = useQuery({
     queryKey: ["selected-guide", person, day, session],
-    queryFn: ({ signal }) => readScheduledWorkout(signal, session || undefined),
+    queryFn: ({ signal }) => readSelectedWorkout(signal, session),
     enabled: online && session !== null,
     initialData:
       scheduled && guideSearchKey(scheduled) === search ? scheduled : undefined,
@@ -127,6 +125,9 @@ export function WorkoutGuideEntry({
     gcTime: 0,
   });
   const chosen = selected.data;
+  useEffect(() => {
+    if (session !== null && chosen === null) select(null);
+  }, [session, chosen, select]);
   const active =
     session !== null && chosen?.day === day && chosen?.movements.length
       ? chosen
