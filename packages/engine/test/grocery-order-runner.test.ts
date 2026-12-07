@@ -225,7 +225,14 @@ test("restore tombstones unrequested work and owner decisions release held lines
     return reply.body.lines[index]?.state;
   };
   assert.equal(await reconcile("reopen", 0, 1), "open");
+  const count = (table: "grocery_requests" | "grocery_transactions") =>
+    database.prepare(`SELECT count(*) FROM ${table}`).pluck().get();
+  const before = [count("grocery_requests"), count("grocery_transactions")];
   assert.equal(await reconcile("mark_stocked", 0, 3), "stocked");
+  assert.deepEqual(
+    [count("grocery_requests"), count("grocery_transactions")],
+    before,
+  );
   assert.equal(await reconcile("ignore", 1, 4), "ignored");
 });
 
@@ -459,6 +466,47 @@ test("uncertain adds stay held while independent plans stock", async (context) =
   await setup.run();
   const counts = [add, "/stock/products/2/add"].map(setup.count);
   assert.deepEqual(counts, [2, 2]);
+});
+
+test("a lost add can be adopted or abandoned from reserved recovery", async (context) => {
+  for (const action of ["adopt", "abandon"]) {
+    const setup = await fixture(context);
+    const purchases: object[] = [];
+    setup.routes[add] = ({ body }: { body: object }) => {
+      purchases.push({
+        ...body,
+        id: 100,
+        product_id: 1,
+        transaction_id: "9000",
+        transaction_type: "purchase",
+        undone: 0,
+      });
+      throw new Error("Response lost");
+    };
+    setup.routes[max] = () => purchases;
+    setup.routes["/stock/transactions/9000"] = () => purchases;
+    await setup.stock();
+    const status = await setup.post("/reserved/status", {
+      mutation_id: setup.id(),
+    });
+    assert.equal(status.body.recovery.abandon, true);
+    assert.equal(status.body.recovery.adopt.number, 1);
+    assert.equal(status.body.recovery.purchases[0].transaction_id, "9000");
+    const result = await setup.post(`/reserved/${action}`, {
+      mutation_id: randomUUID(),
+      request_mutation_id: setup.id(),
+      ...(action === "adopt" && {
+        number: 1,
+        transaction_id: "9000",
+        restore_nonce: status.body.restore_nonce,
+      }),
+    });
+    assert.equal(result.status, 200);
+    assert.deepEqual(setup.states(), [
+      action === "adopt" ? "stocked2" : "held3",
+    ]);
+    assert.equal(purchases.length, 1);
+  }
 });
 
 test("the last product read catches a changed stock unit", async (context) => {

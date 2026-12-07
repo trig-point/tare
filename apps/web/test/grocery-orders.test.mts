@@ -3,12 +3,14 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
+  abandonReservedGrocery,
   confirmGroceryOrder,
   type GroceryOrderLine,
   ignoreGroceryOrderLine,
   pantryKey,
   previewGroceryOrder,
   productsKey,
+  reconcileGroceryOrderLine,
   scanGroceryOrderLine,
 } from "../src/pantry-api.ts";
 import { test } from "./support.mts";
@@ -242,4 +244,146 @@ test("a lost confirm response invalidates pantry and products", async (context) 
 
   assert.equal(client.getQueryState(pantry)?.isInvalidated, true);
   assert.equal(client.getQueryState(products)?.isInvalidated, true);
+});
+
+test("the tab offers the held-line decisions returned by the engine", async (context) => {
+  const decisions = ["reopen", "mark_stocked", "ignore"] as const;
+  const target = {
+    ...order,
+    source_line_id: line.source_line_id,
+    expected_revision: 1,
+    expected_line_revision: 2,
+  };
+  const markup = renderCachedOrder(new QueryClient(), {
+    ...line,
+    state: "held",
+    revision: 2,
+    reconcile: [...decisions],
+  });
+  assert.match(markup, /Reopen.*Mark stocked.*Ignore/);
+  const reconcile = context.mock.method(
+    globalThis,
+    "fetch",
+    (path: string, init: RequestInit) => {
+      assert.equal(path, "/api/pantry/groceries/orders/lines/reconcile");
+      assert.deepEqual(JSON.parse(String(init.body)), {
+        ...target,
+        decision: decisions[reconcile.mock.callCount()],
+      });
+      return Response.json({});
+    },
+  );
+  for (const decision of decisions)
+    await reconcileGroceryOrderLine({ ...target, decision });
+  assert.equal(reconcile.mock.callCount(), 3);
+});
+
+test("a timed-out order recovery reports the deadline", async (context) => {
+  const timeout = new DOMException("Deadline", "TimeoutError");
+  const deadline = AbortSignal.abort(timeout);
+  context.mock.method(AbortSignal, "timeout", (milliseconds: number) => {
+    assert.equal(milliseconds, 60_000);
+    return deadline;
+  });
+  context.mock.method(
+    globalThis,
+    "fetch",
+    (_path: string, init: RequestInit) => {
+      assert.equal(init.signal, deadline);
+      deadline.throwIfAborted();
+    },
+  );
+  const review = await import("../src/grocery-orders.tsx");
+  await assert.rejects(
+    abandonReservedGrocery({
+      mutation_id: "example",
+      request_mutation_id: "runner",
+    }),
+    (error) => {
+      assert.equal(error, timeout);
+      assert.equal(review.recoveryMessage(error), "Update timed out");
+      return true;
+    },
+  );
+});
+
+test("an empty held recovery has no recovery section", () => {
+  const client = new QueryClient();
+  const key = ["grocery_order_reserved", 1, order];
+  const runner = "runner";
+  client.setQueryData([...key, [[line.source_line_id, "held", 1]]], {
+    freezes: [
+      {
+        plans: [
+          {
+            runner_id: runner,
+            line_ids: [line.source_line_id],
+            request: { state: "abandoned" },
+          },
+        ],
+      },
+    ],
+  });
+  client.setQueryData([...key, runner], {
+    request: { candidates: null },
+    recovery: { adopt: null, abandon: false, purchases: [] },
+  });
+  assert.doesNotMatch(
+    renderCachedOrder(client, { ...line, state: "held" }),
+    /Recovery for/,
+  );
+});
+
+test("background recovery reads leave proof and actions enabled", async () => {
+  const client = new QueryClient();
+  const key = ["grocery_order_reserved", 1, order];
+  const runner = "runner";
+  const reservedKey = [...key, [[line.source_line_id, "needs_attention", 1]]];
+  const statusKey = [...key, runner];
+  client.setQueryData(reservedKey, {
+    freezes: [
+      {
+        plans: [
+          {
+            runner_id: runner,
+            line_ids: [line.source_line_id],
+            request: { state: "open" },
+          },
+        ],
+      },
+    ],
+  });
+  client.setQueryData(statusKey, {
+    restore_nonce: "example",
+    recovery: {
+      adopt: { number: 1, kind: "stock_add", transaction_id: "example" },
+      abandon: true,
+      purchases: [],
+    },
+  });
+  const finish = Promise.withResolvers<never>();
+  const reads = [reservedKey, statusKey].map((queryKey) =>
+    client.fetchQuery({ queryKey, queryFn: () => finish.promise }),
+  );
+  try {
+    for (const queryKey of [reservedKey, statusKey])
+      assert.equal(client.getQueryState(queryKey)?.fetchStatus, "fetching");
+    const markup = renderCachedOrder(client, {
+      ...line,
+      state: "needs_attention",
+    });
+    const input = markup.match(/<input[^>]*value="example"[^>]*>/)?.[0];
+    assert.ok(input);
+    assert.doesNotMatch(input, /\bdisabled=/);
+    for (const label of ["Adopt", "Abandon"]) {
+      const button = markup.match(
+        new RegExp(`<button[^>]*>${label}</button>`),
+      )?.[0];
+      assert.ok(button);
+      assert.doesNotMatch(button, /\bdisabled=/);
+    }
+  } finally {
+    await client.cancelQueries();
+    await Promise.allSettled(reads);
+  }
 });

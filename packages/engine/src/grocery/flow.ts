@@ -17,6 +17,7 @@ import type { GrocyConfig } from "../grocy/config.ts";
 import {
   type createGroceryClient,
   findable,
+  groceryStockLogSchema,
   neverExpires,
   purchaseMatches,
 } from "../grocy/grocery.ts";
@@ -157,10 +158,25 @@ export const groceryProposal = z.strictObject({
     kcal: z.number().nullable(),
   }),
 });
+const purchaseAdvice = groceryStockLogSchema.pick({
+  id: true,
+  product_id: true,
+  transaction_id: true,
+  amount: true,
+  purchased_date: true,
+});
+const reservedRecovery = z.strictObject({
+  abandon: z.boolean(),
+  adopt: step
+    .pick({ number: true, kind: true, transaction_id: true })
+    .nullable(),
+  purchases: z.array(purchaseAdvice),
+});
 export const groceryStatus = z.strictObject({
   request: request.nullable(),
   open: z.array(z.strictObject({ mutation_id: z.string(), state: z.string() })),
   restore_nonce: z.string(),
+  recovery: reservedRecovery.optional(),
 });
 
 const created = (plan: Pick<Plan, "unit" | "location" | "product">) =>
@@ -615,6 +631,7 @@ export function createGroceryService({
     stopped: string | null = null,
     candidates: z.output<typeof request>["candidates"] = null,
     readAs?: number,
+    recovery?: z.output<typeof reservedRecovery>,
   ) {
     const found =
       readAs === undefined
@@ -641,6 +658,7 @@ export function createGroceryService({
             }))
           : [],
       restore_nonce: store.currentNonce(database),
+      ...(recovery && { recovery }),
     });
   }
 
@@ -1420,7 +1438,8 @@ export function createGroceryService({
       (step) =>
         step.kind === "stock_add" &&
         (step.state === "uncertain" ||
-          (reserved && step.state === "confirmed")),
+          (reserved &&
+            ["confirmed", "abandoned", "adopted"].includes(step.state))),
     );
     const row = readConnection(database);
     const ownConnection =
@@ -1433,6 +1452,7 @@ export function createGroceryService({
       row.url === found.request.url &&
       row.username === found.request.username;
     let candidates: z.output<typeof request>["candidates"] = null;
+    const purchases: z.output<typeof purchaseAdvice>[] = [];
     if (ownConnection && add?.product_id && add.stock_log_max !== null) {
       const after = await client.purchasesAfter(
         owner,
@@ -1440,6 +1460,11 @@ export function createGroceryService({
         add.stock_log_max,
         10,
       );
+      if (reserved && after?.status === "ok") {
+        for (const row of after.value.rows) {
+          if (row.undone === 0) purchases.push(purchaseAdvice.parse(row));
+        }
+      }
       candidates =
         after?.status === "ok"
           ? {
@@ -1454,12 +1479,41 @@ export function createGroceryService({
             }
           : { transactions: [], complete: false };
     }
+    const currentNonce = store.currentNonce(database);
+    const restored = found.request.restore_nonce !== currentNonce;
+    const adopt =
+      ownConnection && !active && found.request.state === "open" && !restored
+        ? found.steps.find((entry) => entry.state === "uncertain")
+        : ownConnection &&
+            !active &&
+            found.request.state === "binding_pending" &&
+            restored &&
+            add?.state === "confirmed"
+          ? add
+          : undefined;
     return view(
       userId,
       mutationId,
       null,
       candidates,
       reserved ? userId : undefined,
+      reserved
+        ? {
+            abandon:
+              !active &&
+              (found.request.state === "open" ||
+                found.request.state === "binding_pending") &&
+              !found.steps.some((entry) => entry.state === "sending"),
+            adopt: adopt
+              ? {
+                  number: adopt.number,
+                  kind: step.shape.kind.parse(adopt.kind),
+                  transaction_id: adopt.transaction_id,
+                }
+              : null,
+            purchases,
+          }
+        : undefined,
     );
   }
 
