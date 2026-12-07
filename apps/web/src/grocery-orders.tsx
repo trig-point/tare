@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useRef, useState } from "react";
 import { ApiError } from "./api.ts";
 import { BarcodeScanner } from "./barcode-scan.tsx";
@@ -11,7 +11,9 @@ import {
   type GrocerySelection,
   ignoreGroceryOrderLine,
   type PantryProducts,
+  pantryKey,
   previewGroceryOrder,
+  productsKey,
   readGroceryOrder,
   readGroceryOrders,
   scanGroceryOrderLine,
@@ -102,6 +104,7 @@ function OrderReview({
   const [scan, setScan] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const reviewId = useId();
+  const client = useQueryClient();
   const previousPreview = useRef<Promise<unknown>>(Promise.resolve());
   const details = useQuery({
     queryKey: ["grocery_order", person, order],
@@ -141,6 +144,12 @@ function OrderReview({
         setPreviewVersion((version) => version + 1);
       }
     },
+    onSettled: (_data, _error, { confirm }) => {
+      if (confirm) {
+        void client.invalidateQueries({ queryKey: pantryKey(person) });
+        void client.invalidateQueries({ queryKey: productsKey(person) });
+      }
+    },
     retry: false,
   });
   const lines = details.data?.lines ?? [];
@@ -164,7 +173,7 @@ function OrderReview({
     queryFn: ({ signal }) => {
       const request = previousPreview.current.then(() => {
         signal.throwIfAborted();
-        return previewGroceryOrder(selection);
+        return previewGroceryOrder(selection, signal);
       });
       previousPreview.current = request.catch(() => undefined);
       return request;
@@ -179,7 +188,7 @@ function OrderReview({
     refetchOnReconnect: false,
     retry: false,
   });
-  if (!details.data || details.isError)
+  if (!details.data)
     return details.isError ? (
       <Button onClick={() => void details.refetch()}>Retry order</Button>
     ) : (

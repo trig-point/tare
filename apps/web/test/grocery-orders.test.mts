@@ -6,7 +6,9 @@ import {
   confirmGroceryOrder,
   type GroceryOrderLine,
   ignoreGroceryOrderLine,
+  pantryKey,
   previewGroceryOrder,
+  productsKey,
   scanGroceryOrderLine,
 } from "../src/pantry-api.ts";
 import { test } from "./support.mts";
@@ -160,4 +162,84 @@ test("scanning an unknown barcode format omits format", async (context) => {
   await scanGroceryOrderLine(target, { value: "12345670", format: "unknown" });
 
   assert.deepEqual(bodies, [{ ...target, code: "12345670" }]);
+});
+
+function renderCachedOrder(client: QueryClient, orderLine: GroceryOrderLine) {
+  client.setQueryData(["grocery_orders", 1], [order]);
+  if (!client.getQueryData(["grocery_order", 1, order])) {
+    client.setQueryData(["grocery_order", 1, order], {
+      revision: 1,
+      lines: [orderLine],
+    });
+  }
+  return renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(GroceryOrders, { person: 1, online: true, products: [] }),
+    ),
+  );
+}
+
+test("cancelling a preview aborts its fetch", async (context) => {
+  const client = new QueryClient();
+  const previewKey = ["grocery_order_preview"];
+  let fetchSignal: AbortSignal | null | undefined;
+  context.mock.method(
+    globalThis,
+    "fetch",
+    (_path: string, init: RequestInit) => {
+      fetchSignal = init.signal;
+      void client.cancelQueries({ queryKey: previewKey });
+      return Response.json({});
+    },
+  );
+
+  renderCachedOrder(client, line);
+  const preview = client.getQueryCache().findAll({ queryKey: previewKey })[0];
+  assert.ok(preview);
+  await assert.rejects(preview.fetch());
+  assert.equal(fetchSignal?.aborted, true);
+});
+
+test("a failed poll keeps the cached order visible", async () => {
+  const client = new QueryClient();
+  renderCachedOrder(client, { ...line, state: "frozen" });
+  await assert.rejects(
+    client.fetchQuery({
+      queryKey: ["grocery_order", 1, order],
+      queryFn: () => Promise.reject(new Error("Poll failed")),
+      retry: false,
+    }),
+    /Poll failed/,
+  );
+
+  const markup = renderCachedOrder(client, { ...line, state: "frozen" });
+  assert.match(markup, /Example beans/);
+  assert.match(markup, /Queued/);
+  assert.doesNotMatch(markup, /Retry order/);
+});
+
+test("a lost confirm response invalidates pantry and products", async (context) => {
+  const client = new QueryClient();
+  const mutationOptions = context.mock.method(client, "defaultMutationOptions");
+  context.mock.method(globalThis, "fetch", () =>
+    Response.json({ revision: 1, lines: [] }),
+  );
+  const pantry = pantryKey(1);
+  const products = productsKey(1);
+  client.setQueryData(pantry, []);
+  client.setQueryData(products, []);
+  renderCachedOrder(client, line);
+
+  const call = mutationOptions.mock.calls[0];
+  assert.ok(call?.result);
+  const mutation = client.getMutationCache().build(client, call.result);
+  await mutation.execute({
+    run: () => Promise.reject(new Error("Confirm response lost")),
+    confirm: true,
+  });
+
+  assert.equal(client.getQueryState(pantry)?.isInvalidated, true);
+  assert.equal(client.getQueryState(products)?.isInvalidated, true);
 });
