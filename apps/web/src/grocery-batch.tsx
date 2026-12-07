@@ -48,7 +48,7 @@ export function GroceryBatchSection({
     onSuccess: (batch) => client.setQueryData(queryKey, batch),
     onError: () => client.invalidateQueries({ queryKey }),
   });
-  if (batchQuery.isError)
+  if (batchQuery.isError && batchQuery.data === undefined)
     return <p role="alert">Couldn’t load grocery batch</p>;
   if (batchQuery.data === undefined)
     return <p>{online ? "Loading grocery batch…" : "Unavailable offline"}</p>;
@@ -85,6 +85,8 @@ export function GroceryBatchSection({
 }
 
 function mutationMessage(error: unknown) {
+  if (error instanceof DOMException && error.name === "TimeoutError")
+    return "Update timed out. Check the batch and try again.";
   const code = error instanceof ApiError ? error.code : undefined;
   if (code === "unverified_zero_kcal")
     return "Use a nutrition label for zero calories.";
@@ -387,9 +389,14 @@ export function purchaseFields(
   data: FormData,
   intent: GroceryLine["draft"]["stock_intent"],
   changedProduct?: Products[number],
-  pendingProductId?: number,
+  pendingProductId?: number | "create",
 ) {
-  if (pendingProductUnavailable(pendingProductId, changedProduct)) return null;
+  const createProduct = pendingProductId === "create";
+  if (
+    !createProduct &&
+    pendingProductUnavailable(pendingProductId, changedProduct)
+  )
+    return null;
   const name = text(data, "name");
   const unit = text(data, "unit");
   const location = text(data, "location");
@@ -415,7 +422,7 @@ export function purchaseFields(
           }),
       product: changedProduct
         ? { id: changedProduct.product_id }
-        : productTarget && "id" in productTarget
+        : !createProduct && productTarget && "id" in productTarget
           ? productTarget
           : { create: { name } },
       location:
@@ -424,7 +431,8 @@ export function purchaseFields(
           : { create: { name: location } },
       stock_unit:
         changedProduct?.stock_unit.name ?? (unitId ? intent?.stock_unit : unit),
-      binding: intent?.binding ?? null,
+      binding:
+        changedProduct || createProduct ? null : (intent?.binding ?? null),
     },
   };
 }
@@ -451,7 +459,9 @@ function DraftActions({
   const productTarget = intent?.product;
   const existingProduct =
     productTarget && "id" in productTarget ? productTarget.id : undefined;
-  const [productId, setProductId] = useState(existingProduct);
+  const [productChoice, setProductChoice] = useState<number | "create">();
+  const productId =
+    productChoice === "create" ? undefined : (productChoice ?? existingProduct);
   const selected = products.find(({ product_id }) => product_id === productId);
   const pendingProductId =
     productId !== existingProduct ? productId : undefined;
@@ -467,7 +477,7 @@ function DraftActions({
       data,
       intent,
       changedProduct,
-      pendingProductId,
+      productChoice === "create" ? "create" : pendingProductId,
     );
     if (fields)
       change(() => changeGroceryBatch("draft", batch, line, { fields }));
@@ -571,16 +581,22 @@ function DraftActions({
           fromReceipt: fromReceipt(field.name ?? ""),
         }))}
         productPicker={
-          (products.length > 0 || missingProduct) && (
+          (products.length > 0 ||
+            existingProduct !== undefined ||
+            missingProduct) && (
             <label className="grid gap-1 text-sm">
               Pantry product
               <select
                 value={productId ?? ""}
                 onChange={(event) =>
-                  setProductId(Number(event.target.value) || undefined)
+                  setProductChoice(
+                    event.target.value === ""
+                      ? "create"
+                      : Number(event.target.value),
+                  )
                 }
               >
-                {!existingProduct && <option value="">Create a product</option>}
+                <option value="">Create a product</option>
                 {!!existingProduct &&
                   !products.some(
                     ({ product_id }) => product_id === existingProduct,

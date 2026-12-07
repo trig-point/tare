@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { batchResponse } from "../../../packages/engine/src/grocery/batch-operations.ts";
@@ -6,12 +7,13 @@ import { createEgressPredicate } from "../../../packages/engine/src/pantry/egres
 import {
   changeGroceryBatch,
   type GroceryBatch,
+  groceryBatchKey,
   readGroceryBatch,
 } from "../src/grocery-batch-api.ts";
 import { test } from "./support.mts";
 import "./tsx.mts";
 
-const { GroceryBatchCard, purchaseFields } = await import(
+const { GroceryBatchCard, GroceryBatchSection, purchaseFields } = await import(
   "../src/grocery-batch.tsx"
 );
 const line = {
@@ -206,4 +208,72 @@ test("purchase save refuses a pending product absent from the catalog", () => {
     purchaseFields(data, stock, catalogProduct, 7)?.stock_intent.product,
     { id: 7 },
   );
+});
+
+test("changing the pantry product clears the old binding", () => {
+  const saved = { ...stock, product: { id: 4 }, binding: "old-binding" };
+  assert.equal(
+    purchaseFields(new FormData(), saved, catalogProduct, 7)?.stock_intent
+      .binding,
+    null,
+  );
+});
+
+test("a saved product can be replaced with a new product", () => {
+  const saved = { ...stock, product: { id: 7 } };
+  const data = new FormData();
+  data.set("name", "New oats");
+  assert.match(
+    render({ ...batch, lines: [{ ...line, draft: { stock_intent: saved } }] }),
+    />Create a product</,
+  );
+  assert.deepEqual(
+    purchaseFields(data, saved, undefined, "create")?.stock_intent.product,
+    { create: { name: "New oats" } },
+  );
+});
+
+test("a timed-out mutation rejects so the card can refetch and retry", async (context) => {
+  const reason = new DOMException("Test deadline", "TimeoutError");
+  const deadline = context.mock.method(AbortSignal, "timeout", () =>
+    AbortSignal.abort(reason),
+  );
+  context.mock.method(
+    globalThis,
+    "fetch",
+    (_path: string, init: RequestInit) =>
+      init.signal?.aborted
+        ? Promise.reject(init.signal.reason)
+        : Promise.resolve(Response.json({ batch })),
+  );
+  await assert.rejects(changeGroceryBatch("draft", batch, line), {
+    name: "TimeoutError",
+  });
+  assert.equal(deadline.mock.callCount(), 1);
+});
+
+test("a failed refetch keeps the cached batch visible", async () => {
+  const client = new QueryClient();
+  const queryKey = groceryBatchKey(1);
+  client.setQueryData(queryKey, batch, { updatedAt: 1 });
+  await assert.rejects(
+    client.fetchQuery({
+      queryKey,
+      queryFn: () => Promise.reject(new Error("Refetch failed")),
+    }),
+  );
+  const markup = renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(GroceryBatchSection, {
+        person: 1,
+        online: true,
+        products: [],
+      }),
+    ),
+  );
+  assert.match(markup, /Grocery batch/);
+  assert.match(markup, /synthetic-vendor-key/);
+  assert.doesNotMatch(markup, /Couldn’t load grocery batch/);
 });

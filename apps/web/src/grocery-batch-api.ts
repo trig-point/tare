@@ -77,6 +77,7 @@ export type GroceryBatch = NonNullable<z.infer<typeof snapshot>["batch"]>;
 export type GroceryLine = z.infer<typeof lineSchema>;
 export type Serving = z.infer<typeof serving>;
 
+const mutationTimeoutMs = 60_000;
 const path = "/api/pantry/groceries/batch";
 export const groceryBatchKey = (person: number) => ["grocery-batch", person];
 
@@ -107,6 +108,7 @@ export async function changeGroceryBatch(
   return parseBatch(
     await api(`${path}/${action}`, {
       method: "POST",
+      signal: AbortSignal.timeout(mutationTimeoutMs),
       body: JSON.stringify({
         batch_id: batch?.id ?? null,
         batch_revision: batch?.revision ?? null,
