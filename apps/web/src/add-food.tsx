@@ -1,7 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Fragment, type ReactNode, useMemo, useRef, useState } from "react";
-import { z } from "zod";
-import { api, type Session } from "./api.ts";
+import { Fragment, type ReactNode, useMemo, useState } from "react";
+import type { Session } from "./api.ts";
 import type { BarcodeScan } from "./barcode.ts";
 import { BarcodeScanner } from "./barcode-scan.tsx";
 import { EatingOutSwitch, useFoodChoiceTag } from "./eating-out.tsx";
@@ -201,16 +200,12 @@ export function AddFood({ person, replay, online }: Props) {
               )}
               {searched?.isError && <p role="alert">Couldn’t search online</p>}
               {searched?.data?.length === 0 && <OnlineMiss />}
-              {choices.length === 0 &&
-                (!online || savedSearch.isSuccess || savedSearch.isError) &&
-                !searched?.isPending && (
-                  <Miss
-                    text={
-                      savedSearchMissed && !searched ? "No match" : undefined
-                    }
-                    enterManually={() => setManual(term)}
-                  />
-                )}
+              {(!online || savedSearch.isSuccess || savedSearch.isError) && (
+                <Miss
+                  text={savedSearchMissed && !searched ? "No match" : undefined}
+                  enterManually={() => setManual(term)}
+                />
+              )}
             </>
           )}
         </TabsContent>
@@ -267,15 +262,10 @@ export function AddFood({ person, replay, online }: Props) {
           key={manual}
           title="New food"
           initialName={manual}
-          online={online}
-          required={["kcal"]}
           person={person}
           replay={replay}
           done={(saved) => {
             setManual(null);
-            void client.invalidateQueries({
-              queryKey: ["search_foods", person.id],
-            });
             onLogged(saved);
           }}
         />
@@ -527,40 +517,9 @@ export function QuickAdd(props: {
   return <NumbersForm title="Quick add" required={["kcal"]} {...props} />;
 }
 
-const createdFood = z.object({
-  food: z.object({ id: z.number().int().positive(), name: z.string() }),
-});
-
-type NewFood = Partial<Record<Nutrient, number>> & {
-  name: string;
-  serving_unit: string;
-};
-
-export async function saveNewFood(
-  replay: OutboxReplay,
-  person: Session["user"],
-  draft: NewFood,
-  mutationId: string,
-) {
-  const { food } = createdFood.parse(
-    await api("/api/foods", {
-      method: "POST",
-      body: JSON.stringify({
-        ...draft,
-        serving_size: 1,
-        provenance: "estimated",
-        mutation_id: mutationId,
-      }),
-    }),
-  );
-  await replay.enqueue("intake", { food_id: food.id, servings: 1 }, person);
-  return food.name;
-}
-
 function NumbersForm({
   title,
   initialName,
-  online = true,
   required = [],
   person,
   replay,
@@ -568,7 +527,6 @@ function NumbersForm({
 }: {
   title: string;
   initialName?: string;
-  online?: boolean;
   required?: Nutrient[];
   person: Session["user"];
   replay: OutboxReplay;
@@ -576,8 +534,8 @@ function NumbersForm({
 }) {
   const empty = () => Object.fromEntries(nutrients.map((key) => [key, ""]));
   const [name, setName] = useState(initialName ?? "");
-  const [serving, setServing] = useState("");
-  const attempt = useRef<{ body: string; id: string }>(null);
+  const [servingAmount, setServingAmount] = useState("1");
+  const [servingUnit, setServingUnit] = useState("");
   const [values, setValues] = useState<Record<string, string>>(empty);
   const [eatingOut, setEatingOut] = useState(false);
   const [postedMenu, setPostedMenu] = useState(false);
@@ -585,47 +543,27 @@ function NumbersForm({
   const newFood = initialName !== undefined;
   const save = useMutation({
     networkMode: "always",
-    mutationFn: async () => {
-      if (!newFood) {
-        await enqueueNumbers(
-          replay,
-          person,
-          title,
-          values,
-          required,
-          eatingOut,
-          hasKcal && postedMenu,
-        );
-        return title;
-      }
-      if (!online || !name.trim() || !serving.trim() || !hasKcal)
-        throw new Error("Invalid food");
-      const amounts = Object.fromEntries(
-        nutrients
-          .filter((key) => values[key]?.trim())
-          .map((key) => [key, Number(values[key])]),
-      );
-      if (
-        Object.values(amounts).some(
-          (value) => !Number.isFinite(value) || value < 0,
-        )
-      )
-        throw new Error("Invalid nutrition");
-      const draft = {
-        name: name.trim(),
-        serving_unit: serving.trim(),
-        ...amounts,
-      };
-      const body = JSON.stringify(draft);
-      if (attempt.current?.body !== body)
-        attempt.current = { body, id: crypto.randomUUID() };
-      return saveNewFood(replay, person, draft, attempt.current.id);
-    },
-    onSuccess: (saved) => {
+    mutationFn: () =>
+      enqueueNumbers(
+        replay,
+        person,
+        newFood ? name : title,
+        values,
+        required,
+        eatingOut,
+        hasKcal && postedMenu,
+        newFood
+          ? {
+              serving_size: Number(servingAmount),
+              serving_unit: servingUnit.trim(),
+            }
+          : undefined,
+      ),
+    onSuccess: () => {
       setValues(empty());
       setEatingOut(false);
       setPostedMenu(false);
-      done(saved.trim());
+      done(newFood ? name.trim() : title);
     },
   });
   const prefix = title.toLowerCase().replace(" ", "-");
@@ -655,24 +593,44 @@ function NumbersForm({
               <Input
                 id={`${prefix}-name`}
                 required
+                maxLength={200}
                 placeholder="Brand and name, e.g. Example Oat Milk"
                 value={name}
                 onChange={(event) => setName(event.target.value)}
               />
             </label>
-            <label
-              htmlFor={`${prefix}-serving`}
-              className="grid gap-1.5 text-sm font-medium"
-            >
-              Serving description
-              <Input
-                id={`${prefix}-serving`}
-                required
-                placeholder="e.g. slice (40 g)"
-                value={serving}
-                onChange={(event) => setServing(event.target.value)}
-              />
-            </label>
+            <div className="grid grid-cols-2 gap-3">
+              <label
+                htmlFor={`${prefix}-amount`}
+                className="grid gap-1.5 text-sm font-medium"
+              >
+                Serving amount
+                <Input
+                  id={`${prefix}-amount`}
+                  type="number"
+                  inputMode="decimal"
+                  step="any"
+                  min="0"
+                  required
+                  value={servingAmount}
+                  onChange={(event) => setServingAmount(event.target.value)}
+                />
+              </label>
+              <label
+                htmlFor={`${prefix}-unit`}
+                className="grid gap-1.5 text-sm font-medium"
+              >
+                Serving unit
+                <Input
+                  id={`${prefix}-unit`}
+                  required
+                  maxLength={200}
+                  placeholder="e.g. bottle"
+                  value={servingUnit}
+                  onChange={(event) => setServingUnit(event.target.value)}
+                />
+              </label>
+            </div>
           </>
         )}
         {!newFood && (
@@ -737,16 +695,10 @@ function NumbersForm({
             );
           })}
         </div>
-        <Button
-          type="submit"
-          size="lg"
-          className={cn(press, "mt-2 w-full")}
-          disabled={newFood && !online}
-        >
+        <Button type="submit" size="lg" className={cn(press, "mt-2 w-full")}>
           {newFood ? "Save and log" : "Log food"}
         </Button>
       </fieldset>
-      {newFood && !online && <p className={hint}>Needs a connection</p>}
       {save.isError && (
         <p role="alert">
           {newFood ? "Couldn’t save and log food" : "Couldn’t log food"}

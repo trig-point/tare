@@ -24,14 +24,8 @@ import "fake-indexeddb/auto";
 import { test } from "./support.mts";
 import "./tsx.mts";
 
-const {
-  AddFood,
-  addFoodSearchQuery,
-  OnlineMiss,
-  QuickAdd,
-  saveNewFood,
-  searchChoices,
-} = await import("../src/add-food.tsx");
+const { AddFood, addFoodSearchQuery, OnlineMiss, QuickAdd, searchChoices } =
+  await import("../src/add-food.tsx");
 const onlineFood = {
   source_food_id: 7,
   source: "usda" as const,
@@ -466,15 +460,16 @@ test("add food looks up the value from a formatted scan", async (context) => {
   });
 });
 
-test("new food saves, logs one serving and is searchable by name", async (context) => {
-  const { admin } = await twoUsers(context, "fallback");
+test("new food queues offline and replays as a searchable serving", async (context) => {
+  const { admin, database } = await twoUsers(context, "fallback");
   context.mock.method(globalThis, "fetch", admin.request);
   const store = await openOutboxStore({
     name: `new-food-${crypto.randomUUID()}`,
   });
+  let online = false;
   const replay = new OutboxReplay({
     store,
-    online: () => false,
+    online: () => online,
     channel: null,
     events: null,
   });
@@ -484,45 +479,39 @@ test("new food saves, logs one serving and is searchable by name", async (contex
   });
   await store.cacheSession(0, { user: admin.user, mode: "fallback" });
   const name = "Example Oat Milk";
-  assert.equal(
-    await saveNewFood(
-      replay,
-      admin.user,
-      {
-        name,
-        serving_unit: "glass (200 mL)",
-        kcal: 125,
-        protein_g: 4,
-        carbs_g: 15,
-        fat_g: 5,
-        fiber_g: 2,
-      },
-      crypto.randomUUID(),
-    ),
+  await enqueueNumbers(
+    replay,
+    admin.user,
     name,
+    { protein_g: "4" },
+    [],
+    false,
+    false,
+    {
+      serving_size: 30,
+      serving_unit: "g",
+    },
   );
-  const entries = await store.entries(admin.user.id);
-  assert.equal(entries.length, 1);
-  const [queued] = entries;
-  assert.ok(queued);
-  const response = await admin.request("/api/intake", {
-    method: "POST",
-    body: JSON.stringify(queued.body),
-  });
-  assert.equal(response.status, 201);
-  const { entry } = await response.json();
+  await replay.wake();
+  assert.equal((await store.entries(admin.user.id)).length, 1);
+  online = true;
+  await replay.wake();
+  assert.deepEqual(await store.entries(admin.user.id), []);
+
+  const matches = await new QueryClient().fetchQuery(
+    addFoodSearchQuery(admin.user.id, "oat", true),
+  );
   assert.deepEqual(
-    [entry.name, entry.servings, entry.kcal, entry.fiber_g],
-    [name, 1, 125, 2],
+    matches.map((food) => [food.name, food.serving, food.kcal, food.protein_g]),
+    [[name, "30 g", null, 4]],
   );
-  const client = new QueryClient();
-  for (const word of name.split(" ")) {
-    const matches = await client.fetchQuery(
-      addFoodSearchQuery(admin.user.id, word, true),
-    );
-    assert.deepEqual(
-      matches.map((food) => food.reference.id),
-      [entry.food_id],
-    );
-  }
+  const logs = database
+    .prepare<[number], { food_id: number | null; servings: number | null }>(
+      "SELECT food_id, servings FROM intake_entries WHERE user_id = ?",
+    )
+    .all(admin.user.id);
+  assert.deepEqual(
+    logs.map(({ food_id, servings }) => [food_id, servings]),
+    [[matches[0]?.reference.id, 1]],
+  );
 });

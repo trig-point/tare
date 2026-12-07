@@ -30,6 +30,8 @@ const intake = zod
     food_id: true,
     source_food_id: true,
     servings: true,
+    serving_size: true,
+    serving_unit: true,
     portion_note: true,
     eating_out: true,
     kcal_basis: true,
