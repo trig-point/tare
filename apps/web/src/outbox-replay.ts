@@ -341,7 +341,7 @@ export class OutboxReplay {
             settled &&
             entry.kind === "intake" &&
             entry.body.serving_size !== undefined &&
-            result.saved_food === "name_taken"
+            result.entry.food_id === null
           )
             this.#foodNameTakenVersion = cache.version;
         } else if (result.type === "rejected")

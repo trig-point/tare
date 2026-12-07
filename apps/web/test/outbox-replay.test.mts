@@ -432,3 +432,38 @@ test("an offline new food name conflict settles intake and shows a notice", asyn
   assert.deepEqual(view.records, []);
   assert.equal(view.foodNameTaken, true);
 });
+
+test("a replay after a lost new food acknowledgement shows the name conflict", async (context) => {
+  const { store, replay } = await fixture(context);
+  let committedId: string | undefined;
+  const instance = replay({
+    fetch: async (_path, options) => {
+      const body = JSON.parse(String(options?.body));
+      if (committedId === undefined) {
+        committedId = body.client_id;
+        throw new Error("Acknowledgement lost");
+      }
+      return json({
+        created: false,
+        entry: { client_id: committedId, user_id: person.id, food_id: null },
+      });
+    },
+  });
+  const queued = await store.enqueue(
+    "intake",
+    {
+      name: "Example oat milk",
+      kcal: 70,
+      serving_size: 1,
+      serving_unit: "bottle",
+    },
+    person,
+  );
+  await instance.wake();
+  assert.equal(committedId, queued.client_id);
+  assert.equal((await store.entries(person.id)).length, 1);
+  await instance.wake();
+  const view = outboxView(undefined, await instance.snapshot(), true);
+  assert.deepEqual(view.records, []);
+  assert.equal(view.foodNameTaken, true);
+});
