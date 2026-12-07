@@ -155,7 +155,18 @@ test("a reviewed photo meal logs its picked foods", async (context) => {
   assert.match(unpicked, /disabled=""[^>]*>Log meal/);
   assert.equal(canLog(parts), false);
 
-  const picked = [{ ...first, pick: rice }, second];
+  assert.ok(second.label);
+  const decimal = {
+    ...second,
+    servings: "2",
+    label: { ...second.label, fat_g: "2." },
+  };
+  assert.match(renderView([decimal], true), /value="2\."/);
+  assert.equal(canLog([decimal]), true);
+  const picked = [
+    { ...first, pick: rice },
+    { ...decimal, label: { ...decimal.label, fat_g: "2.5" } },
+  ];
   assert.doesNotMatch(renderView(picked, true), /disabled=""[^>]*>Log meal/);
   assert.match(renderView(picked, true, true), /<fieldset disabled=""/);
   assert.deepEqual(await logMeal("meal-1", picked), {
@@ -172,7 +183,11 @@ test("a reviewed photo meal logs its picked foods", async (context) => {
     client_id: "meal-1",
     parts: [
       { source_food_id: 11, grams: 300, grams_low: 250, grams_high: 350 },
-      { name: second.name, label: second.label, servings: 1 },
+      {
+        name: second.name,
+        label: { ...estimate.parts[1]?.label, fat_g: 2.5 },
+        servings: 2,
+      },
     ],
   });
 });

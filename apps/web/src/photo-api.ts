@@ -25,6 +25,9 @@ export const labelNutrients = [
   ["fat_g", "Fat (g)"],
   ["fiber_g", "Fiber (g)"],
 ] as const;
+type NutrientKey = (typeof labelNutrients)[number][0];
+type LabelDraft = Omit<PhotoLabel, NutrientKey> & Record<NutrientKey, string>;
+
 const food = { name: z.string(), search_query: z.string() };
 const estimateSchema = z.object({
   parts: z
@@ -178,11 +181,35 @@ export type ReviewPart = {
   searchQuery: string;
   grams: string;
   servings: string | null;
-  label: PhotoLabel | null;
+  label: LabelDraft | null;
   low: number;
   high: number;
   pick: Candidate | null;
 };
+
+function labelDraft(label: PhotoLabel): LabelDraft {
+  const text = (value: number | null) => (value === null ? "" : String(value));
+  return {
+    ...label,
+    kcal: text(label.kcal),
+    protein_g: text(label.protein_g),
+    carbs_g: text(label.carbs_g),
+    fat_g: text(label.fat_g),
+    fiber_g: text(label.fiber_g),
+  };
+}
+
+function labelNumbers(label: LabelDraft): PhotoLabel {
+  const number = (text: string) => (text.trim() === "" ? null : Number(text));
+  return {
+    ...label,
+    kcal: number(label.kcal),
+    protein_g: number(label.protein_g),
+    carbs_g: number(label.carbs_g),
+    fat_g: number(label.fat_g),
+    fiber_g: number(label.fiber_g),
+  };
+}
 
 export function reviewParts(parts: EstimatedPart[]): ReviewPart[] {
   return parts.map((part) => ({
@@ -192,7 +219,7 @@ export function reviewParts(parts: EstimatedPart[]): ReviewPart[] {
     searchQuery: part.search_query,
     grams: "grams" in part ? String(part.grams) : "",
     servings: part.packaged ? "1" : null,
-    label: "label" in part ? part.label : null,
+    label: "label" in part ? labelDraft(part.label) : null,
     low: "grams_low" in part ? part.grams_low : 0,
     high: "grams_high" in part ? part.grams_high : 0,
     pick: null,
@@ -211,11 +238,13 @@ function partIsReady(part: ReviewPart) {
   const servings = Number(part.servings ?? 1);
   if (!Number.isFinite(servings) || servings <= 0 || !part.name.trim())
     return false;
-  if (part.label)
+  if (part.label) {
+    const label = labelNumbers(part.label);
     return (
-      labelSchema.safeParse(part.label).success &&
-      labelNutrients.some(([key]) => part.label?.[key] != null)
+      labelSchema.safeParse(label).success &&
+      labelNutrients.some(([key]) => label[key] !== null)
     );
+  }
   return part.pick !== null && partGrams(part) !== null;
 }
 
@@ -259,7 +288,7 @@ export async function logMeal(mealId: string, parts: ReviewPart[]) {
       if (part.label)
         return {
           name: part.name.trim(),
-          label: part.label,
+          label: labelNumbers(part.label),
           servings: Number(part.servings),
         };
       if (!part.pick) throw new Error("Missing food match");

@@ -469,18 +469,11 @@ function LabelValues({
           {title}
           <Input
             id={`${id}-${key}`}
-            type="number"
+            type="text"
             inputMode="decimal"
-            min={0}
-            step="any"
-            value={label[key] ?? ""}
+            value={label[key]}
             onChange={(event) =>
-              change({
-                ...label,
-                [key]: Number.isNaN(event.target.valueAsNumber)
-                  ? null
-                  : event.target.valueAsNumber,
-              })
+              change({ ...label, [key]: event.target.value })
             }
           />
         </label>
