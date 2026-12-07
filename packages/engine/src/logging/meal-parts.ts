@@ -8,6 +8,7 @@ import {
   OperationError,
   operationPerson,
 } from "../operations/registry.ts";
+import { readableLabel } from "../photo/estimate-schema.ts";
 import { insertMealReceipt } from "../queries/insert-meal-receipt.ts";
 import {
   type SelectIntakeByClientResult,
@@ -23,7 +24,8 @@ import {
   mealPartClientId,
   readWeighedFood,
 } from "./intake.ts";
-import { intakeReadRow, nutrientKeys } from "./schemas.ts";
+import { saveOneOffFood } from "./saved-food.ts";
+import { intakeReadRow, numbersFrom, nutrientKeys } from "./schemas.ts";
 
 const foodId = zod.number().int().positive();
 const grams = zod.number().positive();
@@ -32,7 +34,7 @@ const amounts = {
   grams_low: grams.optional(),
   grams_high: grams.optional(),
 };
-const mealPart = zod
+const weighedPart = zod
   .union([
     zod.strictObject({ food_id: foodId, ...amounts }),
     zod.strictObject({ source_food_id: foodId, ...amounts }),
@@ -46,10 +48,18 @@ const mealPart = zod
         grams <= grams_high),
   );
 
+const labelPart = zod.strictObject({
+  name: zod.string().trim().min(1).max(120),
+  label: readableLabel,
+  servings: zod.number().positive(),
+});
+const mealPart = zod.union([weighedPart, labelPart]);
+
 const mealInput = zod.strictObject({
   client_id: zod.string().min(1).max(100),
   eaten_at: zod.string().optional(),
   meal_note: zod.string().max(200).optional(),
+  save_photo_foods: zod.literal(true).optional(),
   parts: zod.array(mealPart).min(1).max(12),
 });
 const mealOutput = zod.strictObject({
@@ -69,6 +79,38 @@ function writePart(
   partNumber: number,
   partKey: string,
 ) {
+  const client_id = mealPartClientId(partKey, partNumber);
+  if ("label" in part) {
+    const { serving_size, serving_unit } = part.label;
+    const perServing = numbersFrom(part.label);
+    const numbers = { ...perServing };
+    for (const key of nutrientKeys) {
+      const value = perServing[key];
+      numbers[key] = value === null ? null : value * part.servings;
+    }
+    return insertIntake(
+      scope,
+      person,
+      {
+        client_id,
+        eaten_at: input.eaten_at,
+        portion_note: [
+          `${part.servings} × ${serving_size} ${serving_unit}`,
+          input.meal_note,
+        ]
+          .filter(Boolean)
+          .join(". "),
+        name: part.name,
+        numbers,
+        claim: { provenance: "label", source: "Package label" },
+        packaged_food: true,
+        photoPart: true,
+        saveFood: { numbers: perServing, serving_size, serving_unit },
+      },
+      clock,
+      "suppress",
+    ).entry;
+  }
   const { reference, food, basis, servings } = readWeighedFood(
     scope,
     person,
@@ -96,7 +138,7 @@ function writePart(
         servings,
         estimatedRange,
         claim: {},
-        client_id: mealPartClientId(partKey, partNumber),
+        client_id,
         eaten_at: input.eaten_at,
         portion_note: input.meal_note
           ? `${estimate}. ${input.meal_note}`
@@ -107,6 +149,20 @@ function writePart(
       food,
     );
     if (!result.created) throw new OperationError(409, "mutation_conflict");
+    if (input.save_photo_foods && reference.kind === "source_food") {
+      saveOneOffFood(
+        scope,
+        person.id,
+        {
+          ...numbersFrom(food),
+          name: food.name,
+          provenance: food.provenance === "label" ? "label" : "estimated",
+          source: food.source,
+          restaurant: null,
+        },
+        { serving_size: basis.amount, serving_unit: basis.unit },
+      );
+    }
     return result.entry;
   } catch (error) {
     if (error instanceof OperationError && error.code === "invalid_request")
@@ -154,7 +210,7 @@ function mealSummary(
 export const logMealParts = defineOperation({
   name: "log_meal_parts",
   description:
-    "Get food IDs first with search_food_candidates and add_source_food, or with find_food. Send client_id and 1 to 12 parts. Each part needs grams and one food_id or source_food_id. For a range, send both grams_low and grams_high.",
+    "Get food IDs first with search_food_candidates and add_source_food, or with find_food. Send client_id and 1 to 12 parts. Each part needs grams and one food_id or source_food_id. For a range, send both grams_low and grams_high. Photo label parts use name, label and servings.",
   method: "POST",
   path: "/api/intake/meal-parts",
   modes: ["access", "fallback"],
@@ -168,6 +224,7 @@ export const logMealParts = defineOperation({
     eaten_at: zod.unknown().optional(),
     meal_note: zod.unknown().optional(),
     parts: zod.union([zod.array(zod.unknown()), zod.unknown()]).optional(),
+    save_photo_foods: zod.unknown().optional(),
   }),
   inputRejection(error) {
     const issue = error.issues.find(

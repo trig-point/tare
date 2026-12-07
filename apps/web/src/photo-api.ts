@@ -7,16 +7,38 @@ export const maxPhotoBytes = 5 * 1024 * 1024;
 const photoTypes = ["image/jpeg", "image/png", "image/webp"];
 
 const grams = z.number().positive();
+const nutrient = z.number().nonnegative().nullable();
+const labelSchema = z.object({
+  serving_size: z.number().positive(),
+  serving_unit: z.string().trim().min(1),
+  kcal: nutrient,
+  protein_g: nutrient,
+  carbs_g: nutrient,
+  fat_g: nutrient,
+  fiber_g: nutrient,
+});
+type PhotoLabel = z.infer<typeof labelSchema>;
+export const labelNutrients = [
+  ["kcal", "Calories"],
+  ["protein_g", "Protein (g)"],
+  ["carbs_g", "Carbs (g)"],
+  ["fat_g", "Fat (g)"],
+  ["fiber_g", "Fiber (g)"],
+] as const;
+const food = { name: z.string(), search_query: z.string() };
 const estimateSchema = z.object({
   parts: z
     .array(
-      z.object({
-        name: z.string(),
-        search_query: z.string(),
-        grams,
-        grams_low: grams,
-        grams_high: grams,
-      }),
+      z.union([
+        z.object({ ...food, packaged: z.literal(true), label: labelSchema }),
+        z.object({
+          ...food,
+          packaged: z.boolean().optional(),
+          grams,
+          grams_low: grams,
+          grams_high: grams,
+        }),
+      ]),
     )
     .min(1)
     .max(12),
@@ -152,6 +174,8 @@ export type ReviewPart = {
   searchedName: string;
   searchQuery: string;
   grams: string;
+  servings: string | null;
+  label: PhotoLabel | null;
   low: number;
   high: number;
   pick: Candidate | null;
@@ -163,9 +187,11 @@ export function reviewParts(parts: EstimatedPart[]): ReviewPart[] {
     name: part.name,
     searchedName: part.name,
     searchQuery: part.search_query,
-    grams: String(part.grams),
-    low: part.grams_low,
-    high: part.grams_high,
+    grams: "grams" in part ? String(part.grams) : "",
+    servings: part.packaged ? "1" : null,
+    label: "label" in part ? part.label : null,
+    low: "grams_low" in part ? part.grams_low : 0,
+    high: "grams_high" in part ? part.grams_high : 0,
     pick: null,
   }));
 }
@@ -178,18 +204,33 @@ export function partGrams(part: ReviewPart) {
     : null;
 }
 
+function partIsReady(part: ReviewPart) {
+  const servings = Number(part.servings ?? 1);
+  if (!Number.isFinite(servings) || servings <= 0 || !part.name.trim())
+    return false;
+  if (part.label)
+    return (
+      labelSchema.safeParse(part.label).success &&
+      labelNutrients.some(([key]) => part.label?.[key] != null)
+    );
+  return part.pick !== null && partGrams(part) !== null;
+}
+
 export function canLog(parts: ReviewPart[]) {
-  return (
-    parts.length > 0 &&
-    parts.every((part) => part.pick !== null && partGrams(part) !== null)
-  );
+  return parts.length > 0 && parts.every(partIsReady);
 }
 
 /** Grams as sent, with the estimate's range only while it still brackets them. */
 function amounts(part: ReviewPart) {
-  const grams = partGrams(part) as number;
-  return part.low <= grams && grams <= part.high
-    ? { grams, grams_low: part.low, grams_high: part.high }
+  const weighed = Number(part.grams);
+  const servings = Number(part.servings ?? 1);
+  const grams = weighed * servings;
+  return part.low <= weighed && weighed <= part.high
+    ? {
+        grams,
+        grams_low: part.low * servings,
+        grams_high: part.high * servings,
+      }
     : { grams };
 }
 
@@ -208,19 +249,24 @@ export function hidesPhoto(error: unknown) {
   return error instanceof ApiError && error.code === "vision_unavailable";
 }
 
-/** Adds each picked food to the source cache, then logs the meal. */
 export async function logMeal(mealId: string, parts: ReviewPart[]) {
   if (!canLog(parts)) throw new Error("Incomplete meal");
-  const ids = await Promise.all(
-    parts.map((part) => addSourceFood((part.pick as Candidate).fdc_id)),
+  const reviewed = await Promise.all(
+    parts.map(async (part) => {
+      if (part.label)
+        return {
+          name: part.name.trim(),
+          label: part.label,
+          servings: Number(part.servings),
+        };
+      if (!part.pick) throw new Error("Missing food match");
+      return {
+        source_food_id: await addSourceFood(part.pick.fdc_id),
+        ...amounts(part),
+      };
+    }),
   );
-  const body = {
-    client_id: mealId,
-    parts: parts.map((part, index) => ({
-      source_food_id: ids[index],
-      ...amounts(part),
-    })),
-  };
+  const body = { client_id: mealId, save_photo_foods: true, parts: reviewed };
   return mealSchema.parse(
     await api("/api/intake/meal-parts", {
       method: "POST",

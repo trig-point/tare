@@ -18,6 +18,8 @@ import {
   signAccessToken,
 } from "./auth-support.ts";
 import { test } from "./support/hang-ceiling.ts";
+import { json } from "./support/pantry-fake.ts";
+import { twoUsers } from "./support/two-users.ts";
 
 const path = "/api/photo/estimate";
 const config = loadConfig({
@@ -34,6 +36,65 @@ const part = {
   grams_low: 100,
   grams_high: 200,
 };
+
+test("a photo meal logs per-serving label data and saves both labeled and loose foods for reuse", async (context) => {
+  const label = {
+    serving_size: 240,
+    serving_unit: "ml",
+    kcal: 180,
+    protein_g: 19,
+    carbs_g: 12,
+    fat_g: 6,
+    fiber_g: 0,
+  };
+  const name = "Example cocoa";
+  const { admin, database } = await twoUsers(context, "fallback");
+  database
+    .prepare(
+      "INSERT INTO source_foods (id, source, source_key, name, serving_size, serving_unit, kcal, provenance, fetched_at) VALUES (1, 'usda', 'rice', 'Example rice', 100, 'g', 130, 'verified', ?)",
+    )
+    .run(issuedAt.toISOString());
+  const meal = (client_id: string, servings: number) =>
+    json(admin, "/api/intake/meal-parts", {
+      client_id,
+      save_photo_foods: true,
+      parts: [
+        { name, label, servings },
+        { source_food_id: 1, grams: part.grams },
+      ],
+    });
+  const result = await meal("photo", 2);
+  assert.equal(result.status, 201, JSON.stringify(result.body));
+  const [drink, rice] = result.body.entries;
+  assert.deepEqual(
+    [
+      drink.kcal,
+      drink.protein_g,
+      drink.carbs_g,
+      drink.fat_g,
+      drink.fiber_g,
+      drink.provenance,
+    ],
+    [360, 38, 24, 12, 0, "label"],
+  );
+  assert.ok(drink.food_id);
+  assert.equal(rice.kcal, 195);
+  assert.deepEqual(await meal("photo", 2), { ...result, status: 200 });
+  const next = await meal("photo-again", 1);
+  assert.equal(next.body.entries[0].food_id, drink.food_id);
+  assert.deepEqual(
+    database
+      .prepare(
+        "SELECT name, serving_size, serving_unit, kcal FROM foods WHERE user_id = ? ORDER BY id",
+      )
+      .raw()
+      .all(admin.user.id),
+    [
+      ["Example cocoa", 240, "ml", 180],
+      ["Example rice", 100, "g", 130],
+    ],
+  );
+});
 
 test("photo route rejects an oversized upload", async (context) => {
   const vision = context.mock.fn<VisionEstimator>(async () => ({
@@ -126,10 +187,24 @@ test("photo route returns only validated parts, never writes and hides provider 
     search_query: " cooked rice ",
     extra: "discard",
   };
+  const bottle = {
+    name: "Example cocoa",
+    search_query: "cocoa",
+    packaged: true,
+    label: {
+      serving_size: 240,
+      serving_unit: "ml",
+      kcal: 180,
+      protein_g: 19,
+      carbs_g: 12,
+      fat_g: 6,
+      fiber_g: 0,
+    },
+  };
   const results: Awaited<ReturnType<VisionEstimator>>[] = [
     ...Array.from({ length: 3 }, () => ({
       status: "ok" as const,
-      estimate: { parts: [rawPart] },
+      estimate: { parts: [rawPart, { ...bottle, grams: null }] },
     })),
     { status: "ok", estimate: { parts: [] } },
     { status: "ok", estimate: { parts: [{ ...part, grams_low: 160 }] } },
@@ -164,7 +239,7 @@ test("photo route returns only validated parts, never writes and hides provider 
     const response = await post(bytes, type);
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("Cache-Control"), "no-store");
-    assert.deepEqual(await response.json(), { parts: [part] });
+    assert.deepEqual(await response.json(), { parts: [part, bottle] });
   }
   await rejection(await post(), 422, "vision_no_food");
   await rejection(await post(), 503, "vision_invalid_response");
