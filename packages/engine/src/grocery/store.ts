@@ -76,6 +76,7 @@ export type StepClaim = {
   number: number;
   kind: StepKind;
   claim_token: string;
+  stock_marker: string | null;
 };
 export type StepResult =
   | GrocyResult<number>
@@ -143,7 +144,11 @@ export const openPublicGroceries = (database: Database, limit: number) =>
   listOpenPublic(database, { limit });
 
 /** The request's original connection and generation are still live under this restore nonce. */
-function live(database: Database, request: GroceryRequest, nonce: string) {
+export function groceryRequestIsCurrent(
+  database: Database,
+  request: GroceryRequest,
+  nonce: string,
+) {
   const row = readConnection(database);
   return (
     !!row &&
@@ -229,11 +234,13 @@ export function insertGroceryRequest(
     created_at: now,
   });
   if (!request) throw new Error("Grocery insert returned no row");
+  // A backup taken during preflight needs the marker before the claim.
   input.steps.forEach((kind, index) => {
     insertStep(database, {
       request_id: request.id,
       number: index + 1,
       kind,
+      stock_marker: kind === "stock_add" ? `tare-${randomUUID()}` : null,
       updated_at: now,
     });
   });
@@ -244,10 +251,6 @@ export function insertGroceryRequest(
   };
 }
 
-/**
- * Claims the next step for one send. A stock add must carry the product and the stock_log
- * maximum proved just before, stored with the claim. Null means the step is not claimable.
- */
 export function claimGroceryStep(
   database: Database,
   step: { request_id: number; number: number },
@@ -267,7 +270,8 @@ export function claimGroceryStep(
       fence,
       now.getTime(),
     );
-    if (!live(database, request, request.restore_nonce)) return null;
+    if (!groceryRequestIsCurrent(database, request, request.restore_nonce))
+      return null;
     if (
       !fence &&
       isRunnerId(request.mutation_id) &&
@@ -412,6 +416,7 @@ function decide(
   },
   clock: Clock,
   act: (database: Database, request: GroceryRequest, now: string) => string,
+  scope?: WriteScope,
 ) {
   const key = {
     user_id: decision.userId,
@@ -423,7 +428,7 @@ function decide(
     decision.stepNumber,
     ...decision.fields,
   ]);
-  return writeTransaction(database, (scope) => {
+  const apply = (scope: WriteScope) => {
     const database = scopeDatabase(scope);
     const request = readRequestById(database, { id: decision.requestId });
     const reservedDecision = isRunnerId(key.mutation_id);
@@ -435,8 +440,9 @@ function decide(
           !readFreezePlan(database, { runner_id: request.mutation_id }).some(
             (plan) => plan.user_id === decision.userId,
           )
-        : reservedDecision !== reservedRequest ||
-          (reservedDecision && decision.kind !== "bind")
+        : (reservedDecision &&
+            (!reservedRequest || decision.kind !== "bind")) ||
+          (reservedRequest && !reservedDecision && !decision.fence)
     )
       throw new OperationError(409, "grocery_reserved");
     if (request) {
@@ -446,7 +452,7 @@ function decide(
         request.mutation_id,
         decision.fence,
         clock.now().getTime(),
-        "reconcile",
+        decision.kind === "abandon" ? "abandon" : "reconcile",
       );
       if (decision.fence && decision.userId !== request.user_id)
         throw new OperationError(404, "grocery_not_found");
@@ -474,7 +480,8 @@ function decide(
       created_at: now,
     });
     return { state, replayed: false };
-  });
+  };
+  return scope ? apply(scope) : writeTransaction(database, apply);
 }
 
 /**
@@ -498,6 +505,7 @@ export function adoptGroceryStep(
       | { transaction_id: string; product_id: number };
   },
   clock: Clock,
+  scope?: WriteScope,
 ) {
   // A mixed proof would adopt an object step yet reserve a purchase and close the request.
   if ("transaction_id" in input.proof && "object_id" in input.proof)
@@ -520,7 +528,7 @@ export function adoptGroceryStep(
     (database, request, now) => {
       if (request.user_id !== input.userId)
         throw new OperationError(403, "forbidden");
-      if (!live(database, request, input.restoreNonce))
+      if (!groceryRequestIsCurrent(database, request, input.restoreNonce))
         throw new OperationError(409, "grocery_connection_changed");
       if (request.state !== "open")
         throw new OperationError(409, "grocery_not_open");
@@ -565,6 +573,7 @@ export function adoptGroceryStep(
         );
       return "binding_pending";
     },
+    scope,
   );
 }
 
@@ -579,13 +588,20 @@ export function abandonGrocery(
     userId: number;
     mutationId: string;
     requestId: number;
+    fence?: BatchFence;
     reserved?: boolean;
   },
   clock: Clock,
+  scope?: WriteScope,
 ) {
   return decide(
     database,
-    { ...input, stepNumber: null, kind: "abandon", fields: [] },
+    {
+      ...input,
+      stepNumber: null,
+      kind: "abandon",
+      fields: [],
+    },
     clock,
     (database, request, now) => {
       if (!abandonRequest(database, { now }, { id: request.id }).length)
@@ -599,6 +615,7 @@ export function abandonGrocery(
       }
       return "abandoned";
     },
+    scope,
   );
 }
 
@@ -624,6 +641,7 @@ export function bindGrocery(
     };
   },
   clock: Clock,
+  scope?: WriteScope,
 ) {
   return decide(
     database,
@@ -654,10 +672,11 @@ export function bindGrocery(
       if (request.state !== "binding_pending")
         throw new OperationError(409, "grocery_not_binding");
       const restored =
+        !input.fence &&
         isRunnerId(request.mutation_id) &&
         request.restore_nonce !== input.restoreNonce;
       if (
-        !live(database, request, input.restoreNonce) ||
+        !groceryRequestIsCurrent(database, request, input.restoreNonce) ||
         restored !== (input.restoredPurchase !== undefined)
       )
         throw new OperationError(409, "grocery_connection_changed");
@@ -716,6 +735,7 @@ export function bindGrocery(
         );
       return "completed";
     },
+    scope,
   );
 }
 

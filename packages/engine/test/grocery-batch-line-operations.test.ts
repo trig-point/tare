@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { TestContext } from "node:test";
+import { openDatabase } from "../src/db.ts";
 import {
   acquireGroceryBatchLease,
   leaseMilliseconds,
   releaseGroceryBatchLease,
 } from "../src/grocery/batch-lease.ts";
+import { recoverBatchLine } from "../src/grocery/batch-recovery.ts";
+import { readGroceryBatch } from "../src/grocery/batch-store.ts";
 import { createGroceryService, groceryPlan } from "../src/grocery/flow.ts";
 import { newRunnerId, runnerIdPattern } from "../src/grocery/reserved-ids.ts";
 import { readGrocery } from "../src/grocery/store.ts";
@@ -18,6 +24,9 @@ import {
 } from "../src/operations/index.ts";
 import { OperationError } from "../src/operations/registry.ts";
 import { isGroceryOperation, isPantryOperation } from "../src/pantry/egress.ts";
+import { recoverRequests } from "../src/pantry/requests.ts";
+import { retireBatchRequest } from "../src/queries/grocery/retire-batch-request.ts";
+import { markBackup } from "../src/queries/pantry/mark-backup.ts";
 import { createOffAdapter } from "../src/sources/off.ts";
 import { createUsdaAdapter } from "../src/sources/usda.ts";
 import * as auth from "./auth-support.ts";
@@ -531,6 +540,11 @@ test("grocery line routes are owner-only browser operations", async (context) =>
     ["reconcile", "reconcile_grocery_line", { evidence: "closure" }],
     ["confirm", "confirm_grocery_batch", {}],
     ["run", "run_grocery_batch_line", { line: 1 }],
+    [
+      "recovery",
+      "recover_grocery_batch_line",
+      { decision: { action: "candidates" } },
+    ],
   ] as const;
   const inputFor = (action: string, fields: object) => ({
     ...(["confirm", "run"].includes(action)
@@ -1375,6 +1389,32 @@ test("the grocery service refuses unfenced access to the runner's request", asyn
     refused,
   );
   assert.throws(() => grocery.abandon(actor, decision), refused);
+  const stalled = await currentBatch(harness);
+  const recovery = (action: string, fields = {}) =>
+    harness.post("recovery", stalled, { decision: { action, ...fields } });
+  assert.deepEqual((await recovery("candidates")).body.recovery.actions, [
+    "retry_binding",
+    "abandon",
+  ]);
+  database
+    .prepare(
+      "INSERT INTO pantry_bindings VALUES (?, 1, 'food', ?, 7, 1, 100, 'valid', ?)",
+    )
+    .run(actor, saved.request.food_id, randomUUID());
+  await denied(recovery("retry_binding"), 409, "grocery_binding_changed");
+  await denied(
+    recovery("redraft", { mutation_id: randomUUID() }),
+    409,
+    "grocery_line_locked",
+  );
+  const abandoned = await recovery("abandon", { mutation_id: randomUUID() });
+  assert.equal(ok(abandoned).lines[0].state, "finished");
+  assert.equal(abandoned.body.recovery.outcome, "purchased_unbound");
+  assert.equal(
+    scalar(harness, "SELECT retired FROM grocery_batch_request_ids"),
+    0,
+  );
+  assert.deepEqual(adds, [7]);
 });
 
 test("retry linked successor after its barcode or stock unit changes", async (context) => {
@@ -1609,4 +1649,398 @@ test("unit drift blocks before provisioning a location or a barcode", async (con
     assert.equal(scalar(harness, "SELECT count(*) FROM grocery_requests"), 0);
     assert.ok(!harness.vendor.methods.includes("POST"));
   }
+});
+
+test("grocery recovery candidates require a matching object", async (context) => {
+  const harness = await setup(context);
+  const { product, adds } = stockVendor(harness);
+  const batch = await frozenBatch(harness, 1);
+  let created = false;
+  harness.vendor.routes["/objects/products"] = ({
+    body,
+  }: {
+    body: unknown;
+  }) => {
+    if (!body) return created ? [product] : [];
+    created = true;
+    return Response.json({}, { status: 500 });
+  };
+  await refuseRun(harness, batch, "http");
+  const stalled = await currentBatch(harness);
+  const candidates = () =>
+    harness.post("recovery", stalled, {
+      decision: { action: "candidates" },
+    });
+  product.location_id = 2;
+  assert.deepEqual(
+    (await candidates()).body.recovery.candidates.object_ids,
+    [],
+  );
+  product.location_id = 1;
+  assert.deepEqual(
+    (await candidates()).body.recovery.candidates.object_ids,
+    [7],
+  );
+  const adopted = await harness.post("recovery", stalled, {
+    decision: {
+      action: "adopt",
+      number: 1,
+      object_id: 7,
+      mutation_id: randomUUID(),
+    },
+  });
+  ok(adopted);
+  assert.deepEqual(adds, []);
+  const redrafted = await harness.post("recovery", adopted.body.batch, {
+    decision: { action: "redraft", mutation_id: randomUUID() },
+  });
+  const line = ok(redrafted).lines[0];
+  assert.equal(line.provenance.stock_add, "unclaimed");
+  assert.deepEqual(line.draft.stock_intent.product, { id: 7 });
+  assert.equal(
+    scalar(harness, "SELECT retired FROM grocery_batch_request_ids"),
+    1,
+  );
+  const reconfirmed = ok(await harness.confirm(redrafted.body.batch));
+  ok(await run(harness, reconfirmed));
+  assert.equal(scalar(harness, "SELECT count(*) FROM foods"), 1);
+  assert.deepEqual(adds, [7]);
+});
+
+test("run resumes an executing line after adopting a Grocy object", async (context) => {
+  const harness = await setup(context);
+  const { adds } = stockVendor(harness);
+  const batch = await frozenBatch(harness, 1);
+  harness.vendor.routes["/objects/products"] = ({ body }: { body: unknown }) =>
+    body ? Response.json({}, { status: 500 }) : [];
+  await refuseRun(harness, batch, "http");
+  const adopted = ok(
+    await harness.post("recovery", await currentBatch(harness), {
+      decision: {
+        action: "adopt",
+        number: 1,
+        object_id: 7,
+        mutation_id: randomUUID(),
+      },
+    }),
+  );
+  ok(await run(harness, adopted));
+  assert.deepEqual(adds, [7]);
+  assert.equal(
+    scalar(harness, "SELECT state FROM grocery_batch_lines"),
+    "finished",
+  );
+});
+
+const requestRecovery = (
+  harness: Harness,
+  batch: Batch,
+  decision: object,
+  line = 1,
+) => harness.request("/recovery", { ...versions(batch, line), decision });
+
+for (const scenario of ["dependent line", "uncertain object"] as const) {
+  test(`recovery redraft refuses ${scenario === "dependent line" ? "a" : "an"} ${scenario}`, async (context) => {
+    const harness = await setup(context);
+    const { product } = stockVendor(harness);
+    const batch = await frozenBatch(
+      harness,
+      scenario === "dependent line" ? 2 : 1,
+    );
+    let created = false;
+    harness.vendor.routes["/objects/products"] = ({
+      body,
+    }: {
+      body: unknown;
+    }) => {
+      if (!body) return created ? [product] : [];
+      created = true;
+      return Response.json({}, { status: 500 });
+    };
+    await refuseRun(harness, batch, "http");
+    let stalled = await currentBatch(harness);
+    if (scenario === "dependent line")
+      stalled = ok(
+        await requestRecovery(harness, stalled, {
+          action: "adopt",
+          number: 1,
+          object_id: 7,
+          mutation_id: randomUUID(),
+        }),
+      );
+    const result = await requestRecovery(harness, stalled, {
+      action: "redraft",
+      mutation_id: randomUUID(),
+    });
+    assert.deepEqual(
+      [result.status, result.body.error?.code],
+      [409, "grocery_line_locked"],
+    );
+    const available = await requestRecovery(harness, stalled, {
+      action: "candidates",
+    });
+    assert.ok(!available.body.recovery.actions.includes("redraft"));
+    assert.equal(
+      scalar(harness, "SELECT sum(retired) FROM grocery_batch_request_ids"),
+      0,
+    );
+  });
+}
+
+const stockLog = "/objects/stock_log";
+const addPath = "/stock/products/:id/add";
+const stockMarker = (harness: Harness) =>
+  String(
+    scalar(
+      harness,
+      "SELECT stock_marker FROM grocery_steps WHERE kind = 'stock_add'",
+    ),
+  );
+const stockState = (harness: Harness) =>
+  scalar(harness, "SELECT state FROM grocery_steps WHERE kind = 'stock_add'");
+const abandon = (harness: Harness, batch: Batch) =>
+  requestRecovery(harness, batch, {
+    action: "abandon",
+    mutation_id: randomUUID(),
+  });
+
+async function uncertainPurchase(harness: Harness) {
+  stockVendor(harness);
+  const batch = await frozenBatch(harness, 1);
+  harness.vendor.routes[addPath] = Response.json({}, { status: 500 });
+  await refuseRun(harness, batch, "http");
+  return currentBatch(harness);
+}
+
+function purchaseReceipt(harness: Harness, note = stockMarker(harness)) {
+  harness.vendor.routes[stockLog] = ({
+    search,
+  }: {
+    search: URLSearchParams;
+  }) => {
+    assert.deepEqual(search.getAll("query[]"), [
+      `note=${note}`,
+      "transaction_type=purchase",
+      "undone=0",
+    ]);
+    return [
+      {
+        id: 1,
+        product_id: 7,
+        transaction_id: "markedPurchase",
+        transaction_type: "purchase",
+        note,
+        undone: 0,
+      },
+    ];
+  };
+  return {
+    action: "adopt",
+    number: 3,
+    transaction_id: "markedPurchase",
+    mutation_id: randomUUID(),
+  } as const;
+}
+
+test("stock add sends the marker already committed on the step", async (context) => {
+  const harness = await setup(context);
+  stockVendor(harness);
+  const batch = await frozenBatch(harness, 1);
+  let sentMarker: string | undefined;
+  harness.vendor.routes[addPath] = ({ body }: { body: { note?: string } }) => {
+    assert.equal(harness.database.inTransaction, false);
+    assert.equal(stockState(harness), "sending");
+    sentMarker = body.note;
+    assert.equal(sentMarker, stockMarker(harness));
+    return Response.json({}, { status: 500 });
+  };
+  await refuseRun(harness, batch, "http");
+  assert.match(sentMarker ?? "", /^tare-[a-f0-9-]{36}$/);
+});
+
+test("recovery adopts only the transaction with the persisted marker", async (context) => {
+  const harness = await setup(context);
+  const batch = await uncertainPurchase(harness);
+  const decision = purchaseReceipt(harness);
+  const available = await requestRecovery(harness, batch, {
+    action: "candidates",
+  });
+  ok(available);
+  assert.deepEqual(available.body.recovery.actions, ["candidates", "adopt"]);
+  assert.deepEqual(available.body.recovery.candidates.transaction_ids, [
+    decision.transaction_id,
+  ]);
+  await denied(abandon(harness, batch), 409, "grocery_line_locked");
+  await denied(
+    requestRecovery(harness, batch, {
+      ...decision,
+      transaction_id: "otherPurchase",
+    }),
+    409,
+    "grocery_proof_mismatch",
+  );
+  assert.equal(
+    ok(await requestRecovery(harness, batch, decision)).lines[0].state,
+    "finished",
+  );
+  assert.equal(stockState(harness), "adopted");
+  assert.equal(
+    retireBatchRequest(harness.database, { batch_id: batch.id, number: 1 })
+      .changes,
+    0,
+  );
+  assert.equal(
+    scalar(
+      harness,
+      "SELECT transaction_id FROM grocery_steps WHERE kind = 'stock_add'",
+    ),
+    decision.transaction_id,
+  );
+});
+
+for (const action of ["abandon", "redraft"] as const) {
+  test(`recovery can ${action} after an empty marker read`, async (context) => {
+    const harness = await setup(context);
+    const batch = await uncertainPurchase(harness);
+    const available = await requestRecovery(harness, batch, {
+      action: "candidates",
+    });
+    ok(available);
+    assert.deepEqual(available.body.recovery.actions, [
+      "candidates",
+      "abandon",
+      "redraft",
+    ]);
+    const result = await requestRecovery(harness, batch, {
+      action,
+      mutation_id: randomUUID(),
+    });
+    assert.equal(
+      ok(result).lines[0].state,
+      action === "abandon" ? "cancelled" : "draft",
+    );
+    assert.equal(stockState(harness), "abandoned");
+  });
+}
+
+test("failed marker reads keep the purchase uncertain and prevent cancellation", async (context) => {
+  const harness = await setup(context);
+  const batch = await uncertainPurchase(harness);
+  for (const failure of [429, 403, "network", "malformed"] as const) {
+    harness.vendor.routes[stockLog] = () => {
+      if (failure === "network") throw new Error("Connection lost");
+      if (failure === "malformed") return new Response("{");
+      return Response.json([], { status: failure });
+    };
+    await denied(abandon(harness, batch), 409, "grocery_purchase_read_retry");
+    assert.equal(stockState(harness), "uncertain");
+  }
+  await denied(
+    harness.request("/close", version(batch)),
+    409,
+    "grocery_batch_busy",
+  );
+  assert.equal(stockState(harness), "uncertain");
+});
+
+for (const cause of ["missing marker", "connection reset"] as const) {
+  test(`recovery permits abandon and batch close as not verified after ${cause}`, async (context) => {
+    for (const action of ["abandon", "close"] as const) {
+      const harness = await setup(context);
+      await uncertainPurchase(harness);
+      markBackup(harness.database);
+      recoverRequests(harness.database, clock);
+      harness.database.exec(
+        cause === "missing marker"
+          ? "UPDATE grocery_steps SET stock_marker = NULL WHERE kind = 'stock_add'"
+          : "UPDATE pantry_connection SET generation = generation + 1",
+      );
+      const batch = await currentBatch(harness);
+      const calls = harness.vendor.calls.length;
+      const available = await requestRecovery(harness, batch, {
+        action: "candidates",
+      });
+      ok(available);
+      assert.deepEqual(available.body.recovery.actions, ["abandon"]);
+      assert.equal(available.body.recovery.outcome, "not_verified");
+      if (action === "abandon") {
+        const result = await abandon(harness, batch);
+        assert.equal(ok(result).lines[0].state, "cancelled");
+        assert.equal(result.body.recovery.outcome, "not_verified");
+      } else {
+        const result = await harness.request("/close", version(batch));
+        assert.equal(result.status, 200, JSON.stringify(result.body));
+      }
+      assert.equal(stockState(harness), "abandoned");
+      assert.equal(
+        scalar(
+          harness,
+          "SELECT reason FROM grocery_steps WHERE kind = 'stock_add'",
+        ),
+        "not_verified",
+      );
+      assert.equal(harness.vendor.calls.length, calls);
+    }
+  });
+}
+
+test("a backup taken before claim recovers the purchase by its stored marker", async (context) => {
+  const harness = await setup(context);
+  stockVendor(harness);
+  const batch = await frozenBatch(harness, 1);
+  const directory = await mkdtemp(join(tmpdir(), "tare-marker-backup-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const file = join(directory, "tare.sqlite");
+  harness.vendor.routes[stockLog] = async () => {
+    assert.equal(stockState(harness), "pending");
+    await harness.database.backup(file);
+    return [];
+  };
+  let decision: ReturnType<typeof purchaseReceipt> | undefined;
+  harness.vendor.routes[addPath] = ({ body }: { body: { note: string } }) => {
+    assert.match(body.note, /^tare-[a-f0-9-]{36}$/);
+    decision = purchaseReceipt(harness, body.note);
+    return Response.json({}, { status: 500 });
+  };
+  await refuseRun(harness, batch, "http");
+  assert.ok(decision);
+
+  const { database, close } = openDatabase(file);
+  context.after(close);
+  const userId = harness.admin.user.id;
+  assert.equal(stockState({ ...harness, database }), "pending");
+  markBackup(database);
+  recoverRequests(database, clock);
+  const restoredClock = {
+    now: () => new Date(clock.now().getTime() + leaseMilliseconds),
+  };
+  const options = { config: grocy, userId, clock: restoredClock };
+  const restored = readGroceryBatch(database, options).batch;
+  const line = restored?.lines[0];
+  assert.ok(restored && line?.restore_hold);
+  const client = createGroceryClient({
+    config: grocy,
+    ownerId: userId,
+    fetch: harness.vendor.fetch,
+  });
+  const grocery = createGroceryService({
+    database,
+    config: grocy,
+    ownerId: userId,
+    clock: restoredClock,
+    client,
+    refresh: async () => {},
+  });
+  const result = await recoverBatchLine(database, {
+    ...options,
+    grocery,
+    batchId: restored.id,
+    batchRevision: restored.revision,
+    line: line.number,
+    lineRevision: line.revision,
+    decision,
+    options: { unsafeEgress: () => false },
+  });
+  assert.equal(result.snapshot.batch?.lines[0]?.state, "finished");
+  assert.equal(stockState({ ...harness, database }), "adopted");
 });

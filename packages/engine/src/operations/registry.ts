@@ -31,7 +31,7 @@ export interface OperationOptions extends VendorRequest {
 
 export type OperationContext = OperationIdentity &
   OperationDependencies & {
-    execution?: OperationOptions;
+    execution?: OperationOptions & { unsafeEgress(payload: string): boolean };
     mode: AppOptions["config"]["identity"]["mode"];
   };
 export function operationPerson(identity: OperationIdentity): Person {

@@ -160,6 +160,7 @@ copy backups to separate storage.
 
 Each copy is marked as a backup. An engine that starts on a restored copy turns its pending and sending
 pantry requests uncertain, so nothing is sent to Grocy until the owner reconciles them.
+After a restore, check Grocy stock for any grocery delivery that was in progress.
 
 ## Optional Grocy pantry
 

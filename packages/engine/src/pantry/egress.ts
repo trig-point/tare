@@ -23,6 +23,7 @@ const groceryOperations = [
   "close_grocery_batch",
   "remove_grocery_line",
   "reconcile_grocery_line",
+  "recover_grocery_batch_line",
   "save_grocery_mapping",
   "ignore_grocery_key",
   "unignore_grocery_key",

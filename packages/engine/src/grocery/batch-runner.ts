@@ -233,6 +233,20 @@ function substitute(
   return { plan, substitutions: JSON.stringify(substitutions) };
 }
 
+function resumeAfterAdoption({ request, steps }: Recorded) {
+  const next = steps.findIndex(({ state }) => state === "pending");
+  return (
+    request.state === "open" &&
+    next > 0 &&
+    steps.some(({ state }) => state === "adopted") &&
+    steps.every(({ state, reason }, index) =>
+      index < next
+        ? state === "confirmed" || state === "adopted"
+        : state === "pending" && reason === null,
+    )
+  );
+}
+
 export async function runGroceryBatchLine(database: Database, input: Input) {
   readVersionedBatch(database, input);
   const now = () => input.clock.now().getTime();
@@ -271,7 +285,9 @@ export async function runGroceryBatchLine(database: Database, input: Input) {
       const mutationId = target.mutation_id;
       const request = readGrocery(reader, input.userId, mutationId);
       if (
-        line.state === "executing" ? request && !unclaimed(request) : !!request
+        line.state === "executing"
+          ? request && !unclaimed(request) && !resumeAfterAdoption(request)
+          : !!request
       )
         throw locked();
       const ids = z
