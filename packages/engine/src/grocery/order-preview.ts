@@ -75,6 +75,7 @@ const lineOutput = z.strictObject({
   match,
   reason: z.string().nullable(),
   pending: z.boolean(),
+  reconcile: z.array(z.enum(["reopen", "mark_stocked", "ignore"])).optional(),
   summary: summary.optional(),
   plan_hash: hash.optional(),
   setup_hash: hash.optional(),
@@ -290,6 +291,12 @@ export async function listGroceryOrder(context: SetupContext, key: OrderKey) {
       reason,
       pending,
       setup_hash,
+      ...(line.state === "held" && {
+        reconcile:
+          line.delivered_micros === 0
+            ? ["reopen", "ignore"]
+            : ["reopen", "mark_stocked", "ignore"],
+      }),
       ...(plan && {
         summary: summarize(plan),
         plan_hash: sha256(canonical(plan)),

@@ -242,6 +242,7 @@ const orderPlan = z.object({
   best_before_date: z.string(),
 });
 export type GroceryOrderPlan = z.infer<typeof orderPlan>;
+const reconcileDecision = z.enum(["reopen", "mark_stocked", "ignore"]);
 const orderLine = z.object({
   source_line_id: z.string(),
   name: z.string(),
@@ -266,6 +267,7 @@ const orderLine = z.object({
   reason: z.string().nullable(),
   pending: z.boolean(),
   summary: orderPlan.optional(),
+  reconcile: z.array(reconcileDecision).optional(),
 });
 export type GroceryOrderLine = z.infer<typeof orderLine>;
 const orderDetails = z.object({
@@ -324,3 +326,79 @@ export const scanGroceryOrderLine = (
     code: scan.value,
     format: scan.format === "unknown" ? undefined : scan.format,
   });
+
+const reservedOrders = z.object({
+  freezes: z.array(
+    z.object({
+      plans: z.array(
+        z.object({
+          runner_id: z.string(),
+          line_ids: z.array(z.string()),
+          request: z.object({ state: z.string() }).nullable(),
+        }),
+      ),
+    }),
+  ),
+});
+const reservedStatus = z.object({
+  restore_nonce: z.string(),
+  request: z
+    .object({
+      stopped: z.string().nullable(),
+      candidates: z.object({ complete: z.boolean() }).nullable(),
+    })
+    .nullable(),
+  recovery: z
+    .object({
+      abandon: z.boolean(),
+      adopt: z
+        .object({
+          number: z.number(),
+          kind: z.string(),
+          transaction_id: z.string().nullable(),
+        })
+        .nullable(),
+      purchases: z.array(
+        z.object({
+          id: z.number(),
+          product_id: z.number(),
+          transaction_id: z.string(),
+          purchased_date: z.string().nullable(),
+          amount: z.number(),
+        }),
+      ),
+    })
+    .optional(),
+});
+export const readReservedOrder = async (
+  order: GroceryOrderKey,
+  signal?: AbortSignal,
+) => reservedOrders.parse(await orderPost("/reserved", order, signal));
+export const readReservedGrocery = async (
+  mutation_id: string,
+  signal?: AbortSignal,
+) =>
+  reservedStatus.parse(
+    await orderPost("/reserved/status", { mutation_id }, signal),
+  );
+type ReservedDecision = { mutation_id: string; request_mutation_id: string };
+export const abandonReservedGrocery = (decision: ReservedDecision) =>
+  orderPost("/reserved/abandon", decision);
+export const adoptReservedGrocery = async (
+  decision: ReservedDecision & { number: number; restore_nonce: string } & (
+      | { object_id: number }
+      | { transaction_id: string }
+    ),
+) => {
+  const status = reservedStatus.parse(
+    await orderPost("/reserved/adopt", decision),
+  );
+  if (!status.request || status.request.stopped)
+    throw new Error("Adoption incomplete");
+};
+export const reconcileGroceryOrderLine = (
+  line: GroceryLineTarget & {
+    expected_line_revision: number;
+    decision: z.infer<typeof reconcileDecision>;
+  },
+) => orderPost("/lines/reconcile", line);

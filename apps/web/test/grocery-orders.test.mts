@@ -9,6 +9,7 @@ import {
   pantryKey,
   previewGroceryOrder,
   productsKey,
+  reconcileGroceryOrderLine,
   scanGroceryOrderLine,
 } from "../src/pantry-api.ts";
 import { test } from "./support.mts";
@@ -242,4 +243,36 @@ test("a lost confirm response invalidates pantry and products", async (context) 
 
   assert.equal(client.getQueryState(pantry)?.isInvalidated, true);
   assert.equal(client.getQueryState(products)?.isInvalidated, true);
+});
+
+test("the tab offers the held-line decisions returned by the engine", async (context) => {
+  const decisions = ["reopen", "mark_stocked", "ignore"] as const;
+  const target = {
+    ...order,
+    source_line_id: line.source_line_id,
+    expected_revision: 1,
+    expected_line_revision: 2,
+  };
+  const markup = renderCachedOrder(new QueryClient(), {
+    ...line,
+    state: "held",
+    revision: 2,
+    reconcile: [...decisions],
+  });
+  assert.match(markup, /Reopen.*Mark stocked.*Ignore/);
+  const reconcile = context.mock.method(
+    globalThis,
+    "fetch",
+    (path: string, init: RequestInit) => {
+      assert.equal(path, "/api/pantry/groceries/orders/lines/reconcile");
+      assert.deepEqual(JSON.parse(String(init.body)), {
+        ...target,
+        decision: decisions[reconcile.mock.callCount()],
+      });
+      return Response.json({});
+    },
+  );
+  for (const decision of decisions)
+    await reconcileGroceryOrderLine({ ...target, decision });
+  assert.equal(reconcile.mock.callCount(), 3);
 });

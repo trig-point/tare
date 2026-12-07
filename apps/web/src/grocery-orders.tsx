@@ -2,7 +2,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useRef, useState } from "react";
 import { ApiError } from "./api.ts";
 import { BarcodeScanner } from "./barcode-scan.tsx";
+import { clientId } from "./outbox-store.ts";
 import {
+  abandonReservedGrocery,
+  adoptReservedGrocery,
   confirmGroceryOrder,
   type GroceryOrderKey,
   type GroceryOrderLine,
@@ -16,6 +19,9 @@ import {
   productsKey,
   readGroceryOrder,
   readGroceryOrders,
+  readReservedGrocery,
+  readReservedOrder,
+  reconcileGroceryOrderLine,
   scanGroceryOrderLine,
 } from "./pantry-api.ts";
 import { Button } from "./shared/ui/index.ts";
@@ -115,13 +121,29 @@ function OrderReview({
         ? 5_000
         : false,
   });
+  const reservedKey = ["grocery_order_reserved", person, order];
+  const reserved = useQuery({
+    queryKey: [
+      ...reservedKey,
+      details.data?.lines.map((line) => [
+        line.source_line_id,
+        line.state,
+        line.revision,
+      ]),
+    ],
+    queryFn: ({ signal }) => readReservedOrder(order, signal),
+    enabled: !!details.data?.lines.some(recoveryLine),
+    retry: false,
+  });
   const change = useMutation({
     mutationFn: async ({
       run,
       confirm,
+      recovery,
     }: {
       run: () => Promise<unknown>;
       confirm?: boolean;
+      recovery?: boolean;
     }) => {
       setMessage(null);
       try {
@@ -136,16 +158,21 @@ function OrderReview({
           setMessage("Linked confirm is unavailable");
         else
           setMessage(
-            confirm ? "Confirm response unavailable" : "Couldn’t update line",
+            confirm
+              ? "Confirm response unavailable"
+              : recovery
+                ? "Couldn’t recover stock"
+                : "Couldn’t update line",
           );
       } finally {
         setScan(null);
         await details.refetch();
+        await client.invalidateQueries({ queryKey: reservedKey });
         setPreviewVersion((version) => version + 1);
       }
     },
-    onSettled: (_data, _error, { confirm }) => {
-      if (confirm) {
+    onSettled: (_data, _error, { confirm, recovery }) => {
+      if (confirm || recovery) {
         void client.invalidateQueries({ queryKey: pantryKey(person) });
         void client.invalidateQueries({ queryKey: productsKey(person) });
       }
@@ -153,6 +180,7 @@ function OrderReview({
     retry: false,
   });
   const lines = details.data?.lines ?? [];
+  const recovering = recoveryPlans(lines, reserved.data);
   const selected = lines.filter(
     (line) => selectable(line) && !excluded.includes(line.source_line_id),
   );
@@ -278,6 +306,32 @@ function OrderReview({
                   )}
                 </div>
               )}
+              {!!line.reconcile?.length && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span>Check Grocy before deciding</span>
+                  {line.reconcile.map((decision) => (
+                    <Button
+                      key={decision}
+                      variant="outline"
+                      size="sm"
+                      disabled={change.isPending || details.isFetching}
+                      onClick={() =>
+                        change.mutate({
+                          recovery: true,
+                          run: () =>
+                            reconcileGroceryOrderLine({
+                              ...target,
+                              expected_line_revision: line.revision,
+                              decision,
+                            }),
+                        })
+                      }
+                    >
+                      {reconcileLabel[decision]}
+                    </Button>
+                  ))}
+                </div>
+              )}
               {line.pending && line.state === "open" && scan === lineId && (
                 <BarcodeScanner
                   online={!change.isPending && !details.isFetching}
@@ -292,6 +346,22 @@ function OrderReview({
           );
         })}
       </ul>
+      {reserved.isError && (
+        <Button onClick={() => void reserved.refetch()}>Retry recovery</Button>
+      )}
+      {recovering.map(({ plan, names, held }) => (
+        <ReservedRecovery
+          key={plan.runner_id}
+          runner={plan.runner_id}
+          queryKey={reservedKey}
+          names={names}
+          held={held}
+          disabled={
+            change.isPending || details.isFetching || reserved.isFetching
+          }
+          run={(run) => change.mutate({ run, recovery: true })}
+        />
+      ))}
       {!!shown?.plans.length && (
         <section aria-label="Confirmation preview" className="grid gap-2">
           <h3 className="font-medium">Confirmation preview</h3>
@@ -443,5 +513,164 @@ function Plan({
           : summary.best_before_date}
       </dd>
     </dl>
+  );
+}
+
+const reconcileLabel = {
+  reopen: "Reopen",
+  mark_stocked: "Mark stocked",
+  ignore: "Ignore",
+};
+const recoveryLine = (line: GroceryOrderLine) =>
+  line.state === "needs_attention" ||
+  line.state === "binding_pending" ||
+  line.state === "held" ||
+  line.state === "frozen";
+
+function recoveryPlans(
+  lines: GroceryOrderLine[],
+  reserved?: Awaited<ReturnType<typeof readReservedOrder>>,
+) {
+  const pending = new Map(
+    lines.filter(recoveryLine).map((line) => [line.source_line_id, line]),
+  );
+  return (reserved?.freezes ?? []).flatMap((freeze) =>
+    freeze.plans.flatMap((plan) => {
+      const affected = plan.line_ids.flatMap((id) => {
+        const line = pending.get(id);
+        pending.delete(id);
+        return line ? [line] : [];
+      });
+      if (!affected.length || !plan.request) return [];
+      return [
+        {
+          plan,
+          names: affected.map((line) => line.name).join(", "),
+          held: affected.every((line) => line.state === "held"),
+        },
+      ];
+    }),
+  );
+}
+
+function ReservedRecovery({
+  runner,
+  queryKey,
+  names,
+  held,
+  disabled,
+  run,
+}: {
+  runner: string;
+  queryKey: unknown[];
+  names: string;
+  held: boolean;
+  disabled: boolean;
+  run: (action: () => Promise<unknown>) => void;
+}) {
+  const [proof, setProof] = useState("");
+  const mutationIds = useRef(new Map<string, string>());
+  const status = useQuery({
+    queryKey: [...queryKey, runner],
+    queryFn: ({ signal }) => readReservedGrocery(runner, signal),
+    retry: false,
+  });
+  if (status.isError)
+    return (
+      <Button onClick={() => void status.refetch()}>
+        Retry recovery for {names}
+      </Button>
+    );
+  const recovery = status.data?.recovery;
+  const adopt = held ? null : recovery?.adopt;
+  const abandon = !held && recovery?.abandon;
+  if (!recovery || (!held && !adopt && !abandon && !recovery.purchases.length))
+    return null;
+  const stock = adopt?.kind === "stock_add";
+  const value = adopt?.transaction_id ?? proof.trim();
+  const valid = stock
+    ? /^[A-Za-z0-9]{1,64}$/.test(value)
+    : /^\d+$/.test(value) &&
+      Number.isSafeInteger(Number(value)) &&
+      Number(value) > 0;
+  const busy = disabled || status.isFetching;
+  const decision = (key: string) => {
+    const mutation_id = mutationIds.current.get(key) ?? clientId(crypto);
+    mutationIds.current.set(key, mutation_id);
+    return { mutation_id, request_mutation_id: runner };
+  };
+  return (
+    <section className="grid gap-2 rounded-(--radius) border border-border p-3">
+      <h3 className="font-medium">Recovery for {names}</h3>
+      {!!recovery.purchases.length && (
+        <>
+          <p>Grocy purchase history (for reference)</p>
+          <ul className="m-0 grid gap-1 pl-5">
+            {recovery.purchases.map((purchase) => (
+              <li key={purchase.id}>
+                {purchase.purchased_date ?? "Date unknown"} · Product #
+                {purchase.product_id} · {purchase.amount} ·{" "}
+                {purchase.transaction_id}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {status.data?.request?.candidates?.complete === false && (
+        <p>Purchase history may be incomplete</p>
+      )}
+      {adopt && status.data && (
+        <form
+          className="flex flex-wrap items-end gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (busy || !valid || !status.data) return;
+            const restore_nonce = status.data.restore_nonce;
+            run(() =>
+              adoptReservedGrocery({
+                ...decision(
+                  JSON.stringify([restore_nonce, adopt.number, value]),
+                ),
+                number: adopt.number,
+                restore_nonce,
+                ...(stock
+                  ? { transaction_id: value }
+                  : { object_id: Number(value) }),
+              }),
+            );
+          }}
+        >
+          <label className="grid gap-1">
+            {stock ? "Grocy transaction ID" : "Grocy object ID"}
+            <input
+              className="rounded-(--radius) border border-border bg-bg p-2"
+              value={adopt.transaction_id ?? proof}
+              readOnly={adopt.transaction_id !== null}
+              onChange={(event) => setProof(event.target.value)}
+              maxLength={64}
+              disabled={busy}
+            />
+          </label>
+          <Button type="submit" size="sm" disabled={busy || !valid}>
+            Adopt
+          </Button>
+        </form>
+      )}
+      {abandon && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            onClick={() =>
+              run(() => abandonReservedGrocery(decision("abandon")))
+            }
+          >
+            Abandon
+          </Button>
+          <span>Stock stays in Grocy</span>
+        </div>
+      )}
+    </section>
   );
 }

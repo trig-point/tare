@@ -4,7 +4,6 @@ import type { TestContext } from "node:test";
 import { sha256 } from "../src/grocery/flow.ts";
 import { confirmOrderOutput } from "../src/grocery/order-freeze.ts";
 import { reservedOrderOutput } from "../src/grocery/order-reserved.ts";
-import { linkedFreezeShipped } from "../src/grocery/orders.ts";
 import { newRunnerId, runnerIdPattern } from "../src/grocery/reserved-ids.ts";
 import { agentOperationsFor } from "../src/operations/index.ts";
 import { isGroceryOperation } from "../src/pantry/egress.ts";
@@ -182,10 +181,9 @@ test("confirmation rejects invalid approvals and rolls back failed writes", asyn
   await refuse(input, "grocery_connection_changed");
   assert.deepEqual([count(), state()], [0, "active"]);
 });
-test("the default freeze flag refuses before any Grocy reads", async (context) => {
-  const setup = await fixture(context);
+test("the disabled freeze override refuses before any Grocy reads", async (context) => {
+  const setup = await fixture(context, false);
   const before = setup.calls.length;
-  assert.equal(linkedFreezeShipped, false);
   await setup.requests.refuse(setup.input, "grocery_freeze_disabled");
   const { count, state } = setup.sql;
   const observed = [setup.calls.length, count(), state()];
@@ -194,6 +192,11 @@ test("the default freeze flag refuses before any Grocy reads", async (context) =
     (await json(setup.member, confirmPath, setup.input)).status,
     403,
   );
+});
+
+test("the production freeze default accepts confirmation", async (context) => {
+  const { requests, input } = await fixture(context);
+  assert.equal((await requests.confirm(input)).status, 200);
 });
 
 test("reserved reads return ordered, private snapshots for the owner", async (context) => {
