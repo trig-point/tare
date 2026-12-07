@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
+  abandonReservedGrocery,
   confirmGroceryOrder,
   type GroceryOrderLine,
   ignoreGroceryOrderLine,
@@ -275,4 +276,60 @@ test("the tab offers the held-line decisions returned by the engine", async (con
   for (const decision of decisions)
     await reconcileGroceryOrderLine({ ...target, decision });
   assert.equal(reconcile.mock.callCount(), 3);
+});
+
+test("a timed-out order recovery reports the deadline", async (context) => {
+  const timeout = new DOMException("Deadline", "TimeoutError");
+  const deadline = AbortSignal.abort(timeout);
+  context.mock.method(AbortSignal, "timeout", (milliseconds: number) => {
+    assert.equal(milliseconds, 60_000);
+    return deadline;
+  });
+  context.mock.method(
+    globalThis,
+    "fetch",
+    (_path: string, init: RequestInit) => {
+      assert.equal(init.signal, deadline);
+      deadline.throwIfAborted();
+    },
+  );
+  const review = await import("../src/grocery-orders.tsx");
+  await assert.rejects(
+    abandonReservedGrocery({
+      mutation_id: "example",
+      request_mutation_id: "runner",
+    }),
+    (error) => {
+      assert.equal(error, timeout);
+      assert.equal(review.recoveryMessage(error), "Update timed out");
+      return true;
+    },
+  );
+});
+
+test("an empty held recovery has no recovery section", () => {
+  const client = new QueryClient();
+  const key = ["grocery_order_reserved", 1, order];
+  const runner = "runner";
+  client.setQueryData([...key, [[line.source_line_id, "held", 1]]], {
+    freezes: [
+      {
+        plans: [
+          {
+            runner_id: runner,
+            line_ids: [line.source_line_id],
+            request: { state: "abandoned" },
+          },
+        ],
+      },
+    ],
+  });
+  client.setQueryData([...key, runner], {
+    request: { candidates: null },
+    recovery: { adopt: null, abandon: false, purchases: [] },
+  });
+  assert.doesNotMatch(
+    renderCachedOrder(client, { ...line, state: "held" }),
+    /Recovery for/,
+  );
 });

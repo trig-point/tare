@@ -381,9 +381,14 @@ export const readReservedGrocery = async (
   reservedStatus.parse(
     await orderPost("/reserved/status", { mutation_id }, signal),
   );
+const orderRecoveryTimeoutMs = 60_000;
 type ReservedDecision = { mutation_id: string; request_mutation_id: string };
 export const abandonReservedGrocery = (decision: ReservedDecision) =>
-  orderPost("/reserved/abandon", decision);
+  orderPost(
+    "/reserved/abandon",
+    decision,
+    AbortSignal.timeout(orderRecoveryTimeoutMs),
+  );
 export const adoptReservedGrocery = async (
   decision: ReservedDecision & { number: number; restore_nonce: string } & (
       | { object_id: number }
@@ -391,14 +396,23 @@ export const adoptReservedGrocery = async (
     ),
 ) => {
   const status = reservedStatus.parse(
-    await orderPost("/reserved/adopt", decision),
+    await orderPost(
+      "/reserved/adopt",
+      decision,
+      AbortSignal.timeout(orderRecoveryTimeoutMs),
+    ),
   );
-  if (!status.request || status.request.stopped)
-    throw new Error("Adoption incomplete");
+  if (!status.request) throw new Error("Adoption incomplete");
+  if (status.request.stopped) throw new ApiError(409, status.request.stopped);
 };
 export const reconcileGroceryOrderLine = (
   line: GroceryLineTarget & {
     expected_line_revision: number;
     decision: z.infer<typeof reconcileDecision>;
   },
-) => orderPost("/lines/reconcile", line);
+) =>
+  orderPost(
+    "/lines/reconcile",
+    line,
+    AbortSignal.timeout(orderRecoveryTimeoutMs),
+  );

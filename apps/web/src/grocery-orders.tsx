@@ -1,7 +1,13 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useId, useRef, useState } from "react";
 import { ApiError } from "./api.ts";
 import { BarcodeScanner } from "./barcode-scan.tsx";
+import { mutationMessage } from "./grocery-batch.tsx";
 import { clientId } from "./outbox-store.ts";
 import {
   abandonReservedGrocery,
@@ -96,6 +102,20 @@ const stale = (error: unknown) =>
 const retryStale = (failures: number, error: unknown) =>
   failures === 0 && stale(error);
 
+const recoveryPollMs = 5_000;
+const pollRecovery = (line: GroceryOrderLine) =>
+  line.state === "frozen" || line.state === "needs_attention";
+
+export function recoveryMessage(error: unknown) {
+  if (error instanceof DOMException && error.name === "TimeoutError")
+    return "Update timed out";
+  const message = mutationMessage(error);
+  return message === "Couldn’t update grocery batch" ||
+    message === "Batch changed"
+    ? "Couldn’t recover stock"
+    : message;
+}
+
 function OrderReview({
   person,
   order,
@@ -117,10 +137,11 @@ function OrderReview({
     queryFn: ({ signal }) => readGroceryOrder(order, signal),
     retry: retryStale,
     refetchInterval: (query) =>
-      query.state.data?.lines.some((line) => line.state === "frozen")
-        ? 5_000
-        : false,
+      query.state.data?.lines.some(pollRecovery) ? recoveryPollMs : false,
   });
+  const recoveryInterval = details.data?.lines.some(pollRecovery)
+    ? recoveryPollMs
+    : false;
   const reservedKey = ["grocery_order_reserved", person, order];
   const reserved = useQuery({
     queryKey: [
@@ -133,6 +154,8 @@ function OrderReview({
     ],
     queryFn: ({ signal }) => readReservedOrder(order, signal),
     enabled: !!details.data?.lines.some(recoveryLine),
+    placeholderData: keepPreviousData,
+    refetchInterval: recoveryInterval,
     retry: false,
   });
   const change = useMutation({
@@ -150,7 +173,13 @@ function OrderReview({
         await run();
         if (confirm) setMessage("Order confirmed");
       } catch (error) {
-        if (stale(error)) setMessage("Preview changed");
+        if (recovery) {
+          setMessage(
+            error instanceof ApiError && error.code === "grocery_order_changed"
+              ? "Order changed"
+              : recoveryMessage(error),
+          );
+        } else if (stale(error)) setMessage("Preview changed");
         else if (
           error instanceof ApiError &&
           error.code === "grocery_freeze_disabled"
@@ -158,11 +187,7 @@ function OrderReview({
           setMessage("Linked confirm is unavailable");
         else
           setMessage(
-            confirm
-              ? "Confirm response unavailable"
-              : recovery
-                ? "Couldn’t recover stock"
-                : "Couldn’t update line",
+            confirm ? "Confirm response unavailable" : "Couldn’t update line",
           );
       } finally {
         setScan(null);
@@ -349,13 +374,13 @@ function OrderReview({
       {reserved.isError && (
         <Button onClick={() => void reserved.refetch()}>Retry recovery</Button>
       )}
-      {recovering.map(({ plan, names, held }) => (
+      {recovering.map(({ plan, names }) => (
         <ReservedRecovery
           key={plan.runner_id}
           runner={plan.runner_id}
           queryKey={reservedKey}
           names={names}
-          held={held}
+          refetchInterval={recoveryInterval}
           disabled={
             change.isPending || details.isFetching || reserved.isFetching
           }
@@ -546,7 +571,6 @@ function recoveryPlans(
         {
           plan,
           names: affected.map((line) => line.name).join(", "),
-          held: affected.every((line) => line.state === "held"),
         },
       ];
     }),
@@ -557,14 +581,14 @@ function ReservedRecovery({
   runner,
   queryKey,
   names,
-  held,
+  refetchInterval,
   disabled,
   run,
 }: {
   runner: string;
   queryKey: unknown[];
   names: string;
-  held: boolean;
+  refetchInterval: number | false;
   disabled: boolean;
   run: (action: () => Promise<unknown>) => void;
 }) {
@@ -573,6 +597,7 @@ function ReservedRecovery({
   const status = useQuery({
     queryKey: [...queryKey, runner],
     queryFn: ({ signal }) => readReservedGrocery(runner, signal),
+    refetchInterval,
     retry: false,
   });
   if (status.isError)
@@ -582,10 +607,11 @@ function ReservedRecovery({
       </Button>
     );
   const recovery = status.data?.recovery;
-  const adopt = held ? null : recovery?.adopt;
-  const abandon = !held && recovery?.abandon;
-  if (!recovery || (!held && !adopt && !abandon && !recovery.purchases.length))
-    return null;
+  const adopt = recovery?.adopt;
+  const abandon = recovery?.abandon;
+  const purchases = recovery?.purchases ?? [];
+  const incomplete = status.data?.request?.candidates?.complete === false;
+  if (!adopt && !abandon && !purchases.length && !incomplete) return null;
   const stock = adopt?.kind === "stock_add";
   const value = adopt?.transaction_id ?? proof.trim();
   const valid = stock
@@ -602,11 +628,11 @@ function ReservedRecovery({
   return (
     <section className="grid gap-2 rounded-(--radius) border border-border p-3">
       <h3 className="font-medium">Recovery for {names}</h3>
-      {!!recovery.purchases.length && (
+      {!!purchases.length && (
         <>
           <p>Grocy purchase history (for reference)</p>
           <ul className="m-0 grid gap-1 pl-5">
-            {recovery.purchases.map((purchase) => (
+            {purchases.map((purchase) => (
               <li key={purchase.id}>
                 {purchase.purchased_date ?? "Date unknown"} · Product #
                 {purchase.product_id} · {purchase.amount} ·{" "}
@@ -616,9 +642,7 @@ function ReservedRecovery({
           </ul>
         </>
       )}
-      {status.data?.request?.candidates?.complete === false && (
-        <p>Purchase history may be incomplete</p>
-      )}
+      {incomplete && <p>Purchase history may be incomplete</p>}
       {adopt && status.data && (
         <form
           className="flex flex-wrap items-end gap-2"
