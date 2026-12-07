@@ -250,3 +250,91 @@ test("HTTP skips USDA without a key and migration backfills OFF", async (context
   );
   assert.deepEqual(peer.calls, []);
 });
+
+test("attaching a barcode is owner-scoped and the scan prefers it to cached sources", async (context) => {
+  const code = "299123456782";
+  const normalized = "0299123456782";
+  const peer = peers();
+  peer.bodies.usda = {
+    foods: [
+      {
+        ...cheddar,
+        gtinUpc: code,
+        description: "Example spiced drink",
+        brandName: "Example Mill",
+      },
+    ],
+  };
+  const { admin, member, database } = await twoUsers(context, "fallback", {
+    lookup: peer.adapters,
+  });
+  const post = (person: typeof admin, path: string, body: object) =>
+    person.request(path, { method: "POST", body: JSON.stringify(body) });
+  const insert = database.prepare(
+    "INSERT INTO foods (user_id, name, provenance) VALUES (?, ?, 'label')",
+  );
+  const first = Number(
+    insert.run(admin.user.id, "Example shake").lastInsertRowid,
+  );
+  const second = Number(
+    insert.run(admin.user.id, "Example water").lastInsertRowid,
+  );
+  const attach = (food_id: number, barcode: string, person = admin) =>
+    post(person, "/api/foods/barcode", { food_id, barcode });
+  const scan = (person: typeof admin) =>
+    post(person, "/api/lookup/barcode", { barcode: code });
+  assert.equal((await scan(admin)).status, 200);
+  assert.deepEqual(peer.calls, ["usda"]);
+  assert.equal((await attach(first, "", admin)).status, 400);
+  assert.equal((await attach(first, code, member)).status, 404);
+  assert.equal((await attach(first, code)).status, 200);
+  assert.equal((await attach(first, normalized)).status, 200);
+  const conflict = await attach(second, code);
+  assert.equal(conflict.status, 409);
+  assert.equal((await conflict.json()).error.code, "barcode_already_attached");
+  const saved = await scan(admin);
+  assert.equal(saved.status, 200);
+  const body = await saved.json();
+  assert.equal(body.foods[0].food_id, first);
+  assert.deepEqual(body.sources, { usda: "not_called", off: "not_called" });
+  assert.equal((await (await scan(member)).json()).foods[0].source, "usda");
+  assert.deepEqual(peer.calls, ["usda"]);
+});
+
+test("new food from a scan attaches with the intake and rolls both back on conflict", async (context) => {
+  const { admin, database } = await twoUsers(context, "fallback");
+  const barcode = "2001234567893";
+  const send = (client_id: string, name: string) =>
+    admin.request("/api/intake", {
+      method: "POST",
+      body: JSON.stringify({
+        client_id,
+        name,
+        barcode,
+        kcal: 120,
+        serving_size: 1,
+        serving_unit: "bottle",
+        provenance: "label",
+        source: "Package label",
+      }),
+    });
+  const first = await send("scan-food-first", "Example drink");
+  assert.equal(first.status, 201);
+  const { entry } = await first.json();
+  const match = await admin.request("/api/lookup/barcode", {
+    method: "POST",
+    body: JSON.stringify({ barcode }),
+  });
+  assert.equal((await match.json()).foods[0].food_id, entry.food_id);
+  assert.equal((await send("scan-food-first", "Example drink")).status, 200);
+  const conflict = await send("scan-food-second", "Example tonic");
+  assert.equal(conflict.status, 409);
+  assert.equal((await conflict.json()).error.code, "barcode_already_attached");
+  assert.deepEqual(database.prepare("SELECT name FROM foods").pluck().all(), [
+    "Example drink",
+  ]);
+  assert.deepEqual(
+    database.prepare("SELECT client_id FROM intake_entries").pluck().all(),
+    ["scan-food-first"],
+  );
+});

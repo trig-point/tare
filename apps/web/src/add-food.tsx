@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment, type ReactNode, useMemo, useState } from "react";
-import type { Session } from "./api.ts";
+import { ApiError, type Session } from "./api.ts";
 import type { BarcodeScan } from "./barcode.ts";
 import { BarcodeScanner } from "./barcode-scan.tsx";
 import { EatingOutSwitch, useFoodChoiceTag } from "./eating-out.tsx";
 import {
+  attachFoodBarcode,
   enqueueFood,
   enqueueNumbers,
   type FoodChoice,
@@ -53,6 +54,8 @@ export function AddFood({ person, replay, online }: Props) {
   const [tab, setTab] = useState("search");
   const [name, setName] = useState("");
   const [manual, setManual] = useState<string | null>(null);
+  const [manualBarcode, setManualBarcode] = useState<string>();
+  const [photoRequest, setPhotoRequest] = useState(0);
   const [logged, setLogged] = useState("");
   const term = name.trim();
   const client = useQueryClient();
@@ -80,6 +83,7 @@ export function AddFood({ person, replay, online }: Props) {
     },
     retry: 0,
   });
+  const scan = barcode.variables;
   const probe = useQuery({ ...photoProbeQuery(person.id), enabled: online });
   const photo = (probe.data ?? savedPhotoProbe(person.id)) !== false;
   const shown = !photo && tab === "photo" ? "search" : tab;
@@ -121,6 +125,7 @@ export function AddFood({ person, replay, online }: Props) {
         onValueChange={(next) => {
           setTab(next);
           setManual(null);
+          setManualBarcode(undefined);
           setLogged("");
         }}
         className="gap-0"
@@ -213,7 +218,15 @@ export function AddFood({ person, replay, online }: Props) {
           value="scan"
           className={cn(panel, "gap-3 data-[state=active]:grid")}
         >
-          <BarcodeScanner online={online} onCode={barcode.mutate} />
+          <BarcodeScanner
+            online={online}
+            onCode={(scan) => {
+              setManual(null);
+              setManualBarcode(undefined);
+              setLogged("");
+              barcode.mutate(scan);
+            }}
+          />
           {barcode.isPending && <RowSkeleton />}
           {barcode.isError && (
             <>
@@ -221,8 +234,24 @@ export function AddFood({ person, replay, online }: Props) {
               <Miss text={undefined} enterManually={() => setManual("")} />
             </>
           )}
-          {barcode.data?.length === 0 && (
-            <OnlineMiss enterManually={() => setManual("")} />
+          {barcode.data?.length === 0 && scan && (
+            <ScanMiss
+              key={scan.value}
+              scan={scan}
+              person={person.id}
+              online={online}
+              photoAvailable={photo}
+              attached={() => barcode.mutate(scan)}
+              takePhoto={() => {
+                setManual(null);
+                setPhotoRequest((request) => request + 1);
+                setTab("photo");
+              }}
+              createFood={() => {
+                setManualBarcode(scan.value);
+                setManual("");
+              }}
+            />
           )}
           {barcode.data &&
             barcode.data.length > 0 &&
@@ -246,9 +275,11 @@ export function AddFood({ person, replay, online }: Props) {
             className={cn(panel, "data-[state=inactive]:hidden")}
           >
             <PhotoMeal
+              key={photoRequest}
               person={person}
               online={online}
               active={shown === "photo"}
+              startCamera={photoRequest > 0}
               onLogged={setLogged}
               manualFallback={
                 <Miss text={undefined} enterManually={() => setManual("")} />
@@ -259,13 +290,15 @@ export function AddFood({ person, replay, online }: Props) {
       </Tabs>
       {manual !== null && (
         <NumbersForm
-          key={manual}
+          key={manualBarcode ?? manual}
+          barcode={manualBarcode}
           title="New food"
           initialName={manual}
           person={person}
           replay={replay}
           done={(saved) => {
             setManual(null);
+            setManualBarcode(undefined);
             onLogged(saved);
           }}
         />
@@ -277,6 +310,109 @@ export function AddFood({ person, replay, online }: Props) {
         <p className={hint}>Logs send when you reconnect.</p>
       )}
     </section>
+  );
+}
+
+export function ScanMiss({
+  scan,
+  person,
+  online,
+  photoAvailable,
+  attached,
+  takePhoto,
+  createFood,
+}: {
+  scan: BarcodeScan;
+  person: number;
+  online: boolean;
+  photoAvailable: boolean;
+  attached: () => void;
+  takePhoto: () => void;
+  createFood: () => void;
+}) {
+  const [picking, setPicking] = useState(false);
+  const [term, setTerm] = useState("");
+  const matches = useQuery(
+    addFoodSearchQuery(person, term.trim(), online && picking),
+  );
+  const foods =
+    matches.data?.filter((food) => food.reference.kind === "food") ?? [];
+  const attach = useMutation({
+    mutationFn: (foodId: number) => attachFoodBarcode(foodId, scan.value),
+    onSuccess: attached,
+    retry: 0,
+  });
+  return (
+    <div className="grid gap-2">
+      <p className={hint}>No exact match</p>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          type="button"
+          variant="secondary"
+          disabled={!online || attach.isPending}
+          aria-expanded={picking}
+          onClick={() => setPicking(!picking)}
+        >
+          Pick saved food
+        </Button>
+        <Button
+          type="button"
+          variant="secondary"
+          disabled={!online || !photoAvailable || attach.isPending}
+          onClick={takePhoto}
+        >
+          Take label photo
+        </Button>
+        <Button
+          type="button"
+          variant="secondary"
+          disabled={attach.isPending}
+          onClick={createFood}
+        >
+          Create new food
+        </Button>
+      </div>
+      {picking && (
+        <div className="grid gap-2">
+          <Input
+            type="search"
+            aria-label="Search saved foods"
+            placeholder="Search by name"
+            maxLength={200}
+            value={term}
+            disabled={attach.isPending}
+            onChange={(event) => {
+              setTerm(event.target.value);
+              attach.reset();
+            }}
+          />
+          {matches.isError && <p role="alert">Couldn’t search foods</p>}
+          {term.trim() && matches.isFetching && <RowSkeleton />}
+          {matches.isSuccess && foods.length === 0 && (
+            <p className={hint}>No saved foods found</p>
+          )}
+          {foods.map((food) => (
+            <Button
+              key={food.reference.id}
+              type="button"
+              variant="secondary"
+              disabled={!online || attach.isPending}
+              onClick={() => attach.mutate(food.reference.id)}
+            >
+              Attach to {food.name}
+            </Button>
+          ))}
+          {attach.isError && (
+            <p role="alert">
+              {attach.error instanceof ApiError &&
+              attach.error.code === "barcode_already_attached"
+                ? "Barcode belongs to another food"
+                : "Couldn’t attach barcode"}
+            </p>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -520,6 +656,7 @@ export function QuickAdd(props: {
 function NumbersForm({
   title,
   initialName,
+  barcode,
   required = [],
   person,
   replay,
@@ -527,6 +664,7 @@ function NumbersForm({
 }: {
   title: string;
   initialName?: string;
+  barcode?: string | undefined;
   required?: Nutrient[];
   person: Session["user"];
   replay: OutboxReplay;
@@ -556,6 +694,7 @@ function NumbersForm({
           ? {
               serving_size: Number(servingAmount),
               serving_unit: servingUnit.trim(),
+              ...(barcode === undefined ? {} : { barcode }),
             }
           : undefined,
       ),
@@ -585,6 +724,7 @@ function NumbersForm({
             <legend className="mb-3 p-0 text-(length:--step-2) font-semibold">
               {title}
             </legend>
+            {barcode && <p className={hint}>Barcode {barcode}</p>}
             <label
               htmlFor={`${prefix}-name`}
               className="grid gap-1.5 text-sm font-medium"

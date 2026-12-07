@@ -5,6 +5,7 @@ import {
 } from "@tare/nutrition";
 import type { Person } from "../auth/middleware.ts";
 import { scopeDatabase, type WriteScope } from "../db.ts";
+import { attachFoodBarcode } from "../foods/barcodes.ts";
 import { OperationError } from "../operations/registry.ts";
 import type { PantryStock, StockOutcome } from "../pantry/requests.ts";
 import { selectedTemplate } from "../plan/reader.ts";
@@ -92,6 +93,7 @@ export type IntakeInput = {
             serving_unit: string;
           };
       restaurant?: string;
+      barcode?: string;
     }
 );
 export function referenceSnapshot(
@@ -376,6 +378,11 @@ function writeIntake(
       },
       explicitServing,
     );
+    if (saveFood.barcode !== undefined) {
+      if (saved.food_id === null)
+        throw new OperationError(409, "food_name_taken");
+      attachFoodBarcode(scope, person.id, saved.food_id, saveFood.barcode, now);
+    }
   }
   const linkedFood = saved?.food_id ?? null;
   const day = localDay(eaten_at, person.timezone, person.day_start_hour);

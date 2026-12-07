@@ -39,6 +39,7 @@ type Props = {
   person: Session["user"];
   online: boolean;
   active: boolean;
+  startCamera?: boolean;
   onLogged: (message: string) => void;
   manualFallback?: React.ReactNode;
 };
@@ -47,11 +48,12 @@ export function PhotoMeal({
   person,
   online,
   active,
+  startCamera = false,
   onLogged,
   manualFallback,
 }: Props) {
   const client = useQueryClient();
-  const [camera, setCamera] = useState(false);
+  const [camera, setCamera] = useState(startCamera);
   const [problem, setProblem] = useState<ScanProblem | null>(null);
   const [nameTaken, setNameTaken] = useState(false);
   const [parts, setParts] = useState<ReviewPart[]>([]);

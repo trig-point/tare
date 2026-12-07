@@ -24,8 +24,14 @@ import "fake-indexeddb/auto";
 import { test } from "./support.mts";
 import "./tsx.mts";
 
-const { AddFood, addFoodSearchQuery, OnlineMiss, QuickAdd, searchChoices } =
-  await import("../src/add-food.tsx");
+const {
+  AddFood,
+  addFoodSearchQuery,
+  OnlineMiss,
+  QuickAdd,
+  ScanMiss,
+  searchChoices,
+} = await import("../src/add-food.tsx");
 const onlineFood = {
   source_food_id: 7,
   source: "usda" as const,
@@ -519,5 +525,61 @@ test("new food queues offline and replays as a searchable serving", async (conte
   assert.deepEqual(
     logs.map(({ food_id, servings }) => [food_id, servings]),
     [[matches[0]?.reference.id, 1]],
+  );
+});
+
+test("a scan miss offers a saved food, label photo and new food", () => {
+  const html = renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client: new QueryClient() },
+      createElement(ScanMiss, {
+        scan: { value: "2001234567893", format: "ean_13" },
+        person: 1,
+        online: true,
+        photoAvailable: true,
+        attached: () => {},
+        takePhoto: () => {},
+        createFood: () => {},
+      }),
+    ),
+  );
+  assert.match(html, /No exact match/);
+  for (const action of [
+    "Pick saved food",
+    "Take label photo",
+    "Create new food",
+  ])
+    assert.match(html, new RegExp(`<button[^>]*>${action}</button>`));
+});
+
+test("barcode lookup makes a saved match loggable by its food id", async (context) => {
+  context.mock.method(globalThis, "fetch", async () =>
+    Response.json({
+      result: "match",
+      foods: [
+        {
+          food_id: 12,
+          name: "Example drink",
+          brand: null,
+          serving_size: 1,
+          serving_unit: "bottle",
+          kcal: 120,
+          protein_g: null,
+        },
+        onlineFood,
+      ],
+    }),
+  );
+  const choices = await lookupBarcode({
+    value: "2001234567893",
+    format: "ean_13",
+  });
+  assert.deepEqual(
+    choices.map((food) => food.reference),
+    [
+      { kind: "food", id: 12 },
+      { kind: "source_food", id: 7 },
+    ],
   );
 });
