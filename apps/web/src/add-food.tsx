@@ -442,18 +442,24 @@ export function searchChoices(
   online: FoodChoice[],
   term: string,
 ) {
-  const details = mergeChoices(usual, online);
   const savedChoices = saved.map((food) => {
-    const choice = details.find(
-      (candidate) =>
-        candidate.reference.kind === food.reference.kind &&
-        candidate.reference.id === food.reference.id,
-    );
+    const sameReference = (candidate: FoodChoice) =>
+      candidate.reference.kind === food.reference.kind &&
+      candidate.reference.id === food.reference.id;
+    const usualChoice = usual.find(sameReference);
+    const onlineChoice = online.find(sameReference);
     return {
-      ...choice,
+      ...usualChoice,
       ...food,
-      kcal: food.kcal ?? choice?.kcal ?? null,
-      protein_g: food.protein_g ?? choice?.protein_g ?? null,
+      ...onlineChoice,
+      serving:
+        onlineChoice?.serving ?? food.serving ?? usualChoice?.serving ?? null,
+      kcal: onlineChoice?.kcal ?? food.kcal ?? usualChoice?.kcal ?? null,
+      protein_g:
+        onlineChoice?.protein_g ??
+        food.protein_g ??
+        usualChoice?.protein_g ??
+        null,
     };
   });
   return mergeChoices(savedChoices, matchingFoods(usual, term), online);

@@ -93,6 +93,18 @@ test("typed Add food search requests saved matches and ranks them first", async 
       2,
     );
   }
+  const cached = {
+    ...online,
+    source: "off" as const,
+    kcal: 90,
+    protein_g: 2,
+    serving: "25 g",
+  };
+  const [refreshed] = searchChoices([cached], [], [online], online.name);
+  assert.deepEqual(
+    [refreshed?.kcal, refreshed?.protein_g, refreshed?.serving],
+    [online.kcal, online.protein_g, online.serving],
+  );
   assert.deepEqual(
     fetcher.mock.calls.map(({ arguments: [path] }) => path),
     Array(3).fill("/api/foods/search"),
