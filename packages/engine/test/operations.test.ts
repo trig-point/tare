@@ -176,10 +176,17 @@ test("registry constrains public and administrator operations and inventories ev
       const params = Object.fromEntries(
         [...operation.path.matchAll(/:(\w+)/g)].map((match) => [
           match[1],
-          match[1] === "session" ? "example_session" : "2026-01-01",
+          match[1] === "generation"
+            ? "1"
+            : match[1] === "session"
+              ? "example_session"
+              : "2026-01-01",
         ]),
       );
-      assert.deepEqual(operation.input.parse(params), params);
+      const expected = Object.hasOwn(params, "generation")
+        ? { ...params, generation: 1 }
+        : params;
+      assert.deepEqual(operation.input.parse(params), expected);
     }
     if (operation.method === "POST" || operation.method === "PATCH")
       assert.ok(operation.bodyLimit, `${operation.name} has no body limit`);

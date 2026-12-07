@@ -68,6 +68,15 @@ export const grocyUnitSchema = z.object({
   name: z.string().min(1),
   name_plural: z.string().nullable(),
 });
+export const groceryUnitSchema = grocyUnitSchema.extend({
+  name: z.string(),
+  active: flag,
+});
+export const groceryLocationSchema = z.object({
+  id: identifier,
+  name: z.string(),
+  active: flag,
+});
 export const grocyStockSchema = z.array(
   z.object({
     product_id: identifier,
@@ -345,6 +354,20 @@ export function createGrocyClient(dependencies: GrocyDependencies) {
       request(userId, "/objects/product_barcodes", grocyBarcodesSchema),
     units: (userId: number) =>
       request(userId, "/objects/quantity_units", z.array(grocyUnitSchema)),
+    groceryUnits: (userId: number) =>
+      request(
+        userId,
+        "/objects/quantity_units",
+        z.array(groceryUnitSchema.extend({ name: grocyUnitSchema.shape.name })),
+      ),
+    locations: (userId: number) =>
+      request(
+        userId,
+        "/objects/locations",
+        z.array(
+          groceryLocationSchema.extend({ name: grocyUnitSchema.shape.name }),
+        ),
+      ),
     conversions: (userId: number) =>
       request(
         userId,

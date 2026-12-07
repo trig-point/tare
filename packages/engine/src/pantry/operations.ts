@@ -22,6 +22,7 @@ import {
   pantryProposal,
   pantryRecipesOutput,
   pantryReference,
+  pantryStockTargetsOutput,
 } from "./service.ts";
 import { shoppingOperations } from "./shopping.ts";
 import { pantrySuggestionContext } from "./suggestions.ts";
@@ -177,6 +178,16 @@ const operations: {
       products: [],
     },
     run: (service, userId) => service.products(userId),
+  },
+  {
+    name: "list_pantry_stock_targets",
+    method: "GET",
+    path: "/api/pantry/stock-targets/:generation",
+    callerClass: "browser",
+    input: zod.strictObject({ generation: positiveId }),
+    output: pantryStockTargetsOutput,
+    run: (service, userId, input: { generation: number }) =>
+      service.stockTargets(userId, input.generation),
   },
   {
     name: "read_pantry_link",

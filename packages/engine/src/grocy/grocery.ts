@@ -6,6 +6,8 @@ import {
   flag,
   type GrocyDependencies,
   type GrocyResult,
+  groceryLocationSchema,
+  groceryUnitSchema,
   identifier,
 } from "./client.ts";
 
@@ -16,17 +18,6 @@ export const neverExpires = { defaultDays: -1, bestBeforeDate: "2999-12-31" };
 const date = z.iso.date();
 const transactionIdSchema = z.string().regex(/^[A-Za-z0-9]{1,64}$/);
 
-export const groceryUnitSchema = z.object({
-  id: identifier,
-  name: z.string(),
-  name_plural: z.string().nullable(),
-  active: flag,
-});
-export const groceryLocationSchema = z.object({
-  id: identifier,
-  name: z.string(),
-  active: flag,
-});
 export const groceryProductSchema = z.object({
   id: identifier,
   name: z.string(),

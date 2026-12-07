@@ -379,6 +379,9 @@ export function PantryView({
             <GroceryBatchSection
               person={person}
               online={online}
+              generation={
+                pantry.state === "reset_required" ? null : pantry.generation
+              }
               products={
                 catalog?.state === "ready" &&
                 catalog.generation === pantry.generation

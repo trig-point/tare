@@ -140,6 +140,22 @@ export const pantryProductsOutput = z
     ),
   })
   .refine((result) => (result.state === "unavailable") === !!result.error);
+export const pantryStockTargetsOutput = z.strictObject({
+  generation: identifier,
+  units: z.array(z.strictObject({ id: identifier, name: z.string().min(1) })),
+  locations: z.array(
+    z.strictObject({ id: identifier, name: z.string().min(1) }),
+  ),
+});
+const activeTargets = (rows: { id: number; name: string; active: number }[]) =>
+  rows
+    .filter(({ active }) => active === 1)
+    .map(({ id, name }) => ({ id, name }))
+    .sort(
+      (left, right) =>
+        left.name.localeCompare(right.name) || left.id - right.id,
+    );
+
 export const pantryRecipesOutput = z
   .strictObject({
     state: z.enum(["disabled", "reset_required", "unavailable", "ready"]),
@@ -210,7 +226,10 @@ export function createPantryService({
     | "fulfillment"
     | "units"
     | "conversions"
-  >;
+  > &
+    Partial<
+      Pick<ReturnType<typeof createGrocyClient>, "groceryUnits" | "locations">
+    >;
 }) {
   let stopping = false;
   const owner = ownerId ?? 0;
@@ -461,6 +480,27 @@ export function createPantryService({
         generation,
         error: caught.detail,
       });
+    }
+  }
+  async function stockTargets(userId: number, generation: number) {
+    authorize(userId);
+    if (!config) throw new OperationError(503, "pantry_disabled");
+    ensure(generation);
+    const catalogClient = createGrocyClient({ config, ownerId });
+    const [units, locations] = await Promise.all([
+      (client.groceryUnits ?? catalogClient.groceryUnits)(owner),
+      (client.locations ?? catalogClient.locations)(owner),
+    ]);
+    ensure(generation);
+    try {
+      return {
+        generation,
+        units: activeTargets(ok(units)),
+        locations: activeTargets(ok(locations)),
+      };
+    } catch (error) {
+      if (!(error instanceof ReadFailure)) throw error;
+      throw new OperationError(503, "pantry_unavailable");
     }
   }
   async function saveLink(
@@ -860,6 +900,8 @@ export function createPantryService({
     },
     recipes: (userId: number) => track(recipes(userId)),
     products: (userId: number) => track(products(userId)),
+    stockTargets: (userId: number, generation: number) =>
+      track(stockTargets(userId, generation)),
     saveLink: (userId: number, input: z.infer<typeof recipeLinkInput>) =>
       track(saveLink(userId, input)),
     removeLink(userId: number, recipeId: number) {
