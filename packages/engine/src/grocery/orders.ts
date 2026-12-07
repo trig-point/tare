@@ -95,6 +95,10 @@ export const ignoreGroceryOrderInput = z.strictObject({
   expected_revision: revision,
   source_line_id: lineId,
 });
+export const reconcileOrderLineInput = ignoreGroceryOrderInput.extend({
+  expected_line_revision: revision,
+  decision: z.enum(["reopen", "mark_stocked", "ignore"]),
+});
 export const groceryOrderOutput = z.object({
   order_id: z.number(),
   revision,
@@ -250,16 +254,24 @@ function orderAtRevision(
   return order;
 }
 
-export function openOrderLine(lines: StoredLine[], sourceLineId: string) {
+function findOrderLine(lines: StoredLine[], sourceLineId: string) {
   const line = lines.find((line) => line.source_line_id === sourceLineId);
   if (!line) throw new OperationError(404, "grocery_not_found");
+  return line;
+}
+
+export function requireOpenOrderLine(line: StoredLine) {
   if (line.state !== "open") throw locked();
   return line;
 }
 
-export function readOpenOrderLine(context: OrderContext, input: IgnoreInput) {
+export function openOrderLine(lines: StoredLine[], sourceLineId: string) {
+  return requireOpenOrderLine(findOrderLine(lines, sourceLineId));
+}
+
+export function readOrderLine(context: OrderContext, input: IgnoreInput) {
   const order = orderAtRevision(context, input);
-  return openOrderLine(
+  return findOrderLine(
     readOrderLines(context.database, { order_id: order.id }),
     input.source_line_id,
   );
@@ -292,12 +304,11 @@ export function amendGroceryOrder(context: OrderContext, input: AmendInput) {
     const appended = changes.filter((line) => !find(line.source_line_id));
     if (lines.length + appended.length > groceryOrderLineLimit)
       throw tooLarge();
-    const admission = appended.length ? lineAdmission(context, order) : null;
+    const admission = lineAdmission(context, order);
     let changed = false;
     for (const line of changes) {
       const current = find(line.source_line_id);
       if (!current) {
-        if (!admission) throw new Error("Missing admission for new order line");
         insertOrderLine(database, {
           ...line,
           ...admission,
@@ -314,13 +325,35 @@ export function amendGroceryOrder(context: OrderContext, input: AmendInput) {
           continue;
         updateOrderLine(
           database,
-          { ...current, ...line, now },
+          { ...current, ...line, state: admission.state, now },
           { id: current.id },
         );
       }
       changed = true;
     }
     return changed;
+  });
+}
+
+export function reconcileOrderLine(
+  context: OrderContext,
+  input: z.output<typeof reconcileOrderLineInput>,
+) {
+  const { database, now } = context;
+  return changeOrder(context, input, (_order, lines) => {
+    const line = findOrderLine(lines, input.source_line_id);
+    if (line.revision !== input.expected_line_revision)
+      throw new OperationError(409, "grocery_order_changed");
+    if (line.state !== "held") throw locked();
+    const states = {
+      reopen: "open",
+      mark_stocked: "stocked",
+      ignore: "ignored",
+    };
+    const state = states[input.decision];
+    if (state === "stocked" && line.delivered_micros === 0) throw locked();
+    updateOrderLine(database, { ...line, state, now }, { id: line.id });
+    return true;
   });
 }
 
@@ -331,10 +364,7 @@ export function setGroceryOrderLineIgnored(
 ) {
   const { database, now } = context;
   return changeOrder(context, input, (order, lines) => {
-    const line = lines.find(
-      (line) => line.source_line_id === input.source_line_id,
-    );
-    if (!line) throw new OperationError(404, "grocery_not_found");
+    const line = findOrderLine(lines, input.source_line_id);
     if (ignored && line.state === "ignored") return false;
     if (line.state !== (ignored ? "open" : "ignored")) throw locked();
     const state = ignored ? "ignored" : lineAdmission(context, order).state;

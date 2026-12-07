@@ -30,7 +30,8 @@ import {
   ignoreGroceryOrderInput,
   type OrderContext,
   openOrderLine,
-  readOpenOrderLine,
+  readOrderLine,
+  requireOpenOrderLine,
   type StoredLine,
 } from "./orders.ts";
 import { currentNonce } from "./store.ts";
@@ -145,15 +146,15 @@ function commitLine(
   write: (line: StoredLine) => void,
 ) {
   return changeOrder(context, input, (_order, lines) => {
-    const line = openOrderLine(lines, input.source_line_id);
-    if (line.id !== before.id || line.revision !== before.revision)
-      throw orderChanged();
     const current = connection(context);
     if (
       current.generation !== pair.generation ||
       current.restore_nonce !== pair.restore_nonce
     )
       throw connectionChanged();
+    const line = openOrderLine(lines, input.source_line_id);
+    if (line.id !== before.id || line.revision !== before.revision)
+      throw orderChanged();
     write(line);
     return true;
   });
@@ -167,7 +168,7 @@ export async function stageSetup(
   input: z.output<typeof stageInput>,
 ) {
   const grocery = service(context);
-  const line = readOpenOrderLine(context, input);
+  const line = requireOpenOrderLine(readOrderLine(context, input));
   const pair = connection(context);
   const { food } = input.input;
   const text = JSON.stringify(
@@ -258,17 +259,19 @@ export async function attachSetup(
   input: z.output<typeof attachInput>,
 ) {
   const grocery = service(context);
-  const line = readOpenOrderLine(context, input);
+  const line = readOrderLine(context, input);
   const setup = readStagedSetup(context.database, { line_id: line.id });
+  const pair = connection(context);
+  if (
+    setup &&
+    (setup.generation !== pair.generation ||
+      setup.restore_nonce !== pair.restore_nonce)
+  )
+    throw connectionChanged();
+  requireOpenOrderLine(line);
   if (!setup) throw missing();
   if (setup.input_hash !== input.setup_hash)
     throw new OperationError(409, "grocery_setup_changed");
-  const pair = connection(context);
-  if (
-    setup.generation !== pair.generation ||
-    setup.restore_nonce !== pair.restore_nonce
-  )
-    throw connectionChanged();
   if (setup.order_revision_seen !== input.expected_revision)
     throw orderChanged();
   const evidence = lineAmount(

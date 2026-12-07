@@ -39,6 +39,8 @@ import {
   groceryOrderOutput,
   ignoreGroceryOrderInput,
   type OrderContext,
+  reconcileOrderLine,
+  reconcileOrderLineInput,
   recordGroceryOrder,
   recordGroceryOrderInput,
   setGroceryOrderLineIgnored,
@@ -114,6 +116,13 @@ function orderOperation<
 }
 
 export const groceryOrderOperations = [
+  orderOperation(
+    "reconcile_grocery_order_line",
+    "/lines/reconcile",
+    reconcileOrderLineInput,
+    reconcileOrderLine,
+    "browser",
+  ),
   orderOperation(
     "record_grocery_order",
     "",

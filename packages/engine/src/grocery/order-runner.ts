@@ -1,16 +1,19 @@
 import type { Database } from "better-sqlite3";
-import { writeTransaction } from "../db.ts";
+import { scopeDatabase, type WriteScope, writeTransaction } from "../db.ts";
 import { grocyFailureReasons } from "../grocy/client.ts";
 import { OperationError } from "../operations/registry.ts";
 import { closeReservedRequest } from "../queries/grocery/close-reserved-request.ts";
+import { holdPlanLines } from "../queries/grocery/hold-plan-lines.ts";
+import { listRecoverablePlans } from "../queries/grocery/list-recoverable-plans.ts";
 import { listRunnablePlans } from "../queries/grocery/list-runnable-plans.ts";
 import { parkPlanLines } from "../queries/grocery/park-plan-lines.ts";
 import { readFreezePlan } from "../queries/grocery/read-freeze-plan.ts";
 import { readFreezePlanLines } from "../queries/grocery/read-freeze-plan-lines.ts";
+import { releaseInactiveFreeze } from "../queries/grocery/release-inactive-freeze.ts";
 import { reopenLineAttachment } from "../queries/grocery/reopen-line-attachment.ts";
 import { reopenPlanLines } from "../queries/grocery/reopen-plan-lines.ts";
 import type { GroceryRunStop, GroceryService, groceryPlan } from "./flow.ts";
-import { currentNonce, readGrocery } from "./store.ts";
+import { currentNonce, readGrocery, unclaimed } from "./store.ts";
 
 export function frozenPlanLive(database: Database, runnerId: string) {
   const key = { runner_id: runnerId };
@@ -30,67 +33,103 @@ export function releaseFrozenPlan(
   runnerId: string,
   now: string,
 ) {
-  return writeTransaction(database, () => {
-    const key = { runner_id: runnerId };
-    const [plan] = readFreezePlan(database, key);
-    if (
-      plan?.state !== "frozen" ||
-      plan.restore_nonce !== currentNonce(database)
+  return writeTransaction(database, (scope) =>
+    releasePlanInTransaction(scope, runnerId, now),
+  );
+}
+
+function releasePlanInTransaction(
+  scope: WriteScope,
+  runnerId: string,
+  now: string,
+) {
+  const database = scopeDatabase(scope);
+  const key = { runner_id: runnerId };
+  const [plan] = readFreezePlan(database, key);
+  if (plan?.state !== "frozen" || plan.restore_nonce !== currentNonce(database))
+    return false;
+  const lines = readFreezePlanLines(database, key);
+  const state = lines[0]?.state;
+  if (
+    !lines.length ||
+    !lines.every(
+      (line) =>
+        (state === "frozen" || state === "needs_attention") &&
+        line.state === state &&
+        line.revision === line.line_revision,
     )
-      return false;
-    const lines = readFreezePlanLines(database, key);
-    const state = lines[0]?.state;
-    if (
-      !lines.length ||
-      !lines.every(
-        (line) =>
-          (state === "frozen" || state === "needs_attention") &&
-          line.state === state &&
-          line.revision === line.line_revision,
+  )
+    return false;
+  const found = readGrocery(database, plan.user_id, runnerId);
+  if (
+    found &&
+    !closeReservedRequest(
+      database,
+      { now },
+      {
+        id: found.request.id,
+        nonce: plan.restore_nonce,
+      },
+    ).length
+  )
+    return false;
+  if (reopenPlanLines(database, { now }, key).length !== lines.length)
+    throw new OperationError(409, "grocery_order_changed");
+  const settledObject = (kind: string) =>
+    found?.steps.find(
+      (step) =>
+        step.kind === kind &&
+        (step.state === "confirmed" || step.state === "adopted"),
+    )?.object_id ?? null;
+  const food = found
+    ? (JSON.parse(found.request.plan) as { food: { create?: unknown } }).food
+    : undefined;
+  const ids = {
+    unit_id: settledObject("unit"),
+    location_id: settledObject("location"),
+    product_id: settledObject("product"),
+    food_id: found && food?.create ? found.request.food_id : null,
+  };
+  for (const line of lines)
+    reopenLineAttachment(
+      database,
+      { ...ids, reopened_revision: line.revision + 1 },
+      {
+        line_id: line.id,
+        attached_revision: line.revision - 1,
+        generation: plan.generation,
+        restore_nonce: plan.restore_nonce,
+      },
+    );
+  releaseInactiveFreeze(database, { id: plan.freeze_id });
+  return true;
+}
+
+export function recoverFrozenPlans(
+  scope: WriteScope,
+  now: string,
+  reset = false,
+) {
+  const database = scopeDatabase(scope);
+  for (const { runner_id } of listRecoverablePlans(database)) {
+    const [plan] = readFreezePlan(database, { runner_id });
+    if (!plan) throw new Error("Grocery freeze plan missing");
+    const found = readGrocery(database, plan.user_id, runner_id);
+    if (!found || unclaimed(found)) {
+      releasePlanInTransaction(scope, runner_id, now);
+    } else if (
+      reset &&
+      found.steps.some(
+        (step) =>
+          step.kind === "stock_add" &&
+          step.state !== "pending" &&
+          step.state !== "abandoned",
       )
-    )
-      return false;
-    const found = readGrocery(database, plan.user_id, runnerId);
-    if (
-      found &&
-      !closeReservedRequest(
-        database,
-        { now },
-        {
-          id: found.request.id,
-          nonce: plan.restore_nonce,
-        },
-      ).length
-    )
-      return false;
-    if (reopenPlanLines(database, { now }, key).length !== lines.length)
-      throw new OperationError(409, "grocery_order_changed");
-    const confirmed = (kind: string) =>
-      found?.steps.find(
-        (step) => step.kind === kind && step.state === "confirmed",
-      )?.object_id ?? null;
-    const food = found
-      ? (JSON.parse(found.request.plan) as { food: { create?: unknown } }).food
-      : undefined;
-    const ids = {
-      unit_id: confirmed("unit"),
-      location_id: confirmed("location"),
-      product_id: confirmed("product"),
-      food_id: found && food?.create ? found.request.food_id : null,
-    };
-    for (const line of lines)
-      reopenLineAttachment(
-        database,
-        { ...ids, reopened_revision: line.revision + 1 },
-        {
-          line_id: line.id,
-          attached_revision: line.revision - 1,
-          generation: plan.generation,
-          restore_nonce: plan.restore_nonce,
-        },
-      );
-    return true;
-  });
+    ) {
+      holdPlanLines(database, { now }, { runner_id });
+      releaseInactiveFreeze(database, { id: plan.freeze_id });
+    }
+  }
 }
 
 type Outcome = "settled" | "park" | "release" | "needs_attention";
