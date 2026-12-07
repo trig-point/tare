@@ -41,7 +41,8 @@ export function saveOneOffFood(
   if (named.length > 0) return { food_id: null, saved_food: "name_taken" };
   const food = insertOwnedFood(scope, userId, {
     ...values,
-    ...(explicitServing ?? { serving_size: 1, serving_unit: "serving" }),
+    serving_size: explicitServing?.serving_size ?? 1,
+    serving_unit: explicitServing?.serving_unit ?? "serving",
     source_food_id: null,
   });
   return { food_id: food.id, saved_food: "created" };

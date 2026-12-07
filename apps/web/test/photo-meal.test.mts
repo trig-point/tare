@@ -87,7 +87,10 @@ const mealReply = (path: string, init: RequestInit) => {
     const { fdc_id } = JSON.parse(String(init.body));
     return Response.json({ source_food_id: fdc_id === rice.fdc_id ? 11 : 12 });
   }
-  return Response.json({ entries: [{}, {}] }, { status: 201 });
+  return Response.json(
+    { entries: [{}, {}], saved_food: "name_taken" },
+    { status: 201 },
+  );
 };
 
 function renderView(parts: ReviewPart[], online: boolean, logging = false) {
@@ -155,7 +158,10 @@ test("a reviewed photo meal logs its picked foods", async (context) => {
   const picked = [{ ...first, pick: rice }, second];
   assert.doesNotMatch(renderView(picked, true), /disabled=""[^>]*>Log meal/);
   assert.match(renderView(picked, true, true), /<fieldset disabled=""/);
-  assert.equal(await logMeal("meal-1", picked), 2);
+  assert.deepEqual(await logMeal("meal-1", picked), {
+    count: 2,
+    savedFood: "name_taken",
+  });
   assert.equal(
     calls.filter(({ path }) => path === "/api/lookup/source-food").length,
     1,
@@ -164,7 +170,6 @@ test("a reviewed photo meal logs its picked foods", async (context) => {
   assert.equal(meal?.path, "/api/intake/meal-parts");
   assert.deepEqual(JSON.parse(String(meal?.init.body)), {
     client_id: "meal-1",
-    save_photo_foods: true,
     parts: [
       { source_food_id: 11, grams: 300, grams_low: 250, grams_high: 350 },
       { name: second.name, label: second.label, servings: 1 },
@@ -176,6 +181,15 @@ test("a corrected gram amount is sent, with the range only while it fits", async
   const calls = stubApi(context, mealReply);
   const [part] = reviewParts(estimate.parts);
   assert.ok(part);
+  const packaged = { ...part, servings: "2", grams: "250", pick: rice };
+  assert.match(
+    renderView([packaged], true),
+    /Servings.*Grams per serving.*250 to 350 g.*per serving/,
+  );
+  await logMeal("packaged", [packaged]);
+  assert.deepEqual(JSON.parse(String(calls.at(-1)?.init.body)).parts, [
+    { source_food_id: 11, grams: 500, grams_low: 500, grams_high: 700 },
+  ]);
   const sentParts = async (grams: string) => {
     await logMeal("meal-2", [{ ...part, grams, pick: rice }]);
     return JSON.parse(String(calls.at(-1)?.init.body)).parts;

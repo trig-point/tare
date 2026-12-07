@@ -46,6 +46,7 @@ export function PhotoMeal({ person, online, active, onLogged }: Props) {
   const client = useQueryClient();
   const [camera, setCamera] = useState(false);
   const [problem, setProblem] = useState<ScanProblem | null>(null);
+  const [nameTaken, setNameTaken] = useState(false);
   const [parts, setParts] = useState<ReviewPart[]>([]);
   const video = useRef<HTMLVideoElement>(null);
   // Held only until the estimate request starts, so no photo stays in memory.
@@ -80,8 +81,10 @@ export function PhotoMeal({ person, online, active, onLogged }: Props) {
       sent.current = mealId(sent.current);
       return logMeal(sent.current, parts);
     },
-    onSuccess: (count) =>
-      finish(count === 1 ? "Logged 1 food" : `Logged ${count} foods`),
+    onSuccess: ({ count, savedFood }) => {
+      setNameTaken(savedFood === "name_taken");
+      return finish(count === 1 ? "Logged 1 food" : `Logged ${count} foods`);
+    },
     onError: (error) => {
       if (loggedEarlier(error)) return finish("Meal already logged");
     },
@@ -96,6 +99,7 @@ export function PhotoMeal({ person, online, active, onLogged }: Props) {
   };
 
   const send = (image: Blob | Promise<Blob>) => {
+    setNameTaken(false);
     photo.current = image;
     sent.current = null;
     setProblem(null);
@@ -145,6 +149,7 @@ export function PhotoMeal({ person, online, active, onLogged }: Props) {
       estimating={estimate.isPending}
       estimateError={estimate.isError ? photoMessage(estimate.error) : null}
       parts={parts}
+      nameTaken={nameTaken}
       logging={log.isPending}
       logFailed={log.isError && !loggedEarlier(log.error)}
       video={video}
@@ -183,6 +188,7 @@ export function PhotoView(props: {
   estimating: boolean;
   estimateError: string | null;
   parts: ReviewPart[];
+  nameTaken?: boolean;
   logging: boolean;
   logFailed: boolean;
   video?: RefObject<HTMLVideoElement | null>;
@@ -197,6 +203,11 @@ export function PhotoView(props: {
   const busy = !props.online || props.estimating || props.logging;
   return (
     <div className="scanner grid gap-3">
+      {props.nameTaken && (
+        <output className={cn(hint, "m-0")}>
+          Not saved: a food with this name exists
+        </output>
+      )}
       {!props.online && <p className={cn(hint, "m-0")}>Needs a connection</p>}
       <div className="flex flex-wrap gap-2">
         {props.camera ? (
@@ -340,7 +351,7 @@ function PartRow({
   const packaged = part.servings !== null;
   return (
     <li className="grid gap-3 rounded-(--radius) border border-border bg-surface p-3">
-      <div className="flex items-end gap-2">
+      <div className="flex flex-wrap items-end gap-2">
         <label
           htmlFor={`food-${part.key}`}
           className="grid min-w-0 flex-1 gap-1.5 text-sm font-medium"
@@ -358,28 +369,42 @@ function PartRow({
             }}
           />
         </label>
-        <label
-          htmlFor={`amount-${part.key}`}
-          className="grid w-24 gap-1.5 text-sm font-medium"
-        >
-          {packaged ? "Servings" : "Grams"}
-          <Input
-            id={`amount-${part.key}`}
-            type="number"
-            step="any"
-            inputMode="decimal"
-            required
-            className="numeric text-center"
-            value={part.servings ?? part.grams}
-            onChange={(event) =>
-              change(
-                packaged
-                  ? { servings: event.target.value }
-                  : { grams: event.target.value },
-              )
-            }
-          />
-        </label>
+        {packaged && (
+          <label
+            htmlFor={`servings-${part.key}`}
+            className="grid w-20 gap-1.5 text-sm font-medium"
+          >
+            Servings
+            <Input
+              id={`servings-${part.key}`}
+              type="number"
+              step="any"
+              inputMode="decimal"
+              required
+              className="numeric text-center"
+              value={part.servings ?? ""}
+              onChange={(event) => change({ servings: event.target.value })}
+            />
+          </label>
+        )}
+        {!part.label && (
+          <label
+            htmlFor={`grams-${part.key}`}
+            className="grid w-24 gap-1.5 text-sm font-medium"
+          >
+            {packaged ? "Grams per serving" : "Grams"}
+            <Input
+              id={`grams-${part.key}`}
+              type="number"
+              step="any"
+              inputMode="decimal"
+              required
+              className="numeric text-center"
+              value={part.grams}
+              onChange={(event) => change({ grams: event.target.value })}
+            />
+          </label>
+        )}
         <Button
           type="button"
           variant="ghost"
@@ -394,12 +419,13 @@ function PartRow({
       {part.label && (
         <LabelValues label={part.label} change={(label) => change({ label })} />
       )}
-      {!packaged && (
+      {!part.label && (
         <p className={cn(hint, "m-0")}>
           Estimate{" "}
           <span className="numeric">
             {displayNumber(part.low)} to {displayNumber(part.high)} g
           </span>
+          {packaged && " per serving"}
         </p>
       )}
       <Candidates

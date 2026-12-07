@@ -87,6 +87,7 @@ export type IntakeInput = {
         | true
         | {
             numbers: Numbers;
+            servings: number;
             serving_size: number;
             serving_unit: string;
           };
@@ -355,12 +356,12 @@ function writeIntake(
     !input.packaged_food && snapshot.kcal_basis !== "label",
   );
   let saved: ReturnType<typeof saveOneOffFood> | undefined;
+  const labelServing =
+    saveFood?.saveFood === true ? undefined : saveFood?.saveFood;
   if (saveFood) {
     const { provenance } = snapshot;
     if (provenance === "verified")
       throw new Error("A one-off entry cannot be verified");
-    const labelServing =
-      saveFood.saveFood === true ? undefined : saveFood.saveFood;
     saved = saveOneOffFood(
       scope,
       person.id,
@@ -404,8 +405,12 @@ function writeIntake(
       "reference" in input && input.reference.kind === "source_food"
         ? input.reference.id
         : null,
-    // A one-off entry keeps null servings when it links its saved food, so it stays editable as one-off.
-    servings: "reference" in input ? input.servings : null,
+    servings:
+      "reference" in input
+        ? input.servings
+        : linkedFood === null
+          ? null
+          : (labelServing?.servings ?? null),
     eaten_at,
     day,
     slot_template_id: slot?.template_id ?? null,

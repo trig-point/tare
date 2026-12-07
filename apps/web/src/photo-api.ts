@@ -61,7 +61,10 @@ export type Candidate = z.infer<typeof candidatesSchema>["candidates"][number];
 const sourceFoodSchema = z.object({
   source_food_id: z.number().int().positive(),
 });
-const mealSchema = z.object({ entries: z.array(z.unknown()).min(1) });
+const mealSchema = z.object({
+  entries: z.array(z.unknown()).min(1),
+  saved_food: z.literal("name_taken").optional(),
+});
 
 export type PhotoCode =
   | "vision_no_food"
@@ -266,13 +269,14 @@ export async function logMeal(mealId: string, parts: ReviewPart[]) {
       };
     }),
   );
-  const body = { client_id: mealId, save_photo_foods: true, parts: reviewed };
-  return mealSchema.parse(
+  const body = { client_id: mealId, parts: reviewed };
+  const result = mealSchema.parse(
     await api("/api/intake/meal-parts", {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  ).entries.length;
+  );
+  return { count: result.entries.length, savedFood: result.saved_food };
 }
 
 /** The photo as sent: an accepted type under 5 MiB, otherwise a smaller JPEG. An undecodable file is rejected with 415. */

@@ -37,7 +37,7 @@ const part = {
   grams_high: 200,
 };
 
-test("a photo meal logs per-serving label data and saves both labeled and loose foods for reuse", async (context) => {
+test("a photo meal logs per-serving label data and saves only the labeled food for reuse", async (context) => {
   const label = {
     serving_size: 240,
     serving_unit: "ml",
@@ -57,7 +57,6 @@ test("a photo meal logs per-serving label data and saves both labeled and loose 
   const meal = (client_id: string, servings: number) =>
     json(admin, "/api/intake/meal-parts", {
       client_id,
-      save_photo_foods: true,
       parts: [
         { name, label, servings },
         { source_food_id: 1, grams: part.grams },
@@ -78,10 +77,20 @@ test("a photo meal logs per-serving label data and saves both labeled and loose 
     [360, 38, 24, 12, 0, "label"],
   );
   assert.ok(drink.food_id);
+  assert.equal(drink.servings, 2);
   assert.equal(rice.kcal, 195);
   assert.deepEqual(await meal("photo", 2), { ...result, status: 200 });
+  const usual = await json(admin, "/api/foods/usual");
+  assert.equal(
+    usual.body.foods.find(
+      (food: { reference: { kind: string; id: number } }) =>
+        food.reference.kind === "food" && food.reference.id === drink.food_id,
+    )?.usual_servings,
+    2,
+  );
   const next = await meal("photo-again", 1);
   assert.equal(next.body.entries[0].food_id, drink.food_id);
+  assert.equal(next.body.entries[0].servings, 1);
   assert.deepEqual(
     database
       .prepare(
@@ -89,11 +98,37 @@ test("a photo meal logs per-serving label data and saves both labeled and loose 
       )
       .raw()
       .all(admin.user.id),
-    [
-      ["Example cocoa", 240, "ml", 180],
-      ["Example rice", 100, "g", 130],
-    ],
+    [["Example cocoa", 240, "ml", 180]],
   );
+});
+
+test("a taken food name still logs the label and returns the save outcome on replay", async (context) => {
+  const { admin } = await twoUsers(context, "fallback");
+  const path = "/api/intake/meal-parts";
+  const label = {
+    serving_size: 240,
+    serving_unit: "ml",
+    kcal: 180,
+    protein_g: null,
+    carbs_g: null,
+    fat_g: null,
+    fiber_g: null,
+  };
+  const parts = [{ name: "Example cocoa", label, servings: 2 }];
+  assert.equal(
+    (await json(admin, path, { client_id: "first", parts })).status,
+    201,
+  );
+  const input = {
+    client_id: "second",
+    parts: [{ ...parts[0], label: { ...label, serving_size: 250 } }],
+  };
+  const result = await json(admin, path, input);
+  assert.equal(result.status, 201);
+  assert.equal(result.body.saved_food, "name_taken");
+  assert.equal(result.body.entries[0].food_id, null);
+  assert.equal(result.body.entries[0].kcal, 360);
+  assert.deepEqual(await json(admin, path, input), { ...result, status: 200 });
 });
 
 test("photo route rejects an oversized upload", async (context) => {
@@ -201,10 +236,22 @@ test("photo route returns only validated parts, never writes and hides provider 
       fiber_g: 0,
     },
   };
+  const unreadable = {
+    ...part,
+    packaged: true,
+    label: {
+      ...bottle.label,
+      kcal: null,
+      protein_g: null,
+      carbs_g: null,
+      fat_g: null,
+      fiber_g: null,
+    },
+  };
   const results: Awaited<ReturnType<VisionEstimator>>[] = [
     ...Array.from({ length: 3 }, () => ({
       status: "ok" as const,
-      estimate: { parts: [rawPart, { ...bottle, grams: null }] },
+      estimate: { parts: [rawPart, { ...bottle, grams: null }, unreadable] },
     })),
     { status: "ok", estimate: { parts: [] } },
     { status: "ok", estimate: { parts: [{ ...part, grams_low: 160 }] } },
@@ -239,7 +286,9 @@ test("photo route returns only validated parts, never writes and hides provider 
     const response = await post(bytes, type);
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("Cache-Control"), "no-store");
-    assert.deepEqual(await response.json(), { parts: [part, bottle] });
+    assert.deepEqual(await response.json(), {
+      parts: [part, bottle, { ...unreadable, label: null }],
+    });
   }
   await rejection(await post(), 422, "vision_no_food");
   await rejection(await post(), 503, "vision_invalid_response");

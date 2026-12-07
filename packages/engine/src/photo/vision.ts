@@ -35,7 +35,7 @@ const prompt = [
   "Use short names (up to 120 characters) and nonblank USDA search queries (up to 200 characters).",
   "Set packaged true for packaged or bottled items, including a photo of their label alone.",
   "If a readable nutrition label gives a serving size, copy its per-serving kcal, protein_g, carbs_g, fat_g and fiber_g. Use null for unreadable or missing nutrients. Copy the serving amount and unit, for example 250 ml or 1 bottle. Use only printed per-serving values, never a per-container or per-100 g column unless it is also one serving.",
-  "For a part with a label set all three grams fields to null. Otherwise set label to null and estimate grams and a plausible range (0 < grams_low <= grams <= grams_high <= 5000). For a packaged item without a readable label, estimate this weight for one serving.",
+  "For every part estimate grams and a plausible range (0 < grams_low <= grams <= grams_high <= 5000). For a packaged item estimate this weight for one serving. Set label to null if the serving size or every nutrient is unreadable.",
   "Return an empty parts array if no food is visible.",
 ].join(" ");
 

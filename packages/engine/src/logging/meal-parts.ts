@@ -24,7 +24,6 @@ import {
   mealPartClientId,
   readWeighedFood,
 } from "./intake.ts";
-import { saveOneOffFood } from "./saved-food.ts";
 import { intakeReadRow, numbersFrom, nutrientKeys } from "./schemas.ts";
 
 const foodId = zod.number().int().positive();
@@ -59,11 +58,11 @@ const mealInput = zod.strictObject({
   client_id: zod.string().min(1).max(100),
   eaten_at: zod.string().optional(),
   meal_note: zod.string().max(200).optional(),
-  save_photo_foods: zod.literal(true).optional(),
   parts: zod.array(mealPart).min(1).max(12),
 });
 const mealOutput = zod.strictObject({
   entries: zod.array(intakeReadRow),
+  saved_food: zod.literal("name_taken").optional(),
   totals: ledgerTotalsSchema,
   kcal_range: zod
     .strictObject({ low: zod.number(), high: zod.number() })
@@ -105,7 +104,12 @@ function writePart(
         claim: { provenance: "label", source: "Package label" },
         packaged_food: true,
         photoPart: true,
-        saveFood: { numbers: perServing, serving_size, serving_unit },
+        saveFood: {
+          numbers: perServing,
+          serving_size,
+          serving_unit,
+          servings: part.servings,
+        },
       },
       clock,
       "suppress",
@@ -149,20 +153,6 @@ function writePart(
       food,
     );
     if (!result.created) throw new OperationError(409, "mutation_conflict");
-    if (input.save_photo_foods && reference.kind === "source_food") {
-      saveOneOffFood(
-        scope,
-        person.id,
-        {
-          ...numbersFrom(food),
-          name: food.name,
-          provenance: food.provenance === "label" ? "label" : "estimated",
-          source: food.source,
-          restaurant: null,
-        },
-        { serving_size: basis.amount, serving_unit: basis.unit },
-      );
-    }
     return result.entry;
   } catch (error) {
     if (error instanceof OperationError && error.code === "invalid_request")
@@ -202,6 +192,11 @@ function mealSummary(
   }
   return {
     entries: entries.map((entry) => intakeRead(database, entry)),
+    ...(entries.some(
+      (entry) => entry.packaged_food === 1 && entry.food_id === null,
+    )
+      ? { saved_food: "name_taken" as const }
+      : {}),
     totals,
     kcal_range,
   };
@@ -224,7 +219,6 @@ export const logMealParts = defineOperation({
     eaten_at: zod.unknown().optional(),
     meal_note: zod.unknown().optional(),
     parts: zod.union([zod.array(zod.unknown()), zod.unknown()]).optional(),
-    save_photo_foods: zod.unknown().optional(),
   }),
   inputRejection(error) {
     const issue = error.issues.find(

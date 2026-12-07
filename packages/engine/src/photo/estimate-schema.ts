@@ -11,10 +11,19 @@ export const photoLabel = z.strictObject({
   fiber_g: nutrientFields.fiber_g,
 });
 
-export const readableLabel = photoLabel.refine(
-  ({ kcal, protein_g, carbs_g, fat_g, fiber_g }) =>
-    [kcal, protein_g, carbs_g, fat_g, fiber_g].some((value) => value !== null),
-);
+function hasNutrients({
+  kcal,
+  protein_g,
+  carbs_g,
+  fat_g,
+  fiber_g,
+}: z.infer<typeof photoLabel>) {
+  return [kcal, protein_g, carbs_g, fat_g, fiber_g].some(
+    (value) => value !== null,
+  );
+}
+export const readableLabel = photoLabel.refine(hasNutrients);
+const emptyLabel = photoLabel.refine((label) => !hasNutrients(label));
 
 const grams = z.number().positive().max(5000);
 const food = {
@@ -25,14 +34,18 @@ const weighed = z
   .object({
     ...food,
     packaged: z.boolean().optional(),
-    label: z.null().optional(),
+    label: z.union([z.null(), emptyLabel]).optional(),
     grams,
     grams_low: grams,
     grams_high: grams,
   })
   .refine(
     (part) => part.grams_low <= part.grams && part.grams <= part.grams_high,
-  );
+  )
+  .transform(({ label, ...part }) => ({
+    ...part,
+    ...(label !== undefined && { label: null }),
+  }));
 const labeled = z.object({
   ...food,
   packaged: z.literal(true),
