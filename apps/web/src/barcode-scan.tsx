@@ -17,9 +17,13 @@ import { Button, Input } from "./shared/ui/index.ts";
 const press =
   "transition-transform duration-(--motion-press) ease-move active:scale-[0.97]";
 
-type Props = { online: boolean; onCode: (code: BarcodeScan) => void };
+type Props = {
+  online: boolean;
+  onCode: (code: BarcodeScan) => void;
+  onEdit?: (value: string) => void;
+};
 
-export function BarcodeScanner({ online, onCode }: Props) {
+export function BarcodeScanner({ online, onCode, onEdit }: Props) {
   const [entry, setEntry] = useState<BarcodeScan>({
     value: "",
     format: "unknown",
@@ -96,7 +100,10 @@ export function BarcodeScanner({ online, onCode }: Props) {
       torch={torch !== null}
       torchOn={torchOn}
       video={video}
-      setCode={(value) => setEntry({ value, format: "unknown" })}
+      setCode={(value) => {
+        setEntry({ value, format: "unknown" });
+        onEdit?.(value);
+      }}
       start={() => {
         setProblem(null);
         setScanning(true);

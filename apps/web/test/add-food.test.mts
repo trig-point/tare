@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import type { TestContext } from "node:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { Children, createElement, isValidElement, type ReactNode } from "react";
+import {
+  Children,
+  createElement,
+  isValidElement,
+  type ReactNode,
+  useState,
+} from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { upsertSourceFood } from "../../../packages/engine/src/queries/upsert-source-food.ts";
 import { twoUsers } from "../../../packages/engine/test/support/two-users.ts";
@@ -586,8 +592,7 @@ test("barcode lookup makes a saved match loggable by its food id", async (contex
   );
 });
 
-test("opening manual entry from a label photo clears the prior scan barcode", async (context) => {
-  const value = "2001234567893";
+async function scanFlow(context: TestContext) {
   const addFoodUrl = new URL(
     "../src/add-food.tsx#scan-flow.tsx",
     import.meta.url,
@@ -624,6 +629,7 @@ test("opening manual entry from a label photo clears the prior scan barcode", as
     createFood?: () => void;
     takePhoto?: () => void;
     barcode?: string;
+    onChange?: (event: { target: { value: string } }) => void;
   };
   function find(tree: ReactNode, name: string): FlowProps | undefined {
     if (!isValidElement<FlowProps>(tree)) return undefined;
@@ -634,18 +640,32 @@ test("opening manual entry from a label photo clears the prior scan barcode", as
       .find(Boolean);
   }
 
-  let stage = 0;
-  function Driver() {
+  function renderFlow(value: string) {
+    const [previous, setPrevious] = useState(value);
     let mutation = 0;
     globals[stubKey] = () =>
-      ++mutation === 2
-        ? { variables: { value, format: "ean_13" }, data: [] }
+      ++mutation === 2 && previous !== ""
+        ? {
+            variables: { value: previous, format: "ean_13" },
+            data: [],
+            reset: () => setPrevious(""),
+          }
         : {};
-    const tree = ScanFlow({
+    return ScanFlow({
       person: { id: 1, username: "example" },
       replay: {} as OutboxReplay,
       online: true,
     });
+  }
+  return { renderFlow, find };
+}
+
+test("opening manual entry from a label photo clears the prior scan barcode", async (context) => {
+  const value = "2001234567893";
+  const { renderFlow, find } = await scanFlow(context);
+  let stage = 0;
+  function Driver() {
+    const tree = renderFlow(value);
     switch (stage++) {
       case 0:
         find(tree, "ScanMiss")?.createFood?.();
@@ -699,4 +719,44 @@ test("scan miss actions identify the exact barcode they use", () => {
     ),
   );
   assert.match(html, /Barcode 2001234567893/);
+});
+
+test("editing the scanner field hides the previous miss actions", async (context) => {
+  const { renderFlow, find } = await scanFlow(context);
+  const { BarcodeScanner, ScannerPanel } = await import(
+    "../src/barcode-scan.tsx"
+  );
+  let stage = 0;
+  function Driver() {
+    const tree = renderFlow("2001234567893");
+    const scanner = find(tree, "BarcodeScanner");
+    assert.ok(scanner);
+    const panel = BarcodeScanner(
+      scanner as Parameters<typeof BarcodeScanner>[0],
+    );
+    const field = find(ScannerPanel(panel.props), "Input");
+    assert.ok(field?.onChange);
+    if (stage++ === 0) {
+      assert.ok(
+        find(tree, "ScanMiss"),
+        "the submitted barcode has miss actions",
+      );
+      field.onChange({ target: { value: "0299123456782" } });
+    } else {
+      assert.equal(
+        find(tree, "ScanMiss"),
+        undefined,
+        "the edited barcode has no miss actions",
+      );
+    }
+    return null;
+  }
+  renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client: new QueryClient() },
+      createElement(Driver),
+    ),
+  );
+  assert.ok(stage > 1);
 });
