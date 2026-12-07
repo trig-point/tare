@@ -13,14 +13,26 @@ import {
   groceryStatus,
   legacyGroceryPlan,
 } from "./flow.ts";
+import { runnerId } from "./reserved-ids.ts";
 
 const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const decision = { mutation_id: z.uuid(), request_mutation_id: z.uuid() };
+const adoptInput = z.strictObject({
+  ...decision,
+  number: id,
+  restore_nonce: z.string().max(64),
+  object_id: id.optional(),
+  transaction_id: z
+    .string()
+    .regex(/^[A-Za-z0-9]{1,64}$/)
+    .optional(),
+});
 
 const operations: {
   name: string;
   path: string;
   description: string;
+  callerClass?: "browser";
   input: z.ZodObject;
   output: z.ZodType;
   run(
@@ -63,18 +75,40 @@ const operations: {
     path: "/api/pantry/groceries/adopt",
     description:
       "Accept an uncertain step's Grocy object id, or a purchase transaction id, after Tare checks every planned field. Sends no write. Run execute_grocery again to continue.",
-    input: z.strictObject({
-      ...decision,
-      number: id,
-      restore_nonce: z.string().max(64),
-      object_id: id.optional(),
-      transaction_id: z
-        .string()
-        .regex(/^[A-Za-z0-9]{1,64}$/)
-        .optional(),
-    }),
+    input: adoptInput,
     output: groceryStatus,
     run: (service, userId, input: never) => service.adopt(userId, input),
+  },
+  {
+    name: "adopt_reserved_grocery_step",
+    path: "/api/pantry/groceries/orders/reserved/adopt",
+    description:
+      "Verify a reserved step or finish binding a restored purchase.",
+    callerClass: "browser",
+    input: adoptInput.extend({ request_mutation_id: runnerId }),
+    output: groceryStatus,
+    run: (service, userId, input: never) =>
+      service.adoptReserved(userId, input),
+  },
+  {
+    name: "abandon_reserved_grocery",
+    path: "/api/pantry/groceries/orders/reserved/abandon",
+    description: "Abandon a frozen grocery request and hold its lines.",
+    callerClass: "browser",
+    input: z.strictObject({ ...decision, request_mutation_id: runnerId }),
+    output: groceryStatus,
+    run: (service, userId, input: never) =>
+      service.abandonReserved(userId, input),
+  },
+  {
+    name: "read_reserved_grocery_request",
+    path: "/api/pantry/groceries/orders/reserved/status",
+    description: "Read a frozen grocery request and its candidate purchases.",
+    callerClass: "browser",
+    input: z.strictObject({ mutation_id: runnerId }),
+    output: groceryStatus,
+    run: (service, userId, input: { mutation_id: string }) =>
+      service.statusReserved(userId, input.mutation_id),
   },
   {
     name: "abandon_grocery",
@@ -104,7 +138,7 @@ export const groceryOperations = operations.map((operation) =>
     method: "POST",
     path: operation.path,
     modes: ["access", "fallback"],
-    callerClass: "browser_and_agent",
+    callerClass: operation.callerClass ?? "browser_and_agent",
     admin: false,
     bodyLimit: 16_384,
     input: operation.input,

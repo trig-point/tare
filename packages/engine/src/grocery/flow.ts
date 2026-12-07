@@ -682,9 +682,20 @@ export function createGroceryService({
   const queueRefresh = () =>
     void refresh().catch(() => report("pantry_refresh_failed"));
 
-  function bind(mutationId: string, fence?: BatchFence, scope?: WriteScope) {
+  function bind(
+    mutationId: string,
+    fence?: BatchFence,
+    recovery?: {
+      mutationId: string;
+      restoreNonce: string;
+      number: number;
+      transactionId: string;
+    },
+    scope?: WriteScope,
+  ) {
     const found = store.readGrocery(database, owner, mutationId);
-    if (found?.request.state !== "binding_pending") return null;
+    if (!found || (found.request.state !== "binding_pending" && !recovery))
+      return null;
     const plan = groceryPlan.parse(JSON.parse(found.request.plan));
     try {
       store.bindGrocery(
@@ -692,10 +703,12 @@ export function createGroceryService({
         {
           ownerId,
           userId: owner,
-          mutationId: bindDecision(found.request.mutation_id),
+          mutationId:
+            recovery?.mutationId ?? bindDecision(found.request.mutation_id),
           requestId: found.request.id,
           fence,
-          restoreNonce: store.currentNonce(database),
+          restoreNonce: recovery?.restoreNonce ?? store.currentNonce(database),
+          restoredPurchase: recovery,
           expected: plan.binding_seen,
           binding: {
             product_id: resolved(plan, found.steps, "product"),
@@ -1097,9 +1110,15 @@ export function createGroceryService({
     number: number,
     proof: { object_id?: number; transaction_id?: string },
     options?: OperationOptions,
+    restoredPurchase = false,
   ) {
     const target = steps.find((step) => step.number === number);
-    if (target?.state !== "uncertain")
+    if (
+      !target ||
+      (restoredPurchase
+        ? target.state !== "confirmed" || target.kind !== "stock_add"
+        : target.state !== "uncertain")
+    )
       throw new OperationError(409, "grocery_step_not_adoptable");
     if ((target.kind === "stock_add") !== (proof.transaction_id !== undefined))
       throw new OperationError(400, "grocery_proof_ambiguous");
@@ -1123,6 +1142,7 @@ export function createGroceryService({
       const rows = read?.status === "ok" ? read.value : null;
       matches =
         !!rows &&
+        (!restoredPurchase || target.transaction_id === proof.transaction_id) &&
         target.product_id === productId &&
         target.stock_log_max !== null &&
         rows.every((row) => row.id > (target.stock_log_max ?? Infinity)) &&
@@ -1276,7 +1296,9 @@ export function createGroceryService({
       transaction_id?: string;
     },
     fence?: BatchFence,
+    reserved = false,
   ) {
+    if (reserved) admit(userId);
     if (
       (input.object_id === undefined) ===
       (input.transaction_id === undefined)
@@ -1302,6 +1324,11 @@ export function createGroceryService({
       user_id: userId,
       mutation_id: input.mutation_id.toLowerCase(),
     });
+    const restoredPurchase =
+      reserved &&
+      found.request.restore_nonce !== store.currentNonce(database) &&
+      (found.request.state === "binding_pending" ||
+        (found.request.state === "completed" && decided?.decision === "bind"));
     if (!decided) admit(userId);
     const proof = decided
       ? input.object_id !== undefined
@@ -1310,7 +1337,23 @@ export function createGroceryService({
             transaction_id: input.transaction_id ?? "",
             product_id: resolved(plan, found.steps, "product"),
           }
-      : await verify(plan, found.steps, input.number, input);
+      : await verify(
+          plan,
+          found.steps,
+          input.number,
+          input,
+          undefined,
+          restoredPurchase,
+        );
+    if (restoredPurchase && typeof proof.transaction_id === "string") {
+      const stopped = bind(found.request.mutation_id, undefined, {
+        mutationId: input.mutation_id,
+        restoreNonce: input.restore_nonce,
+        number: input.number,
+        transactionId: proof.transaction_id,
+      });
+      return view(userId, input.request_mutation_id, stopped, null, userId);
+    }
     const adopted = store.adoptGroceryStep(
       database,
       {
@@ -1319,6 +1362,7 @@ export function createGroceryService({
         mutationId: input.mutation_id,
         requestId: found.request.id,
         fence,
+        reserved,
         number: input.number,
         restoreNonce: input.restore_nonce,
         proof,
@@ -1331,14 +1375,22 @@ export function createGroceryService({
       found.request.user_id === ownerId
         ? bind(found.request.mutation_id, fence)
         : null;
-    return view(userId, input.request_mutation_id, stopped);
+    return view(
+      userId,
+      input.request_mutation_id,
+      stopped,
+      null,
+      reserved ? userId : undefined,
+    );
   }
 
   function abandon(
     userId: number,
     input: { mutation_id: string; request_mutation_id: string },
+    reserved = false,
   ) {
-    refuseReserved(input.request_mutation_id);
+    if (reserved) admit(userId);
+    else refuseReserved(input.request_mutation_id);
     refuseReserved(input.mutation_id);
     const decided = readDecision(database, {
       user_id: userId,
@@ -1347,9 +1399,10 @@ export function createGroceryService({
     // A recorded abandon replays through its request, which has left the open list.
     const recorded =
       decided && readRequestById(database, { id: decided.request_id });
-    const found =
-      recorded &&
-      recorded.mutation_id === input.request_mutation_id.toLowerCase()
+    const found = reserved
+      ? store.readGrocery(database, userId, input.request_mutation_id)
+      : recorded &&
+          recorded.mutation_id === input.request_mutation_id.toLowerCase()
         ? store.readGrocery(database, recorded.user_id, recorded.mutation_id)
         : lookup(userId, input.request_mutation_id);
     if (!found) throw new OperationError(404, "grocery_not_found");
@@ -1361,6 +1414,7 @@ export function createGroceryService({
         userId,
         mutationId: input.mutation_id,
         requestId: found.request.id,
+        reserved,
       },
       clock,
     );
@@ -1374,16 +1428,22 @@ export function createGroceryService({
   }
 
   /** Candidates come only from the request's own live connection; a failed read lists none and is incomplete. */
-  async function status(userId: number, mutationId?: string) {
+  async function status(userId: number, mutationId?: string, reserved = false) {
     if (mutationId === undefined) {
       admit(userId);
       return view(userId, "");
     }
-    refuseReserved(mutationId);
-    const found = lookup(userId, mutationId);
+    if (reserved) admit(userId);
+    else refuseReserved(mutationId);
+    const found = reserved
+      ? store.readGrocery(database, userId, mutationId)
+      : lookup(userId, mutationId);
     if (!found) throw new OperationError(404, "grocery_not_found");
     const add = found.steps.find(
-      (step) => step.kind === "stock_add" && step.state === "uncertain",
+      (step) =>
+        step.kind === "stock_add" &&
+        (step.state === "uncertain" ||
+          (reserved && step.state === "confirmed")),
     );
     const row = readConnection(database);
     const ownConnection =
@@ -1417,7 +1477,32 @@ export function createGroceryService({
             }
           : { transactions: [], complete: false };
     }
-    return view(userId, mutationId, null, candidates);
+    return view(
+      userId,
+      mutationId,
+      null,
+      candidates,
+      reserved ? userId : undefined,
+    );
+  }
+
+  async function adoptWithLock(
+    userId: number,
+    input: Parameters<typeof adopt>[1],
+    fence?: BatchFence,
+    reserved = false,
+  ) {
+    if (active) throw new OperationError(409, "grocery_busy");
+    const admitted = { mutationId: input.request_mutation_id.toLowerCase() };
+    active = admitted;
+    return track(
+      adopt(userId, input, fence, reserved).finally(() => {
+        if (active === admitted) {
+          active = null;
+          wake();
+        }
+      }),
+    );
   }
   const mapping = createGroceryMappingService({
     database,
@@ -1487,7 +1572,7 @@ export function createGroceryService({
       scope: WriteScope,
       mutationId: string,
       fence: BatchFence,
-    ) => bind(mutationId, fence, scope),
+    ) => bind(mutationId, fence, undefined, scope),
     adopt: async (
       userId: number,
       input: Parameters<typeof adopt>[1],
@@ -1496,20 +1581,16 @@ export function createGroceryService({
       refuseReserved(input.request_mutation_id);
       refuseReserved(input.mutation_id);
       if (!fence) return track(adopt(userId, input));
-      if (active) throw new OperationError(409, "grocery_busy");
-      const admitted = {
-        mutationId: input.request_mutation_id.toLowerCase(),
-      };
-      active = admitted;
-      return track(
-        adopt(userId, input, fence).finally(() => {
-          if (active === admitted) {
-            active = null;
-            wake();
-          }
-        }),
-      );
+      return adoptWithLock(userId, input, fence);
     },
+    adoptReserved: (userId: number, input: Parameters<typeof adopt>[1]) =>
+      adoptWithLock(userId, input, undefined, true),
+    abandonReserved(userId: number, input: Parameters<typeof abandon>[1]) {
+      if (active) throw new OperationError(409, "grocery_busy");
+      return abandon(userId, input, true);
+    },
+    statusReserved: (userId: number, mutationId: string) =>
+      track(status(userId, mutationId, true)),
     executeInFlight: () => active !== null,
     abandon,
     /** Refuses new work, then waits for every send to record its result before the database closes. */

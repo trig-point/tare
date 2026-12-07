@@ -51,7 +51,12 @@ const operations: {
   description?: string;
   callerClass?: "browser";
   disabled?: unknown;
-  run(service: PantryService, userId: number, input: never): unknown;
+  run(
+    service: PantryService,
+    userId: number,
+    input: never,
+    browser: boolean,
+  ): unknown;
 }[] = [
   {
     name: "list_pantry",
@@ -80,8 +85,8 @@ const operations: {
     input: zod.strictObject({ replaced: zod.boolean().optional() }),
     output: pantryOutput,
     disabled,
-    run: (service, userId, input: { replaced?: boolean }) =>
-      service.reset(userId, input.replaced === true),
+    run: (service, userId, input: { replaced?: boolean }, browser) =>
+      service.reset(userId, input.replaced === true, browser),
   },
   {
     name: "propose_pantry_binding",
@@ -233,7 +238,12 @@ export const pantryOperations = [
         }
         return {
           status: 200,
-          body: await operation.run(service, userId, input as never),
+          body: await operation.run(
+            service,
+            userId,
+            input as never,
+            context.credential === "session" || context.credential === "access",
+          ),
         };
       },
     }),
