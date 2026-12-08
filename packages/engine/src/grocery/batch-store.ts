@@ -471,6 +471,111 @@ function mergeDraft(
   };
 }
 
+function openBatch(
+  database: Database,
+  input: Owner & {
+    batchId: number | null;
+    batchRevision: Revision | null;
+    line: number | null;
+  },
+) {
+  const identity = owner(database, input);
+  const current = connection(database, input);
+  const restore = currentRestore(database);
+  const { nonce } = restore;
+  let batch: Batch | null;
+  if (input.batchId === null) {
+    if (input.batchRevision !== null || input.line !== null) changed();
+    if (!current) throw new OperationError(503, "pantry_reset_required");
+    try {
+      batch = insertBatch(database, {
+        ...identity,
+        generation: current.generation,
+        restore_nonce: nonce,
+      });
+    } catch (error) {
+      if ((error as { code?: string }).code === "SQLITE_CONSTRAINT_UNIQUE")
+        changed();
+      throw error;
+    }
+  } else {
+    batch = selectBatch(database, { ...identity, batch_id: input.batchId });
+    if (
+      !batch ||
+      batch.state !== "active" ||
+      revisionInRestore(batch.revision, restore) !== input.batchRevision
+    )
+      changed();
+    if (!matches(batch, current?.generation, nonce))
+      throw new OperationError(409, "grocery_connection_changed");
+  }
+  if (!batch) throw new Error("Grocery batch insert returned no row");
+  return { identity, restore, batch };
+}
+
+/** Adds every receipt line as a model suggestion in one transaction: any refusal leaves the batch untouched. */
+export function addReceiptLines(
+  database: Database,
+  input: Owner &
+    Timing & {
+      batchId: number | null;
+      batchRevision: Revision | null;
+      lines: z.input<typeof fieldsSchema>[];
+      unsafeText: (text: string) => boolean;
+    },
+) {
+  const today = todayFor(input);
+  return writeTransaction(database, (scope) => {
+    const database = scopeDatabase(scope);
+    const { identity, restore, batch } = openBatch(database, {
+      ...input,
+      line: null,
+    });
+    const existing = listBatchLines(database, {
+      ...identity,
+      batch_id: batch.id,
+    });
+    if (existing.length + input.lines.length > 40)
+      throw new OperationError(409, "grocery_batch_full");
+    const resolve = resolveFood(database, batch);
+    const taken = new Set(existing.map(({ number }) => number));
+    let number = 0;
+    for (const fields of input.lines) {
+      do number++;
+      while (taken.has(number));
+      insertBatchLine(database, { batch_id: batch.id, number });
+      updateBatchDraft(
+        database,
+        mergeDraft(
+          resolve,
+          undefined,
+          "model",
+          fields,
+          input.unsafeText,
+          today,
+          undefined,
+        ),
+        { batch_id: batch.id, number },
+      );
+    }
+    updateBatchHeader(
+      database,
+      { state: "active" },
+      {
+        ...identity,
+        batch_id: batch.id,
+      },
+    );
+    return snapshot(
+      database,
+      { ...batch, revision: batch.revision + 1 },
+      true,
+      today,
+      restore,
+    );
+  });
+}
+
 export function upsertBatchLine(
   database: Database,
   input: Owner &
@@ -498,37 +603,7 @@ export function upsertBatchLine(
   const today = todayFor(input);
   return writeTransaction(database, (scope) => {
     const database = scopeDatabase(scope);
-    const identity = owner(database, input);
-    const current = connection(database, input);
-    const restore = currentRestore(database);
-    const { nonce } = restore;
-    let batch: Batch | null;
-    if (input.batchId === null) {
-      if (input.batchRevision !== null || input.line !== null) changed();
-      if (!current) throw new OperationError(503, "pantry_reset_required");
-      try {
-        batch = insertBatch(database, {
-          ...identity,
-          generation: current.generation,
-          restore_nonce: nonce,
-        });
-      } catch (error) {
-        if ((error as { code?: string }).code === "SQLITE_CONSTRAINT_UNIQUE")
-          changed();
-        throw error;
-      }
-    } else {
-      batch = selectBatch(database, { ...identity, batch_id: input.batchId });
-      if (
-        !batch ||
-        batch.state !== "active" ||
-        revisionInRestore(batch.revision, restore) !== input.batchRevision
-      )
-        changed();
-      if (!matches(batch, current?.generation, nonce))
-        throw new OperationError(409, "grocery_connection_changed");
-    }
-    if (!batch) throw new Error("Grocery batch insert returned no row");
+    const { identity, restore, batch } = openBatch(database, input);
     const key = { ...identity, batch_id: batch.id };
     const lines = listBatchLines(database, key);
     const stored = lines.find(({ number }) => number === input.line);

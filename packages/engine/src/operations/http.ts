@@ -54,6 +54,18 @@ export function operationGuards(
   return { noStore, serviceRoutes };
 }
 
+// A queued write must not follow a session into another person's account.
+export const personGuard: MiddlewareHandler<AuthEnv> = async (
+  context,
+  next,
+) => {
+  const person = currentPerson(context);
+  const expectedPerson = context.req.header("X-Tare-Person");
+  if (expectedPerson !== undefined && expectedPerson !== String(person.id))
+    return context.json({ error: { code: "person_mismatch" } }, 409);
+  await next();
+};
+
 export function mountOperations(
   app: Hono<AuthEnv>,
   operations: Operation[],
@@ -65,14 +77,6 @@ export function mountOperations(
     deps.config.identity.mode === "access"
       ? authenticatedPerson
       : sessionAuth(deps.database, deps.clock);
-  const personGuard: MiddlewareHandler<AuthEnv> = async (context, next) => {
-    const person = currentPerson(context);
-    const expectedPerson = context.req.header("X-Tare-Person");
-    // A queued write must not follow a session into another person's account.
-    if (expectedPerson !== undefined && expectedPerson !== String(person.id))
-      return context.json({ error: { code: "person_mismatch" } }, 409);
-    await next();
-  };
   const cookieOptions = {
     httpOnly: true,
     sameSite: "Lax" as const,

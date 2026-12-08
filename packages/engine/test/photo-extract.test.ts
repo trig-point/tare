@@ -208,7 +208,6 @@ test("invalid envelopes, empty replies and extra keys are refused", async () => 
   const malformed = [
     {},
     gemini({ ...receipt(1), confirmed: true }),
-    gemini(receipt(0)),
     gemini(receipt(1), "SAFETY"),
   ];
   const bodies = [
@@ -221,6 +220,13 @@ test("invalid envelopes, empty replies and extra keys are refused", async () => 
     const extractor = createPhotoExtractor(vision, request, unsafe);
     assert.deepEqual(await extractReceipt(extractor), invalid);
   }
+});
+
+test("a receipt with no lines is refused as unreadable, not invalid", async () => {
+  const extractor = fromReply(receipt(0));
+  assert.deepEqual(await extractReceipt(extractor), {
+    status: "receipt_unreadable",
+  });
 });
 
 test("vision egress refuses configured key forms in replies and blocks unsafe outbound text", async () => {

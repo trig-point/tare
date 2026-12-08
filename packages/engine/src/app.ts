@@ -21,12 +21,21 @@ import {
   type PhotoOptions,
   photoEstimatePath,
 } from "./photo/endpoint.ts";
+import {
+  type ExtractionOptions,
+  labelPhotoPath,
+  mountPhotoExtraction,
+  receiptPhotoPath,
+} from "./photo/extract-route.ts";
 import { createOffAdapter } from "./sources/off.ts";
 import { createUsdaAdapter } from "./sources/usda.ts";
 import { mountWeb } from "./web.ts";
 
 export function createApp(
-  options: AppOptions & InboundOptions & PhotoOptions & { webRoot?: string },
+  options: AppOptions &
+    InboundOptions &
+    PhotoOptions &
+    ExtractionOptions & { webRoot?: string },
 ) {
   if (options.config.grocy && !options.pantry)
     throw new Error("Pantry service required");
@@ -71,10 +80,12 @@ export function createApp(
       ? ["GET", "POST", "DELETE"].map((method) => ({ method, path: "/mcp" }))
       : [],
   );
-  app.use(photoEstimatePath, async (context, next) => {
-    context.header("Cache-Control", "no-store");
-    await next();
-  });
+  // Set before the app-wide Access check so its 401 carries no-store too.
+  for (const path of [photoEstimatePath, receiptPhotoPath, labelPhotoPath])
+    app.use(path, async (context, next) => {
+      context.header("Cache-Control", "no-store");
+      await next();
+    });
   app.use("*", pantryEgress(options.config.grocy));
   app.use("*", guards.noStore);
   app.onError((error, context) => {
@@ -131,6 +142,7 @@ export function createApp(
   }
   mountOuraCallback(app, dependencies);
   mountPhotoEstimate(app, dependencies);
+  mountPhotoExtraction(app, dependencies);
   mountOperations(app, operations, dependencies);
   if (options.config.identity.mode === "access") mountMcp(app, dependencies);
   mountWeb(app, options.webRoot);
