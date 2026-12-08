@@ -111,16 +111,16 @@ test("today picks the dated entry, else the weekday template and its group", asy
       { source: "week", name: "Push B", session: "push_b" },
     ],
     [
-      "group day falls back to rotation order",
+      "group day with no next_session takes the first rotation entry",
       {
         week: {
           ...exampleSchedule().week,
           thu: { kind: "lift", session: "push" },
         },
-        next_session: "legs_a",
+        next_session: null,
         rotation: ["legs_a", "push_b", "push_a"],
       },
-      { source: "week", name: "Push B", session: "push_b" },
+      { source: "week", name: "Legs A", session: "legs_a" },
     ],
   ];
   for (const [name, overrides, expected] of cases) {
@@ -351,21 +351,23 @@ async function history(context: TestContext, overrides = {}) {
 }
 
 // 2026-01-01 is a Thursday: lower days are Tue and Thu, upper days Mon and Fri.
-test("a logged lower session moves the next lower day on and leaves the upper day alone", async (context) => {
-  const { log, sessionOn } = await history(context);
-  await log("lower_a", "2026-01-01");
-  assert.equal(sessionOn("2026-01-01"), "lower_a");
-  assert.equal(sessionOn("2026-01-08"), "lower_b");
-  assert.equal(sessionOn("2026-01-02"), "upper_a");
+test("a missed lower day shifts the next upper day to lower", async (context) => {
+  // Sun Dec 28 upper_a, Mon Dec 29 missed, Tue Dec 30 is an upper day.
+  const { log, sessionOn } = await history(context, {
+    week: { ...split().week, tue: { kind: "lift", session: "upper" } },
+  });
+  await log("upper_a", "2025-12-28");
+  assert.equal(sessionOn("2025-12-30"), "lower_a");
 });
 
-test("upper A, upper B, upper A cycles; a skipped lower day starves neither group", async (context) => {
+test("consecutive logged lifts advance through the rotation whatever the weekday group", async (context) => {
   const { log, sessionOn } = await history(context);
   await log("upper_a", "2025-12-22");
-  assert.equal(sessionOn("2025-12-26"), "upper_b");
-  await log("upper_b", "2025-12-26");
-  assert.equal(sessionOn("2026-01-02"), "upper_a");
-  assert.equal(sessionOn("2026-01-01"), "lower_a");
+  assert.equal(sessionOn("2025-12-26"), "lower_a");
+  await log("lower_a", "2025-12-26");
+  assert.equal(sessionOn("2026-01-01"), "upper_b");
+  await log("upper_b", "2026-01-01");
+  assert.equal(sessionOn("2026-01-02"), "lower_b");
 });
 
 test("a reload mid-workout of an alternate reopens the alternate", async (context) => {
@@ -376,6 +378,7 @@ test("a reload mid-workout of an alternate reopens the alternate", async (contex
     ]),
   );
   const { log, call, today } = await history(context, {
+    next_session: "lower_a",
     sessions: {
       ...sessions,
       lower_a: { ...template, alternates: ["lower_a_home"] },
@@ -442,7 +445,7 @@ const sharedHome = homeSessions({
 
 test("a shared alternate logged without an entry follows the day it was done on", async (context) => {
   const { log } = await history(context, sharedHome);
-  await log("lower_a", "2025-12-30");
+  await log("upper_b", "2025-12-30");
   assert.equal(
     (await log("lower_home", "2026-01-01")).rotation_entry,
     "lower_b",
@@ -472,20 +475,18 @@ test("the guide's first save of an alternate of a dated session is accepted", as
   assert.deepEqual([saved.status, saved.rotation_entry], [200, "lower_a"]);
 });
 
-test("only a changed next_session overrides the group's history", async (context) => {
+test("only a changed next_session overrides the logged history", async (context) => {
   const { log, sessionOn, read, replace } = await history(context);
   const save = async (overrides: Record<string, unknown>) => {
     const { schedule } = await read();
     return replace({ ...split(overrides), updated: schedule.updated });
   };
   await log("upper_a", "2025-12-22");
-  assert.equal(sessionOn("2026-01-02"), "upper_b");
+  assert.equal(sessionOn("2026-01-02"), "lower_a");
   await save({ updated_by: "example-coach" });
+  assert.equal(sessionOn("2026-01-02"), "lower_a");
+  await save({ next_session: "upper_b" });
   assert.equal(sessionOn("2026-01-02"), "upper_b");
-  await save({ next_session: "lower_a" });
-  assert.equal(sessionOn("2026-01-02"), "upper_b");
-  await save({ next_session: "upper_a" });
-  assert.equal(sessionOn("2026-01-02"), "upper_a");
 });
 
 test("a fixed or dated day reopens the alternate that was logged", async (context) => {

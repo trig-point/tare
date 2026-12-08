@@ -242,7 +242,7 @@ export function chooseSession(
   return { ...today, ...sessionFields(document, key) };
 }
 
-// A day follows what was logged, so each group (upper, lower) keeps its own place in the rotation.
+// A group weekday means "lift today"; the whole rotation picks the session, not the group.
 function pickSession(
   document: ScheduleDocument,
   name: string,
@@ -251,45 +251,33 @@ function pickSession(
   nextSessionAt: string | null,
 ): string {
   const exact = Object.hasOwn(document.sessions, name);
-  const keys = groupKeys(document, name);
-  const inGroup = (row: LoggedSession) =>
-    exact
-      ? row.session_key === name ||
-        document.sessions[name]?.alternates?.includes(row.session_key)
-      : keys.includes(row.rotation_entry ?? row.session_key);
   // Reopen what is being done, alternate included.
   const doing = logged.find(
     (row) =>
       row.day === day &&
-      inGroup(row) &&
-      Object.hasOwn(document.sessions, row.session_key),
+      Object.hasOwn(document.sessions, row.session_key) &&
+      (!exact ||
+        row.session_key === name ||
+        document.sessions[name]?.alternates?.includes(row.session_key)),
   );
   if (doing) return doing.session_key;
   if (exact) return name;
   const { rotation } = document;
   const last = logged.find(
     (row) =>
-      row.rotation_entry !== null &&
-      keys.includes(row.rotation_entry) &&
-      rotation.includes(row.rotation_entry),
+      row.rotation_entry !== null && rotation.includes(row.rotation_entry),
   );
-  const override =
-    document.next_session && keys.includes(document.next_session)
-      ? document.next_session
-      : null;
-  // A next_session changed after the group's newest workout is the owner's choice.
+  const override = document.next_session;
+  // A next_session changed after the newest workout is the owner's choice.
   if (override && (!last || (nextSessionAt ?? "") > last.created_at))
     return override;
   if (last?.rotation_entry) {
-    const start = rotation.indexOf(last.rotation_entry);
-    for (let offset = 1; offset <= rotation.length; offset++) {
-      const key = rotation[(start + offset) % rotation.length];
-      if (key !== undefined && keys.includes(key)) return key;
-    }
+    const next =
+      rotation[(rotation.indexOf(last.rotation_entry) + 1) % rotation.length];
+    if (next !== undefined) return next;
   }
-  if (override) return override;
-  const first = rotation.find((key) => keys.includes(key));
-  if (!first) throw new Error("Schedule group missing from rotation");
+  const first = override ?? rotation[0];
+  if (!first) throw new Error("Schedule rotation is empty");
   return first;
 }
 
