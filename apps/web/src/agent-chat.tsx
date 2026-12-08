@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useRef, useState } from "react";
 import {
+  addEntry,
   type ChatEntry,
   type ChatLine,
   type ChatState,
@@ -42,10 +43,11 @@ export function AgentChat({
     batchId: batch?.id ?? null,
     entries: [],
     line: "",
+    draft: "",
   });
   const chat = showBatch(stored, batch?.id ?? null);
   if (chat !== stored) setStored(chat);
-  const { entries, line } = chat;
+  const { entries, line, draft } = chat;
   const lastId = useRef(0);
   const numbered = (entry: ChatEntry): ChatLine => ({
     ...entry,
@@ -53,22 +55,34 @@ export function AgentChat({
   });
   const setLine = (next: string) =>
     setStored((current) => ({ ...current, line: next }));
-  const add = (entry: ChatEntry) =>
-    setStored((current) => ({
-      ...current,
-      entries: [...current.entries, numbered(entry)],
-    }));
+  const setDraft = (next: string) =>
+    setStored((current) => ({ ...current, draft: next }));
+  const add = (batchId: number | null, entry: ChatEntry) =>
+    setStored((current) => addEntry(current, batchId, numbered(entry)));
   const refresh = () => client.invalidateQueries({ queryKey });
 
   const turn = useMutation({
-    mutationFn: (history: ChatLine[]) => sendAgentTurn(batch, history),
+    mutationFn: ({
+      history,
+    }: {
+      history: ChatLine[];
+      batchId: number | null;
+    }) => sendAgentTurn(batch, history),
     retry: false,
-    onSuccess: (result) => add(turnEntry(result)),
-    onError: () => add({ role: "note", text: "Agent failed. Try again" }),
+    onSuccess: (result, { batchId }) => add(batchId, turnEntry(result)),
+    onError: (_error, { batchId }) =>
+      add(batchId, { role: "note", text: "Agent failed. Try again" }),
     onSettled: refresh,
   });
   const photo = useMutation({
-    mutationFn: async ({ kind, file }: { kind: PhotoKind; file: File }) => {
+    mutationFn: async ({
+      kind,
+      file,
+    }: {
+      kind: PhotoKind;
+      file: File;
+      batchId: number | null;
+    }) => {
       const target = batch?.lines.find(({ number }) => number === +line);
       const image = await photoToSend(file);
       return {
@@ -79,9 +93,9 @@ export function AgentChat({
       };
     },
     retry: false,
-    onSuccess: ({ kind, target, before, next }) => {
+    onSuccess: ({ kind, target, before, next }, { batchId }) => {
       client.setQueryData(queryKey, next);
-      add({
+      add(batchId, {
         role: "note",
         text:
           kind === "label"
@@ -89,14 +103,15 @@ export function AgentChat({
             : `Receipt added ${(next?.lines.length ?? 0) - before} lines`,
       });
     },
-    onError: (error) => add({ role: "note", text: photoFailure(error) }),
+    onError: (error, { batchId }) =>
+      add(batchId, { role: "note", text: photoFailure(error) }),
     onSettled: refresh,
   });
 
   const send = (text: string) => {
     const history = [...entries, numbered({ role: "user", text })];
     setStored((current) => ({ ...current, entries: history }));
-    turn.mutate(history);
+    turn.mutate({ history, batchId: batch?.id ?? null });
   };
   return (
     <AgentChatView
@@ -104,6 +119,8 @@ export function AgentChat({
       batch={batch}
       line={line}
       setLine={setLine}
+      draft={draft}
+      setDraft={setDraft}
       busy={
         !online ||
         batchQuery.data === undefined ||
@@ -111,7 +128,9 @@ export function AgentChat({
         photo.isPending
       }
       send={send}
-      attach={(kind, file) => photo.mutate({ kind, file })}
+      attach={(kind, file) =>
+        photo.mutate({ kind, file, batchId: batch?.id ?? null })
+      }
     />
   );
 }
@@ -121,6 +140,8 @@ export function AgentChatView({
   batch,
   line,
   setLine,
+  draft,
+  setDraft,
   busy,
   send,
   attach,
@@ -129,11 +150,12 @@ export function AgentChatView({
   batch: GroceryBatch | null;
   line: string;
   setLine: (line: string) => void;
+  draft: string;
+  setDraft: (draft: string) => void;
   busy: boolean;
   send: (text: string) => void;
   attach: (kind: PhotoKind, file: File) => void;
 }) {
-  const [draft, setDraft] = useState("");
   const lineId = useId();
   const canContinue = entries.at(-1)?.limit === true;
   const lines = (batch?.withheld ? [] : (batch?.lines ?? [])).filter(

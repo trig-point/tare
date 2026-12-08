@@ -4,6 +4,7 @@ import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { agentStatuses } from "../../../packages/engine/src/agent/contract.ts";
 import {
+  addEntry,
   type ChatEntry,
   continueText,
   photoFailure,
@@ -54,6 +55,8 @@ const view = (entries: ChatEntry[], shown: GroceryBatch = batch) =>
       batch: shown,
       line: "",
       setLine: () => {},
+      draft: "",
+      setDraft: () => {},
       busy: false,
       send: () => {},
       attach: () => {},
@@ -122,17 +125,18 @@ test("reload clears the transcript and keeps the batch, candidates and runner st
   assert.doesNotMatch(chat(true), /<textarea[^>]*disabled=""/);
 });
 
-test("a different batch starts with no transcript and no picked line", () => {
+test("a different batch starts with no transcript, line or draft, and a late reply for the old batch is dropped", () => {
   const entries = [{ id: 1, role: "user" as const, text: "Hi" }];
-  const state = { batchId: 7, entries, line: "1" };
-  assert.deepEqual(showBatch(state, 8), { batchId: 8, entries: [], line: "" });
-  assert.deepEqual(showBatch(state, null), {
-    batchId: null,
-    entries: [],
-    line: "",
-  });
+  const state = { batchId: 7, entries, line: "1", draft: "unsent" };
+  const clean = { entries: [], line: "", draft: "" };
+  assert.deepEqual(showBatch(state, 8), { batchId: 8, ...clean });
+  assert.deepEqual(showBatch(state, null), { batchId: null, ...clean });
   assert.equal(showBatch(state, 7), state);
   assert.equal(showBatch({ ...state, batchId: null }, 8).entries, entries);
+  const late = { id: 2, role: "note" as const, text: "Stopped", limit: true };
+  const next = showBatch(state, 8);
+  assert.equal(addEntry(next, 7, late), next);
+  assert.deepEqual(addEntry(next, 8, late).entries, [late]);
 });
 
 test("a label photo is offered only for draft lines, and refusals have their own message", () => {

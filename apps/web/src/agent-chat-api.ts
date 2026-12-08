@@ -20,16 +20,29 @@ export type ChatState = {
   batchId: number | null;
   entries: ChatLine[];
   line: string;
+  /** Unsent composer text. */
+  draft: string;
 };
 
 export const continueText = "Continue";
+
+/** A reply for a batch that is no longer shown is dropped, never added to the new batch's chat. */
+export function addEntry(
+  state: ChatState,
+  batchId: number | null,
+  entry: ChatLine,
+) {
+  return state.batchId === batchId
+    ? { ...state, entries: [...state.entries, entry] }
+    : state;
+}
 
 /** A transcript and a picked line belong to one batch; a different batch starts clean. */
 export function showBatch(state: ChatState, batchId: number | null) {
   if (batchId === state.batchId) return state;
   return state.batchId === null
     ? { ...state, batchId }
-    : { batchId, entries: [], line: "" };
+    : { batchId, entries: [], line: "", draft: "" };
 }
 /** Above the route's own turn deadline, so the route reports its limit first. */
 const turnTimeoutMs = agentLimits.turnMs + 15_000;
