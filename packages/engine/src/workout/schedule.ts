@@ -268,9 +268,12 @@ function pickSession(
       row.rotation_entry !== null && rotation.includes(row.rotation_entry),
   );
   const override = document.next_session;
-  // A next_session changed after the newest workout is the owner's choice.
-  if (override && (!last || (nextSessionAt ?? "") > last.created_at))
-    return override;
+  const newestLogged = logged.reduce(
+    (newest, row) => (row.created_at > newest ? row.created_at : newest),
+    "",
+  );
+  // A next_session changed after any logged workout is the owner's choice.
+  if (override && (nextSessionAt ?? "") > newestLogged) return override;
   if (last?.rotation_entry) {
     const next =
       rotation[(rotation.indexOf(last.rotation_entry) + 1) % rotation.length];

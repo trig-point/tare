@@ -476,10 +476,16 @@ test("the guide's first save of an alternate of a dated session is accepted", as
 });
 
 test("only a changed next_session overrides the logged history", async (context) => {
-  const { log, sessionOn, read, replace } = await history(context);
+  const { log, sessionOn, read, replace, database } = await history(
+    context,
+    sharedHome,
+  );
   const save = async (overrides: Record<string, unknown>) => {
     const { schedule } = await read();
-    return replace({ ...split(overrides), updated: schedule.updated });
+    return replace({
+      ...split({ ...sharedHome, ...overrides }),
+      updated: schedule.updated,
+    });
   };
   await log("upper_a", "2025-12-22");
   assert.equal(sessionOn("2026-01-02"), "lower_a");
@@ -487,6 +493,15 @@ test("only a changed next_session overrides the logged history", async (context)
   assert.equal(sessionOn("2026-01-02"), "lower_a");
   await save({ next_session: "upper_b" });
   assert.equal(sessionOn("2026-01-02"), "upper_b");
+  // A workout logged without a rotation entry still ends the override. The
+  // fixture clock never moves, so stamp the workout after the save.
+  assert.equal((await log("lower_home", "2026-01-02")).rotation_entry, null);
+  database
+    .prepare(
+      "UPDATE activity_sessions SET created_at = ? WHERE rotation_entry IS NULL",
+    )
+    .run("2026-01-01T01:00:00.000Z");
+  assert.equal(sessionOn("2026-01-09"), "lower_a");
 });
 
 test("a fixed or dated day reopens the alternate that was logged", async (context) => {
