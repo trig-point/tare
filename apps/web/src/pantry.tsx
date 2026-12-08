@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, RefreshCw } from "lucide-react";
 import { type FormEvent, type ReactNode, useRef, useState } from "react";
+import { AgentChat } from "./agent-chat.tsx";
 import { ApiError, liveRefresh } from "./api.ts";
 import { type FoodMatch, foodMatchesQuery } from "./food-api.ts";
 import { GroceryBatchSection } from "./grocery-batch.tsx";
@@ -393,6 +394,7 @@ export function PantryView({
                   : []
               }
             />
+            <AgentChat person={person} online={online} />
           </TabsContent>
           <TabsContent value="orders" className={panel}>
             {shown === "orders" && (
