@@ -117,6 +117,7 @@ const evidenceSources = {
   stock_confirmation: "browser",
 } as const satisfies Record<keyof z.output<typeof evidenceSchema>, DraftSource>;
 
+const wrapperEvidence = new Set(["candidates", "lookup"]);
 const writerSources = {
   browser: "browser",
   model: "suggestion",
@@ -304,7 +305,12 @@ function mergeDraft(
   const parsed = fieldsSchema.safeParse(fields);
   if (!parsed.success) throw new OperationError(400, "invalid_request");
   const internal = evidenceSchema.safeParse(evidence ?? {});
-  if (!internal.success || (evidence !== undefined && writer !== "browser"))
+  // A lookup wrapper records what it found; picks, labels and numbers stay browser-only.
+  const allowed =
+    writer === "browser" ||
+    (writer === "wrapper" &&
+      Object.keys(evidence ?? {}).every((key) => wrapperEvidence.has(key)));
+  if (!internal.success || (evidence !== undefined && !allowed))
     throw new OperationError(400, "invalid_request");
   const keys = Object.keys(parsed.data) as (keyof typeof parsed.data)[];
   if (keys.some((key) => parsed.data[key] === undefined))
@@ -346,10 +352,20 @@ function mergeDraft(
     (parsed.data.name !== undefined &&
       parsed.data.name !== previous?.draft.name) ||
     barcodeChanged ||
-    internal.data.lookup !== undefined;
+    internal.data.lookup !== undefined ||
+    internal.data.candidates !== undefined;
+  const replacesOwnLookup =
+    writer !== "browser" &&
+    !previous?.draft.picked_source &&
+    (["lookup", "candidates"] as const).every(
+      (key) =>
+        previous?.draft[key] === undefined ||
+        previous.provenance[key] === "wrapper_match",
+    );
   if (
     lookupChanged &&
     writer !== "browser" &&
+    !replacesOwnLookup &&
     (previous?.draft.lookup ||
       previous?.draft.candidates ||
       previous?.draft.picked_source)
@@ -375,6 +391,15 @@ function mergeDraft(
   if (lookupChanged)
     for (const key of ["lookup", "candidates", "picked_source"] as const)
       clear(key);
+  // The wrapper matched the old name or barcode; a browser's own pick stays.
+  if (
+    (barcodeChanged ||
+      (parsed.data.name !== undefined &&
+        parsed.data.name !== previous?.draft.name)) &&
+    previous?.provenance.grocy_product_id === "wrapper_match" &&
+    parsed.data.grocy_product_id === undefined
+  )
+    clear("grocy_product_id");
   if (barcodeChanged) {
     for (const key of ["label", "manual_nutrients", "raw_name"] as const)
       clear(key);
@@ -405,7 +430,8 @@ function mergeDraft(
   ) as (keyof typeof internal.data)[]) {
     if (internal.data[key] === undefined)
       throw new OperationError(400, "invalid_request");
-    provenance[key] = evidenceSources[key];
+    provenance[key] =
+      writer === "wrapper" ? writerSources.wrapper : evidenceSources[key];
   }
   if (
     stock_confirmation &&

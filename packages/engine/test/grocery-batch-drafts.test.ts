@@ -212,7 +212,6 @@ test("draft provenance, atomic sticky refusal and optimistic revisions", (contex
     name: "browser",
     kcal: "browser",
     amount: "browser",
-    grocy_product_id: "wrapper_match",
     barcode: "browser",
     barcode_format: "browser",
   });

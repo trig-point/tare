@@ -25,7 +25,11 @@ const schemas = {
     }),
   }),
 };
-const names = z.enum(Object.keys(schemas) as (keyof typeof schemas)[]);
+export type AgentToolName = keyof typeof schemas;
+export type AgentToolInput<Name extends AgentToolName> = z.output<
+  (typeof schemas)[Name]
+>;
+const names = z.enum(Object.keys(schemas) as AgentToolName[]);
 export const agentTools = names.options.map((name) => ({
   type: "function",
   function: {
@@ -33,10 +37,19 @@ export const agentTools = names.options.map((name) => ({
     parameters: z.toJSONSchema(schemas[name], { io: "input" }),
   },
 }));
+// Gemini 3 and later reject the next request unless its tool calls carry this back.
+const extraContent = z
+  .object({
+    google: z
+      .object({ thought_signature: z.string().min(1).max(100_000) })
+      .optional(),
+  })
+  .optional();
 const callSchema = z.object({
   id: z.string().min(1),
   type: z.literal("function"),
   function: z.object({ name: names, arguments: z.string() }),
+  extra_content: extraContent,
 });
 const envelope = z.object({
   choices: z.tuple([
@@ -47,11 +60,27 @@ const envelope = z.object({
   ]),
 });
 export type AgentMessage = { role: "user" | "assistant"; content: string };
-type ToolCall = z.infer<typeof callSchema>;
+type ToolCall = Omit<z.infer<typeof callSchema>, "extra_content"> & {
+  extra_content?: { google: { thought_signature: string } };
+};
 export type AgentCall = {
   wire: ToolCall;
-  input: z.output<(typeof schemas)[keyof typeof schemas]>;
+  input: AgentToolInput<AgentToolName>;
 };
+
+export const assistantMessage = (
+  reply: string,
+  calls: readonly AgentCall[],
+) => ({
+  role: "assistant",
+  content: reply || null,
+  tool_calls: calls.map(({ wire }) => wire),
+});
+export const toolMessage = (callId: string, result: unknown) => ({
+  role: "tool",
+  tool_call_id: callId,
+  content: JSON.stringify(result),
+});
 export type ClientFailure =
   | "agent_failed"
   | "agent_rate_limited"
@@ -143,6 +172,7 @@ export async function agentCompletion(
     for (const {
       id,
       function: { name, arguments: rawArgs },
+      extra_content,
     } of message.tool_calls ?? []) {
       let unsafeField = false;
       const args: unknown = JSON.parse(rawArgs, (key, value: unknown) => {
@@ -154,10 +184,14 @@ export async function agentCompletion(
       if (ids.has(id)) return { status: "agent_invalid_response" };
       ids.add(id);
       const input = schemas[name].parse(args);
-      const wire = {
+      const signature = extra_content?.google?.thought_signature;
+      const wire: ToolCall = {
         id,
-        type: "function" as const,
+        type: "function",
         function: { name, arguments: JSON.stringify(input) },
+        ...(signature
+          ? { extra_content: { google: { thought_signature: signature } } }
+          : {}),
       };
       calls.push({ wire, input });
     }

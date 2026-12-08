@@ -27,7 +27,11 @@ import { readConnection } from "../queries/pantry/read-connection.ts";
 import { selectSourceFood } from "../queries/select-source-food.ts";
 import { selectSourceFoodByKey } from "../queries/select-source-food-by-key.ts";
 import { groceryBarcode } from "./barcode.ts";
-import { evidenceSchema, stockIntentSchema } from "./batch-lines.ts";
+import {
+  definiteMiss,
+  evidenceSchema,
+  stockIntentSchema,
+} from "./batch-lines.ts";
 import {
   batchOutput,
   batchResponse,
@@ -68,7 +72,7 @@ const stockUnitInput = z.union([
 ]);
 const shared = { ...browser, method: "POST" as const, output: batchOutput };
 const path = "/api/pantry/groceries/batch";
-type Candidates = NonNullable<Draft["candidates"]>;
+export type Candidates = NonNullable<Draft["candidates"]>;
 type Choice = z.output<typeof choiceSchema>;
 type Lookup = NonNullable<Draft["lookup"]>;
 
@@ -150,6 +154,59 @@ function batchLine(
   return { owner, check, draft, guard, commit, unsafeText };
 }
 
+/** The candidates and lookup record a line keeps after a vendor lookup. */
+export function lookupEvidence(
+  result: Pick<OnlineLookupResult, "result" | "sources"> & {
+    foods: readonly Pick<
+      OnlineLookupResult["foods"][number],
+      "source" | "source_food_id" | "source_key" | "name"
+    >[];
+  },
+  rejected: number,
+  extra: Candidates = [],
+) {
+  const candidates: Candidates = [];
+  for (const {
+    source,
+    source_food_id,
+    source_key,
+    name: sourceName,
+  } of result.foods) {
+    const name = evidenceName(sourceName);
+    if (source === "off") candidates.push({ source, source_food_id, name });
+    else {
+      const fdc_id = Number(source_key);
+      if (id.safeParse(fdc_id).success)
+        candidates.push({ source, source_food_id, fdc_id, name });
+    }
+  }
+  const seen = new Set<string>();
+  const staged = [...candidates, ...extra]
+    .filter((candidate) => {
+      const key =
+        candidate.source === "usda"
+          ? `usda:${candidate.fdc_id}`
+          : `off:${candidate.source_food_id}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .slice(0, 40);
+  const { sources } = result;
+  const lookupResult: Lookup["result"] =
+    staged.length > 1 || result.result === "ambiguous"
+      ? "ambiguous"
+      : staged.length === 1
+        ? "match"
+        : definiteMiss(sources, rejected)
+          ? "no_match"
+          : "needs_label";
+  return {
+    candidates: staged,
+    lookup: { result: lookupResult, sources, rejected },
+  };
+}
+
 function lineLookup(
   input: z.output<typeof versions>,
   context: OperationContext,
@@ -199,51 +256,7 @@ function lineLookup(
     result: OnlineLookupResult,
     fields: z.input<typeof fieldsSchema>,
     extra: Candidates = [],
-  ) => {
-    const candidates: Candidates = [];
-    for (const {
-      source,
-      source_food_id,
-      source_key,
-      name: sourceName,
-    } of result.foods) {
-      const name = evidenceName(sourceName);
-      if (source === "off") candidates.push({ source, source_food_id, name });
-      else {
-        const fdc_id = Number(source_key);
-        if (id.safeParse(fdc_id).success)
-          candidates.push({ source, source_food_id, fdc_id, name });
-      }
-    }
-    const seen = new Set<string>();
-    const staged = [...candidates, ...extra]
-      .filter((candidate) => {
-        const key =
-          candidate.source === "usda"
-            ? `usda:${candidate.fdc_id}`
-            : `off:${candidate.source_food_id}`;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      })
-      .slice(0, 40);
-    const { sources } = result;
-    const lookupResult: Lookup["result"] =
-      staged.length > 1 || result.result === "ambiguous"
-        ? "ambiguous"
-        : staged.length === 1
-          ? "match"
-          : sources.off === "ok" && sources.usda === "ok" && rejected === 0
-            ? "no_match"
-            : "needs_label";
-    return commit(
-      {
-        candidates: staged,
-        lookup: { result: lookupResult, sources, rejected },
-      },
-      fields,
-    );
-  };
+  ) => commit(lookupEvidence(result, rejected, extra), fields);
   return { draft, guard, lookup, options, commit, stage };
 }
 
