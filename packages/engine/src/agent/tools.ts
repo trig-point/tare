@@ -105,6 +105,8 @@ function write(
   },
 ) {
   const { database, config, clock } = context.deps;
+  // A caller that has gone must not leave a write behind.
+  context.call.signal.throwIfAborted();
   try {
     upsertBatchLine(database, {
       ...context.owner,

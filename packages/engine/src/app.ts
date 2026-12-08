@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { createRemoteJWKSet } from "jose";
+import { agentTurnPath, mountAgentTurn } from "./agent/route.ts";
 import { createAccessVerifier } from "./auth/access.ts";
 import { type AuthEnv, accessAuth } from "./auth/middleware.ts";
 import type { AppOptions } from "./auth/routes.ts";
@@ -81,7 +82,12 @@ export function createApp(
       : [],
   );
   // Set before the app-wide Access check so its 401 carries no-store too.
-  for (const path of [photoEstimatePath, receiptPhotoPath, labelPhotoPath])
+  for (const path of [
+    photoEstimatePath,
+    receiptPhotoPath,
+    labelPhotoPath,
+    agentTurnPath,
+  ])
     app.use(path, async (context, next) => {
       context.header("Cache-Control", "no-store");
       await next();
@@ -143,6 +149,7 @@ export function createApp(
   mountOuraCallback(app, dependencies);
   mountPhotoEstimate(app, dependencies);
   mountPhotoExtraction(app, dependencies);
+  mountAgentTurn(app, dependencies);
   mountOperations(app, operations, dependencies);
   if (options.config.identity.mode === "access") mountMcp(app, dependencies);
   mountWeb(app, options.webRoot);
