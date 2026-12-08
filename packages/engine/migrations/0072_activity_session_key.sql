@@ -2,6 +2,9 @@
 ALTER TABLE activity_sessions ADD COLUMN session_key TEXT;
 ALTER TABLE activity_sessions ADD COLUMN rotation_entry TEXT;
 
+-- When the owner last changed next_session; it overrides logged history only after this.
+ALTER TABLE workout_schedules ADD COLUMN next_session_at TEXT;
+
 -- The guide named its session in client_id (guide:<day>:<session>) before these columns existed.
 UPDATE activity_sessions SET session_key = substr(client_id, 18)
 WHERE client_id GLOB 'guide:[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]:?*'

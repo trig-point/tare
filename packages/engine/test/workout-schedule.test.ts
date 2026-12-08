@@ -472,12 +472,19 @@ test("the guide's first save of an alternate of a dated session is accepted", as
   assert.deepEqual([saved.status, saved.rotation_entry], [200, "lower_a"]);
 });
 
-test("a next_session saved after the group's last workout is the next session", async (context) => {
+test("only a changed next_session overrides the group's history", async (context) => {
   const { log, sessionOn, read, replace } = await history(context);
+  const save = async (overrides: Record<string, unknown>) => {
+    const { schedule } = await read();
+    return replace({ ...split(overrides), updated: schedule.updated });
+  };
   await log("upper_a", "2025-12-22");
   assert.equal(sessionOn("2026-01-02"), "upper_b");
-  const { schedule } = await read();
-  await replace({ ...split(), updated: schedule.updated });
+  await save({ updated_by: "example-coach" });
+  assert.equal(sessionOn("2026-01-02"), "upper_b");
+  await save({ next_session: "lower_a" });
+  assert.equal(sessionOn("2026-01-02"), "upper_b");
+  await save({ next_session: "upper_a" });
   assert.equal(sessionOn("2026-01-02"), "upper_a");
 });
 

@@ -63,6 +63,23 @@ function loggedOn(database: Database, userId: number, day: string) {
   );
 }
 
+function resolveOn(
+  database: Database,
+  userId: number,
+  schedule: ScheduleDocument,
+  day: string,
+) {
+  const logged = loggedOn(database, userId, day);
+  const stored = selectWorkoutSchedule(database, { user_id: userId });
+  const today = resolveToday(
+    schedule,
+    day,
+    logged,
+    stored?.next_session_at ?? null,
+  );
+  return { logged, today };
+}
+
 /** Resolves a day with what was logged, so every reader of the schedule agrees. */
 export function resolveScheduledDay(
   database: Database,
@@ -70,7 +87,7 @@ export function resolveScheduledDay(
   schedule: ScheduleDocument,
   day: string,
 ) {
-  return resolveToday(schedule, day, loggedOn(database, userId, day));
+  return resolveOn(database, userId, schedule, day).today;
 }
 
 // A session already logged that day keeps the entry it was logged with.
@@ -114,8 +131,8 @@ export function checkLoggedSession(
     return { session_key: key, rotation_entry: claim.rotation_entry };
   }
   // The day's own entry decides first, so a shared alternate follows the day it was done on.
-  const logged = loggedOn(database, userId, day);
-  const { session } = resolveToday(schedule, day, logged);
+  const { logged, today } = resolveOn(database, userId, schedule, day);
+  const { session } = today;
   const onDay = session !== null && claims(schedule, session, key);
   return {
     session_key: key,
@@ -174,10 +191,16 @@ export const workoutOperations = [
             stored ? Date.parse(stored.updated_at) + 1 : 0,
           ),
         ).toISOString();
+        // Only a changed next_session is an override; edits that carry it along are not.
+        const changed =
+          (stored
+            ? (JSON.parse(stored.document).next_session ?? null)
+            : null) !== document.next_session;
         const row = upsertWorkoutSchedule(context.database, {
           user_id: person.id,
           document: JSON.stringify(document),
           updated_at: stamp,
+          next_session_at: changed ? stamp : (stored?.next_session_at ?? null),
         });
         if (!row) throw new Error("Schedule save returned no row");
         return { ...document, updated: row.updated_at };
@@ -226,8 +249,12 @@ export function workoutToday(
     person.timezone,
     person.day_start_hour,
   );
-  const logged = loggedOn(database, person.id, day);
-  const scheduled = resolveToday(schedule, day, logged);
+  const { logged, today: scheduled } = resolveOn(
+    database,
+    person.id,
+    schedule,
+    day,
+  );
   const today =
     session === undefined
       ? scheduled

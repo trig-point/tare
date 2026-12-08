@@ -183,6 +183,7 @@ export function resolveToday(
   document: ScheduleDocument,
   day: string,
   logged: LoggedSession[] = [],
+  nextSessionAt: string | null = null,
 ): TodayEntry {
   const dated = document.planned.find((entry) => entry.date === day);
   const weekday =
@@ -202,7 +203,7 @@ export function resolveToday(
       note: null,
       movements: [],
     };
-  const key = pickSession(document, entry.session, logged, day);
+  const key = pickSession(document, entry.session, logged, day, nextSessionAt);
   return { day, source, ...sessionFields(document, key) };
 }
 
@@ -247,6 +248,7 @@ function pickSession(
   name: string,
   logged: LoggedSession[],
   day: string,
+  nextSessionAt: string | null,
 ): string {
   const exact = Object.hasOwn(document.sessions, name);
   const keys = groupKeys(document, name);
@@ -275,8 +277,8 @@ function pickSession(
     document.next_session && keys.includes(document.next_session)
       ? document.next_session
       : null;
-  // A next_session saved after the group's newest workout is the owner's choice.
-  if (override && (!last || (document.updated ?? "") > last.created_at))
+  // A next_session changed after the group's newest workout is the owner's choice.
+  if (override && (!last || (nextSessionAt ?? "") > last.created_at))
     return override;
   if (last?.rotation_entry) {
     const start = rotation.indexOf(last.rotation_entry);
