@@ -17,7 +17,7 @@ export function selectLoggedSessions(
   params: SelectLoggedSessionsParams,
 ): SelectLoggedSessionsResult[] {
   const sql = `
-	-- Newest first, capped: a group not trained in 200 scheduled workouts starts over.
+	-- Newest first, capped: history older than 200 scheduled workouts is ignored.
 	SELECT day, session_key, rotation_entry, created_at FROM activity_sessions
 	WHERE user_id = ? AND day <= ? AND session_key IS NOT NULL
 	ORDER BY day DESC, id DESC LIMIT 200;
