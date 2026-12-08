@@ -65,6 +65,7 @@ const workout: ScheduledWorkout = {
   name: "Upper A",
   session: "upper_a",
   rotation_entry: "upper_a",
+  training_week: null,
   where: "home",
   alternates: [],
   movements: [movement],

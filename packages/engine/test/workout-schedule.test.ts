@@ -9,7 +9,10 @@ import {
   readSchedule,
   resolveScheduledDay,
 } from "../src/workout/operations.ts";
-import { scheduleDocument } from "../src/workout/schedule.ts";
+import {
+  scheduleDocument,
+  trainingWeekLabel,
+} from "../src/workout/schedule.ts";
 import { mcpSession } from "./auth-support.ts";
 import { test } from "./support/hang-ceiling.ts";
 import { twoUsers } from "./support/two-users.ts";
@@ -185,6 +188,7 @@ test("a malformed document or an unoffered session is refused over HTTP and MCP"
       },
     ],
     ["unknown top-level key", { extra: true }],
+    ["one-week cycle", { cycle: { start: "2026-11-15", weeks: 1 } }],
     [
       "near-miss group",
       { week: { ...week, mon: { kind: "lift", session: "pu" } } },
@@ -530,4 +534,22 @@ test("a fixed or dated day reopens the alternate that was logged", async (contex
   assert.equal(harness.sessionOn("2025-12-31"), "lower_a_home");
   assert.equal((await harness.today()).today.session, "lower_a_home");
   assert.equal(sensorToday(harness), "lower_a_home");
+});
+
+test("the training week counts Sunday to Saturday and repeats after the deload", () => {
+  const cycle = { start: "2026-11-15", weeks: 5 };
+  assert.deepEqual(
+    ["2026-12-08", "2026-12-15", "2026-12-20", "2026-11-14"].map((day) =>
+      trainingWeekLabel(cycle, day),
+    ),
+    ["Week 4 of 5, deload next week", "Deload week", "Week 1 of 5", null],
+  );
+  assert.equal(trainingWeekLabel(undefined, "2026-12-08"), null);
+});
+
+test("Today shows the week label from the stored cycle", async (context) => {
+  const { replace, today } = await setup(context);
+  const cycle = { start: "2025-12-07", weeks: 6 };
+  await replace(exampleSchedule({ cycle }));
+  assert.equal((await today()).today.training_week, "Week 4 of 6");
 });

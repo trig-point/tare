@@ -39,6 +39,7 @@ const today = z.object({
   name: z.string(),
   session: z.string().nullable(),
   rotation_entry: z.string().nullable(),
+  training_week: z.string().nullable(),
   where: z.string().nullable(),
   alternates: z.array(
     z.object({ key: z.string(), name: z.string(), where: z.string() }),
