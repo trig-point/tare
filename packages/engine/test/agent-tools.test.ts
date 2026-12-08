@@ -255,3 +255,85 @@ test("a tool signature is sent back and an agent key inside it is refused", asyn
   });
   assert.equal((await complete(apiKey)).status, "agent_failed");
 });
+
+const usdaFood = (sourceId: string, name: string) => ({
+  record: {
+    sourceId,
+    name,
+    brand: null,
+    basis: { dimension: "mass" },
+    nutrients: { kcal: { amount: 50 } },
+  },
+  dataType: "Foundation",
+});
+const found = { status: "ok", foods: [], malformed: 0 } as const;
+
+test("a refused candidate search comes back as data and writes nothing", async (context) => {
+  const fake = await agentHarness(context);
+  const search = context.mock.method(
+    fake.lookup.usda,
+    "searchCandidates",
+    async () => found,
+  );
+  const tools = fake.toolContext();
+  const unconfigured = {
+    ...tools,
+    deps: {
+      ...tools.deps,
+      lookup: {
+        ...tools.deps.lookup,
+        usda: { ...tools.deps.lookup.usda, configured: false },
+      },
+    },
+  };
+  assert.deepEqual(
+    await agentToolTable.search_food_candidates(unconfigured, { line: 1 }),
+    { outcome: "lookup_unavailable" },
+  );
+  assert.equal(search.mock.callCount(), 0);
+  for (let attempt = 0; attempt < vendorBudget.usda; attempt++)
+    await agentToolTable.search_food_candidates(tools, { line: 1 });
+  assert.deepEqual(
+    await agentToolTable.search_food_candidates(tools, { line: 1 }),
+    { outcome: "lookup_rate_limited" },
+  );
+  assert.equal(search.mock.callCount(), vendorBudget.usda);
+  assert.equal(fake.read()?.[0]?.draft.lookup, undefined);
+});
+
+test("candidates and lookup from different tools merge and agree with the stored result", async (context) => {
+  const fake = await agentHarness(context);
+  context.mock.method(fake.lookup.usda, "searchCandidates", async () => ({
+    ...found,
+    foods: [usdaFood("7001", "Example oat A")],
+  }));
+  context.mock.method(fake.lookup.usda, "search", async () => miss);
+  context.mock.method(fake.lookup.off, "searchName", async () => miss);
+  const tools = fake.toolContext();
+  await agentToolTable.search_food_candidates(tools, { line: 1 });
+  const staged = fake.read()?.[0]?.draft;
+  assert.equal(staged?.lookup?.result, "match");
+  const online = await agentToolTable.search_online(tools, { line: 1 });
+  const { draft } = fake.read()?.[0] ?? {};
+  assert.deepEqual(
+    draft?.candidates?.map((entry) => entry.source === "usda" && entry.fdc_id),
+    [7001],
+  );
+  assert.deepEqual(
+    [draft?.lookup?.result, "outcome" in online && online.outcome],
+    ["match", "match"],
+  );
+});
+
+test("a browser rename clears a product id the wrapper matched", async (context) => {
+  const fake = await agentHarness(context);
+  await agentToolTable.grocy_lookup(
+    fake.toolContext({
+      "/objects/products": [{ id: 7, name: "Example oat drink", active: 1 }],
+    }),
+    { line: 1 },
+  );
+  assert.equal(fake.read()?.[0]?.draft.grocy_product_id, 7);
+  await fake.add({ name: "Example rice cakes" });
+  assert.equal(fake.read()?.[0]?.draft.grocy_product_id, undefined);
+});

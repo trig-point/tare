@@ -391,6 +391,16 @@ function mergeDraft(
   if (lookupChanged)
     for (const key of ["lookup", "candidates", "picked_source"] as const)
       clear(key);
+  // The wrapper matched the old name or barcode; a browser's own pick stays.
+  if (
+    writer === "browser" &&
+    (barcodeChanged ||
+      (parsed.data.name !== undefined &&
+        parsed.data.name !== previous?.draft.name)) &&
+    previous?.provenance.grocy_product_id === "wrapper_match" &&
+    parsed.data.grocy_product_id === undefined
+  )
+    clear("grocy_product_id");
   if (barcodeChanged) {
     for (const key of ["label", "manual_nutrients", "raw_name"] as const)
       clear(key);

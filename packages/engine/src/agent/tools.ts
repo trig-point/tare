@@ -6,7 +6,11 @@ import {
   lookupEvidence,
 } from "../grocery/batch-line-operations.ts";
 import { definiteMiss, evidenceSchema } from "../grocery/batch-lines.ts";
-import { readGroceryBatch, upsertBatchLine } from "../grocery/batch-store.ts";
+import {
+  type Draft,
+  readGroceryBatch,
+  upsertBatchLine,
+} from "../grocery/batch-store.ts";
 import type { GrocyConfig } from "../grocy/config.ts";
 import type { createGroceryClient } from "../grocy/grocery.ts";
 import { operations } from "../operations/index.ts";
@@ -52,10 +56,6 @@ const stageable = z.looseObject({
   name: z.string(),
 });
 
-const candidateKey = (entry: Candidates[number]) =>
-  entry.source === "usda"
-    ? `usda:${entry.fdc_id}`
-    : `off:${entry.source_food_id}`;
 const operation = (name: string) => {
   const found = operations.find((entry) => entry.name === name);
   if (!found) throw new Error(`Unknown operation ${name}`);
@@ -151,6 +151,35 @@ export function lookupOutcome(
     : "needs_label";
 }
 
+/** A refused operation is data for the model; anything else is a wiring bug and rethrows. */
+async function readOperation(
+  context: ToolContext,
+  name: string,
+  input: object,
+  extra?: OperationOptions,
+) {
+  try {
+    const { body } = await executeOperation(
+      operation(name),
+      input,
+      context.identity,
+      context.deps,
+      options(context, extra),
+    );
+    return { body };
+  } catch (error) {
+    if (!(error instanceof OperationError)) throw error;
+    return { refused: error.code };
+  }
+}
+
+/** What the model hears: the stored result, with a clean miss told apart from an unchecked one. */
+function storedOutcome(lookup: NonNullable<Draft["lookup"]>) {
+  return lookup.result === "match" || lookup.result === "ambiguous"
+    ? lookup.result
+    : lookupOutcome("no_match", lookup.sources, lookup.rejected);
+}
+
 async function vendorLookup(
   context: ToolContext,
   bound: Bound,
@@ -158,32 +187,27 @@ async function vendorLookup(
   input: object,
 ) {
   let rejected = 0;
-  const { body } = await executeOperation(
-    operation(name),
-    input,
-    context.identity,
-    context.deps,
-    options(context, {
-      collectLookup: (details) => {
-        if (details.kind === "online") rejected = details.rejected;
-      },
-    }),
-  );
-  const parsed = lookupBody.parse(body);
+  const read = await readOperation(context, name, input, {
+    collectLookup: (details) => {
+      if (details.kind === "online") rejected = details.rejected;
+    },
+  });
+  if ("refused" in read) return { outcome: read.refused };
+  const parsed = lookupBody.parse(read.body);
   const foods = parsed.foods.flatMap((food) => {
     const found = stageable.safeParse(food);
     return found.success ? [found.data] : [];
   });
-  const outcome = lookupOutcome(parsed.result, parsed.sources, rejected);
   // A saved food answered locally; there is nothing to stage.
   if (parsed.result === "match" && foods.length === 0)
-    return { outcome, foods: names(parsed.foods) };
+    return { outcome: "match", foods: names(parsed.foods) };
   const evidence = lookupEvidence(
     { result: parsed.result, sources: parsed.sources, foods },
     rejected,
+    bound.draft.candidates,
   );
   return {
-    outcome,
+    outcome: storedOutcome(evidence.lookup),
     sources: parsed.sources,
     foods: names(parsed.foods),
     ...write(context, bound, { writer: "wrapper", evidence }),
@@ -245,23 +269,23 @@ export const agentToolTable = {
     const { name } = bound.draft;
     if (!name) return { error: "line_has_no_name" };
     let ambiguous: readonly { name: string }[] = [];
-    const { body } = await executeOperation(
-      operation("find_food"),
+    const read = await readOperation(
+      context,
+      "find_food",
       { name },
-      context.identity,
-      context.deps,
-      options(context, {
+      {
         collectLookup: (details) => {
           ambiguous = details.ambiguous;
         },
-      }),
+      },
     );
+    if ("refused" in read) return { outcome: read.refused };
     const found = z
       .looseObject({
         result: z.string(),
         foods: z.array(z.looseObject({ name: z.string() })),
       })
-      .parse(body);
+      .parse(read.body);
     return {
       result: found.result,
       foods: names([...found.foods, ...ambiguous]),
@@ -290,34 +314,35 @@ export const agentToolTable = {
     async (context, bound) => {
       const { name } = bound.draft;
       if (!name) return { error: "line_has_no_name" };
-      const { body } = await executeOperation(
-        operation("search_food_candidates"),
-        { query: name },
-        context.identity,
-        context.deps,
-        options(context),
-      );
-      const { candidates } = candidateBody.parse(body);
+      // Like the browser search, an install without USDA never calls it.
+      if (!context.deps.lookup?.usda.configured)
+        return { outcome: "lookup_unavailable" };
+      const read = await readOperation(context, "search_food_candidates", {
+        query: name,
+      });
+      if ("refused" in read) return { outcome: read.refused };
+      const { candidates } = candidateBody.parse(read.body);
+      if (candidates.length === 0) return { outcome: "none", foods: [] };
       const staged: Candidates = candidates.map((candidate) => ({
         source: "usda",
         fdc_id: candidate.fdc_id,
         name: candidate.name.trim().slice(0, 255),
       }));
-      const saved = write(context, bound, {
-        writer: "wrapper",
-        evidence: (draft) => ({
-          candidates: [
-            ...new Map(
-              [...(draft.candidates ?? []), ...staged].map((entry) => [
-                candidateKey(entry),
-                entry,
-              ]),
-            ).values(),
-          ].slice(0, 40),
-          ...(draft.lookup ? { lookup: draft.lookup } : {}),
-        }),
-      });
-      return { foods: names(candidates), ...saved };
+      const { lookup } = bound.draft;
+      const evidence = lookupEvidence(
+        {
+          result: "no_match",
+          sources: lookup?.sources ?? { usda: "ok", off: "not_called" },
+          foods: [],
+        },
+        lookup?.rejected ?? 0,
+        [...(bound.draft.candidates ?? []), ...staged],
+      );
+      return {
+        outcome: storedOutcome(evidence.lookup),
+        foods: names(candidates),
+        ...write(context, bound, { writer: "wrapper", evidence }),
+      };
     },
   ),
   update_line: lineTool<"update_line">((context, bound, input) =>
