@@ -355,7 +355,7 @@ function mergeDraft(
     internal.data.lookup !== undefined ||
     internal.data.candidates !== undefined;
   const replacesOwnLookup =
-    writer === "wrapper" &&
+    writer !== "browser" &&
     !previous?.draft.picked_source &&
     (["lookup", "candidates"] as const).every(
       (key) =>

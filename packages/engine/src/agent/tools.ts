@@ -174,11 +174,15 @@ async function readOperation(
   }
 }
 
-/** What the model hears: the stored result, with a clean miss told apart from an unchecked one. */
+/** What the model hears for a stored lookup: only a lookup every source answered is a definite miss. */
 function storedOutcome(lookup: NonNullable<Draft["lookup"]>) {
-  return lookup.result === "match" || lookup.result === "ambiguous"
-    ? lookup.result
-    : lookupOutcome("no_match", lookup.sources, lookup.rejected);
+  const { result, sources, rejected } = lookup;
+  if (result === "match" || result === "ambiguous") return result;
+  if (sources.usda === "skipped" && sources.off === "skipped")
+    return "lookup_unavailable";
+  return result === "no_match" && definiteMiss(sources, rejected)
+    ? "definite_miss"
+    : "needs_label";
 }
 
 async function vendorLookup(
@@ -208,7 +212,12 @@ async function vendorLookup(
     bound.draft.candidates,
   );
   return {
-    outcome: storedOutcome(evidence.lookup),
+    // A fresh cache-final miss is definite even though no vendor was called.
+    outcome:
+      evidence.lookup.result === "match" ||
+      evidence.lookup.result === "ambiguous"
+        ? evidence.lookup.result
+        : lookupOutcome("no_match", parsed.sources, rejected),
     sources: parsed.sources,
     foods: names(parsed.foods),
     ...write(context, bound, { writer: "wrapper", evidence }),
@@ -249,16 +258,18 @@ async function grocyLookup(context: ToolContext, bound: Bound) {
     if (list.value.length > grocyListBound) return { grocy: "incomplete" };
     matches = list.value.filter((row) => foldName(row.name) === foldName(name));
   }
-  if (productIds.size > 1) return { grocy: "ambiguous" };
   const active = matches.filter((row) => row.active === 1);
-  const unique = active.length === 1 && matches.length === 1;
+  const unique =
+    productIds.size <= 1 && active.length === 1 && matches.length === 1;
   if (!unique) {
     const outcome =
-      matches.length > active.length
-        ? "inactive_collision"
-        : active.length
-          ? "ambiguous"
-          : "none";
+      productIds.size > 1
+        ? "ambiguous"
+        : matches.length > active.length
+          ? "inactive_collision"
+          : active.length
+            ? "ambiguous"
+            : "none";
     // The earlier match no longer holds; a browser's own pick stays.
     return bound.provenance.grocy_product_id === "wrapper_match" &&
       bound.draft.grocy_product_id != null

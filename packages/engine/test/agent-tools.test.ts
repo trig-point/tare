@@ -388,6 +388,110 @@ test("a later grocy_lookup without a unique active match clears an earlier match
     saved: true,
   });
   assert.equal(fake.read()?.[0]?.draft.grocy_product_id ?? null, null);
+
+  await fake.add({ barcode: { code: "012345678905", amount: 1 } });
+  const tools = fake.toolContext();
+  const barcodes = (extra: number) =>
+    ({
+      barcodeRows: async (_user: number, form: string) => ({
+        status: "ok",
+        value:
+          form.length === 12
+            ? [{ product_id: 7 }]
+            : form.length === 13 && extra
+              ? [{ product_id: extra }]
+              : [],
+      }),
+      product: async () => ({
+        status: "ok",
+        value: { id: 7, name: "Example oat drink", active: 1 },
+      }),
+    }) as unknown as typeof tools.grocery;
+  await agentToolTable.grocy_lookup(
+    { ...tools, grocery: barcodes(0) },
+    { line: 1 },
+  );
+  assert.equal(fake.read()?.[0]?.draft.grocy_product_id, 7);
+  assert.deepEqual(
+    await agentToolTable.grocy_lookup(
+      { ...tools, grocery: barcodes(9) },
+      { line: 1 },
+    ),
+    { grocy: "ambiguous", saved: true },
+  );
+  assert.equal(fake.read()?.[0]?.draft.grocy_product_id ?? null, null);
+});
+
+test("a model rename clears the agent's own lookup, product match and candidates", async (context) => {
+  const fake = await agentHarness(context);
+  const batch = fake.readBatch();
+  addReceiptLines(fake.database, {
+    userId: fake.admin.user.id,
+    config: grocy,
+    batchId: batch?.id ?? null,
+    batchRevision: batch?.revision ?? null,
+    lines: [{ name: "Example rice cakes" }],
+    unsafeText: () => false,
+  });
+  context.mock.method(fake.lookup.usda, "search", async () => miss);
+  context.mock.method(fake.lookup.off, "searchName", async () => miss);
+  const tools = fake.toolContext({
+    "/objects/products": [{ id: 8, name: "Example rice cakes", active: 1 }],
+  });
+  await agentToolTable.search_online(tools, { line: 2 });
+  await agentToolTable.grocy_lookup(tools, { line: 2 });
+  const [, before] = fake.read() ?? [];
+  assert.deepEqual(
+    [before?.draft.lookup?.result, before?.draft.grocy_product_id],
+    ["no_match", 8],
+  );
+  const renamed = await agentToolTable.update_line(tools, {
+    line: 2,
+    fields: { name: "Example rice crackers" },
+  });
+  assert.deepEqual(renamed, { saved: true });
+  const [, after] = fake.read() ?? [];
+  assert.deepEqual(
+    [
+      after?.draft.name,
+      after?.draft.lookup,
+      after?.draft.candidates,
+      after?.draft.grocy_product_id,
+    ],
+    ["Example rice crackers", undefined, undefined, undefined],
+  );
+});
+
+test("an unchecked stored lookup is never reported as a definite miss", async (context) => {
+  const fake = await agentHarness(context);
+  const batch = fake.readBatch();
+  upsertBatchLine(fake.database, {
+    userId: fake.admin.user.id,
+    config: grocy,
+    clock: { now: () => auth.issuedAt },
+    batchId: batch?.id ?? 0,
+    batchRevision: batch?.revision ?? null,
+    line: 1,
+    lineRevision: batch?.lines[0]?.revision ?? null,
+    writer: "browser",
+    fields: {},
+    evidence: {
+      candidates: [],
+      lookup: {
+        result: "needs_label",
+        sources: { usda: "not_called", off: "not_called" },
+        rejected: 0,
+      },
+    },
+    unsafeText: () => false,
+  });
+  context.mock.method(fake.lookup.usda, "searchCandidates", async () => found);
+  assert.deepEqual(
+    await agentToolTable.search_food_candidates(fake.toolContext(), {
+      line: 1,
+    }),
+    { outcome: "needs_label", foods: [] },
+  );
 });
 
 test("an OFF answer with HTTP 429 stops later OFF calls in the turn", async (context) => {
