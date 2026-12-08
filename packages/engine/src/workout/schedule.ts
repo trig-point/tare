@@ -237,7 +237,30 @@ function pickSession(document: ScheduleDocument, name: string): string {
   const keys = groupKeys(document, name);
   if (document.next_session && keys.includes(document.next_session))
     return document.next_session;
-  const next = document.rotation.find((key) => keys.includes(key));
-  if (!next) throw new Error("Schedule group missing from rotation");
-  return next;
+  // Walk on from next_session, so an upper day after Upper A reaches Upper B rather than Upper A again.
+  const { rotation } = document;
+  const start = document.next_session
+    ? Math.max(rotation.indexOf(document.next_session), 0)
+    : 0;
+  for (let offset = 0; offset < rotation.length; offset++) {
+    const key = rotation[(start + offset) % rotation.length];
+    if (key !== undefined && keys.includes(key)) return key;
+  }
+  throw new Error("Schedule group missing from rotation");
+}
+
+// A done session counts as its rotation entry when it is that entry's alternate.
+export function sessionAfter(
+  document: ScheduleDocument,
+  done: string,
+): string | null {
+  const { rotation } = document;
+  let position = rotation.indexOf(done);
+  if (position < 0)
+    position = rotation.findIndex((key) =>
+      document.sessions[key]?.alternates?.includes(done),
+    );
+  return position < 0
+    ? null
+    : (rotation[(position + 1) % rotation.length] ?? null);
 }

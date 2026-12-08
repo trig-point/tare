@@ -16,6 +16,7 @@ import {
   resolveToday,
   type ScheduleDocument,
   scheduleDocument,
+  sessionAfter,
   sessionAlternates,
   sessionKey,
   todayEntry,
@@ -48,6 +49,33 @@ export function readSchedule(
   return scheduleDocument.parse({
     ...JSON.parse(row.document),
     updated: row.updated_at,
+  });
+}
+
+// Strictly later than the stored stamp, so a stale copy never matches a newer write.
+function nextStamp(storedStamp: string | undefined, now: Date) {
+  return new Date(
+    Math.max(now.getTime(), storedStamp ? Date.parse(storedStamp) + 1 : 0),
+  ).toISOString();
+}
+
+/** Points next_session at the entry after the done session; run inside the workout's write transaction. */
+export function advanceRotation(
+  database: Database,
+  userId: number,
+  done: string,
+  now: Date,
+) {
+  const schedule = readSchedule(database, userId);
+  if (!schedule || !Object.hasOwn(schedule.sessions, done))
+    throw new OperationError(400, "session_not_scheduled");
+  const next = sessionAfter(schedule, done);
+  if (next === null || next === schedule.next_session) return;
+  const { updated, ...document } = schedule;
+  upsertWorkoutSchedule(database, {
+    user_id: userId,
+    document: JSON.stringify({ ...document, next_session: next }),
+    updated_at: nextStamp(updated, now),
   });
 }
 
@@ -93,17 +121,10 @@ export const workoutOperations = [
         });
         if ((stored?.updated_at ?? undefined) !== updated)
           throw new OperationError(409, "schedule_conflict");
-        // Strictly later than the stored stamp, so a stale copy never matches a newer write.
-        const stamp = new Date(
-          Math.max(
-            context.clock.now().getTime(),
-            stored ? Date.parse(stored.updated_at) + 1 : 0,
-          ),
-        ).toISOString();
         const row = upsertWorkoutSchedule(context.database, {
           user_id: person.id,
           document: JSON.stringify(document),
-          updated_at: stamp,
+          updated_at: nextStamp(stored?.updated_at, context.clock.now()),
         });
         if (!row) throw new Error("Schedule save returned no row");
         return { ...document, updated: row.updated_at };

@@ -301,3 +301,64 @@ test("superset keys require at least two consecutive entries within each session
     }
   }
 });
+
+const lift = (session: string) => ({
+  timing: "date_only",
+  day: "2026-01-01",
+  kind: "strength",
+  session,
+});
+const pushDay = {
+  week: { ...exampleSchedule().week, thu: { kind: "lift", session: "push" } },
+};
+
+test("logging a session moves next_session to the following rotation entry", async (context) => {
+  const { replace, call, read } = await setup(context);
+  await replace(exampleSchedule({ next_session: "push_a" }));
+  assert.equal((await call("/api/activities", lift("legs_a"))).status, 200);
+  assert.equal((await read()).schedule.next_session, "push_b");
+});
+
+test("a group weekday after Upper A shows Upper B", async (context) => {
+  const { replace, call, today } = await setup(context);
+  await replace(exampleSchedule({ ...pushDay, next_session: "push_a" }));
+  await call("/api/activities", lift("push_a"));
+  assert.equal((await today()).today.session, "push_b");
+});
+
+test("a done dated override advances from its session", async (context) => {
+  const { replace, call, read } = await setup(context);
+  const planned = [{ date: "2026-01-01", session: "push_b" }];
+  await replace(exampleSchedule({ planned, next_session: "legs_a" }));
+  await call("/api/activities", lift("push_b"));
+  assert.equal((await read()).schedule.next_session, "push_a");
+});
+
+test("deleting the workout leaves the rotation alone", async (context) => {
+  const { admin, replace, call, read } = await setup(context);
+  await replace(exampleSchedule({ next_session: "push_a" }));
+  const { id } = await call("/api/activities", lift("legs_a"));
+  const before = (await read()).schedule;
+  await admin.request(`/api/activities/${id}`, { method: "DELETE" });
+  assert.deepEqual((await read()).schedule, before);
+});
+
+// The guide logs the alternate's own key; an unknown key must save nothing.
+test("an alternate advances its rotation entry; an unknown session is refused", async (context) => {
+  const { replace, call, read } = await setup(context);
+  const { sessions } = exampleSchedule();
+  const alternates = ["legs_a_home"];
+  await replace(
+    exampleSchedule({
+      next_session: "push_a",
+      sessions: {
+        ...sessions,
+        legs_a: { ...sessions.legs_a, alternates },
+        legs_a_home: sessions.legs_a,
+      },
+    }),
+  );
+  assert.equal((await call("/api/activities", lift("nope"))).status, 400);
+  await call("/api/activities", lift("legs_a_home"));
+  assert.equal((await read()).schedule.next_session, "push_b");
+});

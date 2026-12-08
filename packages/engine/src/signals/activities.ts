@@ -20,6 +20,8 @@ import { selectActivity } from "../queries/select-activity.ts";
 import { selectActivityByClient } from "../queries/select-activity-by-client.ts";
 import { selectActivitySetRemoval } from "../queries/select-activity-set-removal.ts";
 import { selectActivitySets } from "../queries/select-activity-sets.ts";
+import { advanceRotation } from "../workout/operations.ts";
+import { sessionKey } from "../workout/schedule.ts";
 import { activityCategories, countUnknownKinds } from "./activity-kinds.ts";
 import {
   loggedSources,
@@ -74,6 +76,7 @@ const sessionInput = {
   calories: zod.number().nonnegative().max(100_000).nullable().optional(),
   notes: text(1000).nullable().optional(),
   client_id: text(100).optional(),
+  session: sessionKey.optional(),
   sets: zod.array(bulkSetInput).optional(),
 };
 
@@ -234,7 +237,7 @@ export const logActivity = defineOperation({
   }),
   handler(input, context) {
     const person = operationPerson(context);
-    const { sets = [], ...session } = input;
+    const { sets = [], session: scheduled, ...session } = input;
     const source = context.credential === "service" ? "agent" : "manual";
     const stored = writeTransaction(context.database, () => {
       const owner = { user_id: person.id, client_id: input.client_id ?? null };
@@ -276,6 +279,13 @@ export const logActivity = defineOperation({
         { user_id: person.id, session_id: inserted.id },
         sets,
       );
+      if (scheduled !== undefined)
+        advanceRotation(
+          context.database,
+          person.id,
+          scheduled,
+          context.clock.now(),
+        );
       countUnknownKinds([inserted.kind], source);
       return inserted;
     });

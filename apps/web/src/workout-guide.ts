@@ -250,6 +250,7 @@ export async function saveGuideSet(
         kind: workout.kind,
         notes: workout.name,
         client_id: clientId,
+        ...(workout.session ? { session: workout.session } : {}),
         sets: [{ ...change.set, client_set_id: change.id }],
       }),
     );
