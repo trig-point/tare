@@ -20,6 +20,8 @@ export interface AgentTurnInput {
   identity: OperationIdentity;
   owner: { userId: number; config: GrocyConfig };
   grocery: ReturnType<typeof createGroceryClient>;
+  /** The batch the caller was shown; null when it saw none. */
+  batchId: number | null;
   messages: readonly AgentMessage[];
   signal: AbortSignal;
   fetcher?: typeof fetch;
@@ -57,11 +59,14 @@ export async function runAgentTurn(
     call: { signal, vendorCalls: {}, unsafeEgress: unsafe },
     progress,
   };
-  const { batch } = readGroceryBatch(deps.database, {
-    ...input.owner,
-    clock,
-    timezone: config.timezone,
-  });
+  const readBatch = () =>
+    readGroceryBatch(deps.database, {
+      ...input.owner,
+      clock,
+      timezone: config.timezone,
+    }).batch;
+  const batch = readBatch();
+  if ((batch?.id ?? null) !== input.batchId) return finish("batch_changed");
   const lines = (batch?.lines ?? []).map(({ number, draft, lifecycle }) => ({
     line: number,
     name: draft.name ?? null,
@@ -109,6 +114,9 @@ export async function runAgentTurn(
           return finish("limit_reached", "", "tool_calls");
         if (deadline <= clock.now().getTime())
           return finish("limit_reached", "", "turn_time");
+        // Same tick as the tool's own read, so another tab cannot swap the batch between them.
+        if ((readBatch()?.id ?? null) !== input.batchId)
+          return finish("batch_changed");
         toolCalls++;
         conversation.push(
           toolMessage(

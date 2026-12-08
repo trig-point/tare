@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import type { TestContext } from "node:test";
 import { agentLimits } from "../src/agent/contract.ts";
 import { runAgentTurn } from "../src/agent/turn.ts";
+import { closeBatch } from "../src/grocery/batch-store.ts";
 import { agentHarness } from "./support/agent-harness.ts";
 import { test } from "./support/hang-ceiling.ts";
 import { json } from "./support/pantry-fake.ts";
@@ -33,7 +34,7 @@ const toolResults = (request?: { messages: Record<string, unknown>[] }) =>
 /** A real HTTP server on a loopback port, so the turn goes through the real fetch path. */
 async function provider(
   context: TestContext,
-  respond: (index: number) => object,
+  respond: (index: number) => object | Promise<object>,
 ) {
   const requests: { messages: Record<string, unknown>[] }[] = [];
   const server = createServer((request, response) => {
@@ -41,10 +42,11 @@ async function provider(
     request.on("data", (chunk) => {
       body += chunk;
     });
-    request.on("end", () => {
+    request.on("end", async () => {
       requests.push(JSON.parse(body));
+      const answer = await respond(requests.length - 1);
       response.setHeader("Content-Type", "application/json");
-      response.end(JSON.stringify(respond(requests.length - 1)));
+      response.end(JSON.stringify(answer));
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -56,7 +58,7 @@ async function provider(
 
 async function setup(
   context: TestContext,
-  respond: (index: number) => object,
+  respond: (index: number) => object | Promise<object>,
   configured = true,
 ) {
   const fake = await provider(context, respond);
@@ -73,8 +75,9 @@ async function setup(
   return {
     ...harness,
     ...fake,
-    turn: () =>
+    turn: (batchId: number | null = harness.readBatch()?.id ?? null) =>
       json(harness.admin, turnPath, {
+        batch_id: batchId,
         messages: [{ role: "user", content: "Fill the batch" }],
       }),
   };
@@ -174,6 +177,7 @@ test("nothing is written after the caller aborts during a tool call", async (con
     identity: wiring.identity,
     owner: wiring.owner,
     grocery,
+    batchId: fake.readBatch()?.id ?? null,
     messages: [{ role: "user", content: "Fill the batch" }],
     signal: abort.signal,
     fetcher: async () =>
@@ -200,17 +204,52 @@ test("no model configured answers without a request and other people get not fou
     role: index % 2 === 0 ? "user" : "assistant",
     content: "a".repeat(4000),
   }));
-  const long = await json(fake.admin, turnPath, { messages: history });
+  const long = await json(fake.admin, turnPath, {
+    batch_id: null,
+    messages: history,
+  });
   assert.deepEqual(
     [long.status, long.body.status],
     [503, "no_agent_configured"],
   );
   const member = await fake.member.request(turnPath, {
     method: "POST",
-    body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }),
+    body: JSON.stringify({
+      batch_id: null,
+      messages: [{ role: "user", content: "hi" }],
+    }),
   });
   assert.deepEqual(
     [member.status, member.headers.get("Cache-Control")],
     [404, "no-store"],
   );
+});
+
+test("a turn for a batch that is no longer the current one is refused", async (context) => {
+  const stale = await setup(context, () => text("never"));
+  const shown = stale.readBatch()?.id ?? 0;
+  const refused = await stale.turn(shown + 1);
+  assert.deepEqual(
+    [refused.status, refused.body.status, stale.requests.length],
+    [409, "batch_changed", 0],
+  );
+
+  // Another tab swaps the batch while the model is still answering.
+  const swapped = await setup(context, async (index) => {
+    if (index === 0) {
+      closeBatch(swapped.database, {
+        batch_id: swapped.readBatch()?.id ?? 0,
+        user_id: swapped.admin.user.id,
+      });
+      await swapped.add({ name: "Example rice cakes" }, null);
+      return tools(["update_line", { line: 1, fields: { amount: 9 } }]);
+    }
+    return text("never");
+  });
+  const { status, body } = await swapped.turn();
+  assert.deepEqual(
+    [status, body.status, swapped.requests.length],
+    [409, "batch_changed", 1],
+  );
+  assert.equal(swapped.read()?.[0]?.draft.amount, undefined);
 });
