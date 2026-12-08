@@ -195,6 +195,16 @@ test("no model configured answers without a request and other people get not fou
     [status, body.status, fake.requests.length],
     [503, "no_agent_configured", 0],
   );
+  // A schema-valid history longer than 64 KB is not a too-large body.
+  const history = Array.from({ length: 21 }, (_entry, index) => ({
+    role: index % 2 === 0 ? "user" : "assistant",
+    content: "a".repeat(4000),
+  }));
+  const long = await json(fake.admin, turnPath, { messages: history });
+  assert.deepEqual(
+    [long.status, long.body.status],
+    [503, "no_agent_configured"],
+  );
   const member = await fake.member.request(turnPath, {
     method: "POST",
     body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }),

@@ -5,7 +5,11 @@ import { createGroceryClient } from "../grocy/grocery.ts";
 import type { OperationDependencies } from "../operations/registry.ts";
 import { OperationError } from "../operations/registry.ts";
 import { photoGuards } from "../photo/mount.ts";
-import { agentTurnRequest, agentTurnResult } from "./contract.ts";
+import {
+  agentRequestBytes,
+  agentTurnRequest,
+  agentTurnResult,
+} from "./contract.ts";
 import { runAgentTurn } from "./turn.ts";
 
 export const agentTurnPath = "/api/pantry/groceries/agent/turn";
@@ -21,7 +25,7 @@ export function mountAgentTurn(
     [agentTurnPath],
     ...photoGuards(deps, { ownerOnly: true }),
     bodyLimit({
-      maxSize: 64 * 1024,
+      maxSize: agentRequestBytes,
       onError: (context) =>
         context.json({ error: { code: "body_too_large" } }, 413),
     }),
