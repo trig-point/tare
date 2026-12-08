@@ -202,6 +202,8 @@ test("registry constrains public and administrator operations and inventories ev
       "POST /api/inbound/email",
       "GET /api/oura/callback",
       "ALL /api/photo/estimate",
+      "ALL /api/pantry/groceries/batch/photo/label",
+      "ALL /api/pantry/groceries/batch/photo/receipt",
       "POST /api/photo/estimate",
       "POST /api/pantry/groceries/batch/photo/label",
       "POST /api/pantry/groceries/batch/photo/receipt",

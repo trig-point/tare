@@ -190,6 +190,25 @@ test("a receipt writes every line as a suggestion in one revision step, and any 
   assert.deepEqual([batch.lines.length, batch.revision], [40, 2]);
 });
 
+test("a receipt with printed fractions and curly quotes still writes every line", async (context) => {
+  const { admin, answers, send } = await setup(context);
+  const printed = ["MILK ½ GAL", "REESE’S CUPS", "★★★"];
+  answers.receipt = async () => {
+    const { receipt } = receiptOf(3);
+    receipt.lines.forEach((line, index) => {
+      line.name_suggestion = printed[index] ?? "";
+    });
+    return { status: "ok", receipt };
+  };
+  const reply = await send(admin, receiptPath);
+  assert.equal(reply.status, 200);
+  const { lines } = (await reply.json()).batch;
+  assert.deepEqual(
+    lines.map((line: { draft: { name?: string } }) => line.draft.name),
+    ["MILK 1/2 GAL", "REESE'S CUPS", undefined],
+  );
+});
+
 test("a label that finishes after the batch changed is refused and writes nothing", async (context) => {
   const { admin, answers, send, read } = await setup(context);
   const draft = (batch: Batch | null, name: string) =>

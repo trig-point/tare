@@ -23,7 +23,9 @@ import {
 } from "./photo/endpoint.ts";
 import {
   type ExtractionOptions,
+  labelPhotoPath,
   mountPhotoExtraction,
+  receiptPhotoPath,
 } from "./photo/extract-route.ts";
 import { createOffAdapter } from "./sources/off.ts";
 import { createUsdaAdapter } from "./sources/usda.ts";
@@ -78,10 +80,12 @@ export function createApp(
       ? ["GET", "POST", "DELETE"].map((method) => ({ method, path: "/mcp" }))
       : [],
   );
-  app.use(photoEstimatePath, async (context, next) => {
-    context.header("Cache-Control", "no-store");
-    await next();
-  });
+  // Set before the app-wide Access check so its 401 carries no-store too.
+  for (const path of [photoEstimatePath, receiptPhotoPath, labelPhotoPath])
+    app.use(path, async (context, next) => {
+      context.header("Cache-Control", "no-store");
+      await next();
+    });
   app.use("*", pantryEgress(options.config.grocy));
   app.use("*", guards.noStore);
   app.onError((error, context) => {
