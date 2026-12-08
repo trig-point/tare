@@ -192,10 +192,12 @@ export function GuideTile({
   const choices = scheduled ? guideChoices(scheduled) : [];
   return (
     <div className="guide-tile">
-      <strong>{workout.name}</strong>
-      {workout.training_week && (
-        <span className="body-note">{workout.training_week}</span>
-      )}
+      <div>
+        <strong>{workout.name}</strong>
+        {workout.training_week && (
+          <p className="body-note">{workout.training_week}</p>
+        )}
+      </div>
       {failed && <p role="alert">Couldn’t load workout</p>}
       <Dialog
         open={active !== null}
