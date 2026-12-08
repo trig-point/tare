@@ -55,7 +55,12 @@ async function people(context: TestContext) {
       session(kind: string, start: string | null, minutes = 45, on?: string) {
         insertActivity(database, {
           ...{ user_id, client_id: nextId(), kind, calories: null },
-          ...{ notes: null, source: "manual", created_at: updated_at },
+          ...{
+            notes: null,
+            source: "manual",
+            created_at: updated_at,
+            session_key: null,
+          },
           ...{ timing: start ? "exact" : "date_only", started_at: start },
           ...{ day: on ?? start?.slice(0, 10) ?? day },
           duration_minutes: start ? minutes : null,

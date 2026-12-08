@@ -174,6 +174,7 @@ export type TodayEntry = zod.output<typeof todayEntry>;
 export function resolveToday(
   document: ScheduleDocument,
   day: string,
+  logged: string[] = [],
 ): TodayEntry {
   const dated = document.planned.find((entry) => entry.date === day);
   const weekday =
@@ -193,7 +194,9 @@ export function resolveToday(
       note: null,
       movements: [],
     };
-  const key = dated ? entry.session : pickSession(document, entry.session);
+  const key = dated
+    ? entry.session
+    : pickSession(document, entry.session, logged);
   return { day, source, ...sessionFields(document, key) };
 }
 
@@ -232,9 +235,18 @@ export function chooseSession(
   return { ...today, ...sessionFields(document, key) };
 }
 
-function pickSession(document: ScheduleDocument, name: string): string {
+function pickSession(
+  document: ScheduleDocument,
+  name: string,
+  logged: string[],
+): string {
   if (Object.hasOwn(document.sessions, name)) return name;
   const keys = groupKeys(document, name);
+  // A session already logged today stays today's, so a reload reopens it.
+  const inProgress = logged
+    .map((key) => rotationEntry(document, key))
+    .findLast((key) => keys.includes(key));
+  if (inProgress) return inProgress;
   if (document.next_session && keys.includes(document.next_session))
     return document.next_session;
   // Walk on from next_session, so an upper day after Upper A reaches Upper B rather than Upper A again.
@@ -250,17 +262,23 @@ function pickSession(document: ScheduleDocument, name: string): string {
 }
 
 // A done session counts as its rotation entry when it is that entry's alternate.
+function rotationPosition(document: ScheduleDocument, done: string) {
+  const position = document.rotation.indexOf(done);
+  if (position >= 0) return position;
+  return document.rotation.findIndex((key) =>
+    document.sessions[key]?.alternates?.includes(done),
+  );
+}
+
+function rotationEntry(document: ScheduleDocument, done: string) {
+  return document.rotation[rotationPosition(document, done)] ?? done;
+}
+
 export function sessionAfter(
   document: ScheduleDocument,
   done: string,
 ): string | null {
-  const { rotation } = document;
-  let position = rotation.indexOf(done);
-  if (position < 0)
-    position = rotation.findIndex((key) =>
-      document.sessions[key]?.alternates?.includes(done),
-    );
-  return position < 0
-    ? null
-    : (rotation[(position + 1) % rotation.length] ?? null);
+  const position = rotationPosition(document, done);
+  if (position < 0) return null;
+  return document.rotation[(position + 1) % document.rotation.length] ?? null;
 }

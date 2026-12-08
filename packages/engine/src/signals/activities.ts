@@ -20,7 +20,7 @@ import { selectActivity } from "../queries/select-activity.ts";
 import { selectActivityByClient } from "../queries/select-activity-by-client.ts";
 import { selectActivitySetRemoval } from "../queries/select-activity-set-removal.ts";
 import { selectActivitySets } from "../queries/select-activity-sets.ts";
-import { advanceRotation } from "../workout/operations.ts";
+import { advanceRotation, loggedSessionKeys } from "../workout/operations.ts";
 import { sessionKey } from "../workout/schedule.ts";
 import { activityCategories, countUnknownKinds } from "./activity-kinds.ts";
 import {
@@ -233,6 +233,7 @@ export const logActivity = defineOperation({
     ...sessionFields,
     user_id: zod.number(),
     source_record_id: zod.string().nullable(),
+    session_key: zod.string().nullable(),
     created_at: zod.string(),
   }),
   handler(input, context) {
@@ -254,19 +255,24 @@ export const logActivity = defineOperation({
         session.started_at === undefined
           ? null
           : canonicalInstant(session.started_at);
+      const day =
+        started_at === null
+          ? (session.day ?? "")
+          : localDay(started_at, person.timezone, person.day_start_hour);
+      const repeated =
+        scheduled !== undefined &&
+        loggedSessionKeys(context.database, person.id, day).includes(scheduled);
       const inserted = insertActivity(context.database, {
         ...owner,
         timing: session.timing ?? "exact",
         started_at,
-        day:
-          started_at === null
-            ? (session.day ?? "")
-            : localDay(started_at, person.timezone, person.day_start_hour),
+        day,
         duration_minutes: session.duration_minutes ?? null,
         kind: session.kind,
         calories: session.calories ?? null,
         notes: session.notes ?? null,
         source,
+        session_key: scheduled ?? null,
         created_at: context.clock.now().toISOString(),
       });
       if (!inserted) {
@@ -285,6 +291,7 @@ export const logActivity = defineOperation({
           person.id,
           scheduled,
           context.clock.now(),
+          repeated,
         );
       countUnknownKinds([inserted.kind], source);
       return inserted;

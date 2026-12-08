@@ -302,9 +302,9 @@ test("superset keys require at least two consecutive entries within each session
   }
 });
 
-const lift = (session: string) => ({
+const lift = (session: string, day = "2026-01-01") => ({
   timing: "date_only",
-  day: "2026-01-01",
+  day,
   kind: "strength",
   session,
 });
@@ -322,8 +322,22 @@ test("logging a session moves next_session to the following rotation entry", asy
 test("a group weekday after Upper A shows Upper B", async (context) => {
   const { replace, call, today } = await setup(context);
   await replace(exampleSchedule({ ...pushDay, next_session: "push_a" }));
-  await call("/api/activities", lift("push_a"));
+  await call("/api/activities", lift("push_a", "2025-12-31"));
   assert.equal((await today()).today.session, "push_b");
+});
+
+test("a session logged today stays today's, and a second log neither fails nor moves the rotation", async (context) => {
+  const { replace, call, read, today } = await setup(context);
+  await replace(exampleSchedule({ ...pushDay, next_session: "push_a" }));
+  await call("/api/activities", lift("push_a"));
+  const logged = (await read()).schedule;
+  assert.equal(logged.next_session, "legs_a");
+  assert.equal((await today()).today.session, "push_a");
+  assert.equal((await call("/api/workout-schedule/today/push_a")).status, 200);
+  await replace({ ...logged, next_session: "push_b" });
+  const again = { ...lift("push_a"), client_id: "example-second" };
+  assert.equal((await call("/api/activities", again)).status, 200);
+  assert.equal((await read()).schedule.next_session, "push_b");
 });
 
 test("a done dated override advances from its session", async (context) => {

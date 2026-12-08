@@ -19,6 +19,7 @@ export type SelectActivityResult = {
   source: string;
   source_record_id: string | null;
   created_at: string;
+  session_key: string | null;
 };
 
 export function selectActivity(
@@ -49,6 +50,7 @@ function mapArrayToSelectActivityResult(data: any) {
     source: data[10],
     source_record_id: data[11],
     created_at: data[12],
+    session_key: data[13],
   };
   return result;
 }

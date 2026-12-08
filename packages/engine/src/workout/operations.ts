@@ -7,6 +7,7 @@ import {
   OperationError,
   operationPerson,
 } from "../operations/registry.ts";
+import { selectLoggedSessionKeys } from "../queries/select-logged-session-keys.ts";
 import { selectWorkoutSchedule } from "../queries/workout/select-workout-schedule.ts";
 import { upsertWorkoutSchedule } from "../queries/workout/upsert-workout-schedule.ts";
 import { findMovement, type MovementCard, movementCard } from "./movements.ts";
@@ -59,18 +60,32 @@ function nextStamp(storedStamp: string | undefined, now: Date) {
   ).toISOString();
 }
 
-/** Points next_session at the entry after the done session; run inside the workout's write transaction. */
+export function loggedSessionKeys(
+  database: Database,
+  userId: number,
+  day: string,
+) {
+  return selectLoggedSessionKeys(database, { user_id: userId, day }).flatMap(
+    ({ session_key }) => session_key ?? [],
+  );
+}
+
+/**
+ * Points next_session at the entry after the done session; run inside the workout's write transaction.
+ * A session already logged today is checked but does not move it again.
+ */
 export function advanceRotation(
   database: Database,
   userId: number,
   done: string,
   now: Date,
+  repeated: boolean,
 ) {
   const schedule = readSchedule(database, userId);
   if (!schedule || !Object.hasOwn(schedule.sessions, done))
     throw new OperationError(400, "session_not_scheduled");
   const next = sessionAfter(schedule, done);
-  if (next === null || next === schedule.next_session) return;
+  if (repeated || next === null || next === schedule.next_session) return;
   const { updated, ...document } = schedule;
   upsertWorkoutSchedule(database, {
     user_id: userId,
@@ -168,9 +183,15 @@ export function workoutToday(
   if (!schedule && session !== undefined)
     throw new OperationError(400, "session_not_scheduled");
   if (!schedule) return null;
+  const day = localDay(
+    now.toISOString(),
+    person.timezone,
+    person.day_start_hour,
+  );
   const scheduled = resolveToday(
     schedule,
-    localDay(now.toISOString(), person.timezone, person.day_start_hour),
+    day,
+    loggedSessionKeys(database, person.id, day),
   );
   const today =
     session === undefined
