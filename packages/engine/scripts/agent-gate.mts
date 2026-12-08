@@ -30,7 +30,7 @@ const complete = (messages: unknown[]) =>
   );
 const maxRounds = 5;
 
-// Same message shapes as the turn loop, so a carried thought signature is exercised.
+// Same message shapes as the turn loop, to exercise a carried thought signature.
 async function textReply() {
   const result = await complete([
     { role: "user", content: "Reply with the single word ready." },
