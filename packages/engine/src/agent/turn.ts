@@ -82,6 +82,7 @@ export async function runAgentTurn(
   let toolCalls = 0;
   try {
     while (true) {
+      if (signal.aborted) return stopped();
       const remaining = deadline - clock.now().getTime();
       if (remaining <= 0) return finish("limit_reached", "", "turn_time");
       if (modelCalls >= agentLimits.modelCalls)
@@ -97,12 +98,13 @@ export async function runAgentTurn(
       );
       if (signal.aborted) return stopped();
       if (result.status !== "ok") return finish(result.status);
-      if (result.calls.length === 0)
-        return result.reply
-          ? finish("ok", result.reply)
-          : finish("agent_invalid_response");
+      if (result.calls.length === 0) {
+        const reply = result.reply.trim();
+        return reply ? finish("ok", reply) : finish("agent_invalid_response");
+      }
       conversation.push(assistantMessage(result.reply, result.calls));
       for (const { wire, input: toolInput } of result.calls) {
+        if (signal.aborted) return stopped();
         if (toolCalls >= agentLimits.toolCalls)
           return finish("limit_reached", "", "tool_calls");
         if (deadline <= clock.now().getTime())

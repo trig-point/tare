@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { TestContext } from "node:test";
 import { agentLimits } from "../src/agent/contract.ts";
+import { runAgentTurn } from "../src/agent/turn.ts";
 import { agentHarness } from "./support/agent-harness.ts";
 import { test } from "./support/hang-ceiling.ts";
 import { json } from "./support/pantry-fake.ts";
@@ -144,9 +145,47 @@ test("turn limits stop the loop and report which one", async (context) => {
 });
 
 test("a reply with no text and no tools is never a success", async (context) => {
-  const fake = await setup(context, () => text(""));
-  const { status, body } = await fake.turn();
-  assert.deepEqual([status, body.status], [503, "agent_invalid_response"]);
+  for (const content of ["", " \n\t"]) {
+    const fake = await setup(context, () => text(content));
+    const { status, body } = await fake.turn();
+    assert.deepEqual([status, body.status], [503, "agent_invalid_response"]);
+  }
+});
+
+test("nothing is written after the caller aborts during a tool call", async (context) => {
+  const model = {
+    baseURL: "http://127.0.0.1:1/v1",
+    model: "fixture-model",
+    apiKey: "invented-agent-placeholder",
+  };
+  const fake = await agentHarness(context, model);
+  await fake.add({ barcode: { code: "012345678905", amount: 1 } });
+  await fake.add({ name: "Example rice cakes" }, null);
+  const abort = new AbortController();
+  const wiring = fake.toolContext();
+  const grocery = {
+    barcodeRows: async () => {
+      abort.abort();
+      return { status: "failed", reason: "transport" };
+    },
+  } as unknown as typeof wiring.grocery;
+  const result = await runAgentTurn({
+    deps: wiring.deps,
+    identity: wiring.identity,
+    owner: wiring.owner,
+    grocery,
+    messages: [{ role: "user", content: "Fill the batch" }],
+    signal: abort.signal,
+    fetcher: async () =>
+      Response.json(
+        tools(
+          ["grocy_lookup", { line: 1 }],
+          ["update_line", { line: 2, fields: { amount: 3 } }],
+        ),
+      ),
+  });
+  assert.deepEqual([result.status, result.progress], ["aborted", []]);
+  assert.equal(fake.read()?.[1]?.draft.amount, undefined);
 });
 
 test("no model configured answers without a request and other people get not found", async (context) => {

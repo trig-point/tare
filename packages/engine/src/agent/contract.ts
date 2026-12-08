@@ -45,7 +45,7 @@ export const agentTurnResult = z
   })
   .refine(
     (result) =>
-      (result.status === "ok") === (result.reply !== "") &&
+      (result.status === "ok") === (result.reply.trim() !== "") &&
       (result.status === "limit_reached") === (result.limit !== null),
   );
 export type AgentTurnResult = z.output<typeof agentTurnResult>;
