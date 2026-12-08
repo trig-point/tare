@@ -71,6 +71,12 @@ export const scheduleDocument = zod
         typeof weekDay
       >,
     ),
+    cycle: zod
+      .strictObject({
+        start: zod.iso.date(),
+        weeks: zod.number().int().min(2).max(12).optional(),
+      })
+      .optional(),
     rotation: zod.array(sessionKey).max(40),
     next_session: sessionKey.nullable(),
     planned: zod.array(planned).max(400),
@@ -167,6 +173,7 @@ export const todayEntry = zod.strictObject({
   session: zod.string().nullable(),
   where: zod.string().nullable(),
   note: zod.string().nullable(),
+  training_week: zod.string().nullable(),
   movements: zod.array(movement),
 });
 export type TodayEntry = zod.output<typeof todayEntry>;
@@ -178,6 +185,27 @@ export type LoggedSession = {
   rotation_entry: string | null;
   created_at: string;
 };
+
+export const defaultCycleWeeks = 5;
+
+const sundayOf = (day: string) => {
+  const midnight = new Date(`${day}T00:00:00.000Z`);
+  return midnight.getTime() / 86_400_000 - midnight.getUTCDay();
+};
+
+/** "Week 4 of 5", or the deload label; null with no cycle or before it starts. Weeks run Sunday to Saturday. */
+export function trainingWeekLabel(
+  cycle: ScheduleDocument["cycle"],
+  day: string,
+): string | null {
+  if (!cycle || day < cycle.start) return null;
+  const weeks = cycle.weeks ?? defaultCycleWeeks;
+  const elapsed = Math.floor((sundayOf(day) - sundayOf(cycle.start)) / 7);
+  const week = (elapsed % weeks) + 1;
+  if (week === weeks) return "Deload week";
+  const label = `Week ${week} of ${weeks}`;
+  return week === weeks - 1 ? `${label}, deload next week` : label;
+}
 
 export function resolveToday(
   document: ScheduleDocument,
@@ -192,6 +220,7 @@ export function resolveToday(
   const entry = dated ?? template;
   if (!entry) throw new Error("Schedule day missing");
   const source = dated ? "planned" : "week";
+  const training_week = trainingWeekLabel(document.cycle, day);
   if (!("session" in entry))
     return {
       day,
@@ -201,10 +230,11 @@ export function resolveToday(
       session: null,
       where: null,
       note: null,
+      training_week,
       movements: [],
     };
   const key = pickSession(document, entry.session, logged, day, nextSessionAt);
-  return { day, source, ...sessionFields(document, key) };
+  return { day, source, training_week, ...sessionFields(document, key) };
 }
 
 function sessionFields(document: ScheduleDocument, key: string) {

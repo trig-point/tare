@@ -192,7 +192,12 @@ export function GuideTile({
   const choices = scheduled ? guideChoices(scheduled) : [];
   return (
     <div className="guide-tile">
-      <strong>{workout.name}</strong>
+      <div>
+        <strong>{workout.name}</strong>
+        {workout.training_week && (
+          <p className="body-note">{workout.training_week}</p>
+        )}
+      </div>
       {failed && <p role="alert">Couldn’t load workout</p>}
       <Dialog
         open={active !== null}
@@ -439,7 +444,12 @@ function GuideSession({
       showCloseButton={false}
     >
       <header className="body-head">
-        <DialogTitle>{workout.name}</DialogTitle>
+        <div>
+          <DialogTitle>{workout.name}</DialogTitle>
+          {workout.training_week && (
+            <p className="body-note">{workout.training_week}</p>
+          )}
+        </div>
         {guide?.rest != null && <RestTimer key={guide.rest} end={guide.rest} />}
       </header>
       <div className="guide-movements">
