@@ -44,12 +44,17 @@ export function mountAgentTurn(
           config: config.grocy,
           ownerId: person.id,
         }),
+        batchId: request.data.batch_id,
         messages: request.data.messages,
         signal: context.req.raw.signal,
       });
       return context.json(
         agentTurnResult.parse(result),
-        result.status === "ok" || result.status === "limit_reached" ? 200 : 503,
+        result.status === "ok" || result.status === "limit_reached"
+          ? 200
+          : result.status === "batch_changed"
+            ? 409
+            : 503,
       );
     },
   );

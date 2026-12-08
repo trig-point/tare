@@ -21,6 +21,7 @@ export const agentStatuses = [
   "agent_incomplete",
   "agent_invalid_response",
   "aborted",
+  "batch_changed",
 ] as const;
 
 export const agentRequestCaps = { messages: 40, characters: 4000 } as const;
@@ -29,6 +30,8 @@ export const agentRequestBytes =
   agentRequestCaps.messages * (agentRequestCaps.characters * 4 + 64) + 64;
 
 export const agentTurnRequest = z.strictObject({
+  /** The batch the panel shows; a turn for any other batch is refused. */
+  batch_id: z.int().positive().nullable(),
   messages: z
     .array(
       z.strictObject({

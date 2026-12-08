@@ -227,3 +227,33 @@ export function confirmGroceryUnit(batch: GroceryBatch, line: GroceryLine) {
       : intent.unit;
   return changeGroceryBatch("stock-unit", batch, line, { unit });
 }
+
+/** Reads a receipt (new lines) or a label (one line's nutrition) and returns the updated batch. */
+export async function photoGroceryBatch(
+  kind: "receipt" | "label",
+  batch: GroceryBatch | null,
+  line: GroceryLine | null,
+  image: Blob,
+  signal?: AbortSignal,
+) {
+  const query = new URLSearchParams();
+  if (batch) {
+    query.set("batch_id", String(batch.id));
+    query.set("batch_revision", String(batch.revision));
+  }
+  if (kind === "label") {
+    if (!batch || !line) throw new Error("Missing line");
+    query.set("line", String(line.number));
+    query.set("line_revision", String(line.revision));
+  }
+  const text = query.toString();
+  const suffix = text ? `?${text}` : "";
+  return parseBatch(
+    await api(`${path}/photo/${kind}${suffix}`, {
+      method: "POST",
+      headers: { "Content-Type": image.type },
+      body: image,
+      signal: signal ?? AbortSignal.timeout(mutationTimeoutMs),
+    }),
+  );
+}
