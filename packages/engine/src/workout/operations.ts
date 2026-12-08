@@ -7,17 +7,18 @@ import {
   OperationError,
   operationPerson,
 } from "../operations/registry.ts";
-import { selectLoggedSessionKeys } from "../queries/select-logged-session-keys.ts";
+import { selectLoggedSessions } from "../queries/select-logged-sessions.ts";
 import { selectWorkoutSchedule } from "../queries/workout/select-workout-schedule.ts";
 import { upsertWorkoutSchedule } from "../queries/workout/upsert-workout-schedule.ts";
+import { activityCategory } from "../signals/activity-kinds.ts";
 import { findMovement, type MovementCard, movementCard } from "./movements.ts";
 import {
   chooseSession,
   movement,
   resolveToday,
+  rotationEntryFor,
   type ScheduleDocument,
   scheduleDocument,
-  sessionAfter,
   sessionAlternates,
   sessionKey,
   todayEntry,
@@ -25,6 +26,7 @@ import {
 
 const documentLimit = 60_000;
 const todayWorkout = todayEntry.extend({
+  rotation_entry: zod.string().nullable(),
   alternates: zod.array(
     zod.strictObject({
       key: zod.string(),
@@ -53,45 +55,44 @@ export function readSchedule(
   });
 }
 
-// Strictly later than the stored stamp, so a stale copy never matches a newer write.
-function nextStamp(storedStamp: string | undefined, now: Date) {
-  return new Date(
-    Math.max(now.getTime(), storedStamp ? Date.parse(storedStamp) + 1 : 0),
-  ).toISOString();
-}
-
-export function loggedSessionKeys(
+/** Resolves a day with what was logged, so every reader of the schedule agrees. */
+export function resolveScheduledDay(
   database: Database,
   userId: number,
+  schedule: ScheduleDocument,
   day: string,
 ) {
-  return selectLoggedSessionKeys(database, { user_id: userId, day }).flatMap(
-    ({ session_key }) => session_key ?? [],
+  return resolveToday(
+    schedule,
+    day,
+    selectLoggedSessions(database, { user_id: userId, day }).flatMap((row) =>
+      row.session_key ? [{ ...row, session_key: row.session_key }] : [],
+    ),
   );
 }
 
-/**
- * Points next_session at the entry after the done session; run inside the workout's write transaction.
- * A session already logged today is checked but does not move it again.
- */
-export function advanceRotation(
+/** Checks the session a workout reports, and fills in the rotation entry it stands for. */
+export function checkLoggedSession(
   database: Database,
   userId: number,
-  done: string,
-  now: Date,
-  repeated: boolean,
+  kind: string,
+  claim: { session_key?: string; rotation_entry?: string },
 ) {
+  if (claim.session_key === undefined)
+    return { session_key: null, rotation_entry: null };
+  if (activityCategory(kind).category !== "strength")
+    throw new OperationError(400, "session_not_workout");
   const schedule = readSchedule(database, userId);
-  if (!schedule || !Object.hasOwn(schedule.sessions, done))
+  if (!schedule || !Object.hasOwn(schedule.sessions, claim.session_key))
     throw new OperationError(400, "session_not_scheduled");
-  const next = sessionAfter(schedule, done);
-  if (repeated || next === null || next === schedule.next_session) return;
-  const { updated, ...document } = schedule;
-  upsertWorkoutSchedule(database, {
-    user_id: userId,
-    document: JSON.stringify({ ...document, next_session: next }),
-    updated_at: nextStamp(updated, now),
-  });
+  const derived = rotationEntryFor(schedule, claim.session_key);
+  const entry = claim.rotation_entry ?? derived;
+  const listed =
+    entry === claim.session_key ||
+    schedule.sessions[entry ?? ""]?.alternates?.includes(claim.session_key);
+  if (entry !== null && (!schedule.rotation.includes(entry) || !listed))
+    throw new OperationError(400, "session_not_scheduled");
+  return { session_key: claim.session_key, rotation_entry: entry };
 }
 
 export const workoutOperations = [
@@ -136,10 +137,17 @@ export const workoutOperations = [
         });
         if ((stored?.updated_at ?? undefined) !== updated)
           throw new OperationError(409, "schedule_conflict");
+        // Strictly later than the stored stamp, so a stale copy never matches a newer write.
+        const stamp = new Date(
+          Math.max(
+            context.clock.now().getTime(),
+            stored ? Date.parse(stored.updated_at) + 1 : 0,
+          ),
+        ).toISOString();
         const row = upsertWorkoutSchedule(context.database, {
           user_id: person.id,
           document: JSON.stringify(document),
-          updated_at: nextStamp(stored?.updated_at, context.clock.now()),
+          updated_at: stamp,
         });
         if (!row) throw new Error("Schedule save returned no row");
         return { ...document, updated: row.updated_at };
@@ -183,15 +191,11 @@ export function workoutToday(
   if (!schedule && session !== undefined)
     throw new OperationError(400, "session_not_scheduled");
   if (!schedule) return null;
-  const day = localDay(
-    now.toISOString(),
-    person.timezone,
-    person.day_start_hour,
-  );
-  const scheduled = resolveToday(
+  const scheduled = resolveScheduledDay(
+    database,
+    person.id,
     schedule,
-    day,
-    loggedSessionKeys(database, person.id, day),
+    localDay(now.toISOString(), person.timezone, person.day_start_hour),
   );
   const today =
     session === undefined
@@ -201,6 +205,9 @@ export function workoutToday(
   const cards = new Map<string, MovementCard | null>();
   return {
     ...today,
+    rotation_entry: scheduled.session
+      ? rotationEntryFor(schedule, scheduled.session)
+      : null,
     alternates: sessionAlternates(schedule, scheduled),
     movements: today.movements.map((planned) => {
       const key = planned.name.trim();

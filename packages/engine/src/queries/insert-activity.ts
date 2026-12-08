@@ -12,6 +12,7 @@ export type InsertActivityParams = {
   notes: string | null;
   source: string;
   session_key: string | null;
+  rotation_entry: string | null;
   created_at: string;
 };
 
@@ -30,6 +31,7 @@ export type InsertActivityResult = {
   source_record_id: string | null;
   created_at: string;
   session_key: string | null;
+  rotation_entry: string | null;
 };
 
 export function insertActivity(
@@ -37,8 +39,8 @@ export function insertActivity(
   params: InsertActivityParams,
 ): InsertActivityResult | null {
   const sql = `
-	INSERT INTO activity_sessions (user_id, client_id, timing, started_at, day, duration_minutes, kind, calories, notes, source, source_record_id, session_key, created_at)
-	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+	INSERT INTO activity_sessions (user_id, client_id, timing, started_at, day, duration_minutes, kind, calories, notes, source, source_record_id, session_key, rotation_entry, created_at)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
 	ON CONFLICT (user_id, client_id) DO NOTHING RETURNING *;
 	
 	`;
@@ -57,6 +59,7 @@ export function insertActivity(
       params.notes,
       params.source,
       params.session_key,
+      params.rotation_entry,
       params.created_at,
     ]);
 
@@ -79,6 +82,7 @@ function mapArrayToInsertActivityResult(data: any) {
     source_record_id: data[11],
     created_at: data[12],
     session_key: data[13],
+    rotation_entry: data[14],
   };
   return result;
 }

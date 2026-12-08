@@ -1,8 +1,7 @@
 import type { Database } from "better-sqlite3";
 import { localDay } from "../logging/day.ts";
 import { selectInstallId } from "../queries/home-assistant/select-install-id.ts";
-import { readSchedule } from "../workout/operations.ts";
-import { resolveToday } from "../workout/schedule.ts";
+import { readSchedule, resolveScheduledDay } from "../workout/operations.ts";
 import type { Provider } from "./discovery.ts";
 
 export const workoutTopic = (install: string, userId: number) =>
@@ -19,7 +18,9 @@ export function workoutProvider(
     const topic = workoutTopic(install, person.id);
     const schedule = readSchedule(database, person.id);
     const today = schedule
-      ? resolveToday(
+      ? resolveScheduledDay(
+          database,
+          person.id,
           schedule,
           localDay(
             clock.now().toISOString(),

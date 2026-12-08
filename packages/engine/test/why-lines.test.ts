@@ -60,6 +60,7 @@ async function people(context: TestContext) {
             source: "manual",
             created_at: updated_at,
             session_key: null,
+            rotation_entry: null,
           },
           ...{ timing: start ? "exact" : "date_only", started_at: start },
           ...{ day: on ?? start?.slice(0, 10) ?? day },

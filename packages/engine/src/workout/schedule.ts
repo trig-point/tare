@@ -171,10 +171,17 @@ export const todayEntry = zod.strictObject({
 });
 export type TodayEntry = zod.output<typeof todayEntry>;
 
+/** A workout logged for a scheduled session, newest first. */
+export type LoggedSession = {
+  day: string;
+  session_key: string;
+  rotation_entry: string | null;
+};
+
 export function resolveToday(
   document: ScheduleDocument,
   day: string,
-  logged: string[] = [],
+  logged: LoggedSession[] = [],
 ): TodayEntry {
   const dated = document.planned.find((entry) => entry.date === day);
   const weekday =
@@ -196,7 +203,7 @@ export function resolveToday(
     };
   const key = dated
     ? entry.session
-    : pickSession(document, entry.session, logged);
+    : pickSession(document, entry.session, logged, day);
   return { day, source, ...sessionFields(document, key) };
 }
 
@@ -235,50 +242,55 @@ export function chooseSession(
   return { ...today, ...sessionFields(document, key) };
 }
 
+// A group day follows what was logged, so each group (upper, lower) keeps its own place in the rotation.
 function pickSession(
   document: ScheduleDocument,
   name: string,
-  logged: string[],
+  logged: LoggedSession[],
+  day: string,
 ): string {
   if (Object.hasOwn(document.sessions, name)) return name;
   const keys = groupKeys(document, name);
-  // A session already logged today stays today's, so a reload reopens it.
-  const inProgress = logged
-    .map((key) => rotationEntry(document, key))
-    .findLast((key) => keys.includes(key));
-  if (inProgress) return inProgress;
+  const inGroup = (row: LoggedSession) =>
+    keys.includes(row.rotation_entry ?? row.session_key);
+  // Reopen what is being done, alternate included.
+  const doing = logged.find(
+    (row) =>
+      row.day === day &&
+      inGroup(row) &&
+      Object.hasOwn(document.sessions, row.session_key),
+  );
+  if (doing) return doing.session_key;
+  const { rotation } = document;
+  const last = logged.find(
+    (row) =>
+      row.rotation_entry !== null &&
+      keys.includes(row.rotation_entry) &&
+      rotation.includes(row.rotation_entry),
+  );
+  if (last?.rotation_entry) {
+    const start = rotation.indexOf(last.rotation_entry);
+    for (let offset = 1; offset <= rotation.length; offset++) {
+      const key = rotation[(start + offset) % rotation.length];
+      if (key !== undefined && keys.includes(key)) return key;
+    }
+  }
   if (document.next_session && keys.includes(document.next_session))
     return document.next_session;
-  // Walk on from next_session, so an upper day after Upper A reaches Upper B rather than Upper A again.
-  const { rotation } = document;
-  const start = document.next_session
-    ? Math.max(rotation.indexOf(document.next_session), 0)
-    : 0;
-  for (let offset = 0; offset < rotation.length; offset++) {
-    const key = rotation[(start + offset) % rotation.length];
-    if (key !== undefined && keys.includes(key)) return key;
-  }
-  throw new Error("Schedule group missing from rotation");
+  const first = rotation.find((key) => keys.includes(key));
+  if (!first) throw new Error("Schedule group missing from rotation");
+  return first;
 }
 
-// A done session counts as its rotation entry when it is that entry's alternate.
-function rotationPosition(document: ScheduleDocument, done: string) {
-  const position = document.rotation.indexOf(done);
-  if (position >= 0) return position;
-  return document.rotation.findIndex((key) =>
-    document.sessions[key]?.alternates?.includes(done),
-  );
-}
-
-function rotationEntry(document: ScheduleDocument, done: string) {
-  return document.rotation[rotationPosition(document, done)] ?? done;
-}
-
-export function sessionAfter(
+/** The rotation entry a session stands for: itself, or the entry that lists it as an alternate. */
+export function rotationEntryFor(
   document: ScheduleDocument,
-  done: string,
+  key: string,
 ): string | null {
-  const position = rotationPosition(document, done);
-  if (position < 0) return null;
-  return document.rotation[(position + 1) % document.rotation.length] ?? null;
+  if (document.rotation.includes(key)) return key;
+  return (
+    document.rotation.find((entry) =>
+      document.sessions[entry]?.alternates?.includes(key),
+    ) ?? null
+  );
 }

@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
+import {
+  workoutProvider,
+  workoutTopic,
+} from "../src/home-assistant/workout.ts";
+import { selectInstallId } from "../src/queries/home-assistant/select-install-id.ts";
+import {
+  readSchedule,
+  resolveScheduledDay,
+} from "../src/workout/operations.ts";
 import { scheduleDocument } from "../src/workout/schedule.ts";
 import { mcpSession } from "./auth-support.ts";
 import { test } from "./support/hang-ceiling.ts";
@@ -302,78 +311,116 @@ test("superset keys require at least two consecutive entries within each session
   }
 });
 
-const lift = (session: string, day = "2026-01-01") => ({
-  timing: "date_only",
-  day,
-  kind: "strength",
-  session,
-});
-const pushDay = {
-  week: { ...exampleSchedule().week, thu: { kind: "lift", session: "push" } },
+const template = (exampleSchedule().sessions as Record<string, object>).push_a;
+const split = (overrides: Record<string, unknown> = {}) => {
+  const lift = (session: string) => ({ kind: "lift", session });
+  const rest = { kind: "rest", label: "Rest" };
+  return exampleSchedule({
+    week: {
+      ...{ mon: lift("upper"), tue: lift("lower"), wed: rest },
+      ...{ thu: lift("lower"), fri: lift("upper"), sat: rest, sun: rest },
+    },
+    rotation: ["upper_a", "lower_a", "upper_b", "lower_b"],
+    next_session: "upper_a",
+    planned: [],
+    sessions: Object.fromEntries(
+      ["upper_a", "upper_b", "lower_a", "lower_b"].map((key) => [
+        key,
+        template,
+      ]),
+    ),
+    ...overrides,
+  });
 };
 
-test("logging a session moves next_session to the following rotation entry", async (context) => {
-  const { replace, call, read } = await setup(context);
-  await replace(exampleSchedule({ next_session: "push_a" }));
-  assert.equal((await call("/api/activities", lift("legs_a"))).status, 200);
-  assert.equal((await read()).schedule.next_session, "push_b");
+async function history(context: TestContext, overrides = {}) {
+  const harness = await setup(context);
+  await harness.replace(split(overrides));
+  const log = (session_key: string, day: string, extra = {}) =>
+    harness.call("/api/activities", {
+      ...{ timing: "date_only", kind: "strength", session_key, day },
+      ...extra,
+    });
+  const sessionOn = (day: string) => {
+    const userId = harness.admin.user.id;
+    const schedule = readSchedule(harness.database, userId);
+    assert.ok(schedule);
+    return resolveScheduledDay(harness.database, userId, schedule, day).session;
+  };
+  return { ...harness, log, sessionOn };
+}
+
+// 2026-01-01 is a Thursday: lower days are Tue and Thu, upper days Mon and Fri.
+test("a logged lower session moves the next lower day on and leaves the upper day alone", async (context) => {
+  const { log, sessionOn } = await history(context);
+  await log("lower_a", "2026-01-01");
+  assert.equal(sessionOn("2026-01-01"), "lower_a");
+  assert.equal(sessionOn("2026-01-08"), "lower_b");
+  assert.equal(sessionOn("2026-01-02"), "upper_a");
 });
 
-test("a group weekday after Upper A shows Upper B", async (context) => {
-  const { replace, call, today } = await setup(context);
-  await replace(exampleSchedule({ ...pushDay, next_session: "push_a" }));
-  await call("/api/activities", lift("push_a", "2025-12-31"));
-  assert.equal((await today()).today.session, "push_b");
+test("upper A, upper B, upper A cycles; a skipped lower day starves neither group", async (context) => {
+  const { log, sessionOn } = await history(context);
+  await log("upper_a", "2025-12-22");
+  assert.equal(sessionOn("2025-12-26"), "upper_b");
+  await log("upper_b", "2025-12-26");
+  assert.equal(sessionOn("2026-01-02"), "upper_a");
+  assert.equal(sessionOn("2026-01-01"), "lower_a");
 });
 
-test("a session logged today stays today's, and a second log neither fails nor moves the rotation", async (context) => {
-  const { replace, call, read, today } = await setup(context);
-  await replace(exampleSchedule({ ...pushDay, next_session: "push_a" }));
-  await call("/api/activities", lift("push_a"));
-  const logged = (await read()).schedule;
-  assert.equal(logged.next_session, "legs_a");
-  assert.equal((await today()).today.session, "push_a");
-  assert.equal((await call("/api/workout-schedule/today/push_a")).status, 200);
-  await replace({ ...logged, next_session: "push_b" });
-  const again = { ...lift("push_a"), client_id: "example-second" };
-  assert.equal((await call("/api/activities", again)).status, 200);
-  assert.equal((await read()).schedule.next_session, "push_b");
-});
-
-test("a done dated override advances from its session", async (context) => {
-  const { replace, call, read } = await setup(context);
-  const planned = [{ date: "2026-01-01", session: "push_b" }];
-  await replace(exampleSchedule({ planned, next_session: "legs_a" }));
-  await call("/api/activities", lift("push_b"));
-  assert.equal((await read()).schedule.next_session, "push_a");
-});
-
-test("deleting the workout leaves the rotation alone", async (context) => {
-  const { admin, replace, call, read } = await setup(context);
-  await replace(exampleSchedule({ next_session: "push_a" }));
-  const { id } = await call("/api/activities", lift("legs_a"));
-  const before = (await read()).schedule;
-  assert.equal(before.next_session, "push_b");
-  await admin.request(`/api/activities/${id}`, { method: "DELETE" });
-  assert.deepEqual((await read()).schedule, before);
-});
-
-// The guide logs the alternate's own key; an unknown key must save nothing.
-test("an alternate advances its rotation entry; an unknown session is refused", async (context) => {
-  const { replace, call, read } = await setup(context);
-  const { sessions } = exampleSchedule();
-  const alternates = ["legs_a_home"];
-  await replace(
-    exampleSchedule({
-      next_session: "push_a",
-      sessions: {
-        ...sessions,
-        legs_a: { ...sessions.legs_a, alternates },
-        legs_a_home: sessions.legs_a,
-      },
-    }),
+test("a reload mid-workout of an alternate reopens the alternate", async (context) => {
+  const sessions = Object.fromEntries(
+    ["upper_a", "upper_b", "lower_a", "lower_b", "lower_a_home"].map((key) => [
+      key,
+      template,
+    ]),
   );
-  assert.equal((await call("/api/activities", lift("nope"))).status, 400);
-  await call("/api/activities", lift("legs_a_home"));
-  assert.equal((await read()).schedule.next_session, "push_b");
+  const { log, call, today } = await history(context, {
+    sessions: {
+      ...sessions,
+      lower_a: { ...template, alternates: ["lower_a_home"] },
+    },
+  });
+  assert.equal((await today()).today.session, "lower_a");
+  const logged = await log("lower_a_home", "2026-01-01");
+  assert.equal(logged.rotation_entry, "lower_a");
+  assert.equal((await today()).today.session, "lower_a_home");
+  const reopened = await call("/api/workout-schedule/today/lower_a_home");
+  assert.deepEqual(
+    [reopened.status, reopened.today.session],
+    [200, "lower_a_home"],
+  );
+});
+
+test("Home Assistant's workout today matches the route after a log", async (context) => {
+  const { log, today, database, admin } = await history(context);
+  await log("lower_a", "2026-01-01");
+  const install = selectInstallId(database)?.id ?? "";
+  const clock = { now: () => new Date("2026-01-01T06:00:00.000Z") };
+  const { state } = workoutProvider(database, clock)(admin.user, {
+    state: "state",
+    events: "events",
+  });
+  const sensor = JSON.parse(
+    state[workoutTopic(install, admin.user.id)] ?? "null",
+  );
+  assert.equal(sensor.today.session, (await today()).today.session);
+  assert.equal(sensor.today.session, "lower_a");
+});
+
+test("a session key needs a strength workout and a scheduled session", async (context) => {
+  const { log, database } = await history(context);
+  assert.equal(
+    (await log("lower_a", "2026-01-01", { kind: "walk" })).status,
+    400,
+  );
+  assert.equal((await log("nope", "2026-01-01")).status, 400);
+  assert.equal(
+    (await log("upper_a", "2026-01-01", { rotation_entry: "lower_a" })).status,
+    400,
+  );
+  assert.equal(
+    database.prepare("SELECT count(*) FROM activity_sessions").pluck().get(),
+    0,
+  );
 });
