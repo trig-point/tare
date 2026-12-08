@@ -339,6 +339,7 @@ test("deleting the workout leaves the rotation alone", async (context) => {
   await replace(exampleSchedule({ next_session: "push_a" }));
   const { id } = await call("/api/activities", lift("legs_a"));
   const before = (await read()).schedule;
+  assert.equal(before.next_session, "push_b");
   await admin.request(`/api/activities/${id}`, { method: "DELETE" });
   assert.deepEqual((await read()).schedule, before);
 });
