@@ -95,12 +95,15 @@ export function dateBlocker(draft: Draft, today: string) {
     return "best_before_purchase";
 }
 
+/** A miss is definite only when every source answered and none dropped a matching record. */
+export const definiteMiss = (
+  sources: NonNullable<Draft["lookup"]>["sources"],
+  rejected: number,
+) => sources.usda === "ok" && sources.off === "ok" && rejected === 0;
+
 function lookupBlocker(lookup: NonNullable<Draft["lookup"]>) {
   const { result, sources, rejected } = lookup;
-  return result === "no_match" &&
-    sources.usda === "ok" &&
-    sources.off === "ok" &&
-    rejected === 0
+  return result === "no_match" && definiteMiss(sources, rejected)
     ? "lookup_definite_miss"
     : "lookup_needs_label";
 }

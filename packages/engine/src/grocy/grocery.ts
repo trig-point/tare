@@ -247,6 +247,20 @@ export function createGroceryClient(dependencies: GrocyDependencies) {
       findUnique(userId, "locations", groceryLocationSchema, name, call),
     productNamed: (userId: number, name: string, call?: VendorRequest) =>
       findUnique(userId, "products", groceryProductSchema, name, call),
+    /** At most `limit` products; one extra row means the list is longer than the bound. */
+    productList: (userId: number, limit: number, call?: VendorRequest) =>
+      request(
+        userId,
+        `/objects/products?${query([], "id:asc", limit + 1)}`,
+        z
+          .array(
+            groceryProductSchema.pick({ id: true, name: true, active: true }),
+          )
+          .max(limit + 1),
+        isId(limit),
+        undefined,
+        call,
+      ),
     /** Exact raw text only; callers look up each padded form separately. */
     barcodeRows: (userId: number, barcode: string, call?: VendorRequest) =>
       findUnique(
