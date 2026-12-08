@@ -16,16 +16,14 @@ const size = z.strictObject({
 });
 const receipt = z.strictObject({
   date: z.iso.date().nullable(),
-  lines: z
-    .array(
-      z.strictObject({
-        name,
-        quantity: z.number().positive().nullable(),
-        package_size: size.nullable(),
-        unit_price: z.number().nonnegative().nullable(),
-      }),
-    )
-    .min(1),
+  lines: z.array(
+    z.strictObject({
+      name,
+      quantity: z.number().positive().nullable(),
+      package_size: size.nullable(),
+      unit_price: z.number().nonnegative().nullable(),
+    }),
+  ),
 });
 const label = z.strictObject({
   name,
@@ -65,6 +63,7 @@ function parseReceipt(value: unknown) {
   const parsed = receipt.safeParse(value);
   if (!parsed.success) return { status: "vision_invalid_response" } as const;
   const { lines, date } = parsed.data;
+  if (!lines.length) return { status: "receipt_unreadable" } as const;
   if (lines.length > 40) return { status: "receipt_too_long" } as const;
   return {
     status: "ok",

@@ -3,11 +3,15 @@ import { spawnSync } from "node:child_process";
 import type { TestContext } from "node:test";
 import { receiptItems, runGate } from "../scripts/vision-gate.mts";
 import type { AppOptions } from "../src/auth/routes.ts";
+import { checkOwnedFood, ownedFoodValues } from "../src/foods/create.ts";
 import { createGroceryService } from "../src/grocery/flow.ts";
 import { createGrocyClient } from "../src/grocy/client.ts";
 import { createGroceryClient } from "../src/grocy/grocery.ts";
 import { createEgressPredicate } from "../src/pantry/egress.ts";
-import type { createPhotoExtractor } from "../src/photo/extract.ts";
+import {
+  type createPhotoExtractor,
+  createPhotoExtractor as realExtractor,
+} from "../src/photo/extract.ts";
 import * as auth from "./auth-support.ts";
 import { test } from "./support/hang-ceiling.ts";
 import {
@@ -38,7 +42,6 @@ const food = {
   fat_g: 7.5,
   fiber_g: 0.9,
   provenance: "label",
-  source: "own",
 };
 type Batch = { id: number; revision: number; lines: { revision: number }[] };
 const receiptOf = (count: number, secretAt = -1) => ({
@@ -192,9 +195,9 @@ test("a receipt writes every line as a suggestion in one revision step, and any 
 
 test("a receipt with printed fractions and curly quotes still writes every line", async (context) => {
   const { admin, answers, send } = await setup(context);
-  const printed = ["MILK ½ GAL", "REESE’S CUPS", "★★★"];
+  const printed = ["MILK ½ GAL", "REESE’S CUPS", "★★★", "FLOUR 1½ LB"];
   answers.receipt = async () => {
-    const { receipt } = receiptOf(3);
+    const { receipt } = receiptOf(4);
     receipt.lines.forEach((line, index) => {
       line.name_suggestion = printed[index] ?? "";
     });
@@ -205,12 +208,38 @@ test("a receipt with printed fractions and curly quotes still writes every line"
   const { lines } = (await reply.json()).batch;
   assert.deepEqual(
     lines.map((line: { draft: { name?: string } }) => line.draft.name),
-    ["MILK 1/2 GAL", "REESE'S CUPS", undefined],
+    ["MILK 1/2 GAL", "REESE'S CUPS", undefined, "FLOUR 1 1/2 LB"],
+  );
+});
+
+test("a receipt with no readable lines is its own refusal and leaves the batch untouched", async (context) => {
+  const { admin, answers, send, read } = await setup(context);
+  const reply = {
+    candidates: [
+      {
+        finishReason: "STOP",
+        content: {
+          parts: [{ text: JSON.stringify({ date: null, lines: [] }) }],
+        },
+      },
+    ],
+  };
+  const extractor = realExtractor(
+    vision,
+    async () => Response.json(reply),
+    createEgressPredicate(undefined, [], [vision.apiKey]),
+  );
+  answers.receipt = () =>
+    extractor.receipt(png, "image/png", AbortSignal.timeout(5_000));
+  const refused = await send(admin, receiptPath);
+  assert.deepEqual(
+    [refused.status, (await refused.json()).error.code, await read()],
+    [422, "receipt_unreadable", { batch: null }],
   );
 });
 
 test("a label that finishes after the batch changed is refused and writes nothing", async (context) => {
-  const { admin, answers, send, read } = await setup(context);
+  const { admin, answers, send, read, database } = await setup(context);
   const draft = (batch: Batch | null, name: string) =>
     json(admin, `${base}/draft`, {
       batch_id: batch?.id ?? null,
@@ -249,6 +278,9 @@ test("a label that finishes after the batch changed is refused and writes nothin
   answers.label = async () => ({ status: "ok", label: { food } });
   const fresh = await (await send(admin, labelFor(batch))).json();
   assert.equal(fresh.batch.lines[0].draft.label.kcal, 150);
+  // Confirm freezes this label into an owned food, which needs a label source.
+  const stored = fresh.batch.lines[0].draft.label;
+  assert.doesNotThrow(() => checkOwnedFood(database, ownedFoodValues(stored)));
   assert.equal((await send(admin, receiptFor(opened))).status, 409);
 });
 

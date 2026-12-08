@@ -58,7 +58,9 @@ const nameRule = fieldsSchema.shape.name.unwrap().unwrap();
 
 // Printed names may hold characters the product-name rule refuses; drop those so one name cannot fail the receipt.
 function suggestedName(printed: string) {
-  const plain = [...printed.replace(/\s+/g, " ")]
+  const plain = [
+    ...printed.replace(/\s+/g, " ").replace(/([0-9])([½¼¾])/g, "$1 $2"),
+  ]
     .map((character) => plainPrint[character] ?? character)
     .join("");
   const kept = [...plain]
@@ -72,6 +74,7 @@ function suggestedName(printed: string) {
 const unfinished = new Set([
   "vision_incomplete",
   "receipt_too_long",
+  "receipt_unreadable",
   "extraction_unconvertible",
 ]);
 
@@ -166,7 +169,7 @@ export function mountPhotoExtraction(
       lineRevision: query.line_revision,
       writer: "browser",
       fields: {},
-      evidence: { label: result.label.food },
+      evidence: { label: { ...result.label.food, source: "Package label" } },
     });
     return context.json(batchResponse(snapshot, unsafeText), 200);
   });
