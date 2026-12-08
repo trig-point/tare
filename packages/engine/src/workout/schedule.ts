@@ -279,7 +279,8 @@ function pickSession(
       rotation[(rotation.indexOf(last.rotation_entry) + 1) % rotation.length];
     if (next !== undefined) return next;
   }
-  const first = override ?? rotation[0];
+  // An expired next_session is only a fallback when nothing has been logged.
+  const first = (logged.length === 0 ? override : null) ?? rotation[0];
   if (!first) throw new Error("Schedule rotation is empty");
   return first;
 }

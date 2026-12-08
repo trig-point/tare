@@ -502,6 +502,20 @@ test("only a changed next_session overrides the logged history", async (context)
     )
     .run("2026-01-01T01:00:00.000Z");
   assert.equal(sessionOn("2026-01-09"), "lower_a");
+
+  // A lone workout without a rotation entry does not bring the old override back.
+  const lone = await history(context, {
+    ...sharedHome,
+    next_session: "upper_b",
+  });
+  assert.equal(
+    (await lone.log("lower_home", "2026-01-02")).rotation_entry,
+    null,
+  );
+  lone.database
+    .prepare("UPDATE activity_sessions SET created_at = ?")
+    .run("2026-01-01T01:00:00.000Z");
+  assert.equal(lone.sessionOn("2026-01-09"), "upper_a");
 });
 
 test("a fixed or dated day reopens the alternate that was logged", async (context) => {
