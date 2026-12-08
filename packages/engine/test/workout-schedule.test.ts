@@ -392,20 +392,22 @@ test("a reload mid-workout of an alternate reopens the alternate", async (contex
   );
 });
 
-test("Home Assistant's workout today matches the route after a log", async (context) => {
-  const { log, today, database, admin } = await history(context);
-  await log("lower_a", "2026-01-01");
+function sensorToday({ database, admin }: Awaited<ReturnType<typeof history>>) {
   const install = selectInstallId(database)?.id ?? "";
   const clock = { now: () => new Date("2026-01-01T06:00:00.000Z") };
   const { state } = workoutProvider(database, clock)(admin.user, {
     state: "state",
     events: "events",
   });
-  const sensor = JSON.parse(
-    state[workoutTopic(install, admin.user.id)] ?? "null",
-  );
-  assert.equal(sensor.today.session, (await today()).today.session);
-  assert.equal(sensor.today.session, "lower_a");
+  return JSON.parse(state[workoutTopic(install, admin.user.id)] ?? "null").today
+    .session;
+}
+
+test("Home Assistant's workout today matches the route after a log", async (context) => {
+  const harness = await history(context);
+  await harness.log("lower_a", "2026-01-01");
+  assert.equal(sensorToday(harness), (await harness.today()).today.session);
+  assert.equal(sensorToday(harness), "lower_a");
 });
 
 test("a session key needs a strength workout and a scheduled session", async (context) => {
@@ -423,4 +425,72 @@ test("a session key needs a strength workout and a scheduled session", async (co
     database.prepare("SELECT count(*) FROM activity_sessions").pluck().get(),
     0,
   );
+});
+
+const homeSessions = (parents: Record<string, string[]>) => ({
+  sessions: Object.fromEntries(
+    [
+      ...["upper_a", "upper_b", "lower_a", "lower_b"],
+      ...["lower_home", "lower_a_home", "lower_a_alt"],
+    ].map((key) => [key, { ...template, alternates: parents[key] }]),
+  ),
+});
+const sharedHome = homeSessions({
+  lower_a: ["lower_home"],
+  lower_b: ["lower_home"],
+});
+
+test("a shared alternate logged without an entry follows the day it was done on", async (context) => {
+  const { log } = await history(context, sharedHome);
+  await log("lower_a", "2025-12-30");
+  assert.equal(
+    (await log("lower_home", "2026-01-01")).rotation_entry,
+    "lower_b",
+  );
+  assert.equal((await log("lower_home", "2026-01-02")).rotation_entry, null);
+});
+
+test("today returns the entry the workout was logged with", async (context) => {
+  const { log, today } = await history(context, sharedHome);
+  await log("lower_home", "2026-01-01", { rotation_entry: "lower_a" });
+  assert.equal((await today()).today.rotation_entry, "lower_a");
+});
+
+test("the guide's first save of an alternate of a dated session is accepted", async (context) => {
+  const { log, call } = await history(context, {
+    ...homeSessions({
+      lower_a: ["lower_a_home"],
+      lower_a_home: ["lower_a_alt"],
+    }),
+    planned: [{ date: "2026-01-01", session: "lower_a_home" }],
+  });
+  const opened = await call("/api/workout-schedule/today/lower_a_alt");
+  const { rotation_entry } = opened.today;
+  const saved = await log("lower_a_alt", "2026-01-01", {
+    ...(rotation_entry ? { rotation_entry } : {}),
+  });
+  assert.deepEqual([saved.status, saved.rotation_entry], [200, "lower_a"]);
+});
+
+test("a next_session saved after the group's last workout is the next session", async (context) => {
+  const { log, sessionOn, read, replace } = await history(context);
+  await log("upper_a", "2025-12-22");
+  assert.equal(sessionOn("2026-01-02"), "upper_b");
+  const { schedule } = await read();
+  await replace({ ...split(), updated: schedule.updated });
+  assert.equal(sessionOn("2026-01-02"), "upper_a");
+});
+
+test("a fixed or dated day reopens the alternate that was logged", async (context) => {
+  const harness = await history(context, {
+    ...homeSessions({ lower_a: ["lower_a_home"] }),
+    week: { ...split().week, thu: { kind: "lift", session: "lower_a" } },
+    planned: [{ date: "2025-12-31", session: "lower_a" }],
+  });
+  assert.equal(harness.sessionOn("2026-01-01"), "lower_a");
+  await harness.log("lower_a_home", "2026-01-01");
+  await harness.log("lower_a_home", "2025-12-31");
+  assert.equal(harness.sessionOn("2025-12-31"), "lower_a_home");
+  assert.equal((await harness.today()).today.session, "lower_a_home");
+  assert.equal(sensorToday(harness), "lower_a_home");
 });

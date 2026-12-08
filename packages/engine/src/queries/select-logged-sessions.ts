@@ -9,6 +9,7 @@ export type SelectLoggedSessionsResult = {
   day: string;
   session_key: string | null;
   rotation_entry: string | null;
+  created_at: string;
 };
 
 export function selectLoggedSessions(
@@ -17,7 +18,7 @@ export function selectLoggedSessions(
 ): SelectLoggedSessionsResult[] {
   const sql = `
 	-- Newest first, capped: a group not trained in 200 scheduled workouts starts over.
-	SELECT day, session_key, rotation_entry FROM activity_sessions
+	SELECT day, session_key, rotation_entry, created_at FROM activity_sessions
 	WHERE user_id = ? AND day <= ? AND session_key IS NOT NULL
 	ORDER BY day DESC, id DESC LIMIT 200;
 	
@@ -32,6 +33,7 @@ function mapArrayToSelectLoggedSessionsResult(data: any) {
     day: data[0],
     session_key: data[1],
     rotation_entry: data[2],
+    created_at: data[3],
   };
   return result;
 }

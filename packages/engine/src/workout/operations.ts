@@ -14,6 +14,7 @@ import { activityCategory } from "../signals/activity-kinds.ts";
 import { findMovement, type MovementCard, movementCard } from "./movements.ts";
 import {
   chooseSession,
+  type LoggedSession,
   movement,
   resolveToday,
   rotationEntryFor,
@@ -55,6 +56,13 @@ export function readSchedule(
   });
 }
 
+function loggedOn(database: Database, userId: number, day: string) {
+  return selectLoggedSessions(database, { user_id: userId, day }).flatMap(
+    (row) =>
+      row.session_key ? [{ ...row, session_key: row.session_key }] : [],
+  );
+}
+
 /** Resolves a day with what was logged, so every reader of the schedule agrees. */
 export function resolveScheduledDay(
   database: Database,
@@ -62,37 +70,59 @@ export function resolveScheduledDay(
   schedule: ScheduleDocument,
   day: string,
 ) {
-  return resolveToday(
-    schedule,
-    day,
-    selectLoggedSessions(database, { user_id: userId, day }).flatMap((row) =>
-      row.session_key ? [{ ...row, session_key: row.session_key }] : [],
-    ),
-  );
+  return resolveToday(schedule, day, loggedOn(database, userId, day));
 }
+
+// A session already logged that day keeps the entry it was logged with.
+function entryOnDay(
+  schedule: ScheduleDocument,
+  logged: LoggedSession[],
+  day: string,
+  session: string | null,
+) {
+  if (session === null) return null;
+  const done = logged.find(
+    (row) => row.day === day && row.session_key === session,
+  );
+  return done ? done.rotation_entry : rotationEntryFor(schedule, session);
+}
+
+const claims = (schedule: ScheduleDocument, owner: string, key: string) =>
+  owner === key || schedule.sessions[owner]?.alternates?.includes(key);
 
 /** Checks the session a workout reports, and fills in the rotation entry it stands for. */
 export function checkLoggedSession(
   database: Database,
   userId: number,
   kind: string,
+  day: string,
   claim: { session_key?: string; rotation_entry?: string },
 ) {
-  if (claim.session_key === undefined)
-    return { session_key: null, rotation_entry: null };
+  const { session_key: key } = claim;
+  if (key === undefined) return { session_key: null, rotation_entry: null };
   if (activityCategory(kind).category !== "strength")
     throw new OperationError(400, "session_not_workout");
   const schedule = readSchedule(database, userId);
-  if (!schedule || !Object.hasOwn(schedule.sessions, claim.session_key))
+  if (!schedule || !Object.hasOwn(schedule.sessions, key))
     throw new OperationError(400, "session_not_scheduled");
-  const derived = rotationEntryFor(schedule, claim.session_key);
-  const entry = claim.rotation_entry ?? derived;
-  const listed =
-    entry === claim.session_key ||
-    schedule.sessions[entry ?? ""]?.alternates?.includes(claim.session_key);
-  if (entry !== null && (!schedule.rotation.includes(entry) || !listed))
-    throw new OperationError(400, "session_not_scheduled");
-  return { session_key: claim.session_key, rotation_entry: entry };
+  if (claim.rotation_entry !== undefined) {
+    if (
+      !schedule.rotation.includes(claim.rotation_entry) ||
+      !claims(schedule, claim.rotation_entry, key)
+    )
+      throw new OperationError(400, "session_not_scheduled");
+    return { session_key: key, rotation_entry: claim.rotation_entry };
+  }
+  // The day's own entry decides first, so a shared alternate follows the day it was done on.
+  const logged = loggedOn(database, userId, day);
+  const { session } = resolveToday(schedule, day, logged);
+  const onDay = session !== null && claims(schedule, session, key);
+  return {
+    session_key: key,
+    rotation_entry: onDay
+      ? entryOnDay(schedule, logged, day, session)
+      : rotationEntryFor(schedule, key),
+  };
 }
 
 export const workoutOperations = [
@@ -191,23 +221,27 @@ export function workoutToday(
   if (!schedule && session !== undefined)
     throw new OperationError(400, "session_not_scheduled");
   if (!schedule) return null;
-  const scheduled = resolveScheduledDay(
-    database,
-    person.id,
-    schedule,
-    localDay(now.toISOString(), person.timezone, person.day_start_hour),
+  const day = localDay(
+    now.toISOString(),
+    person.timezone,
+    person.day_start_hour,
   );
+  const logged = loggedOn(database, person.id, day);
+  const scheduled = resolveToday(schedule, day, logged);
   const today =
     session === undefined
       ? scheduled
       : chooseSession(schedule, scheduled, session);
   if (!today) throw new OperationError(400, "session_not_scheduled");
   const cards = new Map<string, MovementCard | null>();
+  const entry = entryOnDay(schedule, logged, day, scheduled.session);
   return {
     ...today,
-    rotation_entry: scheduled.session
-      ? rotationEntryFor(schedule, scheduled.session)
-      : null,
+    // Only an entry the selected session can claim, or the guide's first save is refused.
+    rotation_entry:
+      entry !== null && today.session && claims(schedule, entry, today.session)
+        ? entry
+        : null,
     alternates: sessionAlternates(schedule, scheduled),
     movements: today.movements.map((planned) => {
       const key = planned.name.trim();

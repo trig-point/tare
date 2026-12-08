@@ -7,23 +7,27 @@ UPDATE activity_sessions SET session_key = substr(client_id, 18)
 WHERE client_id GLOB 'guide:[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]:?*'
   AND substr(client_id, 7, 10) = day
   AND EXISTS (
-    SELECT 1 FROM workout_schedules
-    WHERE workout_schedules.user_id = activity_sessions.user_id
-      AND json_type(document, '$.sessions."' || substr(activity_sessions.client_id, 18) || '"') IS NOT NULL
+    SELECT 1 FROM workout_schedules AS schedule, json_each(schedule.document, '$.sessions') AS known
+    WHERE schedule.user_id = activity_sessions.user_id
+      AND known.key = substr(activity_sessions.client_id, 18)
   );
 
+-- A rotation entry that is the session wins; an alternate listed by several entries has no one entry.
 UPDATE activity_sessions SET rotation_entry = (
-  SELECT entry.value
-  FROM workout_schedules AS schedule, json_each(schedule.document, '$.rotation') AS entry
-  WHERE schedule.user_id = activity_sessions.user_id
-    AND (
-      entry.value = activity_sessions.session_key
-      OR EXISTS (
-        SELECT 1 FROM json_each(schedule.document, '$.sessions."' || entry.value || '".alternates') AS alternate
-        WHERE alternate.value = activity_sessions.session_key
-      )
+  SELECT CASE
+    WHEN EXISTS (
+      SELECT 1 FROM json_each(schedule.document, '$.rotation') AS entry
+      WHERE entry.value = activity_sessions.session_key
+    ) THEN activity_sessions.session_key
+    ELSE (
+      SELECT CASE WHEN count(DISTINCT entry.value) = 1 THEN min(entry.value) END
+      FROM json_each(schedule.document, '$.rotation') AS entry,
+        json_each(schedule.document, '$.sessions') AS owner,
+        json_each(owner.value, '$.alternates') AS alternate
+      WHERE owner.key = entry.value AND alternate.value = activity_sessions.session_key
     )
-  ORDER BY entry.key
-  LIMIT 1
+  END
+  FROM workout_schedules AS schedule
+  WHERE schedule.user_id = activity_sessions.user_id
 )
 WHERE session_key IS NOT NULL;

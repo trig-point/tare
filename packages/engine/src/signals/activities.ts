@@ -261,20 +261,22 @@ export const logActivity = defineOperation({
         session.started_at === undefined
           ? null
           : canonicalInstant(session.started_at);
+      const day =
+        started_at === null
+          ? (session.day ?? "")
+          : localDay(started_at, person.timezone, person.day_start_hour);
       const claim = checkLoggedSession(
         context.database,
         person.id,
         session.kind,
+        day,
         { session_key, rotation_entry },
       );
       const inserted = insertActivity(context.database, {
         ...owner,
         timing: session.timing ?? "exact",
         started_at,
-        day:
-          started_at === null
-            ? (session.day ?? "")
-            : localDay(started_at, person.timezone, person.day_start_hour),
+        day,
         duration_minutes: session.duration_minutes ?? null,
         kind: session.kind,
         calories: session.calories ?? null,
