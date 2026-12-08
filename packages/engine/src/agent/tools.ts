@@ -84,6 +84,7 @@ function bind(context: ToolContext, number: number) {
   return {
     number,
     draft: line.draft,
+    provenance: line.provenance,
     versions: {
       batchId: batch.id,
       batchRevision: batch.revision,
@@ -250,9 +251,26 @@ async function grocyLookup(context: ToolContext, bound: Bound) {
   }
   if (productIds.size > 1) return { grocy: "ambiguous" };
   const active = matches.filter((row) => row.active === 1);
-  if (matches.length > active.length) return { grocy: "inactive_collision" };
-  if (active.length !== 1)
-    return { grocy: active.length ? "ambiguous" : "none" };
+  const unique = active.length === 1 && matches.length === 1;
+  if (!unique) {
+    const outcome =
+      matches.length > active.length
+        ? "inactive_collision"
+        : active.length
+          ? "ambiguous"
+          : "none";
+    // The earlier match no longer holds; a browser's own pick stays.
+    return bound.provenance.grocy_product_id === "wrapper_match" &&
+      bound.draft.grocy_product_id != null
+      ? {
+          grocy: outcome,
+          ...write(context, bound, {
+            writer: "wrapper",
+            fields: { grocy_product_id: null },
+          }),
+        }
+      : { grocy: outcome };
+  }
   const [match] = active;
   return {
     grocy: "matched",
@@ -322,13 +340,14 @@ export const agentToolTable = {
       });
       if ("refused" in read) return { outcome: read.refused };
       const { candidates } = candidateBody.parse(read.body);
-      if (candidates.length === 0) return { outcome: "none", foods: [] };
+      const { lookup } = bound.draft;
+      if (candidates.length === 0)
+        return { outcome: lookup ? storedOutcome(lookup) : "none", foods: [] };
       const staged: Candidates = candidates.map((candidate) => ({
         source: "usda",
         fdc_id: candidate.fdc_id,
         name: candidate.name.trim().slice(0, 255),
       }));
-      const { lookup } = bound.draft;
       const evidence = lookupEvidence(
         {
           result: "no_match",

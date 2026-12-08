@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { budgetAdapters, vendorBudget } from "../src/agent/budget.ts";
 import { agentCompletion } from "../src/agent/client.ts";
 import { agentToolTable, lookupOutcome } from "../src/agent/tools.ts";
-import { upsertBatchLine } from "../src/grocery/batch-store.ts";
+import {
+  addReceiptLines,
+  upsertBatchLine,
+} from "../src/grocery/batch-store.ts";
 import type { LookupAdapters } from "../src/lookup/index.ts";
 import { configuredEgressPredicate } from "../src/pantry/egress.ts";
 import * as auth from "./auth-support.ts";
@@ -266,7 +269,12 @@ const usdaFood = (sourceId: string, name: string) => ({
   },
   dataType: "Foundation",
 });
-const found = { status: "ok", foods: [], malformed: 0 } as const;
+const found = {
+  status: "ok" as const,
+  foods: [],
+  malformed: 0,
+  noBasis: 0,
+};
 
 test("a refused candidate search comes back as data and writes nothing", async (context) => {
   const fake = await agentHarness(context);
@@ -303,10 +311,11 @@ test("a refused candidate search comes back as data and writes nothing", async (
 
 test("candidates and lookup from different tools merge and agree with the stored result", async (context) => {
   const fake = await agentHarness(context);
-  context.mock.method(fake.lookup.usda, "searchCandidates", async () => ({
-    ...found,
-    foods: [usdaFood("7001", "Example oat A")],
-  }));
+  const candidateSearch = context.mock.method(
+    fake.lookup.usda,
+    "searchCandidates",
+    async () => ({ ...found, foods: [usdaFood("7001", "Example oat A")] }),
+  );
   context.mock.method(fake.lookup.usda, "search", async () => miss);
   context.mock.method(fake.lookup.off, "searchName", async () => miss);
   const tools = fake.toolContext();
@@ -323,6 +332,9 @@ test("candidates and lookup from different tools merge and agree with the stored
     [draft?.lookup?.result, "outcome" in online && online.outcome],
     ["match", "match"],
   );
+  candidateSearch.mock.mockImplementation(async () => found);
+  const again = await agentToolTable.search_food_candidates(tools, { line: 1 });
+  assert.equal("outcome" in again && again.outcome, "match");
 });
 
 test("a browser rename clears a product id the wrapper matched", async (context) => {
@@ -336,4 +348,58 @@ test("a browser rename clears a product id the wrapper matched", async (context)
   assert.equal(fake.read()?.[0]?.draft.grocy_product_id, 7);
   await fake.add({ name: "Example rice cakes" });
   assert.equal(fake.read()?.[0]?.draft.grocy_product_id, undefined);
+
+  const batch = fake.readBatch();
+  addReceiptLines(fake.database, {
+    userId: fake.admin.user.id,
+    config: grocy,
+    batchId: batch?.id ?? null,
+    batchRevision: batch?.revision ?? null,
+    lines: [{ name: "Example oat drink" }],
+    unsafeText: () => false,
+  });
+  const listing = (active: number) =>
+    fake.toolContext({
+      "/objects/products": [{ id: 8, name: "Example oat drink", active }],
+    });
+  await agentToolTable.grocy_lookup(listing(1), { line: 2 });
+  assert.equal(fake.read()?.[1]?.draft.grocy_product_id, 8);
+  const renamed = await agentToolTable.update_line(listing(1), {
+    line: 2,
+    fields: { name: "Example rice drink" },
+  });
+  assert.deepEqual(renamed, { saved: true });
+  assert.equal(fake.read()?.[1]?.draft.grocy_product_id, undefined);
+});
+
+test("a later grocy_lookup without a unique active match clears an earlier match", async (context) => {
+  const fake = await agentHarness(context);
+  const lookup = (active: number) =>
+    agentToolTable.grocy_lookup(
+      fake.toolContext({
+        "/objects/products": [{ id: 7, name: "Example oat drink", active }],
+      }),
+      { line: 1 },
+    );
+  await lookup(1);
+  assert.equal(fake.read()?.[0]?.draft.grocy_product_id, 7);
+  assert.deepEqual(await lookup(0), {
+    grocy: "inactive_collision",
+    saved: true,
+  });
+  assert.equal(fake.read()?.[0]?.draft.grocy_product_id ?? null, null);
+});
+
+test("an OFF answer with HTTP 429 stops later OFF calls in the turn", async (context) => {
+  const fake = await agentHarness(context);
+  const search = context.mock.method(
+    fake.lookup.off,
+    "searchName",
+    async () =>
+      ({ status: "unavailable", reason: "http", httpStatus: 429 }) as const,
+  );
+  const { off } = fake.toolContext().deps.lookup;
+  await off.searchName("a", null);
+  assert.equal((await off.searchName("b", null)).status, "rate_limited");
+  assert.equal(search.mock.callCount(), 1);
 });

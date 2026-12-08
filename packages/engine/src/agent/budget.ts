@@ -1,7 +1,7 @@
 import type { LookupAdapters } from "../lookup/index.ts";
 
 type Bucket = "off_search" | "off_product" | "usda";
-type Answer = { status: string; statusCode?: number };
+type Answer = { status: string; statusCode?: number; httpStatus?: number };
 /** Per-turn vendor caps; OFF is split because its search limit is a tenth of its product limit. */
 export const vendorBudget: Record<Bucket, number> = {
   off_search: 6,
@@ -36,7 +36,11 @@ export function budgetAdapters(adapters: LookupAdapters): LookupAdapters {
           : offRefusal) as unknown as Result;
       used[bucket]++;
       const answer = await call(...args);
-      if (answer.status === "rate_limited" || answer.statusCode === 429)
+      if (
+        answer.status === "rate_limited" ||
+        answer.statusCode === 429 ||
+        answer.httpStatus === 429
+      )
         limited.add(vendor);
       return answer;
     };
@@ -46,6 +50,7 @@ export function budgetAdapters(adapters: LookupAdapters): LookupAdapters {
       search: limit("usda", adapters.usda.search),
       fetchCandidate: limit("usda", adapters.usda.fetchCandidate),
       searchCandidates: limit("usda", adapters.usda.searchCandidates),
+      fetchById: limit("usda", adapters.usda.fetchById),
     },
     off: {
       ...adapters.off,

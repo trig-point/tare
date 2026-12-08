@@ -393,7 +393,6 @@ function mergeDraft(
       clear(key);
   // The wrapper matched the old name or barcode; a browser's own pick stays.
   if (
-    writer === "browser" &&
     (barcodeChanged ||
       (parsed.data.name !== undefined &&
         parsed.data.name !== previous?.draft.name)) &&
