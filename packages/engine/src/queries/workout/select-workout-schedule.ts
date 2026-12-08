@@ -8,6 +8,7 @@ export type SelectWorkoutScheduleResult = {
   user_id: number;
   document: string;
   updated_at: string;
+  next_session_at: string | null;
 };
 
 export function selectWorkoutSchedule(
@@ -15,7 +16,7 @@ export function selectWorkoutSchedule(
   params: SelectWorkoutScheduleParams,
 ): SelectWorkoutScheduleResult | null {
   const sql = `
-	SELECT user_id, document, updated_at
+	SELECT user_id, document, updated_at, next_session_at
 	FROM workout_schedules
 	WHERE user_id = ?;
 	
@@ -30,6 +31,7 @@ function mapArrayToSelectWorkoutScheduleResult(data: any) {
     user_id: data[0],
     document: data[1],
     updated_at: data[2],
+    next_session_at: data[3],
   };
   return result;
 }

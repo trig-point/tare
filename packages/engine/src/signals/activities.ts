@@ -20,6 +20,8 @@ import { selectActivity } from "../queries/select-activity.ts";
 import { selectActivityByClient } from "../queries/select-activity-by-client.ts";
 import { selectActivitySetRemoval } from "../queries/select-activity-set-removal.ts";
 import { selectActivitySets } from "../queries/select-activity-sets.ts";
+import { checkLoggedSession } from "../workout/operations.ts";
+import { sessionKey } from "../workout/schedule.ts";
 import { activityCategories, countUnknownKinds } from "./activity-kinds.ts";
 import {
   loggedSources,
@@ -74,6 +76,8 @@ const sessionInput = {
   calories: zod.number().nonnegative().max(100_000).nullable().optional(),
   notes: text(1000).nullable().optional(),
   client_id: text(100).optional(),
+  session_key: sessionKey.optional(),
+  rotation_entry: sessionKey.optional(),
   sets: zod.array(bulkSetInput).optional(),
 };
 
@@ -212,11 +216,15 @@ export const logActivity = defineOperation({
   bodyLimit: activityBodyLimit,
   name: "log_activity",
   description:
-    "Log a workout with optional client set IDs of up to 40 characters.",
+    "Log a workout with optional client set IDs of up to 40 characters. Send session_key to count a strength workout as that scheduled session; rotation_entry names the rotation entry it stands for.",
   method: "POST",
   path: "/api/activities",
   input: zod
     .strictObject(sessionInput)
+    .refine(
+      (input) =>
+        input.rotation_entry === undefined || input.session_key !== undefined,
+    )
     .refine((input) =>
       input.timing === "date_only"
         ? input.day !== undefined &&
@@ -230,11 +238,13 @@ export const logActivity = defineOperation({
     ...sessionFields,
     user_id: zod.number(),
     source_record_id: zod.string().nullable(),
+    session_key: zod.string().nullable(),
+    rotation_entry: zod.string().nullable(),
     created_at: zod.string(),
   }),
   handler(input, context) {
     const person = operationPerson(context);
-    const { sets = [], ...session } = input;
+    const { sets = [], session_key, rotation_entry, ...session } = input;
     const source = context.credential === "service" ? "agent" : "manual";
     const stored = writeTransaction(context.database, () => {
       const owner = { user_id: person.id, client_id: input.client_id ?? null };
@@ -251,19 +261,28 @@ export const logActivity = defineOperation({
         session.started_at === undefined
           ? null
           : canonicalInstant(session.started_at);
+      const day =
+        started_at === null
+          ? (session.day ?? "")
+          : localDay(started_at, person.timezone, person.day_start_hour);
+      const claim = checkLoggedSession(
+        context.database,
+        person.id,
+        session.kind,
+        day,
+        { session_key, rotation_entry },
+      );
       const inserted = insertActivity(context.database, {
         ...owner,
         timing: session.timing ?? "exact",
         started_at,
-        day:
-          started_at === null
-            ? (session.day ?? "")
-            : localDay(started_at, person.timezone, person.day_start_hour),
+        day,
         duration_minutes: session.duration_minutes ?? null,
         kind: session.kind,
         calories: session.calories ?? null,
         notes: session.notes ?? null,
         source,
+        ...claim,
         created_at: context.clock.now().toISOString(),
       });
       if (!inserted) {

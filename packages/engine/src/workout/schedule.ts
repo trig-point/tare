@@ -171,9 +171,19 @@ export const todayEntry = zod.strictObject({
 });
 export type TodayEntry = zod.output<typeof todayEntry>;
 
+/** A workout logged for a scheduled session, newest first. */
+export type LoggedSession = {
+  day: string;
+  session_key: string;
+  rotation_entry: string | null;
+  created_at: string;
+};
+
 export function resolveToday(
   document: ScheduleDocument,
   day: string,
+  logged: LoggedSession[] = [],
+  nextSessionAt: string | null = null,
 ): TodayEntry {
   const dated = document.planned.find((entry) => entry.date === day);
   const weekday =
@@ -193,7 +203,7 @@ export function resolveToday(
       note: null,
       movements: [],
     };
-  const key = dated ? entry.session : pickSession(document, entry.session);
+  const key = pickSession(document, entry.session, logged, day, nextSessionAt);
   return { day, source, ...sessionFields(document, key) };
 }
 
@@ -232,12 +242,67 @@ export function chooseSession(
   return { ...today, ...sessionFields(document, key) };
 }
 
-function pickSession(document: ScheduleDocument, name: string): string {
-  if (Object.hasOwn(document.sessions, name)) return name;
+// A day follows what was logged, so each group (upper, lower) keeps its own place in the rotation.
+function pickSession(
+  document: ScheduleDocument,
+  name: string,
+  logged: LoggedSession[],
+  day: string,
+  nextSessionAt: string | null,
+): string {
+  const exact = Object.hasOwn(document.sessions, name);
   const keys = groupKeys(document, name);
-  if (document.next_session && keys.includes(document.next_session))
-    return document.next_session;
-  const next = document.rotation.find((key) => keys.includes(key));
-  if (!next) throw new Error("Schedule group missing from rotation");
-  return next;
+  const inGroup = (row: LoggedSession) =>
+    exact
+      ? row.session_key === name ||
+        document.sessions[name]?.alternates?.includes(row.session_key)
+      : keys.includes(row.rotation_entry ?? row.session_key);
+  // Reopen what is being done, alternate included.
+  const doing = logged.find(
+    (row) =>
+      row.day === day &&
+      inGroup(row) &&
+      Object.hasOwn(document.sessions, row.session_key),
+  );
+  if (doing) return doing.session_key;
+  if (exact) return name;
+  const { rotation } = document;
+  const last = logged.find(
+    (row) =>
+      row.rotation_entry !== null &&
+      keys.includes(row.rotation_entry) &&
+      rotation.includes(row.rotation_entry),
+  );
+  const override =
+    document.next_session && keys.includes(document.next_session)
+      ? document.next_session
+      : null;
+  // A next_session changed after the group's newest workout is the owner's choice.
+  if (override && (!last || (nextSessionAt ?? "") > last.created_at))
+    return override;
+  if (last?.rotation_entry) {
+    const start = rotation.indexOf(last.rotation_entry);
+    for (let offset = 1; offset <= rotation.length; offset++) {
+      const key = rotation[(start + offset) % rotation.length];
+      if (key !== undefined && keys.includes(key)) return key;
+    }
+  }
+  if (override) return override;
+  const first = rotation.find((key) => keys.includes(key));
+  if (!first) throw new Error("Schedule group missing from rotation");
+  return first;
+}
+
+/** The rotation entry a session stands for: itself, or its only parent; null when several list it. */
+export function rotationEntryFor(
+  document: ScheduleDocument,
+  key: string,
+): string | null {
+  if (document.rotation.includes(key)) return key;
+  const parents = new Set(
+    document.rotation.filter((entry) =>
+      document.sessions[entry]?.alternates?.includes(key),
+    ),
+  );
+  return parents.size === 1 ? ([...parents][0] ?? null) : null;
 }

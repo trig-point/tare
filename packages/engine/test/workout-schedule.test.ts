@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
+import {
+  workoutProvider,
+  workoutTopic,
+} from "../src/home-assistant/workout.ts";
+import { selectInstallId } from "../src/queries/home-assistant/select-install-id.ts";
+import {
+  readSchedule,
+  resolveScheduledDay,
+} from "../src/workout/operations.ts";
 import { scheduleDocument } from "../src/workout/schedule.ts";
 import { mcpSession } from "./auth-support.ts";
 import { test } from "./support/hang-ceiling.ts";
@@ -300,4 +309,195 @@ test("superset keys require at least two consecutive entries within each session
       assert.ok(issue.message.includes(paired.superset), label);
     }
   }
+});
+
+const template = (exampleSchedule().sessions as Record<string, object>).push_a;
+const split = (overrides: Record<string, unknown> = {}) => {
+  const lift = (session: string) => ({ kind: "lift", session });
+  const rest = { kind: "rest", label: "Rest" };
+  return exampleSchedule({
+    week: {
+      ...{ mon: lift("upper"), tue: lift("lower"), wed: rest },
+      ...{ thu: lift("lower"), fri: lift("upper"), sat: rest, sun: rest },
+    },
+    rotation: ["upper_a", "lower_a", "upper_b", "lower_b"],
+    next_session: "upper_a",
+    planned: [],
+    sessions: Object.fromEntries(
+      ["upper_a", "upper_b", "lower_a", "lower_b"].map((key) => [
+        key,
+        template,
+      ]),
+    ),
+    ...overrides,
+  });
+};
+
+async function history(context: TestContext, overrides = {}) {
+  const harness = await setup(context);
+  await harness.replace(split(overrides));
+  const log = (session_key: string, day: string, extra = {}) =>
+    harness.call("/api/activities", {
+      ...{ timing: "date_only", kind: "strength", session_key, day },
+      ...extra,
+    });
+  const sessionOn = (day: string) => {
+    const userId = harness.admin.user.id;
+    const schedule = readSchedule(harness.database, userId);
+    assert.ok(schedule);
+    return resolveScheduledDay(harness.database, userId, schedule, day).session;
+  };
+  return { ...harness, log, sessionOn };
+}
+
+// 2026-01-01 is a Thursday: lower days are Tue and Thu, upper days Mon and Fri.
+test("a logged lower session moves the next lower day on and leaves the upper day alone", async (context) => {
+  const { log, sessionOn } = await history(context);
+  await log("lower_a", "2026-01-01");
+  assert.equal(sessionOn("2026-01-01"), "lower_a");
+  assert.equal(sessionOn("2026-01-08"), "lower_b");
+  assert.equal(sessionOn("2026-01-02"), "upper_a");
+});
+
+test("upper A, upper B, upper A cycles; a skipped lower day starves neither group", async (context) => {
+  const { log, sessionOn } = await history(context);
+  await log("upper_a", "2025-12-22");
+  assert.equal(sessionOn("2025-12-26"), "upper_b");
+  await log("upper_b", "2025-12-26");
+  assert.equal(sessionOn("2026-01-02"), "upper_a");
+  assert.equal(sessionOn("2026-01-01"), "lower_a");
+});
+
+test("a reload mid-workout of an alternate reopens the alternate", async (context) => {
+  const sessions = Object.fromEntries(
+    ["upper_a", "upper_b", "lower_a", "lower_b", "lower_a_home"].map((key) => [
+      key,
+      template,
+    ]),
+  );
+  const { log, call, today } = await history(context, {
+    sessions: {
+      ...sessions,
+      lower_a: { ...template, alternates: ["lower_a_home"] },
+    },
+  });
+  assert.equal((await today()).today.session, "lower_a");
+  const logged = await log("lower_a_home", "2026-01-01");
+  assert.equal(logged.rotation_entry, "lower_a");
+  assert.equal((await today()).today.session, "lower_a_home");
+  const reopened = await call("/api/workout-schedule/today/lower_a_home");
+  assert.deepEqual(
+    [reopened.status, reopened.today.session],
+    [200, "lower_a_home"],
+  );
+});
+
+function sensorToday({ database, admin }: Awaited<ReturnType<typeof history>>) {
+  const install = selectInstallId(database)?.id ?? "";
+  const clock = { now: () => new Date("2026-01-01T06:00:00.000Z") };
+  const { state } = workoutProvider(database, clock)(admin.user, {
+    state: "state",
+    events: "events",
+  });
+  return JSON.parse(state[workoutTopic(install, admin.user.id)] ?? "null").today
+    .session;
+}
+
+test("Home Assistant's workout today matches the route after a log", async (context) => {
+  const harness = await history(context);
+  await harness.log("lower_a", "2026-01-01");
+  assert.equal(sensorToday(harness), (await harness.today()).today.session);
+  assert.equal(sensorToday(harness), "lower_a");
+});
+
+test("a session key needs a strength workout and a scheduled session", async (context) => {
+  const { log, database } = await history(context);
+  assert.equal(
+    (await log("lower_a", "2026-01-01", { kind: "walk" })).status,
+    400,
+  );
+  assert.equal((await log("nope", "2026-01-01")).status, 400);
+  assert.equal(
+    (await log("upper_a", "2026-01-01", { rotation_entry: "lower_a" })).status,
+    400,
+  );
+  assert.equal(
+    database.prepare("SELECT count(*) FROM activity_sessions").pluck().get(),
+    0,
+  );
+});
+
+const homeSessions = (parents: Record<string, string[]>) => ({
+  sessions: Object.fromEntries(
+    [
+      ...["upper_a", "upper_b", "lower_a", "lower_b"],
+      ...["lower_home", "lower_a_home", "lower_a_alt"],
+    ].map((key) => [key, { ...template, alternates: parents[key] }]),
+  ),
+});
+const sharedHome = homeSessions({
+  lower_a: ["lower_home"],
+  lower_b: ["lower_home"],
+});
+
+test("a shared alternate logged without an entry follows the day it was done on", async (context) => {
+  const { log } = await history(context, sharedHome);
+  await log("lower_a", "2025-12-30");
+  assert.equal(
+    (await log("lower_home", "2026-01-01")).rotation_entry,
+    "lower_b",
+  );
+  assert.equal((await log("lower_home", "2026-01-02")).rotation_entry, null);
+});
+
+test("today returns the entry the workout was logged with", async (context) => {
+  const { log, today } = await history(context, sharedHome);
+  await log("lower_home", "2026-01-01", { rotation_entry: "lower_a" });
+  assert.equal((await today()).today.rotation_entry, "lower_a");
+});
+
+test("the guide's first save of an alternate of a dated session is accepted", async (context) => {
+  const { log, call } = await history(context, {
+    ...homeSessions({
+      lower_a: ["lower_a_home"],
+      lower_a_home: ["lower_a_alt"],
+    }),
+    planned: [{ date: "2026-01-01", session: "lower_a_home" }],
+  });
+  const opened = await call("/api/workout-schedule/today/lower_a_alt");
+  const { rotation_entry } = opened.today;
+  const saved = await log("lower_a_alt", "2026-01-01", {
+    ...(rotation_entry ? { rotation_entry } : {}),
+  });
+  assert.deepEqual([saved.status, saved.rotation_entry], [200, "lower_a"]);
+});
+
+test("only a changed next_session overrides the group's history", async (context) => {
+  const { log, sessionOn, read, replace } = await history(context);
+  const save = async (overrides: Record<string, unknown>) => {
+    const { schedule } = await read();
+    return replace({ ...split(overrides), updated: schedule.updated });
+  };
+  await log("upper_a", "2025-12-22");
+  assert.equal(sessionOn("2026-01-02"), "upper_b");
+  await save({ updated_by: "example-coach" });
+  assert.equal(sessionOn("2026-01-02"), "upper_b");
+  await save({ next_session: "lower_a" });
+  assert.equal(sessionOn("2026-01-02"), "upper_b");
+  await save({ next_session: "upper_a" });
+  assert.equal(sessionOn("2026-01-02"), "upper_a");
+});
+
+test("a fixed or dated day reopens the alternate that was logged", async (context) => {
+  const harness = await history(context, {
+    ...homeSessions({ lower_a: ["lower_a_home"] }),
+    week: { ...split().week, thu: { kind: "lift", session: "lower_a" } },
+    planned: [{ date: "2025-12-31", session: "lower_a" }],
+  });
+  assert.equal(harness.sessionOn("2026-01-01"), "lower_a");
+  await harness.log("lower_a_home", "2026-01-01");
+  await harness.log("lower_a_home", "2025-12-31");
+  assert.equal(harness.sessionOn("2025-12-31"), "lower_a_home");
+  assert.equal((await harness.today()).today.session, "lower_a_home");
+  assert.equal(sensorToday(harness), "lower_a_home");
 });

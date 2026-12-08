@@ -38,6 +38,7 @@ const today = z.object({
   kind: z.enum(["lift", "cardio", "rest"]),
   name: z.string(),
   session: z.string().nullable(),
+  rotation_entry: z.string().nullable(),
   where: z.string().nullable(),
   alternates: z.array(
     z.object({ key: z.string(), name: z.string(), where: z.string() }),
@@ -250,6 +251,12 @@ export async function saveGuideSet(
         kind: workout.kind,
         notes: workout.name,
         client_id: clientId,
+        ...(workout.session
+          ? {
+              session_key: workout.session,
+              rotation_entry: workout.rotation_entry ?? undefined,
+            }
+          : {}),
         sets: [{ ...change.set, client_set_id: change.id }],
       }),
     );

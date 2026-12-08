@@ -19,8 +19,7 @@ import { selectActivities } from "../queries/select-activities.ts";
 import { activityCategory } from "../signals/activity-kinds.ts";
 import { activityBonus } from "../target/activity-bonus.ts";
 import { readTarget } from "../target/reader.ts";
-import { readSchedule } from "../workout/operations.ts";
-import { resolveToday } from "../workout/schedule.ts";
+import { readSchedule, resolveScheduledDay } from "../workout/operations.ts";
 import { ledgerTotals } from "./ledger.ts";
 
 const maxRangeDays = 400;
@@ -161,7 +160,9 @@ export function readDailyGoals(
           met: entries.length > 0 && kcal <= target.kcal,
         });
     }
-    const planned = schedule ? resolveToday(schedule, day).kind : "rest";
+    const planned = schedule
+      ? resolveScheduledDay(database, person.id, schedule, day).kind
+      : "rest";
     if (planned !== "rest") {
       const counted =
         planned === "lift" ? ["strength"] : ["strength", "cardio"];
