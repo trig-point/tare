@@ -41,7 +41,7 @@ export function workoutProvider(
             value_template: "{{ value_json.state }}",
             json_attributes_topic: topic,
             json_attributes_template:
-              "{{ {'today': value_json.today, 'week': value_json.week, 'training_week': value_json.today.training_week if value_json.today else none} | tojson }}",
+              "{{ {'today': value_json.today, 'week': value_json.week, 'training_week': value_json.today.get('training_week') if value_json.today else none} | tojson }}",
           },
         },
       ],

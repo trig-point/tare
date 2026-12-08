@@ -198,10 +198,9 @@ export function trainingWeekLabel(
   cycle: ScheduleDocument["cycle"],
   day: string,
 ): string | null {
-  if (!cycle) return null;
+  if (!cycle || day < cycle.start) return null;
   const weeks = cycle.weeks ?? defaultCycleWeeks;
   const elapsed = Math.floor((sundayOf(day) - sundayOf(cycle.start)) / 7);
-  if (elapsed < 0) return null;
   const week = (elapsed % weeks) + 1;
   if (week === weeks) return "Deload week";
   const label = `Week ${week} of ${weeks}`;

@@ -545,6 +545,12 @@ test("the training week counts Sunday to Saturday and repeats after the deload",
     ["Week 4 of 5, deload next week", "Deload week", "Week 1 of 5", null],
   );
   assert.equal(trainingWeekLabel(undefined, "2026-12-08"), null);
+  // A Wednesday start: the Sunday before it is not yet in the cycle.
+  const midweek = { start: "2026-11-18" };
+  assert.deepEqual(
+    ["2026-11-15", "2026-11-18"].map((day) => trainingWeekLabel(midweek, day)),
+    [null, "Week 1 of 5"],
+  );
 });
 
 test("Today shows the week label from the stored cycle", async (context) => {
