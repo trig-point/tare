@@ -1,5 +1,6 @@
 import {
   type AgentTurnResult,
+  agentLimits,
   agentRequestCaps,
   agentTurnResult,
 } from "../../../packages/engine/src/agent/contract.ts";
@@ -14,9 +15,24 @@ export type ChatEntry = {
   limit?: boolean;
 };
 
+export type ChatLine = ChatEntry & { id: number };
+export type ChatState = {
+  batchId: number | null;
+  entries: ChatLine[];
+  line: string;
+};
+
 export const continueText = "Continue";
+
+/** A transcript and a picked line belong to one batch; a different batch starts clean. */
+export function showBatch(state: ChatState, batchId: number | null) {
+  if (batchId === state.batchId) return state;
+  return state.batchId === null
+    ? { ...state, batchId }
+    : { batchId, entries: [], line: "" };
+}
 /** Above the route's own turn deadline, so the route reports its limit first. */
-const turnTimeoutMs = 90_000;
+const turnTimeoutMs = agentLimits.turnMs + 15_000;
 const path = "/api/pantry/groceries/agent/turn";
 
 const limitMessages = {
@@ -39,6 +55,8 @@ const extractionMessages: Record<string, string> = {
   receipt_too_long: "Receipt too long",
   receipt_unreadable: "Couldn’t read the receipt",
   extraction_unconvertible: "Couldn’t read the photo",
+  grocery_line_locked: "That line is locked",
+  grocery_batch_changed: "The batch changed. Try again",
 };
 
 /** The newest messages the route accepts; the oldest turns drop first. */

@@ -6,9 +6,12 @@ import { agentStatuses } from "../../../packages/engine/src/agent/contract.ts";
 import {
   type ChatEntry,
   continueText,
+  photoFailure,
   sendAgentTurn,
+  showBatch,
   turnEntry,
 } from "../src/agent-chat-api.ts";
+import { ApiError } from "../src/api.ts";
 import {
   type GroceryBatch,
   groceryBatchKey,
@@ -17,7 +20,9 @@ import {
 import { test } from "./support.mts";
 import "./tsx.mts";
 
-const { AgentChatView, ContinueButton } = await import("../src/agent-chat.tsx");
+const { AgentChat, AgentChatView, ContinueButton } = await import(
+  "../src/agent-chat.tsx"
+);
 const { GroceryBatchSection } = await import("../src/grocery-batch.tsx");
 
 const line = {
@@ -43,10 +48,10 @@ const result = (
   status: (typeof agentStatuses)[number],
   limit: "tool_calls" | null = null,
 ) => ({ status, reply: status === "ok" ? "Hi" : "", limit, progress: [] });
-const view = (entries: ChatEntry[]) =>
+const view = (entries: ChatEntry[], shown: GroceryBatch = batch) =>
   renderToStaticMarkup(
     createElement(AgentChatView, {
-      batch,
+      batch: shown,
       line: "",
       setLine: () => {},
       busy: false,
@@ -100,6 +105,50 @@ test("reload clears the transcript and keeps the batch, candidates and runner st
   assert.match(section, /Example oat drink/);
   assert.match(section, /Stalled.*Check recovery/);
   assert.deepEqual([fetched.mock.callCount(), touched], [0, []]);
+
+  // Inputs stay off until the batch has loaded.
+  const chat = (loaded: boolean) => {
+    const own = new QueryClient();
+    if (loaded) own.setQueryData(groceryBatchKey(1), batch, { updatedAt: 1 });
+    return renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: own },
+        createElement(AgentChat, { person: 1, online: true }),
+      ),
+    );
+  };
+  assert.match(chat(false), /<textarea[^>]*disabled=""/);
+  assert.doesNotMatch(chat(true), /<textarea[^>]*disabled=""/);
+});
+
+test("a different batch starts with no transcript and no picked line", () => {
+  const entries = [{ id: 1, role: "user" as const, text: "Hi" }];
+  const state = { batchId: 7, entries, line: "1" };
+  assert.deepEqual(showBatch(state, 8), { batchId: 8, entries: [], line: "" });
+  assert.deepEqual(showBatch(state, null), {
+    batchId: null,
+    entries: [],
+    line: "",
+  });
+  assert.equal(showBatch(state, 7), state);
+  assert.equal(showBatch({ ...state, batchId: null }, 8).entries, entries);
+});
+
+test("a label photo is offered only for draft lines, and refusals have their own message", () => {
+  const locked = { ...line, number: 3, state: "finished" } as const;
+  const options = view([], { ...batch, lines: [line, locked] }).match(
+    /<option value="\d+"/g,
+  );
+  assert.deepEqual(options, ['<option value="1"']);
+  assert.equal(
+    photoFailure(new ApiError(409, "grocery_line_locked")),
+    "That line is locked",
+  );
+  assert.match(
+    photoFailure(new ApiError(409, "grocery_batch_changed")),
+    /batch changed/,
+  );
 });
 
 test("a turn that ends at a limit shows a continue button that starts the next turn", async (context) => {

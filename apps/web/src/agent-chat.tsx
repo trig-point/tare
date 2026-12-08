@@ -2,9 +2,12 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useRef, useState } from "react";
 import {
   type ChatEntry,
+  type ChatLine,
+  type ChatState,
   continueText,
   photoFailure,
   sendAgentTurn,
+  showBatch,
   turnEntry,
 } from "./agent-chat-api.ts";
 import {
@@ -17,7 +20,6 @@ import { photoToSend } from "./photo-api.ts";
 import { Button, Textarea } from "./shared/ui/index.ts";
 
 type PhotoKind = "receipt" | "label";
-type ChatLine = ChatEntry & { id: number };
 
 /** The transcript lives in this component's state only, so a reload clears it and nothing else. */
 export function AgentChat({
@@ -35,16 +37,27 @@ export function AgentChat({
     enabled: online,
     retry: false,
   });
-  const [entries, setEntries] = useState<ChatLine[]>([]);
+  const batch = batchQuery.data ?? null;
+  const [stored, setStored] = useState<ChatState>({
+    batchId: batch?.id ?? null,
+    entries: [],
+    line: "",
+  });
+  const chat = showBatch(stored, batch?.id ?? null);
+  if (chat !== stored) setStored(chat);
+  const { entries, line } = chat;
   const lastId = useRef(0);
   const numbered = (entry: ChatEntry): ChatLine => ({
     ...entry,
     id: ++lastId.current,
   });
-  const [line, setLine] = useState("");
-  const batch = batchQuery.data ?? null;
+  const setLine = (next: string) =>
+    setStored((current) => ({ ...current, line: next }));
   const add = (entry: ChatEntry) =>
-    setEntries((current) => [...current, numbered(entry)]);
+    setStored((current) => ({
+      ...current,
+      entries: [...current.entries, numbered(entry)],
+    }));
   const refresh = () => client.invalidateQueries({ queryKey });
 
   const turn = useMutation({
@@ -82,7 +95,7 @@ export function AgentChat({
 
   const send = (text: string) => {
     const history = [...entries, numbered({ role: "user", text })];
-    setEntries(history);
+    setStored((current) => ({ ...current, entries: history }));
     turn.mutate(history);
   };
   return (
@@ -91,7 +104,12 @@ export function AgentChat({
       batch={batch}
       line={line}
       setLine={setLine}
-      busy={!online || turn.isPending || photo.isPending}
+      busy={
+        !online ||
+        batchQuery.data === undefined ||
+        turn.isPending ||
+        photo.isPending
+      }
       send={send}
       attach={(kind, file) => photo.mutate({ kind, file })}
     />
@@ -118,7 +136,9 @@ export function AgentChatView({
   const [draft, setDraft] = useState("");
   const lineId = useId();
   const canContinue = entries.at(-1)?.limit === true;
-  const lines = batch?.withheld ? [] : (batch?.lines ?? []);
+  const lines = (batch?.withheld ? [] : (batch?.lines ?? [])).filter(
+    ({ state }) => state === "draft",
+  );
   const picked = lines.some(({ number }) => String(number) === line);
   const fileButton = (kind: PhotoKind, label: string, disabled: boolean) => (
     <label className="inline-flex h-9 cursor-pointer items-center rounded-md border border-border bg-surface px-3 text-sm font-medium pointer-coarse:min-h-[44px] has-[:focus-visible]:ring-[3px] has-[:focus-visible]:ring-ring/50 has-[:disabled]:pointer-events-none has-[:disabled]:opacity-50">
