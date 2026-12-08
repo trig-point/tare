@@ -21,12 +21,19 @@ import {
   type PhotoOptions,
   photoEstimatePath,
 } from "./photo/endpoint.ts";
+import {
+  type ExtractionOptions,
+  mountPhotoExtraction,
+} from "./photo/extract-route.ts";
 import { createOffAdapter } from "./sources/off.ts";
 import { createUsdaAdapter } from "./sources/usda.ts";
 import { mountWeb } from "./web.ts";
 
 export function createApp(
-  options: AppOptions & InboundOptions & PhotoOptions & { webRoot?: string },
+  options: AppOptions &
+    InboundOptions &
+    PhotoOptions &
+    ExtractionOptions & { webRoot?: string },
 ) {
   if (options.config.grocy && !options.pantry)
     throw new Error("Pantry service required");
@@ -131,6 +138,7 @@ export function createApp(
   }
   mountOuraCallback(app, dependencies);
   mountPhotoEstimate(app, dependencies);
+  mountPhotoExtraction(app, dependencies);
   mountOperations(app, operations, dependencies);
   if (options.config.identity.mode === "access") mountMcp(app, dependencies);
   mountWeb(app, options.webRoot);

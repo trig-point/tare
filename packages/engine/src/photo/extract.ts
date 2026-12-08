@@ -132,7 +132,7 @@ function parseLabel(value: unknown) {
   } as const;
 }
 
-const receiptCall = {
+export const receiptCall = {
   prompt:
     "Read every purchased item line on this receipt, including duplicates. Copy the printed item name, quantity, package size, unit price and receipt date (YYYY-MM-DD). Skip totals, taxes and payments. Use null for missing values. Use an empty lines array if no items are readable.",
   schema: providerSchema(receipt),
