@@ -4,6 +4,7 @@ import { writeTransaction } from "../db.ts";
 import { localDay } from "../logging/day.ts";
 import {
   defineOperation,
+  type OperationContext,
   OperationError,
   operationPerson,
 } from "../operations/registry.ts";
@@ -148,6 +149,40 @@ export function checkLoggedSession(
   };
 }
 
+/** Writes the whole schedule inside the caller's write transaction. */
+export function saveSchedule(
+  context: Pick<OperationContext, "database" | "clock">,
+  userId: number,
+  document: Omit<ScheduleDocument, "updated">,
+  updated: string | undefined,
+) {
+  // Leaves room for the updated stamp and the MCP envelope, so a stored copy can always be sent back.
+  if (Buffer.byteLength(JSON.stringify(document)) > documentLimit)
+    throw new OperationError(413, "schedule_too_large");
+  const stored = selectWorkoutSchedule(context.database, { user_id: userId });
+  if ((stored?.updated_at ?? undefined) !== updated)
+    throw new OperationError(409, "schedule_conflict");
+  // Strictly later than the stored stamp, so a stale copy never matches a newer write.
+  const stamp = new Date(
+    Math.max(
+      context.clock.now().getTime(),
+      stored ? Date.parse(stored.updated_at) + 1 : 0,
+    ),
+  ).toISOString();
+  // Only a changed next_session is an override; edits that carry it along are not.
+  const changed =
+    (stored ? (JSON.parse(stored.document).next_session ?? null) : null) !==
+    document.next_session;
+  const row = upsertWorkoutSchedule(context.database, {
+    user_id: userId,
+    document: JSON.stringify(document),
+    updated_at: stamp,
+    next_session_at: changed ? stamp : (stored?.next_session_at ?? null),
+  });
+  if (!row) throw new Error("Schedule save returned no row");
+  return { ...document, updated: row.updated_at };
+}
+
 export const workoutOperations = [
   defineOperation({
     ...shared,
@@ -181,36 +216,9 @@ export const workoutOperations = [
     handler(input, context) {
       const person = operationPerson(context);
       const { updated, ...document } = input;
-      // Leaves room for the updated stamp and the MCP envelope, so a stored copy can always be sent back.
-      if (Buffer.byteLength(JSON.stringify(document)) > documentLimit)
-        throw new OperationError(413, "schedule_too_large");
-      const schedule = writeTransaction(context.database, () => {
-        const stored = selectWorkoutSchedule(context.database, {
-          user_id: person.id,
-        });
-        if ((stored?.updated_at ?? undefined) !== updated)
-          throw new OperationError(409, "schedule_conflict");
-        // Strictly later than the stored stamp, so a stale copy never matches a newer write.
-        const stamp = new Date(
-          Math.max(
-            context.clock.now().getTime(),
-            stored ? Date.parse(stored.updated_at) + 1 : 0,
-          ),
-        ).toISOString();
-        // Only a changed next_session is an override; edits that carry it along are not.
-        const changed =
-          (stored
-            ? (JSON.parse(stored.document).next_session ?? null)
-            : null) !== document.next_session;
-        const row = upsertWorkoutSchedule(context.database, {
-          user_id: person.id,
-          document: JSON.stringify(document),
-          updated_at: stamp,
-          next_session_at: changed ? stamp : (stored?.next_session_at ?? null),
-        });
-        if (!row) throw new Error("Schedule save returned no row");
-        return { ...document, updated: row.updated_at };
-      });
+      const schedule = writeTransaction(context.database, () =>
+        saveSchedule(context, person.id, document, updated),
+      );
       return { status: 200, body: { schedule } };
     },
   }),

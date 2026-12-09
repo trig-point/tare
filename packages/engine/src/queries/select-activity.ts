@@ -21,6 +21,7 @@ export type SelectActivityResult = {
   created_at: string;
   session_key: string | null;
   rotation_entry: string | null;
+  coach_proposal: string | null;
 };
 
 export function selectActivity(
@@ -53,6 +54,7 @@ function mapArrayToSelectActivityResult(data: any) {
     created_at: data[12],
     session_key: data[13],
     rotation_entry: data[14],
+    coach_proposal: data[15],
   };
   return result;
 }
