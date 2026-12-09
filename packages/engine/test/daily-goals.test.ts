@@ -39,6 +39,7 @@ test("daily goals judge each applied goal from stored data, for the caller only"
     }),
   );
   for (const [computed_at, protein_g] of [
+    ["2025-12-26T00:00:00.000Z", 200],
     ["2025-12-30T00:00:00.000Z", 150],
     ["2026-01-03T05:00:00.000Z", 40],
   ] as const)
@@ -66,6 +67,12 @@ test("daily goals judge each applied goal from stored data, for the caller only"
     ...{ kcal: 2100, protein_g: 100 },
     eaten_at: "2025-12-30T12:00:00.000Z",
   });
+  // 95% of the 200 g target is 190 g.
+  for (const [client_id, protein_g, eaten_at] of [
+    ["example-at-threshold", 190, "2025-12-27T12:00:00.000Z"],
+    ["example-under-threshold", 189.9, "2025-12-28T12:00:00.000Z"],
+  ] as const)
+    await food(client_id, { kcal: 1500, protein_g, eaten_at });
   await activity("2025-12-30", "walk");
   signal("2025-12-30", "water", 0, "agent");
   // The member's own entries on a day the admin left empty must not leak.
@@ -124,7 +131,11 @@ test("daily goals judge each applied goal from stored data, for the caller only"
         `${day.day} ${day.goals.map((goal) => `${goal.goal}=${goal.met}`).join(" ")}`,
     );
   };
-  assert.deepEqual(await read(admin, "2025-12-30/2026-01-04"), [
+  assert.deepEqual(await read(admin, "2025-12-27/2026-01-04"), [
+    // Exactly 95% of the 200 g target is met; 0.1 g under is not.
+    "2025-12-27 water=false protein=true kcal=true workout=false",
+    "2025-12-28 water=false protein=false kcal=true",
+    "2025-12-29 water=false protein=false kcal=false workout=false",
     // Over the kcal target and complete protein below it; a zero water row;
     // a walk counts on a planned cardio day.
     "2025-12-30 water=false protein=false kcal=false workout=true",
