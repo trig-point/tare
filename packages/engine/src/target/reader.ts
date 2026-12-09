@@ -2,11 +2,13 @@ import type { Database } from "better-sqlite3";
 import { z as zod } from "zod";
 import type { Person } from "../auth/middleware.ts";
 import type { Config } from "../config.ts";
+import { writeTransaction } from "../db.ts";
 import { localDay } from "../logging/day.ts";
 import { selectTargetResult } from "../queries/select-target-result.ts";
 import { activityBonus, bonusSchema } from "./activity-bonus.ts";
 import { adaptiveSchema, readAdaptive } from "./adaptive.ts";
 import { liveFormula } from "./live-formula.ts";
+import { recomputeTarget } from "./recompute.ts";
 
 export const targetSchema = zod.discriminatedUnion("status", [
   zod.strictObject({
@@ -40,7 +42,18 @@ export function readTarget(
   const formula = liveFormula(database, person, now);
   const adaptive = readAdaptive(database, person, now, config.tdee);
   if (formula.status !== "ready") return { status: formula.status, adaptive };
-  const stored = selectTargetResult(database, { user_id: person.id });
+  let stored = selectTargetResult(database, { user_id: person.id });
+  // A scan that arrived without a recompute (upgrade, future-dated scan) updates the stored target once.
+  if (
+    stored &&
+    stored.lean_scan_day !== formula.lean_scan_day &&
+    !database.inTransaction
+  ) {
+    writeTransaction(database, (scope) =>
+      recomputeTarget(scope, person, now, config.tdee, "profile"),
+    );
+    stored = selectTargetResult(database, { user_id: person.id });
+  }
   const base = stored?.kcal ?? formula.kcal;
   const today = localDay(
     now.toISOString(),

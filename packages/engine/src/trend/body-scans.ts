@@ -10,7 +10,7 @@ import {
 import { deleteBodyScan } from "../queries/body-scans/delete-body-scan.ts";
 import { insertBodyScan } from "../queries/body-scans/insert-body-scan.ts";
 import { selectBodyScans } from "../queries/body-scans/select-body-scans.ts";
-import { recomputeTarget } from "../target/recompute.ts";
+import { previousTarget, recomputeTarget } from "../target/recompute.ts";
 import type { BodyFatReading } from "./body-fat.ts";
 
 const percent = zod.number().min(0).max(100);
@@ -92,6 +92,7 @@ export const bodyScanOperations = [
       ) as { [key in OptionalField]: zod.output<typeof scanRow>[key] };
       const now = context.clock.now();
       const scan = writeTransaction(context.database, (scope) => {
+        const before = previousTarget(context.database, person, now);
         const saved = insertBodyScan(context.database, {
           ...input,
           ...filled,
@@ -99,7 +100,10 @@ export const bodyScanOperations = [
           created_at: now.toISOString(),
         });
         if (saved)
-          recomputeTarget(scope, person, now, context.config.tdee, "profile");
+          recomputeTarget(scope, person, now, context.config.tdee, "profile", {
+            before,
+            keepHistory: true,
+          });
         return saved;
       });
       if (!scan) throw new OperationError(409, "scan_exists");
@@ -134,19 +138,18 @@ export const bodyScanOperations = [
     output: zod.strictObject({ deleted: zod.literal(true), id: zod.number() }),
     handler(input, context) {
       const person = operationPerson(context);
+      const now = context.clock.now();
       const [removed] = writeTransaction(context.database, (scope) => {
+        const before = previousTarget(context.database, person, now);
         const deleted = deleteBodyScan(context.database, {
           id: input.id,
           user_id: person.id,
         });
         if (deleted.length)
-          recomputeTarget(
-            scope,
-            person,
-            context.clock.now(),
-            context.config.tdee,
-            "profile",
-          );
+          recomputeTarget(scope, person, now, context.config.tdee, "profile", {
+            before,
+            keepHistory: true,
+          });
         return deleted;
       });
       if (!removed) throw new OperationError(404, "not_found");
