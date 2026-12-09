@@ -15,6 +15,8 @@ export const targetSchema = zod.discriminatedUnion("status", [
     base_kcal: zod.number(),
     bonus: bonusSchema,
     protein_g: zod.number(),
+    protein_low_g: zod.number().nullable(),
+    lean_scan_day: zod.string().nullable(),
     trend_kg: zod.number(),
     basis: zod.enum(["weekly_adaptive", "weekly_formula", "live_formula"]),
     adaptive: adaptiveSchema,
@@ -52,6 +54,8 @@ export function readTarget(
     base_kcal: base,
     bonus,
     protein_g: stored?.protein_g ?? formula.protein_g,
+    protein_low_g: stored ? stored.protein_low_g : formula.protein_low_g,
+    lean_scan_day: stored ? stored.lean_scan_day : formula.lean_scan_day,
     trend_kg: formula.trend_kg,
     basis: stored
       ? stored.basis === "adaptive"

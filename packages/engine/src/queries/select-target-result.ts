@@ -10,6 +10,8 @@ export type SelectTargetResultResult = {
   trigger: string;
   kcal: number;
   protein_g: number;
+  protein_low_g: number | null;
+  lean_scan_day: string | null;
   basis: string;
   tdee_kcal: number | null;
   low_kcal: number | null;
@@ -21,7 +23,7 @@ export function selectTargetResult(
   params: SelectTargetResultParams,
 ): SelectTargetResultResult | null {
   const sql = `
-	SELECT id, computed_at, trigger, kcal, protein_g, basis, tdee_kcal, low_kcal, high_kcal
+	SELECT id, computed_at, trigger, kcal, protein_g, protein_low_g, lean_scan_day, basis, tdee_kcal, low_kcal, high_kcal
 	FROM target_results WHERE user_id = ?
 	ORDER BY computed_at DESC, id DESC LIMIT 1;
 	
@@ -38,10 +40,12 @@ function mapArrayToSelectTargetResultResult(data: any) {
     trigger: data[2],
     kcal: data[3],
     protein_g: data[4],
-    basis: data[5],
-    tdee_kcal: data[6],
-    low_kcal: data[7],
-    high_kcal: data[8],
+    protein_low_g: data[5],
+    lean_scan_day: data[6],
+    basis: data[7],
+    tdee_kcal: data[8],
+    low_kcal: data[9],
+    high_kcal: data[10],
   };
   return result;
 }

@@ -9,6 +9,7 @@ export type SelectTargetHistoryResult = {
   computed_at: string;
   kcal: number;
   protein_g: number;
+  protein_low_g: number | null;
 };
 
 export function selectTargetHistory(
@@ -16,7 +17,7 @@ export function selectTargetHistory(
   params: SelectTargetHistoryParams,
 ): SelectTargetHistoryResult[] {
   const sql = `
-	SELECT computed_at, kcal, protein_g FROM target_results
+	SELECT computed_at, kcal, protein_g, protein_low_g FROM target_results
 	WHERE user_id = ? AND computed_at < ?
 	ORDER BY computed_at, id;
 	
@@ -31,6 +32,7 @@ function mapArrayToSelectTargetHistoryResult(data: any) {
     computed_at: data[0],
     kcal: data[1],
     protein_g: data[2],
+    protein_low_g: data[3],
   };
   return result;
 }

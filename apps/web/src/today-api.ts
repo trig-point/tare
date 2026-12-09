@@ -84,6 +84,8 @@ export const targetSchema = z.discriminatedUnion("status", [
     base_kcal: z.number(),
     bonus: bonusSchema,
     protein_g: z.number(),
+    protein_low_g: z.number().nullable(),
+    lean_scan_day: z.string().nullable(),
     basis: z.enum(["weekly_adaptive", "weekly_formula", "live_formula"]),
     adaptive,
   }),

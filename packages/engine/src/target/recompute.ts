@@ -47,6 +47,8 @@ export function recomputeTarget(
     trigger,
     kcal,
     protein_g: formula.protein_g,
+    protein_low_g: formula.protein_low_g,
+    lean_scan_day: formula.lean_scan_day,
     basis: eligible ? "adaptive" : "formula",
     tdee_kcal: eligible ? adaptive.tdee_kcal : null,
     low_kcal: eligible ? adaptive.low_kcal : null,

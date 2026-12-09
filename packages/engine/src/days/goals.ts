@@ -33,7 +33,11 @@ const goalSchema = zod.strictObject({
 });
 type Goal = zod.infer<typeof goalSchema>;
 type Range = { from: string; to: string };
-type DayTarget = { kcal: number; protein_g: number } | null;
+type DayTarget = {
+  kcal: number;
+  protein_g: number;
+  protein_low_g: number | null;
+} | null;
 
 function daysIn({ from, to }: Range) {
   const days: string[] = [];
@@ -72,7 +76,11 @@ function dayTargets(
       { user_id: person.id, today: day },
       config,
     );
-    return { kcal: stored.kcal + bonus.kcal, protein_g: stored.protein_g };
+    return {
+      kcal: stored.kcal + bonus.kcal,
+      protein_g: stored.protein_g,
+      protein_low_g: stored.protein_low_g,
+    };
   };
 }
 
@@ -145,7 +153,9 @@ export function readDailyGoals(
     const totals = ledgerTotals(entries);
     if (target) {
       const protein = totals.protein_g.known_subtotal;
-      const proteinMet = protein >= target.protein_g * proteinGoalShare;
+      const proteinMet =
+        protein >=
+        (target.protein_low_g ?? target.protein_g * proteinGoalShare);
       // An entry missing a nutrient leaves a total short of its threshold unjudged.
       if (proteinMet || totals.protein_g.complete)
         goals.push({
@@ -189,7 +199,7 @@ export const goalOperations = [
     admin: false,
     name: "read_daily_goals",
     description:
-      "For each day from from to to (at most 400 days, ending today or earlier), the daily goals that applied and whether each was met: water logged, each scheduled medication taken, protein at or above 95% of target, kcal at or under target, workout on a scheduled workout day. A goal that cannot be judged is left out.",
+      "For each day from from to to (at most 400 days, ending today or earlier), the daily goals that applied and whether each was met: water logged, each scheduled medication taken, protein at or above 95% of target (the low end of the protein range when a body scan sets one), kcal at or under target, workout on a scheduled workout day. A goal that cannot be judged is left out.",
     method: "GET",
     path: "/api/daily-goals/:from/:to",
     input: zod

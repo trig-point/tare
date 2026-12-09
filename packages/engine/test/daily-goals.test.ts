@@ -38,14 +38,16 @@ test("daily goals judge each applied goal from stored data, for the caller only"
       ],
     }),
   );
-  for (const [computed_at, protein_g] of [
-    ["2025-12-26T00:00:00.000Z", 200],
-    ["2025-12-30T00:00:00.000Z", 150],
-    ["2026-01-03T05:00:00.000Z", 40],
+  // The last target has a scan range: 50 g meets its low end, not 95% of 60 g.
+  for (const [computed_at, protein_g, protein_low_g] of [
+    ["2025-12-26T00:00:00.000Z", 200, null],
+    ["2025-12-30T00:00:00.000Z", 150, null],
+    ["2026-01-03T05:00:00.000Z", 60, 50],
   ] as const)
     insertTargetResult(database, {
       ...{ user_id: admin.user.id, computed_at, kcal: 2000, protein_g },
-      ...{ trigger: "weekly", basis: "formula" },
+      ...{ trigger: "weekly", basis: "formula", protein_low_g },
+      ...{ lean_scan_day: protein_low_g && "2025-11-20" },
       ...{ tdee_kcal: null, low_kcal: null, high_kcal: null },
     });
   const food = (
