@@ -132,12 +132,16 @@ export function opensShort(movement: PlannedMovement) {
 const amount = String.raw`\d+(?:\.\d+)?`;
 const perPerson = String.raw`(?:per\s+(?:hand|side)|each(?:\s+hand)?|\/\s*hand)`;
 const plannedLoad = new RegExp(
-  `^(?:(pin)\\s*(${amount})(?:\\s*each)?|(${amount})\\s*(?:(kgs?|lbs?)(?:\\s*${perPerson})?|(pin))?)$`,
+  `^(?:(pin(?:ned)?)\\s*(${amount})(?:\\s*each)?|(${amount})\\s*(?:(kgs?|lbs?)(?:\\s*${perPerson})?|(pin))?)$`,
   "i",
 );
-const namedUnit = /(?<!\p{L})(?:kgs?|lbs?|pin)(?!\p{L})/giu;
+const namedUnit = /(?<!\p{L})(?:kgs?|lbs?|pin(?:ned)?)(?!\p{L})/giu;
 
-const singularUnit = (unit: string) => unit.toLowerCase().replace(/s$/, "");
+const singularUnit = (unit: string) =>
+  unit
+    .toLowerCase()
+    .replace(/^pinned$/, "pin")
+    .replace(/s$/, "");
 
 function readLoad(text: string | undefined) {
   const trimmed = text?.trim() ?? "";
@@ -147,7 +151,10 @@ function readLoad(text: string | undefined) {
   if (load) return { load, unit: unit ? singularUnit(unit) : undefined };
   // An unreadable load still keeps the one unit it names.
   const named = new Set((trimmed.match(namedUnit) ?? []).map(singularUnit));
-  return named.size === 1 ? { load: "", unit: [...named][0] } : null;
+  // A weight unit outranks "pin" in the same text.
+  const weights = [...named].filter((unit) => unit !== "pin");
+  const units = weights.length ? weights : [...named];
+  return units.length === 1 ? { load: "", unit: units[0] } : null;
 }
 
 // The schedule asks the owner to find the load: a bare pin or "find in-session", with no number.
@@ -213,6 +220,11 @@ export function prescribedSet(
     logged && (!plannedUnit || logged.unit === plannedUnit)
       ? { load: logged.load, unit: logged.unit ?? plannedUnit }
       : planned;
+  // A cable logged in pin steps stays pin when the load text names no unit.
+  const keepsPin = !movement.load?.match(namedUnit);
+  const unit =
+    load?.unit ??
+    (keepsPin && loggedLoad(movement)?.unit === "pin" ? "pin" : undefined);
   return {
     ...blankSet(),
     exercise:
@@ -224,7 +236,7 @@ export function prescribedSet(
             .trimEnd()}…`,
     reps: /^\d+$/.test(movement.reps.trim()) ? movement.reps.trim() : "",
     load: load?.load ?? "",
-    load_unit: load?.unit ? loadUnit(load.unit) : fallbackUnit,
+    load_unit: unit ? loadUnit(unit) : fallbackUnit,
   };
 }
 

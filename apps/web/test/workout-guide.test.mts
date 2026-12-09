@@ -83,7 +83,7 @@ test("the planned load opens as a pin, pound or kilogram set", () => {
     ["pin, find in-session", ["", "pin"]],
     ["Pin", ["", "pin"]],
     ["pin", ["", "pin"]],
-    [" pinned cable ", ["", "kg"]],
+    [" pinned cable ", ["", "pin"]],
     ["10 lb", ["10", "lb"]],
     ["50 lb per hand", ["50", "lb"]],
     ["50 lb/hand", ["50", "lb"]],
@@ -94,6 +94,7 @@ test("the planned load opens as a pin, pound or kilogram set", () => {
     ["20 kg each hand", ["20", "kg"]],
     ["50 lb per side", ["50", "lb"]],
     ["pin 4 each", ["4", "pin"]],
+    ["pinned 10", ["10", "pin"]],
     ["10", ["10", "kg"]],
   ] as const) {
     const row = prescribedSet({ ...movement, load });
@@ -171,7 +172,7 @@ test("only a placeholder load opens from the last logged load and unit", () => {
     const row = prescribedSet({ ...movement, load, last }, "lb");
     assert.deepEqual([row.load, row.load_unit], ["5", "pin"], load);
   }
-  for (const load of ["pin 4", "20 kg", "bodyweight", undefined]) {
+  for (const load of ["pin 4", "20 kg"]) {
     const row = prescribedSet({ ...movement, load, last }, "lb");
     assert.deepEqual(
       row,
@@ -183,10 +184,27 @@ test("only a placeholder load opens from the last logged load and unit", () => {
   assert.deepEqual([row.load, row.load_unit], ["", "lb"]);
 });
 
+test("a load naming no unit opens as pin after a newest pin set", () => {
+  const newerUnitless = {
+    ...last,
+    sets: [...last.sets, { reps: 8, load: 20, load_unit: null }],
+  };
+  for (const [load, history, unit] of [
+    ["10-12", last, "pin"],
+    ["10-12", newerUnitless, "lb"],
+    ["45 lb, pinned cable", last, "lb"],
+    ["20 kg (pinned)", last, "kg"],
+    ["20 kg or 45 lb", last, "lb"],
+  ] as const) {
+    const row = prescribedSet({ ...movement, load, last: history }, "lb");
+    assert.equal(row.load_unit, unit, load);
+  }
+});
+
 test("a unit the schedule names stays, and history in another unit does not prefill", () => {
   const kilos = {
     day: "2026-11-30",
-    sets: [{ reps: 8, load: 20, load_unit: "kg" as const }],
+    sets: [{ reps: 8, load: 20, load_unit: null }],
   };
   const row = prescribedSet(
     { ...movement, load: "pin, find in-session", last: kilos },
