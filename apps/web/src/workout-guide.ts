@@ -132,7 +132,7 @@ export function opensShort(movement: PlannedMovement) {
 const amount = String.raw`\d+(?:\.\d+)?`;
 const perPerson = String.raw`(?:per\s+(?:hand|side)|each(?:\s+hand)?|\/\s*hand)`;
 const plannedLoad = new RegExp(
-  `^(?:(pin)\\s*(${amount})(?:\\s*each)?|(${amount})\\s*(?:(kgs?|lbs?)(?:\\s*${perPerson})?|(pin))?)$`,
+  `^(?:(pin(?:ned)?)\\s*(${amount})(?:\\s*each)?|(${amount})\\s*(?:(kgs?|lbs?)(?:\\s*${perPerson})?|(pin))?)$`,
   "i",
 );
 const namedUnit = /(?<!\p{L})(?:kgs?|lbs?|pin(?:ned)?)(?!\p{L})/giu;
@@ -151,7 +151,10 @@ function readLoad(text: string | undefined) {
   if (load) return { load, unit: unit ? singularUnit(unit) : undefined };
   // An unreadable load still keeps the one unit it names.
   const named = new Set((trimmed.match(namedUnit) ?? []).map(singularUnit));
-  return named.size === 1 ? { load: "", unit: [...named][0] } : null;
+  // A weight unit outranks "pin" in the same text.
+  const weights = [...named].filter((unit) => unit !== "pin");
+  const units = weights.length ? weights : [...named];
+  return units.length === 1 ? { load: "", unit: units[0] } : null;
 }
 
 // The schedule asks the owner to find the load: a bare pin or "find in-session", with no number.
@@ -167,12 +170,6 @@ function isPlaceholderLoad(text: string | undefined) {
 function loggedLoad(movement: PlannedMovement) {
   const logged = movement.last?.sets.findLast((set) => set.load !== null);
   return logged ? { load: String(logged.load), unit: logged.load_unit } : null;
-}
-
-/** A cable stack logged in pin steps stays pin when the schedule names no unit. */
-function lastUsedPin(movement: PlannedMovement) {
-  const unit = movement.last?.sets.findLast((set) => set.load_unit !== null);
-  return unit?.load_unit === "pin";
 }
 
 export function lastSetsText(movement: PlannedMovement) {
@@ -223,7 +220,11 @@ export function prescribedSet(
     logged && (!plannedUnit || logged.unit === plannedUnit)
       ? { load: logged.load, unit: logged.unit ?? plannedUnit }
       : planned;
-  const unit = load?.unit ?? (lastUsedPin(movement) ? "pin" : undefined);
+  // A cable logged in pin steps stays pin when the load text names no unit.
+  const keepsPin = !movement.load?.match(namedUnit);
+  const unit =
+    load?.unit ??
+    (keepsPin && loggedLoad(movement)?.unit === "pin" ? "pin" : undefined);
   return {
     ...blankSet(),
     exercise:
