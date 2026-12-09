@@ -208,14 +208,22 @@ test("the shell table scopes records and preserves rejected entries and warnings
     storage_warning: true,
     channel_error: false,
   };
-  for (const [outcome, cached, online, screen, status, link] of [
-    ["offline", true, false, "app", "Offline", false],
-    ["offline", false, false, "offline", "Offline", false],
-    ["retry", true, true, "app", "Couldn’t sync", false],
-    ["retry", false, true, "outage", "Couldn’t sync", false],
-    ["sign_in_needed", true, true, "app", "Sign in needed", true],
-    ["sign_in_needed", false, true, "sign_in_needed", "Sign in needed", true],
-    ["signed_out", false, true, "signed_out", "Signed out", false],
+  for (const [outcome, cached, online, screen, status, link, prompt] of [
+    ["offline", true, false, "app", "Offline", false, false],
+    ["offline", false, false, "offline", "Offline", false, false],
+    ["retry", true, true, "app", "Couldn’t sync", false, false],
+    ["retry", false, true, "outage", "Couldn’t sync", false, false],
+    ["sign_in_needed", true, true, "app", "Sign in needed", true, true],
+    [
+      "sign_in_needed",
+      false,
+      true,
+      "sign_in_needed",
+      "Sign in needed",
+      true,
+      false,
+    ],
+    ["signed_out", false, true, "signed_out", "Signed out", false, false],
   ] as const) {
     const snapshot = {
       ...base,
@@ -227,8 +235,8 @@ test("the shell table scopes records and preserves rejected entries and warnings
       online,
     );
     assert.deepEqual(
-      [view.screen, view.status, view.signIn],
-      [screen, status, link],
+      [view.screen, view.status, view.signIn, view.signInPrompt],
+      [screen, status, link, prompt],
     );
     assert.equal(view.records.length, cached ? 1 : 0);
   }

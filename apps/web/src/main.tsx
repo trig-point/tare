@@ -235,12 +235,23 @@ function SessionHome({
       {view.rejected > 0 && view.status !== `${view.rejected} rejected` && (
         <span>{view.rejected} rejected</span>
       )}
-      {view.signIn && <a href="/api/sign-in">Sign in</a>}
+      {view.signIn && !view.signInPrompt && <a href="/api/sign-in">Sign in</a>}
     </output>
   );
   return (
     <section className="app-shell">
       {statusSlot ? createPortal(status, statusSlot) : status}
+      {view.signInPrompt && (
+        <div
+          role="alert"
+          className="mx-4 my-3 flex items-center justify-between gap-3 rounded-md border border-needs-human p-3"
+        >
+          <span className="font-medium">Sign in needed</span>
+          <Button asChild>
+            <a href="/api/sign-in">Sign in</a>
+          </Button>
+        </div>
+      )}
       {view.storageWarning && <p>Storage may be cleared</p>}
       {view.foodNameTaken && (
         <output className="block px-4 text-sm text-ink-2">
