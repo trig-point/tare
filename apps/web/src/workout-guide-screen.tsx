@@ -29,6 +29,7 @@ import {
   guideChoices,
   guideClientId,
   guideRestAfterSave,
+  lastSetsText,
   movementBlocks,
   newGuideSet,
   opensShort,
@@ -573,6 +574,7 @@ function Movement({
 }) {
   const card = movement.card;
   const rest = card?.rest_seconds ?? DEFAULT_REST_SECONDS;
+  const lastText = lastSetsText(movement);
   return (
     <section className="guide-movement">
       <h3>{movement.name}</h3>
@@ -580,6 +582,7 @@ function Movement({
         {movement.sets} × {movement.reps}
         {movement.load && ` · ${movement.load}`}
       </p>
+      {lastText && <p className="body-note">{lastText}</p>}
       {card && (
         <>
           {(card.equipment || showRest) && (

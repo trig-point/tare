@@ -117,10 +117,10 @@ test("today gives a scheduled movement with a library match its card, and one wi
   const row = await call("POST", "/api/movements", { name: accented.name });
   const { today } = await call("GET", "/api/workout-schedule/today");
   assert.deepEqual(today.movements, [
-    { ...legs.movements[0], card: movement },
-    { ...unknown, card: null },
-    { ...accented, card: row.movement },
-    { ...lowerAccented, card: null },
+    { ...legs.movements[0], card: movement, last: null },
+    { ...unknown, card: null, last: null },
+    { ...accented, card: row.movement, last: null },
+    { ...lowerAccented, card: null, last: null },
   ]);
 });
 
