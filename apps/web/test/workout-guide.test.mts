@@ -682,4 +682,10 @@ test("the finish view and the reopened guide share one proposal that Approve set
   assert.match(view(settled), /Approved/);
   assert.doesNotMatch(view(settled), /<button/);
   assert.equal((await readScheduledWorkout())?.movements[0]?.load, "22.5 kg");
+  const later = await saveGuideSet(
+    scheduled,
+    { ...saved, proposal: settled },
+    newGuideSet(topSet),
+  );
+  assert.equal(later.activity.proposal?.status, "approved");
 });

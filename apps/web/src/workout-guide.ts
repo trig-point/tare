@@ -388,9 +388,16 @@ export async function saveGuideSet(
         set: change.set,
       }),
     );
-  // Any set write voids a pending proposal on the server.
-  const { proposal: _voided, ...kept } = activity;
-  return { activity: { ...kept, sets }, saved: set !== null };
+  // A set write voids only a pending proposal on the server.
+  const { proposal, ...kept } = activity;
+  return {
+    activity: {
+      ...kept,
+      ...(proposal && proposal.status !== "pending" ? { proposal } : {}),
+      sets,
+    },
+    saved: set !== null,
+  };
 }
 
 const proposalResult = z.object({ proposal: proposalSchema.nullable() });

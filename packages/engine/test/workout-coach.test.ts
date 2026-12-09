@@ -214,6 +214,11 @@ test("Rules by shape: steps, qualifiers, guards, placeholders and unreadable tex
       ["add", "22.5 kg", /3 sets hit 10 reps/],
     ],
     [
+      movement("Above plan"),
+      hits("Above plan", 3, 10, 25),
+      ["add", "27.5 kg", /hit 10 reps at 25 kg/],
+    ],
+    [
       movement("Per hand", { sets: 2, reps: "6-8", load: "40 lb per hand" }),
       Array.from({ length: 2 }, () =>
         logged("Per hand", 8, 40, { load_unit: "lb" }),

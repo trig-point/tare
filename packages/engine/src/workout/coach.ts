@@ -122,11 +122,13 @@ function lineFor(
     return hold(`A set was below RIR ${rir}`);
   if (planned.note && noteGuard.test(planned.note))
     return hold(`Note says "${planned.note}"`);
+  // The owner often lifts above plan; step from the lowest load used so the proposal never drops below plan.
+  const lowest = Math.min(...working.map((set) => set.load ?? load.amount));
   return {
     ...base,
     action: "add",
-    to: load.withAmount(load.amount + unitSteps[load.unit]),
-    reason: `${working.length} sets hit ${top} reps at ${text}`,
+    to: load.withAmount(lowest + unitSteps[load.unit]),
+    reason: `${working.length} sets hit ${top} reps at ${lowest === load.amount ? text : `${plain(lowest)} ${load.unit}`}`,
   };
 }
 
