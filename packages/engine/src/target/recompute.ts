@@ -50,11 +50,7 @@ export function recomputeTarget(
           10,
       ) * 10
     : formula.kcal;
-  if (
-    kcal !== previous.kcal ||
-    formula.protein_g !== previous.protein_g ||
-    formula.protein_low_g !== previous.protein_low_g
-  )
+  if (kcal !== previous.kcal || formula.protein_g !== previous.protein_g)
     insertTargetNotice(database, {
       user_id: person.id,
       created_at: now.toISOString(),

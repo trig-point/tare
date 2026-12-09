@@ -84,4 +84,17 @@ test("a first scan on a live formula target writes a change notice", async (cont
     [target_notice.old_protein_g, target_notice.new_protein_g],
     [128, 163],
   );
+  assert.notEqual(target_notice.old_kcal, target_notice.new_kcal);
+});
+
+test("a scan that changes only the low end writes no change notice", async (context) => {
+  const { database, admin, send } = await setup(context);
+  seed(database, admin.user.id);
+  await send("/api/profile", "POST", profile);
+  const notices = () =>
+    database.prepare("SELECT count(*) AS total FROM target_notices").get();
+  const before = notices();
+  // 2.2 x 50 kg lean is under 128 g, so the high end and the adaptive kcal stay.
+  await send("/api/body-scans", "POST", { ...scan, lean_mass_kg: 50 });
+  assert.deepEqual(notices(), before);
 });
