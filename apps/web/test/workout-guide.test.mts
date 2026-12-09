@@ -83,7 +83,7 @@ test("the planned load opens as a pin, pound or kilogram set", () => {
     ["pin, find in-session", ["", "pin"]],
     ["Pin", ["", "pin"]],
     ["pin", ["", "pin"]],
-    [" pinned cable ", ["", "kg"]],
+    [" pinned cable ", ["", "pin"]],
     ["10 lb", ["10", "lb"]],
     ["50 lb per hand", ["50", "lb"]],
     ["50 lb/hand", ["50", "lb"]],
