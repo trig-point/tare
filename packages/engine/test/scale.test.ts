@@ -882,3 +882,51 @@ test("MQTT logs and leaves deliveries skipped during shutdown unacknowledged", a
   assert.deepEqual(handled, []);
   assert.deepEqual(sentAcks, []);
 });
+
+const REFERENCE =
+  "INSERT INTO weights (user_id, client_id, measured_at, day, weight_kg, body_fat_pct, source, created_at) VALUES (1, 'example-reference', '2026-03-01T07:00:00.000Z', '2026-03-01', 72, @bodyFat, 'manual', '2026-03-01T07:00:00.000Z')";
+const feed = (bodyFatPercent: number) =>
+  fixture("2026-03-02T07:00:00Z", 72.2, { bodyFatPercent });
+
+test("a feed body fat 12 points off the newest other reading is stored without it", async () => {
+  const scale = setup();
+  scale.database.prepare(REFERENCE).run({ bodyFat: 26.8 });
+  assert.equal(await scale.send(feed(39.25)), "logged");
+  assert.deepEqual(scale.weights().at(-1), [1, 72.2, null, "scale"]);
+  assert.deepEqual(scale.logs, ["scale_body_fat_dropped gap 12"]);
+});
+
+test("a feed body fat within 5 points keeps it, including exactly 5", async () => {
+  const scale = setup();
+  scale.database.prepare(REFERENCE).run({ bodyFat: 27.2 });
+  assert.equal(await scale.send(feed(32.2)), "logged");
+  assert.deepEqual(scale.weights().at(-1), [1, 72.2, 32.2, "scale"]);
+  assert.deepEqual(scale.logs, []);
+});
+
+test("the newest measured_at is the reference even when an older reading has a later stored day", async () => {
+  const scale = setup();
+  scale.database.exec(`INSERT INTO weights
+    (user_id, client_id, measured_at, day, weight_kg, body_fat_pct, source, created_at) VALUES
+    (1, 'example-old', '2026-02-28T20:00:00.000Z', '2026-03-01', 72, 39, 'manual', '2026-02-28T20:00:00.000Z'),
+    (1, 'example-new', '2026-03-01T01:00:00.000Z', '2026-02-28', 72, 26.8, 'manual', '2026-03-01T01:00:00.000Z')`);
+  assert.equal(await scale.send(feed(39.25)), "logged");
+  assert.deepEqual(scale.weights().at(-1), [1, 72.2, null, "scale"]);
+});
+
+test("a newer body scan outranks an older manual reading as the reference", async () => {
+  const scale = setup();
+  scale.database.prepare(REFERENCE).run({ bodyFat: 39 });
+  scale.database.exec(`INSERT INTO body_scans
+    (user_id, day, method, total_mass_kg, body_fat_pct, fat_mass_kg, lean_mass_kg, bone_mineral_kg, created_at)
+    VALUES (1, '2026-03-02', 'dexa', 72, 25.7, 18.5, 52, 3, '2026-03-02T06:00:00.000Z')`);
+  assert.equal(await scale.send(feed(39.25)), "logged");
+  assert.deepEqual(scale.weights().at(-1), [1, 72.2, null, "scale"]);
+});
+
+test("a feed body fat with no earlier non-feed reading keeps it", async () => {
+  const scale = setup();
+  assert.equal(await scale.send(feed(39.25)), "logged");
+  assert.deepEqual(scale.weights(), [[1, 72.2, 39.25, "scale"]]);
+  assert.deepEqual(scale.logs, []);
+});
