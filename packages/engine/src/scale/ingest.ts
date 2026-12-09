@@ -118,15 +118,12 @@ function logScaleWeight(
   const reference = selectReferenceBodyFat(scopeDatabase(scope), {
     user_id: person.id,
   });
-  const { bodyFatPercent, dropped } = guardBodyFat(
+  const { bodyFatPercent, droppedGap } = guardBodyFat(
     reading.body_fat_pct,
     reference?.body_fat_pct ?? null,
   );
-  if (dropped)
-    log(
-      "scale_body_fat_dropped",
-      `user ${person.id} feed ${reading.body_fat_pct} reference ${reference?.body_fat_pct}`,
-    );
+  if (droppedGap !== null)
+    log("scale_body_fat_dropped", `gap ${Math.round(droppedGap)}`);
   return insertWeight(
     scope,
     person,

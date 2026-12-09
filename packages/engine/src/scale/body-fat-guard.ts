@@ -6,9 +6,10 @@ export function guardBodyFat(
   referencePercent: number | null,
 ) {
   if (feedPercent === null || referencePercent === null)
-    return { bodyFatPercent: feedPercent, dropped: false };
+    return { bodyFatPercent: feedPercent, droppedGap: null };
   // Rounded so a gap of exactly 5 points is not pushed over by float noise.
   const gap = Math.round(Math.abs(feedPercent - referencePercent) * 100) / 100;
-  const dropped = gap > MAX_BODY_FAT_GAP_POINTS;
-  return { bodyFatPercent: dropped ? null : feedPercent, dropped };
+  if (gap <= MAX_BODY_FAT_GAP_POINTS)
+    return { bodyFatPercent: feedPercent, droppedGap: null };
+  return { bodyFatPercent: null, droppedGap: gap };
 }
