@@ -299,10 +299,26 @@ export function guideRestAfterSave(
 }
 
 const setsSchema = z.array(activitySetSchema);
+const proposalSchema = z.object({
+  status: z.enum(["pending", "approved", "dismissed"]),
+  lines: z.array(
+    z.object({
+      movement: z.string(),
+      action: z.enum(["add", "hold", "fill"]),
+      from: z.string().nullable(),
+      to: z.string().nullable(),
+      reason: z.string(),
+      note: z.string().nullable(),
+      rir: z.number().nullable(),
+    }),
+  ),
+});
+export type CoachProposal = z.infer<typeof proposalSchema>;
 const activitySchema = z.object({
   id: z.number(),
   client_id: z.string().nullable(),
   sets: setsSchema,
+  proposal: proposalSchema.nullish(),
 });
 export type SavedWorkout = z.infer<typeof activitySchema>;
 
@@ -372,7 +388,35 @@ export async function saveGuideSet(
         set: change.set,
       }),
     );
-  return { activity: { ...activity, sets }, saved: set !== null };
+  // Any set write voids a pending proposal on the server.
+  const { proposal: _voided, ...kept } = activity;
+  return { activity: { ...kept, sets }, saved: set !== null };
+}
+
+const proposalResult = z.object({ proposal: proposalSchema.nullable() });
+
+export async function proposeGuide(activity: SavedWorkout) {
+  return proposalResult.parse(
+    await post("/api/activities/coach/propose", { id: activity.id }),
+  ).proposal;
+}
+
+export async function decideGuide(
+  activity: SavedWorkout,
+  decision: "approve" | "dismiss",
+) {
+  return proposalResult.extend({ proposal: proposalSchema }).parse(
+    await post("/api/activities/coach/decision", {
+      id: activity.id,
+      decision,
+    }),
+  ).proposal;
+}
+
+export function proposalChange(line: CoachProposal["lines"][number]) {
+  return line.action === "hold" || !line.to
+    ? "Hold"
+    : `${line.from ?? "No load"} → ${line.to}`;
 }
 
 export async function undoGuideSet(

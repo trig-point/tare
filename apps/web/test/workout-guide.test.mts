@@ -14,6 +14,7 @@ import { setInput, setRow } from "../src/health-api.ts";
 import { scheduledWorkoutKey } from "../src/today-api.ts";
 import {
   closeStaleGuide,
+  decideGuide,
   followSet,
   guideChoices,
   guideRestAfterSave,
@@ -24,11 +25,13 @@ import {
   opensShort,
   pendingGuideAction,
   prescribedSet,
+  proposeGuide,
   readGuideActivity,
   readScheduledWorkout,
   readSelectedWorkout,
   restEnd,
   restSeconds,
+  type SavedWorkout,
   type ScheduledWorkout,
   saveGuideSet,
   sessionLoadUnit,
@@ -46,7 +49,7 @@ import {
 } from "../src/workout-guide-state.ts";
 import "./tsx.mts";
 
-const { GuideTile, WorkoutGuideEntry } = await import(
+const { GuideTile, ProposalView, WorkoutGuideEntry } = await import(
   "../src/workout-guide-screen.tsx"
 );
 
@@ -639,4 +642,44 @@ test("a same-day stale workout is treated as absent without retrying", async (co
   assert.equal(selected, null);
   assert.equal(retryDecisions, 0);
   assert.equal(fetch.mock.callCount(), 1);
+});
+
+test("the finish view and the reopened guide share one proposal that Approve settles", async (context) => {
+  const { admin } = await twoUsers(context, "fallback");
+  context.mock.method(globalThis, "fetch", (path: string, init: RequestInit) =>
+    admin.request(path, init),
+  );
+  const stored = await admin.request("/api/workout-schedule", {
+    method: "POST",
+    body: JSON.stringify(exampleSchedule()),
+  });
+  assert.equal(stored.status, 200);
+  const scheduled = await readScheduledWorkout();
+  const [press] = scheduled?.movements ?? [];
+  assert.ok(scheduled && press);
+  const topSet = setInput({ ...prescribedSet(press), reps: "10" });
+  let saved: SavedWorkout | null = null;
+  for (let count = 0; count < 3; count++)
+    saved = (await saveGuideSet(scheduled, saved, newGuideSet(topSet)))
+      .activity;
+  assert.ok(saved);
+  const proposal = await proposeGuide(saved);
+  assert.equal(proposal?.status, "pending");
+  assert.deepEqual((await readGuideActivity(scheduled))?.proposal, proposal);
+  const view = (shown: NonNullable<typeof proposal>) =>
+    renderToStaticMarkup(
+      createElement(ProposalView, {
+        proposal: shown,
+        busy: false,
+        notice: null,
+        decide: () => {},
+      }),
+    ).replaceAll("<!-- -->", "");
+  assert.ok(proposal);
+  assert.match(view(proposal), /Example press<\/strong> 20 kg → 22\.5 kg/);
+  assert.match(view(proposal), /Approve/);
+  const settled = await decideGuide(saved, "approve");
+  assert.match(view(settled), /Approved/);
+  assert.doesNotMatch(view(settled), /<button/);
+  assert.equal((await readScheduledWorkout())?.movements[0]?.load, "22.5 kg");
 });

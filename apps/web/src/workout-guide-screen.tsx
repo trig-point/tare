@@ -22,8 +22,10 @@ import {
 } from "./shared/ui/index.ts";
 import { scheduledWorkoutKey } from "./today-api.ts";
 import {
+  type CoachProposal,
   closeStaleGuide,
   DEFAULT_REST_SECONDS,
+  decideGuide,
   discardGuide,
   followSet,
   guideChoices,
@@ -36,6 +38,8 @@ import {
   type PlannedMovement,
   pendingGuideAction,
   prescribedSet,
+  proposalChange,
+  proposeGuide,
   RIR_CHOICES,
   readGuideActivity,
   readScheduledWorkout,
@@ -341,7 +345,45 @@ function GuideSession({
       }
     },
   });
-  const busy = save.isPending || discard.isPending;
+  const [finished, setFinished] = useState(false);
+  const propose = useMutation({
+    scope,
+    networkMode: "always",
+    mutationFn: async (current: SavedWorkout) => ({
+      current,
+      proposal: await proposeGuide(current),
+    }),
+    onSuccess: ({ current, proposal }) => {
+      if (proposal?.status !== "pending") {
+        finish();
+        void refresh();
+        return;
+      }
+      client.setQueryData(queryKey, { ...current, proposal });
+      setFinished(true);
+    },
+    onError: () => {
+      finish();
+      void refresh();
+    },
+  });
+  const decide = useMutation({
+    scope,
+    networkMode: "always",
+    mutationFn: (choice: { current: SavedWorkout; approve: boolean }) =>
+      decideGuide(choice.current, choice.approve ? "approve" : "dismiss"),
+    onSuccess: async (proposal, { current, approve }) => {
+      client.setQueryData(queryKey, { ...current, proposal });
+      if (!approve) return;
+      await client.invalidateQueries({ queryKey: ["selected-guide", person] });
+      await refresh();
+    },
+  });
+  const busy =
+    save.isPending ||
+    discard.isPending ||
+    propose.isPending ||
+    decide.isPending;
   useEffect(() => {
     const update = () => {
       if (document.visibilityState === "visible" && !busy && online)
@@ -457,6 +499,21 @@ function GuideSession({
         {guide?.rest != null && <RestTimer key={guide.rest} end={guide.rest} />}
       </header>
       <div className="guide-movements">
+        {saved?.proposal && (
+          <ProposalView
+            proposal={saved.proposal}
+            busy={busy || !online}
+            notice={
+              decide.error instanceof ApiError &&
+              decide.error.code === "proposal_stale"
+                ? "Plan changed"
+                : decide.isError
+                  ? "Not saved"
+                  : null
+            }
+            decide={(approve) => decide.mutate({ current: saved, approve })}
+          />
+        )}
         {online && activity.isError && (
           <Button variant="outline" onClick={() => void refetch()}>
             Retry loading workout
@@ -464,26 +521,37 @@ function GuideSession({
         )}
         {!online && <p className="body-note">Offline</p>}
         {message && <p role="alert">{message}</p>}
-        {movementBlocks(workout.movements).map((block) => {
-          const movements = block.map(({ movement, startsRest }) =>
-            renderMovement(movement, startsRest),
-          );
-          return movements.length > 1 ? (
-            <section
-              key={movements[0]?.key}
-              className="guide-superset"
-              aria-label={`Superset: ${block.map(({ movement }) => movement.name).join(" + ")}`}
-            >
-              {movements}
-            </section>
-          ) : (
-            movements[0]
-          );
-        })}
+        {!finished &&
+          movementBlocks(workout.movements).map((block) => {
+            const movements = block.map(({ movement, startsRest }) =>
+              renderMovement(movement, startsRest),
+            );
+            return movements.length > 1 ? (
+              <section
+                key={movements[0]?.key}
+                className="guide-superset"
+                aria-label={`Superset: ${block.map(({ movement }) => movement.name).join(" + ")}`}
+              >
+                {movements}
+              </section>
+            ) : (
+              movements[0]
+            );
+          })}
       </div>
       <footer className="guide-actions">
         {discard.isError && <p role="alert">Couldn’t discard workout</p>}
-        {confirm !== null ? (
+        {finished ? (
+          <Button
+            disabled={busy}
+            onClick={() => {
+              finish();
+              void refresh();
+            }}
+          >
+            Close
+          </Button>
+        ) : confirm !== null ? (
           <>
             <p className="body-note">Delete saved workout?</p>
             <Button
@@ -520,8 +588,11 @@ function GuideSession({
             <Button
               disabled={busy || failed !== null}
               onClick={() => {
-                finish();
-                void refresh();
+                if (online && saved?.sets.length) propose.mutate(saved);
+                else {
+                  finish();
+                  void refresh();
+                }
               }}
             >
               Finish
@@ -532,6 +603,54 @@ function GuideSession({
     </DialogContent>
   );
 }
+export function ProposalView({
+  proposal,
+  busy,
+  notice,
+  decide,
+}: {
+  proposal: CoachProposal;
+  busy: boolean;
+  notice: string | null;
+  decide: (approve: boolean) => void;
+}) {
+  return (
+    <section className="guide-proposal" aria-label="Next session">
+      <h3>Next session</h3>
+      <ul>
+        {proposal.lines.map((line) => (
+          <li key={line.movement}>
+            <strong>{line.movement}</strong> {proposalChange(line)}
+            <span className="body-note">
+              {line.reason}
+              {line.rir !== null && ` · RIR ${line.rir}`}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {proposal.status === "pending" ? (
+        <div className="guide-actions">
+          {notice && <p role="alert">{notice}</p>}
+          <Button
+            variant="outline"
+            disabled={busy}
+            onClick={() => decide(false)}
+          >
+            Dismiss
+          </Button>
+          <Button disabled={busy} onClick={() => decide(true)}>
+            Approve
+          </Button>
+        </div>
+      ) : (
+        <p className="body-note">
+          {proposal.status === "approved" ? "Approved" : "Dismissed"}
+        </p>
+      )}
+    </section>
+  );
+}
+
 function RestTimer({ end }: { end: number }) {
   const [remaining, setRemaining] = useState(() => restSeconds(end, Date.now));
   const done = remaining === 0;
