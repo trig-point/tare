@@ -56,6 +56,7 @@ test("formula constants, rounding and non-decreasing weight and activity targets
       resting_kcal,
       kcal,
       protein_g,
+      protein_low_g: null,
     });
   for (const changes of [
     [60, 70, 80, 90, 100].map((trendKg) => ({ trendKg })),
@@ -76,6 +77,18 @@ test("formula constants, rounding and non-decreasing weight and activity targets
     ["1984-02-29", "2025-03-01", 41],
   ] as const)
     assert.equal(ageYears(birth, today), expected);
+});
+
+test("lean mass sets resting energy and a protein range", () => {
+  // 370 + 21.6 x 73.9 = 1966; 2.2 x 73.9 = 163 g against 1.6 x 110 = 176 g.
+  assert.deepEqual(formulaTarget({ ...formula, trendKg: 110, leanKg: 73.9 }), {
+    resting_kcal: 370 + 21.6 * 73.9,
+    kcal: 2500,
+    protein_g: 176,
+    protein_low_g: 163,
+  });
+  const heavyLean = formulaTarget({ ...formula, trendKg: 70, leanKg: 73.9 });
+  assert.deepEqual([heavyLean.protein_low_g, heavyLean.protein_g], [112, 163]);
 });
 
 for (const mode of ["fallback", "access"] as const)
@@ -157,6 +170,7 @@ for (const mode of ["fallback", "access"] as const)
       base_kcal: 2130,
       bonus,
       protein_g: 128,
+      ...{ protein_low_g: null, lean_scan_day: null },
       trend_kg: 80,
     };
     assert.deepEqual((await today()).target, expected);
@@ -194,6 +208,7 @@ for (const mode of ["fallback", "access"] as const)
       base_kcal: 2030,
       bonus,
       protein_g: 160,
+      ...{ protein_low_g: null, lean_scan_day: null },
       trend_kg: 80,
     });
     await send(member, "/api/profile", profile);

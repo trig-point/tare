@@ -14,7 +14,10 @@ export interface FormulaInput {
   activityLevel: keyof typeof activityFactors;
   goalRateKgWeek: number;
   proteinFactor: number;
+  leanKg?: number;
 }
+
+const proteinPerLeanKg = 2.2;
 
 export function ageYears(birthDate: string, today: string): number {
   return (
@@ -26,10 +29,17 @@ export function ageYears(birthDate: string, today: string): number {
 
 export function formulaTarget(input: FormulaInput) {
   const resting_kcal =
-    10 * input.trendKg +
-    6.25 * input.heightCm -
-    5 * input.ageYears +
-    (input.sex === "male" ? 5 : -161);
+    input.leanKg === undefined
+      ? 10 * input.trendKg +
+        6.25 * input.heightCm -
+        5 * input.ageYears +
+        (input.sex === "male" ? 5 : -161)
+      : 370 + 21.6 * input.leanKg;
+  const bodyWeightProtein = Math.round(input.proteinFactor * input.trendKg);
+  const leanProtein =
+    input.leanKg === undefined
+      ? null
+      : Math.round(proteinPerLeanKg * input.leanKg);
   return {
     resting_kcal,
     kcal:
@@ -38,6 +48,8 @@ export function formulaTarget(input: FormulaInput) {
           (input.goalRateKgWeek * 7700) / 7) /
           10,
       ) * 10,
-    protein_g: Math.round(input.proteinFactor * input.trendKg),
+    protein_g: Math.max(bodyWeightProtein, leanProtein ?? 0),
+    protein_low_g:
+      leanProtein === null ? null : Math.min(bodyWeightProtein, leanProtein),
   };
 }

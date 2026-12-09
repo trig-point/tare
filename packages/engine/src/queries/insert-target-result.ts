@@ -6,6 +6,8 @@ export type InsertTargetResultParams = {
   trigger: string;
   kcal: number;
   protein_g: number;
+  protein_low_g: number | null;
+  lean_scan_day: string | null;
   basis: string;
   tdee_kcal: number | null;
   low_kcal: number | null;
@@ -22,8 +24,8 @@ export function insertTargetResult(
   params: InsertTargetResultParams,
 ): InsertTargetResultResult {
   const sql = `
-	INSERT INTO target_results (user_id, computed_at, trigger, kcal, protein_g, basis, tdee_kcal, low_kcal, high_kcal)
-	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+	INSERT INTO target_results (user_id, computed_at, trigger, kcal, protein_g, protein_low_g, lean_scan_day, basis, tdee_kcal, low_kcal, high_kcal)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 	
 	`;
   return db
@@ -34,6 +36,8 @@ export function insertTargetResult(
       params.trigger,
       params.kcal,
       params.protein_g,
+      params.protein_low_g,
+      params.lean_scan_day,
       params.basis,
       params.tdee_kcal,
       params.low_kcal,

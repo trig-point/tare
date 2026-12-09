@@ -60,6 +60,23 @@ const basisLabels = {
   live_formula: "Formula target",
 };
 
+type ReadyTarget = Extract<TodayData["target"], { status: "ready" }>;
+
+function proteinGoal(target: ReadyTarget) {
+  return target.protein_low_g !== null &&
+    target.protein_low_g < target.protein_g
+    ? `${displayNumber(target.protein_low_g)} to ${displayNumber(target.protein_g)}`
+    : displayNumber(target.protein_g);
+}
+
+function scanDate(day: string) {
+  return new Date(`${day}T00:00:00Z`).toLocaleDateString([], {
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+}
+
 export function TargetCard({ today }: { today: TodayData }) {
   const { target, totals, remaining } = today;
   if (target.status !== "ready")
@@ -73,8 +90,8 @@ export function TargetCard({ today }: { today: TodayData }) {
       </section>
     );
   const rows = [
-    ["Calories", "kcal", "kcal", target.kcal],
-    ["Protein", "protein_g", "g", target.protein_g],
+    ["Calories", "kcal", "kcal", displayNumber(target.kcal)],
+    ["Protein", "protein_g", "g", proteinGoal(target)],
   ] as const;
   return (
     <section className="target" aria-label="Target">
@@ -82,6 +99,9 @@ export function TargetCard({ today }: { today: TodayData }) {
         {basisLabels[target.basis]}
         {target.adaptive.status === "learning" && ", still learning"}
       </p>
+      {target.lean_scan_day && (
+        <p>{`From your DEXA, ${scanDate(target.lean_scan_day)}`}</p>
+      )}
       {bonusLines(target.base_kcal, target.bonus, today.timezone).map(
         (line) => (
           <p key={line}>{line}</p>
@@ -101,7 +121,7 @@ export function TargetCard({ today }: { today: TodayData }) {
             <tr key={key}>
               <th scope="row">{label}</th>
               <td>
-                {displayNumber(goal)} {unit}
+                {goal} {unit}
               </td>
               <td>{totalText(totals[key])}</td>
               <td>

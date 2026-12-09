@@ -10,6 +10,7 @@ import {
 import { deleteBodyScan } from "../queries/body-scans/delete-body-scan.ts";
 import { insertBodyScan } from "../queries/body-scans/insert-body-scan.ts";
 import { selectBodyScans } from "../queries/body-scans/select-body-scans.ts";
+import { previousTarget, recomputeTarget } from "../target/recompute.ts";
 import type { BodyFatReading } from "./body-fat.ts";
 
 const percent = zod.number().min(0).max(100);
@@ -89,14 +90,22 @@ export const bodyScanOperations = [
       const filled = Object.fromEntries(
         optionalFields.map((key) => [key, input[key] ?? null]),
       ) as { [key in OptionalField]: zod.output<typeof scanRow>[key] };
-      const scan = writeTransaction(context.database, () =>
-        insertBodyScan(context.database, {
+      const now = context.clock.now();
+      const scan = writeTransaction(context.database, (scope) => {
+        const before = previousTarget(context.database, person, now);
+        const saved = insertBodyScan(context.database, {
           ...input,
           ...filled,
           user_id: person.id,
-          created_at: context.clock.now().toISOString(),
-        }),
-      );
+          created_at: now.toISOString(),
+        });
+        if (saved)
+          recomputeTarget(scope, person, now, context.config.tdee, "profile", {
+            before,
+            keepHistory: true,
+          });
+        return saved;
+      });
       if (!scan) throw new OperationError(409, "scan_exists");
       return { status: 201, body: { scan } };
     },
@@ -128,12 +137,21 @@ export const bodyScanOperations = [
     input: idInput,
     output: zod.strictObject({ deleted: zod.literal(true), id: zod.number() }),
     handler(input, context) {
-      const [removed] = writeTransaction(context.database, () =>
-        deleteBodyScan(context.database, {
+      const person = operationPerson(context);
+      const now = context.clock.now();
+      const [removed] = writeTransaction(context.database, (scope) => {
+        const before = previousTarget(context.database, person, now);
+        const deleted = deleteBodyScan(context.database, {
           id: input.id,
-          user_id: operationPerson(context).id,
-        }),
-      );
+          user_id: person.id,
+        });
+        if (deleted.length)
+          recomputeTarget(scope, person, now, context.config.tdee, "profile", {
+            before,
+            keepHistory: true,
+          });
+        return deleted;
+      });
       if (!removed) throw new OperationError(404, "not_found");
       return { status: 200, body: { deleted: true, id: removed.id } };
     },
