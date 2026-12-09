@@ -29,9 +29,9 @@ export type InsertActivityResult = {
   notes: string | null;
   source: string;
   source_record_id: string | null;
-  created_at: string;
   session_key: string | null;
   rotation_entry: string | null;
+  created_at: string;
 };
 
 export function insertActivity(
@@ -41,7 +41,8 @@ export function insertActivity(
   const sql = `
 	INSERT INTO activity_sessions (user_id, client_id, timing, started_at, day, duration_minutes, kind, calories, notes, source, source_record_id, session_key, rotation_entry, created_at)
 	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
-	ON CONFLICT (user_id, client_id) DO NOTHING RETURNING *;
+	ON CONFLICT (user_id, client_id) DO NOTHING
+	RETURNING id, user_id, client_id, timing, started_at, day, duration_minutes, kind, calories, notes, source, source_record_id, session_key, rotation_entry, created_at;
 	
 	`;
   const res = db
@@ -80,9 +81,9 @@ function mapArrayToInsertActivityResult(data: any) {
     notes: data[9],
     source: data[10],
     source_record_id: data[11],
-    created_at: data[12],
-    session_key: data[13],
-    rotation_entry: data[14],
+    session_key: data[12],
+    rotation_entry: data[13],
+    created_at: data[14],
   };
   return result;
 }

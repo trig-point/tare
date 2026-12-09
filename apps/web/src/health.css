@@ -267,6 +267,26 @@
   flex-basis: 100%;
   margin: 0;
 }
+.guide-proposal {
+  display: grid;
+  gap: var(--spacing-2);
+  padding: var(--spacing-3) var(--spacing-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  overflow-wrap: anywhere;
+}
+.guide-proposal h3,
+.guide-proposal ul,
+.guide-proposal p {
+  margin: 0;
+}
+.guide-proposal ul {
+  padding-left: var(--spacing-4);
+}
+.guide-proposal li span {
+  display: block;
+}
 .guide-screen {
   width: calc(100% - 1rem);
   max-width: 45rem;

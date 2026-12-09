@@ -7,6 +7,7 @@ import {
   OperationError,
   operationPerson,
 } from "../operations/registry.ts";
+import { clearPendingProposal } from "../queries/clear-pending-proposal.ts";
 import { deleteActivity as deleteSession } from "../queries/delete-activity.ts";
 import { deleteActivitySet } from "../queries/delete-activity-set.ts";
 import { deleteActivitySetRemoval } from "../queries/delete-activity-set-removal.ts";
@@ -18,8 +19,10 @@ import { recordActivitySetRemovals } from "../queries/record-activity-set-remova
 import { selectActivities } from "../queries/select-activities.ts";
 import { selectActivity } from "../queries/select-activity.ts";
 import { selectActivityByClient } from "../queries/select-activity-by-client.ts";
+import { selectActivityProposals } from "../queries/select-activity-proposals.ts";
 import { selectActivitySetRemoval } from "../queries/select-activity-set-removal.ts";
 import { selectActivitySets } from "../queries/select-activity-sets.ts";
+import { proposal } from "../workout/coach.ts";
 import { checkLoggedSession } from "../workout/operations.ts";
 import { sessionKey } from "../workout/schedule.ts";
 import { activityCategories, countUnknownKinds } from "./activity-kinds.ts";
@@ -199,8 +202,16 @@ function insertSet(
   });
 }
 
+// A proposal was computed from the old sets, so any set write voids it.
+const voidProposal = (database: Database, owner: SetOwner) =>
+  clearPendingProposal(database, {
+    user_id: owner.user_id,
+    id: owner.session_id,
+  });
+
 function writeSets(database: Database, owner: SetOwner, sets: SetInput[]) {
   if (sets.length > setCap) throw new OperationError(400, "too_many_sets");
+  voidProposal(database, owner);
   const ids = sets.flatMap(({ client_set_id }) => client_set_id ?? []);
   if (new Set(ids).size !== ids.length)
     throw new OperationError(400, "invalid_request");
@@ -393,6 +404,7 @@ const addActivitySet = defineOperation({
       if (sets.length >= setCap) throw new OperationError(400, "too_many_sets");
       const setIndex = (sets.at(-1)?.set_index ?? 0) + 1;
       insertSet(database, owner, setIndex, { ...input.set, client_set_id });
+      voidProposal(database, owner);
       const updated = sessionSets(database, user_id, session_id, session.day);
       const set = updated.at(-1);
       if (set?.client_set_id !== client_set_id)
@@ -421,6 +433,7 @@ const removeActivitySet = defineOperation({
       ownedLoggedSession(database, user_id, session_id, session_client_id);
       const { changes } = deleteActivitySet(database, identity);
       recordActivitySetRemoval(database, identity);
+      if (changes > 0) voidProposal(database, { user_id, session_id });
       return changes > 0;
     });
     return { status: 200, body: { removed } };
@@ -506,15 +519,30 @@ const readActivities = defineOperation({
   output: zod.strictObject({
     from: zod.iso.date(),
     to: zod.iso.date(),
-    workouts: zod.array(workoutOutput),
+    workouts: zod.array(
+      workoutOutput.extend({ proposal: proposal.nullable() }),
+    ),
   }),
   handler(input, context) {
     const user_id = operationPerson(context).id;
+    const proposals = new Map(
+      selectActivityProposals(context.database, { user_id, ...input }).flatMap(
+        (row) =>
+          row.coach_proposal === null
+            ? []
+            : [[row.id, proposal.parse(JSON.parse(row.coach_proposal))]],
+      ),
+    );
     return {
       status: 200,
       body: {
         ...input,
-        workouts: readWorkouts(context.database, { user_id, ...input }),
+        workouts: readWorkouts(context.database, { user_id, ...input }).map(
+          (workout) => ({
+            ...workout,
+            proposal: proposals.get(workout.id) ?? null,
+          }),
+        ),
       },
     };
   },
