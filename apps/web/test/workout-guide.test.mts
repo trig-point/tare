@@ -78,7 +78,7 @@ test("the planned load opens as a pin, pound or kilogram set", () => {
   for (const [load, expected] of [
     ["pin 10", ["10", "pin"]],
     ["pin10", ["10", "pin"]],
-    ["pin 10-12", ["", "kg"]],
+    ["pin 10-12", ["", "pin"]],
     ["pin, find in-session", ["", "pin"]],
     ["Pin", ["", "pin"]],
     ["pin", ["", "pin"]],
@@ -87,6 +87,12 @@ test("the planned load opens as a pin, pound or kilogram set", () => {
     ["50 lb per hand", ["50", "lb"]],
     ["50 lb/hand", ["50", "lb"]],
     ["20 KG each", ["20", "kg"]],
+    ["50 lbs", ["50", "lb"]],
+    ["50 lbs per hand", ["50", "lb"]],
+    ["20 kgs", ["20", "kg"]],
+    ["20 kg each hand", ["20", "kg"]],
+    ["50 lb per side", ["50", "lb"]],
+    ["pin 4 each", ["4", "pin"]],
     ["10", ["10", "kg"]],
   ] as const) {
     const row = prescribedSet({ ...movement, load });
@@ -128,7 +134,7 @@ test("unitless sessions use the profile unit and explicit loads take precedence"
     movements: loads.map((load) => ({ ...movement, load })),
   };
   const pounds = { ...movement, load: "10 lb" };
-  const kilos = { ...movement, load: "10 kg" };
+  const kilos = { ...movement, load: "10 kgs each hand" };
   assert.equal(sessionLoadUnit({ ...workout, movements: [kilos] }, "lb"), "kg");
   assert.equal(
     sessionLoadUnit({ ...workout, movements: [pounds] }, "kg"),

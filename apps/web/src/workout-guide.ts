@@ -117,17 +117,25 @@ export function opensShort(movement: PlannedMovement) {
   return (movement.card?.sessions ?? 0) >= SHORT_CARD_SESSIONS;
 }
 
-const plannedLoad =
-  /^(?:(pin)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(?:(kg|lb)\s*(?:per\s+hand|\/\s*hand|each)?|(pin))?)$/i;
+const amount = String.raw`\d+(?:\.\d+)?`;
+const perPerson = String.raw`(?:per\s+(?:hand|side)|each(?:\s+hand)?|\/\s*hand)`;
+const plannedLoad = new RegExp(
+  `^(?:(pin)\\s*(${amount})(?:\\s*each)?|(${amount})\\s*(?:(kgs?|lbs?)(?:\\s*${perPerson})?|(pin))?)$`,
+  "i",
+);
+const namedUnit = /(?<!\p{L})(?:kgs?|lbs?|pin)(?!\p{L})/giu;
+
+const singularUnit = (unit: string) => unit.toLowerCase().replace(/s$/, "");
 
 function readLoad(text: string | undefined) {
   const trimmed = text?.trim() ?? "";
   const match = plannedLoad.exec(trimmed);
   const load = match?.[2] ?? match?.[3];
-  if (load) return { load, unit: match?.[1] ?? match?.[4] ?? match?.[5] };
-  if (/^pin(?!\p{L})/iu.test(trimmed) && !/\d/.test(trimmed))
-    return { load: "", unit: "pin" };
-  return null;
+  const unit = match?.[1] ?? match?.[4] ?? match?.[5];
+  if (load) return { load, unit: unit ? singularUnit(unit) : undefined };
+  // An unreadable load still keeps the one unit it names.
+  const named = new Set((trimmed.match(namedUnit) ?? []).map(singularUnit));
+  return named.size === 1 ? { load: "", unit: [...named][0] } : null;
 }
 
 export function sessionLoadUnit(
