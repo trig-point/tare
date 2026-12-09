@@ -84,6 +84,7 @@ export function outboxView(
     rejected,
     status,
     signIn: !offline && signIn,
+    signInPrompt: !offline && signIn && screen === "app",
     foodNameTaken:
       ready?.food_name_taken === true &&
       session !== null &&
