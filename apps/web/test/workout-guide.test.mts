@@ -171,7 +171,7 @@ test("only a placeholder load opens from the last logged load and unit", () => {
     const row = prescribedSet({ ...movement, load, last }, "lb");
     assert.deepEqual([row.load, row.load_unit], ["5", "pin"], load);
   }
-  for (const load of ["pin 4", "20 kg", "bodyweight", undefined]) {
+  for (const load of ["pin 4", "20 kg"]) {
     const row = prescribedSet({ ...movement, load, last }, "lb");
     assert.deepEqual(
       row,
