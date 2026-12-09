@@ -41,6 +41,7 @@ const movement = z.object({
   sets: z.number().int().min(1).max(20),
   reps: z.string(),
   load: z.string().optional(),
+  rir: z.string().optional(),
   superset: z.string().optional(),
   card: card.nullable(),
   last: lastSets.nullable(),
@@ -207,11 +208,28 @@ export function sessionLoadUnit(
   return pounds > kilograms ? "lb" : "kg";
 }
 
+const MAX_RIR = 4;
+export const RIR_CHOICES = [0, 1, 2, 3, MAX_RIR] as const;
+
+export const rirLabel = (choice: number) =>
+  choice === MAX_RIR ? `${choice}+` : String(choice);
+
+/** The low end of the planned RIR ("2", "1-2", "4+"), capped at the top choice; null when unreadable. */
+export function plannedRir(text: string | undefined) {
+  const low = /^\s*(\d+)/.exec(text ?? "")?.[1];
+  return low === undefined ? null : Math.min(Number(low), MAX_RIR);
+}
+
+export function withRir(row: SetRow, rir: number): SetRow {
+  return { ...row, kept: { ...row.kept, rir_low: rir, rir_high: rir } };
+}
+
 export function prescribedSet(
   movement: PlannedMovement,
   fallbackUnit: LoadUnit = "kg",
 ) {
   const name = movement.name.trim();
+  const rir = plannedRir(movement.rir);
   const planned = readLoad(movement.load);
   const logged = isPlaceholderLoad(movement.load) ? loggedLoad(movement) : null;
   // A unit the schedule names stays; history prefills only in that same unit.
@@ -225,8 +243,9 @@ export function prescribedSet(
   const unit =
     load?.unit ??
     (keepsPin && loggedLoad(movement)?.unit === "pin" ? "pin" : undefined);
+  const blank = blankSet();
   return {
-    ...blankSet(),
+    ...(rir === null ? blank : withRir(blank, rir)),
     exercise:
       name.length <= 80
         ? name

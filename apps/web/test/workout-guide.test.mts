@@ -33,6 +33,7 @@ import {
   saveGuideSet,
   sessionLoadUnit,
   undoGuideSet,
+  withRir,
 } from "../src/workout-guide.ts";
 import {
   clearPastGuideStates,
@@ -288,6 +289,28 @@ test("Done mints a fresh ID, retries the same add and uses the server response",
       set: input,
     }),
   );
+});
+
+test("a set starts at the planned RIR's low end, capped at 4, and none without one", () => {
+  for (const [rir, stored] of [
+    ["2", 2],
+    ["1-2", 1],
+    ["6", 4],
+    [undefined, null],
+  ] as const) {
+    const set: { rir_low?: number | null; rir_high?: number | null } = setInput(
+      prescribedSet({ ...movement, rir }),
+    );
+    assert.deepEqual(
+      [set.rir_low ?? null, set.rir_high ?? null],
+      [stored, stored],
+    );
+  }
+});
+
+test("a chosen RIR replaces the plan's in the set write", () => {
+  const set = setInput(withRir(prescribedSet({ ...movement, rir: "3" }), 2));
+  assert.deepEqual([set.rir_low, set.rir_high], [2, 2]);
 });
 
 test("Undo removes by the original identity and stale_session closes the guide", async (context) => {

@@ -36,15 +36,18 @@ import {
   type PlannedMovement,
   pendingGuideAction,
   prescribedSet,
+  RIR_CHOICES,
   readGuideActivity,
   readScheduledWorkout,
   readSelectedWorkout,
   restSeconds,
+  rirLabel,
   type SavedWorkout,
   type ScheduledWorkout,
   saveGuideSet,
   sessionLoadUnit,
   undoGuideSet,
+  withRir,
 } from "./workout-guide.ts";
 import {
   clearPastGuideStates,
@@ -664,10 +667,13 @@ function GuideSet({
   const [input, setInput] = useState<{ reps: string; load: string } | null>(
     null,
   );
+  const [chosenRir, setChosenRir] = useState<number | null>(null);
   const base = prescribedSet(movement, fallbackUnit);
-  const row = marked
+  const typed = marked
     ? setRow(marked)
     : { ...followSet(base, previous, number), ...input };
+  const row = marked || chosenRir === null ? typed : withRir(typed, chosenRir);
+  const locked = busy || !!marked || !next || failed;
   const inputId = useId();
   return (
     <form
@@ -730,6 +736,26 @@ function GuideSet({
         <Button type="submit" disabled={busy || !next}>
           Done
         </Button>
+      )}
+      {row.kept.set_type !== "warmup" && (
+        <fieldset
+          className="guide-rir"
+          aria-label="Reps in reserve"
+          disabled={locked}
+        >
+          <span>RIR</span>
+          {RIR_CHOICES.map((choice) => (
+            <Button
+              key={choice}
+              type="button"
+              variant={row.kept.rir_low === choice ? "default" : "outline"}
+              aria-pressed={row.kept.rir_low === choice}
+              onClick={() => setChosenRir(choice)}
+            >
+              {rirLabel(choice)}
+            </Button>
+          ))}
+        </fieldset>
       )}
       {failed && <p role="alert">Not saved</p>}
     </form>

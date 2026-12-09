@@ -340,6 +340,25 @@
 .guide-set p {
   grid-column: 1 / -1;
 }
+.guide-rir {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-1);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.guide-rir span {
+  margin-inline-end: var(--spacing-1);
+}
+.guide-rir button {
+  flex: 1 0 44px;
+  min-width: 44px;
+  padding-inline: 0;
+}
 @media (prefers-reduced-motion: reduce) {
   .guide-screen,
   [data-slot="dialog-overlay"]:has(+ .guide-screen) {
