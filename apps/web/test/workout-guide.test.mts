@@ -183,6 +183,11 @@ test("only a placeholder load opens from the last logged load and unit", () => {
   assert.deepEqual([row.load, row.load_unit], ["", "lb"]);
 });
 
+test("a load naming no unit opens as pin after a pin set", () => {
+  const row = prescribedSet({ ...movement, load: "10-12", last }, "lb");
+  assert.equal(row.load_unit, "pin");
+});
+
 test("a unit the schedule names stays, and history in another unit does not prefill", () => {
   const kilos = {
     day: "2026-11-30",

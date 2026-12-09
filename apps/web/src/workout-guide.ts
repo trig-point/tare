@@ -135,9 +135,13 @@ const plannedLoad = new RegExp(
   `^(?:(pin)\\s*(${amount})(?:\\s*each)?|(${amount})\\s*(?:(kgs?|lbs?)(?:\\s*${perPerson})?|(pin))?)$`,
   "i",
 );
-const namedUnit = /(?<!\p{L})(?:kgs?|lbs?|pin)(?!\p{L})/giu;
+const namedUnit = /(?<!\p{L})(?:kgs?|lbs?|pin(?:ned)?)(?!\p{L})/giu;
 
-const singularUnit = (unit: string) => unit.toLowerCase().replace(/s$/, "");
+const singularUnit = (unit: string) =>
+  unit
+    .toLowerCase()
+    .replace(/^pinned$/, "pin")
+    .replace(/s$/, "");
 
 function readLoad(text: string | undefined) {
   const trimmed = text?.trim() ?? "";
@@ -163,6 +167,12 @@ function isPlaceholderLoad(text: string | undefined) {
 function loggedLoad(movement: PlannedMovement) {
   const logged = movement.last?.sets.findLast((set) => set.load !== null);
   return logged ? { load: String(logged.load), unit: logged.load_unit } : null;
+}
+
+/** A cable stack logged in pin steps stays pin when the schedule names no unit. */
+function lastUsedPin(movement: PlannedMovement) {
+  const unit = movement.last?.sets.findLast((set) => set.load_unit !== null);
+  return unit?.load_unit === "pin";
 }
 
 export function lastSetsText(movement: PlannedMovement) {
@@ -213,6 +223,7 @@ export function prescribedSet(
     logged && (!plannedUnit || logged.unit === plannedUnit)
       ? { load: logged.load, unit: logged.unit ?? plannedUnit }
       : planned;
+  const unit = load?.unit ?? (lastUsedPin(movement) ? "pin" : undefined);
   return {
     ...blankSet(),
     exercise:
@@ -224,7 +235,7 @@ export function prescribedSet(
             .trimEnd()}…`,
     reps: /^\d+$/.test(movement.reps.trim()) ? movement.reps.trim() : "",
     load: load?.load ?? "",
-    load_unit: load?.unit ? loadUnit(load.unit) : fallbackUnit,
+    load_unit: unit ? loadUnit(unit) : fallbackUnit,
   };
 }
 
