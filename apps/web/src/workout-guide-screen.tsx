@@ -716,26 +716,6 @@ function GuideSet({
           }
         />
       </label>
-      {row.kept.set_type !== "warmup" && (
-        <fieldset
-          className="guide-rir"
-          aria-label="Reps in reserve"
-          disabled={locked}
-        >
-          <span>RIR</span>
-          {RIR_CHOICES.map((choice) => (
-            <Button
-              key={choice}
-              type="button"
-              variant={row.kept.rir_low === choice ? "default" : "outline"}
-              aria-pressed={row.kept.rir_low === choice}
-              onClick={() => setChosenRir(choice)}
-            >
-              {rirLabel(choice)}
-            </Button>
-          ))}
-        </fieldset>
-      )}
       {failed ? (
         <Button type="button" disabled={busy} onClick={retry}>
           Retry
@@ -756,6 +736,26 @@ function GuideSet({
         <Button type="submit" disabled={busy || !next}>
           Done
         </Button>
+      )}
+      {row.kept.set_type !== "warmup" && (
+        <fieldset
+          className="guide-rir"
+          aria-label="Reps in reserve"
+          disabled={locked}
+        >
+          <span>RIR</span>
+          {RIR_CHOICES.map((choice) => (
+            <Button
+              key={choice}
+              type="button"
+              variant={row.kept.rir_low === choice ? "default" : "outline"}
+              aria-pressed={row.kept.rir_low === choice}
+              onClick={() => setChosenRir(choice)}
+            >
+              {rirLabel(choice)}
+            </Button>
+          ))}
+        </fieldset>
       )}
       {failed && <p role="alert">Not saved</p>}
     </form>
