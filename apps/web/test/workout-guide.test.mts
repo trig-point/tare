@@ -177,6 +177,26 @@ test("only a placeholder load opens from the last logged load and unit", () => {
   assert.deepEqual([row.load, row.load_unit], ["", "lb"]);
 });
 
+test("a unit the schedule names stays, and history in another unit does not prefill", () => {
+  const kilos = {
+    day: "2026-11-30",
+    sets: [{ reps: 8, load: 20, load_unit: "kg" as const }],
+  };
+  const row = prescribedSet(
+    { ...movement, load: "pin, find in-session", last: kilos },
+    "kg",
+  );
+  assert.deepEqual([row.load, row.load_unit], ["", "pin"]);
+});
+
+test("a load with a number is not a placeholder, whatever else it says", () => {
+  const load = "pin 4, find in-session if needed";
+  assert.deepEqual(
+    prescribedSet({ ...movement, load, last }, "lb"),
+    prescribedSet({ ...movement, load }, "lb"),
+  );
+});
+
 test("Done uses the card rest or 90 seconds and opens short at three sessions", () => {
   for (const [cue, seconds] of [
     [card, 45],

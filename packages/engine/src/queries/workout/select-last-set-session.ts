@@ -21,7 +21,7 @@ export function selectLastSetSession(
 	  ON activity_sets.user_id = activity_sessions.user_id AND activity_sets.session_id = activity_sessions.id
 	WHERE activity_sessions.user_id = ? AND activity_sessions.day < ?
 	  AND lower(activity_sets.exercise) = lower(?) AND activity_sets.set_type != 'warmup'
-	ORDER BY activity_sessions.day DESC, activity_sessions.id DESC LIMIT 1;
+	ORDER BY activity_sessions.day DESC, activity_sessions.started_at DESC, activity_sessions.id DESC LIMIT 1;
 	
 	`;
   const res = db

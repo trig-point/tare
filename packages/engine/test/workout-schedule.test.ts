@@ -375,6 +375,20 @@ test("each movement carries the working sets of the newest earlier session that 
   });
 });
 
+test("two sessions on one day: the later-started one supplies the last sets", async (context) => {
+  const { call, today } = await history(context);
+  const timed = (hour: string, load: number) =>
+    call("/api/activities", {
+      kind: "strength",
+      started_at: `2025-12-29T${hour}:00:00Z`,
+      duration_minutes: 30,
+      sets: [press({ reps: 8, load, load_unit: "kg" })],
+    });
+  assert.equal((await timed("15", 30)).status, 200);
+  assert.equal((await timed("08", 20)).status, 200);
+  assert.equal((await today()).today.movements[0].last.sets[0].load, 30);
+});
+
 test("a movement nobody logged has no last sets", async (context) => {
   const { log, today } = await history(context);
   await log("upper_a", "2025-12-29", {

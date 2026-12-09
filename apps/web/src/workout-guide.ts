@@ -142,12 +142,12 @@ function readLoad(text: string | undefined) {
   return null;
 }
 
-// The schedule asks the owner to find the load: a bare pin or "find in-session".
+// The schedule asks the owner to find the load: a bare pin or "find in-session", with no number.
 function isPlaceholderLoad(text: string | undefined) {
   const trimmed = text?.trim() ?? "";
   return (
-    /find\s+in[-\s]?session/i.test(trimmed) ||
-    /^pin(?!\p{L})\D*$/iu.test(trimmed)
+    !/\d/.test(trimmed) &&
+    (/find\s+in[-\s]?session/i.test(trimmed) || /^pin(?!\p{L})/iu.test(trimmed))
   );
 }
 
@@ -199,9 +199,12 @@ export function prescribedSet(
   const name = movement.name.trim();
   const planned = readLoad(movement.load);
   const logged = isPlaceholderLoad(movement.load) ? loggedLoad(movement) : null;
-  const load = logged
-    ? { load: logged.load, unit: logged.unit ?? planned?.unit }
-    : planned;
+  // A unit the schedule names stays; history prefills only in that same unit.
+  const plannedUnit = planned?.unit?.toLowerCase();
+  const load =
+    logged && (!plannedUnit || logged.unit === plannedUnit)
+      ? { load: logged.load, unit: logged.unit ?? plannedUnit }
+      : planned;
   return {
     ...blankSet(),
     exercise:
