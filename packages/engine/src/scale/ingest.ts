@@ -15,6 +15,7 @@ import { OperationError } from "../operations/registry.ts";
 import { insertScaleReading } from "../queries/scale/insert-scale-reading.ts";
 import { selectDayReceipt } from "../queries/scale/select-day-receipt.ts";
 import { selectPriorFood } from "../queries/scale/select-prior-food.ts";
+import { selectReferenceBodyFat } from "../queries/scale/select-reference-body-fat.ts";
 import { selectScaleReading } from "../queries/scale/select-scale-reading.ts";
 import { selectSubjectQuestion } from "../queries/scale/select-subject-question.ts";
 import { selectWeightsBefore } from "../queries/scale/select-weights-before.ts";
@@ -24,6 +25,7 @@ import { selectUserByUsername } from "../queries/select-user-by-username.ts";
 import { selectWeightByClient } from "../queries/select-weight-by-client.ts";
 import { createQuestion, type QuestionKind } from "../questions/kinds.ts";
 import { weightTrend } from "../trend/weight-trend.ts";
+import { guardBodyFat } from "./body-fat-guard.ts";
 
 type Clock = { now(): Date };
 export type ScaleReading = {
@@ -111,7 +113,20 @@ function logScaleWeight(
   reading: ScaleReading,
   clock: Clock,
   day: string,
+  log: (code: string, detail?: string) => void,
 ) {
+  const reference = selectReferenceBodyFat(scopeDatabase(scope), {
+    user_id: person.id,
+  });
+  const { bodyFatPercent, dropped } = guardBodyFat(
+    reading.body_fat_pct,
+    reference?.body_fat_pct ?? null,
+  );
+  if (dropped)
+    log(
+      "scale_body_fat_dropped",
+      `user ${person.id} feed ${reading.body_fat_pct} reference ${reference?.body_fat_pct}`,
+    );
   return insertWeight(
     scope,
     person,
@@ -119,7 +134,7 @@ function logScaleWeight(
       client_id: reading.clientId,
       measured_at: reading.measured_at,
       weight_kg: reading.weight_kg,
-      body_fat_pct: reading.body_fat_pct,
+      body_fat_pct: bodyFatPercent,
       source: "scale",
     },
     clock,
@@ -166,7 +181,10 @@ const localTime = (instant: string, timeZone: string) =>
     timeStyle: "short",
   });
 
-export function scaleQuestionKinds(clock: Clock): [string, QuestionKind][] {
+export function scaleQuestionKinds(
+  clock: Clock,
+  log: (code: string, detail?: string) => void = console.error,
+): [string, QuestionKind][] {
   return [
     [
       "scale_unmapped",
@@ -203,6 +221,7 @@ export function scaleQuestionKinds(clock: Clock): [string, QuestionKind][] {
             { ...scale_reading, clientId: question.subject_ref },
             clock,
             day,
+            log,
           );
           return { status: "applied", weight_logged };
         },
@@ -318,7 +337,7 @@ export function createScaleSubscriber({
         created_at: clock.now().toISOString(),
       });
       if (autoLog) {
-        if (!logScaleWeight(scope, person, reading, clock, day))
+        if (!logScaleWeight(scope, person, reading, clock, day, log))
           throw new Error("Scale weight already exists");
         afterCommit(scope, onLogged, () => log("scale_refresh_failed"));
         return "logged";
