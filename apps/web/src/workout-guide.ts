@@ -5,6 +5,7 @@ import {
   blankSet,
   type LoadUnit,
   loadUnit,
+  loadUnits,
   type SetInput,
   type SetRow,
   setRow,
@@ -25,6 +26,16 @@ const card = z.object({
   safety: z.array(z.string()),
   pictures: z.array(z.url({ protocol: /^https?$/ })),
 });
+const lastSets = z.object({
+  day: z.iso.date(),
+  sets: z.array(
+    z.object({
+      reps: z.number().nullable(),
+      load: z.number().nullable(),
+      load_unit: z.enum(loadUnits).nullable(),
+    }),
+  ),
+});
 const movement = z.object({
   name: z.string(),
   sets: z.number().int().min(1).max(20),
@@ -32,6 +43,7 @@ const movement = z.object({
   load: z.string().optional(),
   superset: z.string().optional(),
   card: card.nullable(),
+  last: lastSets.nullable(),
 });
 const today = z.object({
   day: z.iso.date(),
@@ -130,6 +142,41 @@ function readLoad(text: string | undefined) {
   return null;
 }
 
+// The schedule asks the owner to find the load: a bare pin or "find in-session".
+function isPlaceholderLoad(text: string | undefined) {
+  const trimmed = text?.trim() ?? "";
+  return (
+    /find\s+in[-\s]?session/i.test(trimmed) ||
+    /^pin(?!\p{L})\D*$/iu.test(trimmed)
+  );
+}
+
+/** The newest logged load, so a placeholder opens where the last session ended. */
+function loggedLoad(movement: PlannedMovement) {
+  const logged = movement.last?.sets.findLast((set) => set.load !== null);
+  return logged ? { load: String(logged.load), unit: logged.load_unit } : null;
+}
+
+export function lastSetsText(movement: PlannedMovement) {
+  const { last } = movement;
+  const parts = (last?.sets ?? []).flatMap((set) => {
+    const load =
+      set.load === null
+        ? ""
+        : ` @ ${set.load}${set.load_unit === "pin" || set.load_unit === null ? "" : ` ${set.load_unit}`}`;
+    return set.reps === null && load === ""
+      ? []
+      : [`${set.reps ?? "?"}${load}`];
+  });
+  if (!last || !parts.length) return null;
+  const date = new Date(`${last.day}T00:00:00Z`).toLocaleDateString([], {
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+  return `Last: ${parts.join(", ")} (${date})`;
+}
+
 export function sessionLoadUnit(
   workout: ScheduledWorkout,
   preferred: "kg" | "lb",
@@ -150,7 +197,11 @@ export function prescribedSet(
   fallbackUnit: LoadUnit = "kg",
 ) {
   const name = movement.name.trim();
-  const load = readLoad(movement.load);
+  const planned = readLoad(movement.load);
+  const logged = isPlaceholderLoad(movement.load) ? loggedLoad(movement) : null;
+  const load = logged
+    ? { load: logged.load, unit: logged.unit ?? planned?.unit }
+    : planned;
   return {
     ...blankSet(),
     exercise:

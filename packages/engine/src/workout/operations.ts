@@ -11,6 +11,7 @@ import { selectLoggedSessions } from "../queries/select-logged-sessions.ts";
 import { selectWorkoutSchedule } from "../queries/workout/select-workout-schedule.ts";
 import { upsertWorkoutSchedule } from "../queries/workout/upsert-workout-schedule.ts";
 import { activityCategory } from "../signals/activity-kinds.ts";
+import { findLastSets, type LastSets, lastSets } from "./last-sets.ts";
 import { findMovement, type MovementCard, movementCard } from "./movements.ts";
 import {
   chooseSession,
@@ -35,7 +36,12 @@ const todayWorkout = todayEntry.extend({
       where: zod.string(),
     }),
   ),
-  movements: zod.array(movement.extend({ card: movementCard.nullable() })),
+  movements: zod.array(
+    movement.extend({
+      card: movementCard.nullable(),
+      last: lastSets.nullable(),
+    }),
+  ),
 });
 
 const shared = {
@@ -212,7 +218,7 @@ export const workoutOperations = [
     ...shared,
     name: "today_workout",
     description:
-      "Today's workout: the dated entry, else the weekday template, with movements. Each movement's card is its library card, null when none matches its name. alternates lists the sessions that can stand in for it; pass one as session to get its movements. today is null when no schedule is stored.",
+      "Today's workout: the dated entry, else the weekday template, with movements. Each movement's card is its library card, null when none matches its name. last is the working sets of the newest earlier session that logged that name, null when none. alternates lists the sessions that can stand in for it; pass one as session to get its movements. today is null when no schedule is stored.",
     method: "GET",
     path: "/api/workout-schedule/today/:session?",
     input: zod.strictObject({ session: sessionKey.optional() }),
@@ -261,6 +267,7 @@ export function workoutToday(
       : chooseSession(schedule, scheduled, session);
   if (!today) throw new OperationError(400, "session_not_scheduled");
   const cards = new Map<string, MovementCard | null>();
+  const history = new Map<string, LastSets | null>();
   const entry = entryOnDay(schedule, logged, day, scheduled.session);
   return {
     ...today,
@@ -272,9 +279,15 @@ export function workoutToday(
     alternates: sessionAlternates(schedule, scheduled),
     movements: today.movements.map((planned) => {
       const key = planned.name.trim();
-      if (!cards.has(key))
+      if (!cards.has(key)) {
         cards.set(key, findMovement(database, person.id, planned.name));
-      return { ...planned, card: cards.get(key) ?? null };
+        history.set(key, findLastSets(database, person.id, key, day));
+      }
+      return {
+        ...planned,
+        card: cards.get(key) ?? null,
+        last: history.get(key) ?? null,
+      };
     }),
   };
 }

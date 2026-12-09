@@ -17,6 +17,7 @@ import {
   followSet,
   guideChoices,
   guideRestAfterSave,
+  lastSetsText,
   movementBlocks,
   newGuideSet,
   openGuideChoice,
@@ -58,7 +59,7 @@ const card = {
   safety: [],
   pictures: [],
 };
-const movement = { name: "Step up", sets: 2, reps: "8", card };
+const movement = { name: "Step up", sets: 2, reps: "8", card, last: null };
 const workout: ScheduledWorkout = {
   day: "2026-01-05",
   kind: "lift",
@@ -141,6 +142,39 @@ test("unitless sessions use the profile unit and explicit loads take precedence"
     assert.equal(prescribedSet(pounds, unit).load_unit, "lb");
     assert.equal(prescribedSet(kilos, unit).load_unit, "kg");
   }
+});
+
+const last = {
+  day: "2026-11-30",
+  sets: [
+    { reps: 12, load: 2, load_unit: "pin" as const },
+    { reps: 13, load: 5, load_unit: "pin" as const },
+  ],
+};
+
+test("the card lists the last logged sets, and nothing without history", () => {
+  assert.equal(
+    lastSetsText({ ...movement, last }),
+    "Last: 12 @ 2, 13 @ 5 (Nov 30)",
+  );
+  assert.equal(lastSetsText(movement), null);
+});
+
+test("only a placeholder load opens from the last logged load and unit", () => {
+  for (const load of ["pin, find in-session", "find in-session", "Pin"]) {
+    const row = prescribedSet({ ...movement, load, last }, "lb");
+    assert.deepEqual([row.load, row.load_unit], ["5", "pin"], load);
+  }
+  for (const load of ["pin 4", "20 kg", "bodyweight", undefined]) {
+    const row = prescribedSet({ ...movement, load, last }, "lb");
+    assert.deepEqual(
+      row,
+      prescribedSet({ ...movement, load }, "lb"),
+      `${load}`,
+    );
+  }
+  const row = prescribedSet({ ...movement, load: "find in-session" }, "lb");
+  assert.deepEqual([row.load, row.load_unit], ["", "lb"]);
 });
 
 test("Done uses the card rest or 90 seconds and opens short at three sessions", () => {

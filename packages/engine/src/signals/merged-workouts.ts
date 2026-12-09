@@ -6,14 +6,17 @@ const kgPerPound = 0.45359237;
 export const poundsToKg = (pounds: number) => pounds * kgPerPound;
 const twoPlaces = (value: number) => Math.round(value * 100) / 100;
 
+/** The load as entered: pounds convert back from kg; kg and pin read as stored. */
+export const enteredLoad = (loadKg: number | null, unit: string | null) =>
+  loadKg === null
+    ? null
+    : twoPlaces(unit === "lb" ? loadKg / kgPerPound : loadKg);
+
 export function setView(row: SelectActivitySetsResult) {
   const { session_id: _session, load_kg, ...rest } = row;
   return {
     ...rest,
-    load:
-      load_kg === null
-        ? null
-        : twoPlaces(row.load_unit === "lb" ? load_kg / kgPerPound : load_kg),
+    load: enteredLoad(load_kg, row.load_unit),
     load_kg:
       load_kg === null || row.load_unit === "pin" ? null : twoPlaces(load_kg),
   };

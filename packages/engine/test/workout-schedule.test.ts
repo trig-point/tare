@@ -354,6 +354,35 @@ async function history(context: TestContext, overrides = {}) {
   return { ...harness, log, sessionOn };
 }
 
+const press = (set: object) => ({ exercise: "example press", ...set });
+
+test("each movement carries the working sets of the newest earlier session that logged its name", async (context) => {
+  const { log, today } = await history(context);
+  const older = { reps: 10, load: 20, load_unit: "kg" };
+  await log("upper_a", "2025-12-22", { sets: [press(older)] });
+  await log("lower_a", "2025-12-29", {
+    sets: [
+      press({ reps: 5, load: 10, load_unit: "kg", set_type: "warmup" }),
+      press({ reps: 12, load: 45, load_unit: "lb" }),
+      { exercise: "Other lift", reps: 8, load: 9, load_unit: "kg" },
+    ],
+  });
+  await log("upper_b", "2026-01-01", { sets: [press(older)] });
+  const [movement] = (await today()).today.movements;
+  assert.deepEqual(movement.last, {
+    day: "2025-12-29",
+    sets: [{ reps: 12, load: 45, load_unit: "lb" }],
+  });
+});
+
+test("a movement nobody logged has no last sets", async (context) => {
+  const { log, today } = await history(context);
+  await log("upper_a", "2025-12-29", {
+    sets: [{ exercise: "Other lift", reps: 8, load: 9, load_unit: "kg" }],
+  });
+  assert.equal((await today()).today.movements[0].last, null);
+});
+
 // 2026-01-01 is a Thursday: lower days are Tue and Thu, upper days Mon and Fri.
 test("a missed lower day shifts the next upper day to lower", async (context) => {
   // Sun Dec 28 upper_a, Mon Dec 29 missed, Tue Dec 30 is an upper day.
