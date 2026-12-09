@@ -30,11 +30,9 @@ export type LoggedSet = {
 
 const unitSteps = { pin: 1, lb: 5, kg: 2.5 } as const;
 const noteGuard = /\b(?:stop|hold|stay|max|until|only)\b/i;
-// The guide records RIR choices up to "4+", so a higher target would never be met.
-const maxRir = 4;
 // One number and one unit, then qualifiers such as "per hand" that carry no digits.
 const loadPattern =
-  /^(?:(pin(?:ned)?)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(kgs?|lbs?|pin)?)(?=\s|$)(.*)$/di;
+  /^(?:(pin(?:ned)?)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(kgs?|lbs?|pin)?)(?=\s|\/|$)(.*)$/di;
 
 const nameKey = (name: string) => name.trim().toLowerCase();
 const plain = (value: number) => String(Math.round(value * 100) / 100);
@@ -79,7 +77,7 @@ function lineFor(
 ): ProposalLine {
   const text = planned.load?.trim() ?? null;
   const rirText = /^\s*(\d+)/.exec(planned.rir ?? "")?.[1];
-  const rir = rirText === undefined ? null : Math.min(Number(rirText), maxRir);
+  const rir = rirText === undefined ? null : Number(rirText);
   const base = {
     movement: planned.name.trim(),
     from: text,

@@ -221,6 +221,20 @@ test("Rules by shape: steps, qualifiers, guards, placeholders and unreadable tex
       ["add", "45 lb per hand", /hit 8 reps/],
     ],
     [
+      movement("Slash", { sets: 2, reps: "6-8", load: "50 lb/hand" }),
+      Array.from({ length: 2 }, () =>
+        logged("Slash", 8, 50, { load_unit: "lb" }),
+      ),
+      ["add", "55 lb/hand", /hit 8 reps/],
+    ],
+    [
+      movement("Far target", { rir: "6" }),
+      Array.from({ length: 3 }, () =>
+        logged("Far target", 10, 20, { rir_low: 4, rir_high: 4 }),
+      ),
+      ["hold", null, /below RIR 6/],
+    ],
+    [
       movement("Cable", { sets: 2, reps: "10", load: "pin 6" }),
       Array.from({ length: 2 }, () =>
         logged("Cable", 10, 6, {
