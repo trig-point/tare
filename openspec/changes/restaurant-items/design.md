@@ -1,6 +1,6 @@
 ## Context
 
-Tare already logs eating-out meals and saves restaurant foods (an eating-out flag on foods, regular meals for repeat orders). It has no catalog of restaurant menus. On the reference install, an owner-run tool outside the repository already keeps a private menu catalog (about 100 restaurants and 9,000 items) with nutrition labeled published or estimated, and proved the value score below by hand. This change brings the generic half of that into Tare without bringing any service-specific code.
+Tare already logs eating-out meals and saves restaurant foods (an eating-out flag on foods, regular meals for repeat orders). It has no catalog of restaurant menus. On the reference install, an owner-run tool outside the repository already keeps a private menu catalog of nearby restaurants with nutrition labeled published or estimated, and proved the value score below by hand. This change brings the generic half of that into Tare without bringing any service-specific code.
 
 ## Goals / Non-Goals
 
@@ -27,7 +27,7 @@ Tare already logs eating-out meals and saves restaurant foods (an eating-out fla
 - **One row per variant.** Price and nutrition live together on one row per (item, variant), with the empty variant meaning the item itself, so a size's nutrition can only pair with its own price. A price-only or nutrition-only update keeps the other half. Nutrition and price both key on (item, variant). Ranking uses the price of the same variant as the nutrition, falling back to the item's base price only when the variant has no price, and says so. This fixes a mismatch seen in the prototype, where a large size's nutrition was paired with a small size's price.
 - **Value score.** Protein per 100 kcal times protein per dollar. Ranking by either alone misleads: per dollar favors large calorie-heavy portions, per calorie favors expensive small plates.
 - **Browse page uses TanStack Table**, chosen by the owner, next to the TanStack Router and Query packages the app already uses. Sorting and filtering run client-side over the owner's items; the catalog is small enough (thousands of rows) to send at once.
-- **Promotion reuses eating-out foods.** A measured item becomes a saved eating-out food through the existing food path, linked back to the item.
+- **Promotion reuses eating-out foods.** A measured or published item variant becomes a saved eating-out food through the existing food path with label provenance, linked to that variant; estimates are never promoted. Each variant gets its own food.
 
 ## Risks / Trade-offs
 

@@ -5,13 +5,13 @@
 ## 2. Using the catalog
 
 - [ ] 2.1 Value score (protein per 100 kcal times protein per dollar, per-variant price) and the lunch-picks MCP tool with filters and provenance on every result; two-user test. Builds on the engine's MCP server. (depends on: 1.1) (complexity: standard) (gate: none)
-- [ ] 2.2 Browse page: a sortable, filterable table of live items at phone width. Integrate @tanstack/react-table beside the app's TanStack Router and Query. (depends on: 1.1, 2.1) (complexity: standard) (gate: none)
-- [ ] 2.3 Record measured nutrition for an item and promote it to a linked eating-out food, updating the same food on a second promotion; two-user test. Builds on the existing eating-out foods and food creation path. (depends on: 1.1) (complexity: standard) (gate: none)
+- [ ] 2.2 Browse page: a sortable, filterable table of live items at phone width, reading the catalog through an owner-scoped route; two-user test. Integrate @tanstack/react-table beside the app's TanStack Router and Query. (depends on: 1.1, 2.1) (complexity: standard) (gate: none)
+- [ ] 2.3 Record measured nutrition for an item and promote it to a linked eating-out food, updating the same food on a second promotion; two-user test. Builds on the existing eating-out foods and food creation path. (depends on: 1.1) (complexity: judgment) (gate: none)
 
 ## 3. Bringing your own source
 
 - [ ] 3.1 docs/restaurants.md: the import format, provenance order, gone handling, and how to bring your own source, with an example batch for a made-up restaurant. No package, documentation only. (depends on: 1.1) (complexity: mechanical) (gate: none)
-- [ ] 3.2 Private feeder (outside this repository): push the owner's private menu catalog to the import endpoint after each crawl, with per-variant prices. Builds on the owner's existing private menu tool. (depends on: 1.1) (complexity: standard) (gate: none)
+- [ ] 3.2 Private feeder (a PR in the owner's separate private tooling repository, not this one): push the owner's private menu catalog to the import endpoint after each crawl, with per-variant prices. Builds on the owner's existing private menu tool. (depends on: 1.1) (complexity: standard) (gate: none)
 
 ## Keel
 
@@ -22,7 +22,7 @@
     { "task": "1.1", "ticket": "MHA-442", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "2.1", "ticket": "MHA-444", "noPr": null, "dependsOn": ["1.1"], "complexity": "standard", "gate": "none" },
     { "task": "2.2", "ticket": "MHA-443", "noPr": null, "dependsOn": ["1.1", "2.1"], "complexity": "standard", "gate": "none" },
-    { "task": "2.3", "ticket": "MHA-445", "noPr": null, "dependsOn": ["1.1"], "complexity": "standard", "gate": "none" },
+    { "task": "2.3", "ticket": "MHA-445", "noPr": null, "dependsOn": ["1.1"], "complexity": "judgment", "gate": "none" },
     { "task": "3.1", "ticket": "MHA-446", "noPr": null, "dependsOn": ["1.1"], "complexity": "mechanical", "gate": "none" },
     { "task": "3.2", "ticket": "MHA-447", "noPr": null, "dependsOn": ["1.1"], "complexity": "standard", "gate": "none" }
   ]

@@ -1,18 +1,18 @@
 ## ADDED Requirements
 
 ### Requirement: Value score
-Tare SHALL score each live item variant with nutrition and a price as protein per 100 kcal multiplied by protein per dollar. Items without protein, kcal or price SHALL have no score and SHALL sort after scored items.
+Tare SHALL score each live item variant with nutrition and a price as protein per 100 kcal multiplied by protein per dollar. Items without protein, kcal or price, or with zero kcal or a zero price, SHALL have no score and SHALL sort after scored items. Zero protein with positive kcal and price scores zero.
 
 #### Scenario: Lean and cheap beats either alone
 - **WHEN** item A has 60 g protein, 500 kcal, $12 and item B has 60 g protein, 1,500 kcal, $9
 - **THEN** item A scores higher than item B
 
 ### Requirement: Lunch-picks MCP tool
-Tare SHALL provide an MCP tool that returns live items ranked by value score, filtered by saved place, maximum distance, minimum protein, maximum kcal and text, each result showing its provenance. Estimated results SHALL be labeled as worth testing rather than known values.
+Tare SHALL provide an MCP tool that returns live items ranked by value score, filtered by place label, maximum distance in miles, minimum protein, maximum kcal and text, each result showing its provenance. Estimated results SHALL be labeled as worth testing rather than known values.
 
 #### Scenario: Filtered picks
-- **WHEN** an agent asks for picks near a saved place with at least 40 g protein
-- **THEN** only live items near that place with at least 40 g protein are returned, best score first, each with provenance
+- **WHEN** an agent asks for picks within 2 miles of the place "home" with at least 40 g protein
+- **THEN** only live items whose restaurant is within 2 miles of "home" and that have at least 40 g protein are returned, best score first, each with provenance
 
 #### Scenario: Empty catalog
 - **WHEN** the owner has no restaurant items
