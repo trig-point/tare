@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Restaurant items are stored with source keys
-Tare SHALL store restaurants and their menu items per owner, each keyed by a source name and the source's own stable id, with name, category, description, base price, distance from each saved place, first seen, last seen and gone time. Tare SHALL ship no client, scraper or data for any particular source.
+Tare SHALL store restaurants and their menu items per owner, each keyed by a source name and the source's own stable id. A restaurant has a name and a distance for each place the source names. An item has a name, category, description, first seen, last seen and gone time. Restaurants carry no timestamps; a closed restaurant arrives as a complete menu with no items. Tare SHALL ship no client, scraper or data for any particular source.
 
 #### Scenario: Re-importing an item updates it
 - **WHEN** a batch contains an item whose source name and source id already exist for the owner
@@ -12,7 +12,7 @@ Tare SHALL store restaurants and their menu items per owner, each keyed by a sou
 - **THEN** each user sees only their own items
 
 ### Requirement: Owner-only import endpoint
-Tare SHALL accept batches of restaurants, items, variant prices and optional nutrition through an authenticated endpoint that writes only to the caller's own catalog. A batch SHALL say whether each restaurant's menu is complete. Invalid batches SHALL be rejected whole with the first problem named.
+Tare SHALL accept batches of restaurants, items, variant prices and optional nutrition through an authenticated endpoint that writes only to the caller's own catalog. A batch SHALL say whether each restaurant's menu is complete. Invalid batches SHALL be rejected whole with the path and reason of the first problem. The response SHALL count restaurants, items, items marked gone, nutrition records saved and nutrition records skipped.
 
 #### Scenario: Complete menu marks missing items gone
 - **WHEN** a batch marks a restaurant's menu complete and omits an item that was live
@@ -27,7 +27,7 @@ Tare SHALL accept batches of restaurants, items, variant prices and optional nut
 - **THEN** nothing in the batch is saved and the response names the problem
 
 ### Requirement: Nutrition carries provenance with a fixed order
-Each nutrition record SHALL belong to an item and an optional variant and SHALL carry kcal, optional protein, carbs, fat and fiber, an optional kcal range, a source note, and a provenance of `measured`, `published` or `estimated`. `measured` outranks `published`, which outranks `estimated`. A write whose provenance ranks below the stored record for the same item and variant SHALL be refused and leave the record unchanged.
+Each nutrition record SHALL belong to an item variant (the empty variant meaning the item itself) and SHALL carry kcal, optional protein, carbs, fat and fiber, an optional kcal range, a source note, and a provenance of `measured`, `published` or `estimated`. `measured` outranks `published`, which outranks `estimated`. A write whose provenance ranks below the stored record for the same item and variant SHALL be refused and leave the record unchanged. Within an import batch, a refused record SHALL be skipped and counted, and the rest of the batch SHALL still apply.
 
 #### Scenario: Estimate cannot replace a published number
 - **WHEN** an estimated record is written for an item and variant that has a published record
@@ -37,12 +37,16 @@ Each nutrition record SHALL belong to an item and an optional variant and SHALL 
 - **WHEN** a measured record is written for an item and variant that has a published record
 - **THEN** the measured record replaces it
 
+#### Scenario: Skipped downgrade inside a batch
+- **WHEN** a batch carries an estimated record for a variant that has a measured record, plus a new item
+- **THEN** the measured record is unchanged, the new item is saved, and the response counts one skipped record
+
 #### Scenario: Different variants are independent
 - **WHEN** an estimated record is written for a variant that has no record, while another variant of the same item is measured
 - **THEN** the estimated record is saved
 
 ### Requirement: Prices are kept per variant
-Tare SHALL store a price for each variant the source provides, and every use of nutrition with price SHALL pair a variant's nutrition with that variant's price, falling back to the item's base price only when the variant has none and saying so.
+Tare SHALL store price and nutrition together on each item variant, so a price-only or nutrition-only update keeps the other. Tare SHALL store a price for each variant the source provides, and every use of nutrition with price SHALL pair a variant's nutrition with that variant's price, falling back to the item's base price only when the variant has none and saying so.
 
 #### Scenario: Size-specific price
 - **WHEN** an item has a small variant at one price and a large variant at a higher price, each with nutrition
