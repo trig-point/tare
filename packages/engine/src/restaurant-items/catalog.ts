@@ -36,9 +36,6 @@ const catalogRow = zod.strictObject({
   label: zod.string().nullable(),
 });
 
-const rounded = (value: number | null) =>
-  value === null ? null : Math.round(value * 100) / 100;
-
 export const listRestaurantCatalog = defineOperation({
   name: "list_restaurant_catalog",
   description:
@@ -84,15 +81,9 @@ export const listRestaurantCatalog = defineOperation({
           protein_g: row.protein_g,
           carbs_g: row.carbs_g,
           fat_g: row.fat_g,
-          protein_per_100_kcal: rounded(
-            proteinPer100Kcal(row.protein_g, row.kcal),
-          ),
-          protein_per_dollar: rounded(
-            proteinPerDollar(row.protein_g, price_cents),
-          ),
-          value_score: rounded(
-            valueScore(row.protein_g, row.kcal, price_cents),
-          ),
+          protein_per_100_kcal: proteinPer100Kcal(row.protein_g, row.kcal),
+          protein_per_dollar: proteinPerDollar(row.protein_g, price_cents),
+          value_score: valueScore(row.protein_g, row.kcal, price_cents),
           provenance: row.provenance as
             | "measured"
             | "published"

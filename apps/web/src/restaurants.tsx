@@ -234,6 +234,8 @@ function RestaurantBrowser({ catalog }: { catalog: Catalog }) {
             <label className="restaurants-check">
               <input
                 type="checkbox"
+                data-slot="checkbox"
+                className="size-4 shrink-0 accent-accent"
                 checked={filters.hideWithoutNutrition}
                 onChange={(event) =>
                   set({ hideWithoutNutrition: event.target.checked })

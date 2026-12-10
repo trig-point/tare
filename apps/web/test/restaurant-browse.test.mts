@@ -72,17 +72,24 @@ function sortedItems(rows: BrowseRow[], id: string, desc: boolean) {
 
 test("sorting by protein per dollar puts rows without it last, both ways", () => {
   const rows = [
-    browse({ item: "low", protein_per_dollar: 2 }),
+    browse({ item: "low", protein_per_dollar: 1 }),
     browse({ item: "none", protein_per_dollar: null }),
     browse({ item: "high", protein_per_dollar: 6 }),
+    // 30 g at 15.00 against 14.99: equal when rounded to two decimals.
+    browse({ item: "dearer", protein_per_dollar: 30 / 15 }),
+    browse({ item: "cheaper", protein_per_dollar: 30 / 14.99 }),
   ];
   assert.deepEqual(sortedItems(rows, "perDollar", false), [
     "low",
+    "dearer",
+    "cheaper",
     "high",
     "none",
   ]);
   assert.deepEqual(sortedItems(rows, "perDollar", true), [
     "high",
+    "cheaper",
+    "dearer",
     "low",
     "none",
   ]);

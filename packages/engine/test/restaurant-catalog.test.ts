@@ -112,7 +112,7 @@ test("lists live variants with scores, base-price marks and distances", async (c
       row.variant,
       row.price_cents,
       row.uses_base_price,
-      row.value_score,
+      row.value_score === null ? null : Math.round(row.value_score * 100) / 100,
     ]),
     [
       ["Example Grill", "Chicken bowl", "", 1000, false, 33.75],
@@ -125,7 +125,12 @@ test("lists live variants with scores, base-price marks and distances", async (c
   );
   const wrap = rows[3];
   assert.deepEqual(
-    [wrap?.provenance, wrap?.label, wrap?.kcal_low, wrap?.protein_per_dollar],
+    [
+      wrap?.provenance,
+      wrap?.label,
+      wrap?.kcal_low,
+      Math.round((wrap?.protein_per_dollar ?? 0) * 100) / 100,
+    ],
     ["estimated", "Estimate, worth testing", 420, 3.33],
   );
   assert.equal(rows[0]?.label, null);
@@ -137,6 +142,20 @@ test("lists live variants with scores, base-price marks and distances", async (c
     ]),
     [[true, "home", 1.5]],
   );
+});
+
+test("near-equal scores keep full precision so the table can order them", async (context) => {
+  const { send, read } = await fixture(context);
+  const wrap = (name: string, cents: number) =>
+    item(name, [option("", cents, published(900, 30))]);
+  await send([
+    menu("Example Grill", [wrap("Dearer", 1500), wrap("Cheaper", 1499)]),
+  ]);
+  const [cheaper, dearer] = (await read()).rows;
+  assert.ok(
+    (cheaper?.protein_per_dollar ?? 0) > (dearer?.protein_per_dollar ?? 0),
+  );
+  assert.ok((cheaper?.value_score ?? 0) > (dearer?.value_score ?? 0));
 });
 
 test("each user sees only their own rows, and an empty catalog stays empty", async (context) => {
