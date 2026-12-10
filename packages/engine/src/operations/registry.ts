@@ -81,6 +81,8 @@ export interface Operation<Input extends zod.ZodType = zod.ZodType> {
   callerClass: "public" | "browser" | "browser_and_agent";
   admin: boolean;
   bodyLimit?: number;
+  // For a POST that only reads: no write happened, so Home Assistant has nothing new.
+  skipHomeAssistantRefresh?: boolean;
   noStoreSubpaths?: boolean;
   input: Input;
   mcpInput?: zod.ZodType;
@@ -191,6 +193,7 @@ export async function executeOperation(
   });
   if (
     !execution?.skipHomeAssistantRefresh &&
+    !operation.skipHomeAssistantRefresh &&
     operation.method !== "GET" &&
     !isPantryOperation(operation.name)
   ) {

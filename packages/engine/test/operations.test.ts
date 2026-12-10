@@ -105,6 +105,7 @@ test("registry constrains public and administrator operations and inventories ev
       "save_regular_meal",
       "log_regular_meal",
       "import_restaurant_items",
+      "list_restaurant_picks",
       "create_food",
       "edit_food",
       "save_batch_food",

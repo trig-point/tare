@@ -13,6 +13,7 @@ import { upsertRestaurantDistance } from "../queries/restaurant-items/upsert-res
 import { upsertRestaurantItem } from "../queries/restaurant-items/upsert-restaurant-item.ts";
 import { upsertRestaurantItemNutrition } from "../queries/restaurant-items/upsert-restaurant-item-nutrition.ts";
 import { upsertRestaurantItemPrice } from "../queries/restaurant-items/upsert-restaurant-item-price.ts";
+import { listRestaurantPicks } from "./picks.ts";
 
 const text = zod.string().trim().min(1);
 const amount = zod.number().nonnegative();
@@ -183,4 +184,7 @@ export const importRestaurantItems = defineOperation({
   },
 });
 
-export const restaurantItemOperations = [importRestaurantItems];
+export const restaurantItemOperations = [
+  importRestaurantItems,
+  listRestaurantPicks,
+];
