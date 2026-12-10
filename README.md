@@ -7,6 +7,7 @@ Tare — open-source closed-loop nutrition + body-composition tracker. Mobile-fi
 - [Connect Home Assistant](docs/home-assistant.md)
 - [Connect Oura](docs/oura.md)
 - [Build workouts with your agent](docs/agent-training-guide.md)
+- [Fill restaurant items from your own source](docs/restaurants.md)
 
 ## Backup and restore
 
