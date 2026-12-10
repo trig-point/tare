@@ -135,9 +135,9 @@ A successful import returns the counts of what it did:
 }
 ```
 
-An invalid batch is rejected whole with HTTP 400 and the code `invalid_batch`, naming the path and reason of the first problem. A body over 1 MiB gets HTTP 413. Send one restaurant per batch if a menu is large; a complete menu must fit in one batch.
+An invalid batch is rejected whole with HTTP 400 and the code `invalid_batch`, naming the path and reason of the first problem. A body that is empty or not valid JSON gets HTTP 400 with the code `invalid_request`. A body over 1 MiB gets HTTP 413. Send one restaurant per batch if a menu is large; a complete menu must fit in one batch.
 
-Re-sending an item with the same `source` and `source_id` updates it instead of adding a duplicate. If an item appears twice in one restaurant, the last entry wins. Each batch that contains an item records when it was last seen and clears any gone mark on it.
+Item ids are scoped to their restaurant. Re-sending an item with the same restaurant and `source_id` updates it instead of adding a duplicate. Do not send the same item twice in one batch. Each batch that contains an item records when it was last seen and clears any gone mark on it.
 
 ## Complete menus and gone items
 
@@ -162,7 +162,7 @@ Every nutrition record says how trustworthy it is:
 
 The order is measured over published over estimated. A write replaces the stored record for the same item and variant when its provenance is the same or higher. A lower one is skipped, so a routine nightly import can never overwrite a weighed number with an estimate. A skipped record does not fail the batch; it is counted in `nutrition_skipped` and the rest of the batch applies. Different variants of one item are independent.
 
-A batch with no `nutrition` on a variant leaves existing nutrition alone, and one with no `price_cents` leaves the existing price alone.
+A batch with no `nutrition` on a variant leaves existing nutrition alone, and one with no `price_cents` leaves the existing price alone. A new named variant is stored only when it carries a price or nutrition; one with neither is not saved.
 
 ## How ranking works
 
@@ -187,19 +187,33 @@ An agent can also send a batch through the `import_restaurant_items` MCP tool, w
 
 The import route accepts the same people and agents as the rest of the API, and writes only to the authenticated person's catalog.
 
-- **Cloudflare Access mode.** Create a Cloudflare Access service token for your importer, add the Access policy that lets it through, and map the token to your Tare person with Add an agent in Settings (an administrator does this). Then send the token with each request using Cloudflare's service token headers. See [Deploy Tare](deploy.md#https-and-login-mode).
-- **Password mode.** There are no service tokens. Sign in with `POST /api/session` (`username` and `password`), keep the `tare_session` cookie it sets, and send it with each request.
+- **Cloudflare Access mode.** Create a Cloudflare Access service token for your importer, add the Access policy that lets it through, and import it with Add an agent in Settings (an administrator does this). The token maps to the account that created it, so its imports go into that account's catalog. Then send the token with each request using Cloudflare's service token headers. See [Deploy Tare](deploy.md#https-and-login-mode).
+- **Password mode.** There are no service tokens. Sign in with a JSON `POST /api/session` carrying `username` and `password` and the `X-Requested-With` header, keep the `tare_session` cookie it sets, and send it with each request. Sessions expire after `TARE_SESSION_DAYS` (default 30), counted from sign-in. A scheduled feeder must sign in again when a request returns 401, or before the session ends.
 
 A request that is not a GET must also carry the header `X-Requested-With: XMLHttpRequest`, except with a service token.
 
 Example for Access mode, with a placeholder host and token values kept in environment variables:
 
 ```sh
-curl -sS -X POST "https://tare.example.com/api/restaurant-items/import" \
+curl -sS --fail-with-body -X POST "https://tare.example.com/api/restaurant-items/import" \
   -H "CF-Access-Client-Id: $TARE_FEEDER_CLIENT_ID" \
   -H "CF-Access-Client-Secret: $TARE_FEEDER_CLIENT_SECRET" \
   -H "Content-Type: application/json" \
   --data @batch.json
 ```
 
-For password mode, replace the two `CF-Access` headers with `-b cookies.txt -H "X-Requested-With: XMLHttpRequest"`, after signing in once with `-c cookies.txt`.
+For password mode, sign in first, then send the batch with the cookie. `--fail-with-body` makes curl exit non-zero on an HTTP error such as 401, so a scheduler can notice and sign in again:
+
+```sh
+curl -sS --fail-with-body -X POST "https://tare.example.com/api/session" \
+  -c cookies.txt \
+  -H "X-Requested-With: XMLHttpRequest" \
+  -H "Content-Type: application/json" \
+  --data "{\"username\":\"$TARE_FEEDER_USERNAME\",\"password\":\"$TARE_FEEDER_PASSWORD\"}"
+
+curl -sS --fail-with-body -X POST "https://tare.example.com/api/restaurant-items/import" \
+  -b cookies.txt \
+  -H "X-Requested-With: XMLHttpRequest" \
+  -H "Content-Type: application/json" \
+  --data @batch.json
+```
