@@ -29,32 +29,32 @@ export function selectRestaurantPicks(
 ): SelectRestaurantPicksResult[] {
   const sql = `
 	SELECT
-	  r.name AS restaurant_name,
-	  i.id AS item_id,
-	  i.name AS item_name,
-	  v.variant,
-	  v.price_cents,
+	  restaurant.name AS restaurant_name,
+	  item.id AS item_id,
+	  item.name AS item_name,
+	  variant.variant,
+	  variant.price_cents,
 	  (SELECT base.price_cents FROM restaurant_item_variants base
-	    WHERE base.item_id = i.id AND base.variant = '' AND base.gone_at IS NULL) AS base_price_cents,
-	  v.kcal,
-	  v.protein_g,
-	  v.provenance,
-	  v.source_note,
-	  r.id AS restaurant_id
-	FROM restaurant_items i
-	JOIN restaurants r ON r.id = i.restaurant_id AND r.user_id = i.user_id
-	LEFT JOIN restaurant_item_variants v
-	  ON v.item_id = i.id AND v.user_id = i.user_id AND v.gone_at IS NULL
-	WHERE i.user_id = ? AND i.gone_at IS NULL
+	    WHERE base.item_id = item.id AND base.variant = '' AND base.gone_at IS NULL) AS base_price_cents,
+	  variant.kcal,
+	  variant.protein_g,
+	  variant.provenance,
+	  variant.source_note,
+	  restaurant.id AS restaurant_id
+	FROM restaurant_items item
+	JOIN restaurants restaurant ON restaurant.id = item.restaurant_id AND restaurant.user_id = item.user_id
+	LEFT JOIN restaurant_item_variants variant
+	  ON variant.item_id = item.id AND variant.user_id = item.user_id AND variant.gone_at IS NULL
+	WHERE item.user_id = ? AND item.gone_at IS NULL
 	  AND (? IS NULL OR EXISTS (
 	    SELECT 1 FROM restaurant_distances near
-	    WHERE near.restaurant_id = r.id AND near.user_id = ? AND near.place = ?
+	    WHERE near.restaurant_id = restaurant.id AND near.user_id = ? AND near.place = ?
 	      AND (? IS NULL OR near.miles <= ?)))
-	  AND (? IS NULL OR v.protein_g >= ?)
-	  AND (? IS NULL OR v.kcal <= ?)
+	  AND (? IS NULL OR variant.protein_g >= ?)
+	  AND (? IS NULL OR variant.kcal <= ?)
 	  -- One LIKE over the joined fields, split by an unprintable separator so a match cannot span two fields.
 	  AND (? IS NULL OR (
-	    r.name || char(31) || i.name || char(31) || COALESCE(i.category, '') || char(31) || COALESCE(i.description, '')
+	    restaurant.name || char(31) || item.name || char(31) || COALESCE(item.category, '') || char(31) || COALESCE(item.description, '')
 	  ) LIKE ? ESCAPE '!');
 	
 	`;
