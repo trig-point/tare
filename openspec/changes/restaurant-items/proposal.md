@@ -1,6 +1,6 @@
 ## Why
 
-Eating out is the hardest part of a nutrition target to plan: menus rarely show protein, and the items that look lean are often not the ones that are cheap for their protein. Tare can hold restaurant items with labeled nutrition so an owner can browse and rank them by protein per calorie and per dollar, test promising orders by weighing them, and keep the winners as regular orders. Tare must stay source-neutral: it defines how restaurant items are stored and accepted, and each install fills them from whatever source its owner chooses.
+Eating out is the hardest part of a nutrition target to plan: menus rarely show protein, and the items that look lean are often not the ones that are cheap for their protein. Tare can hold restaurant items with labeled nutrition so an owner can browse and rank them by protein per calorie and per dollar, test promising orders by weighing them, and keep the winners as saved foods for one-step logging. Tare must stay source-neutral: it defines how restaurant items are stored and accepted, and each install fills them from whatever source its owner chooses.
 
 ## What Changes
 

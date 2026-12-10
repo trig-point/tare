@@ -12,7 +12,7 @@ Tare SHALL store restaurants and their menu items per owner, each keyed by a sou
 - **THEN** each user sees only their own items
 
 ### Requirement: Owner-only import endpoint
-Tare SHALL accept batches of restaurants, items, variant prices and optional nutrition through an authenticated endpoint that writes only to the caller's own catalog. A batch SHALL say whether each restaurant's menu is complete. Invalid batches SHALL be rejected whole with the path and reason of the first problem. The response SHALL count restaurants, items, items marked gone, nutrition records saved and nutrition records skipped.
+Tare SHALL accept batches of restaurants, items, variant prices and optional nutrition through an authenticated endpoint that writes only to the caller's own catalog. A batch SHALL say whether each restaurant's menu is complete. A complete menu SHALL fit in one batch. Nutrition in a batch SHALL name its provenance and a non-empty source note. Invalid batches SHALL be rejected whole with the path and reason of the first problem. The response SHALL count restaurants, items, items marked gone, nutrition records saved and nutrition records skipped.
 
 #### Scenario: Complete menu marks missing items gone
 - **WHEN** a batch marks a restaurant's menu complete and omits an item that was live
@@ -21,6 +21,10 @@ Tare SHALL accept batches of restaurants, items, variant prices and optional nut
 #### Scenario: A returning item is live again
 - **WHEN** an item marked gone appears in a later batch, complete or partial
 - **THEN** its gone time is cleared, its last seen is updated, and its first seen, nutrition and food links are kept
+
+#### Scenario: A complete menu drops a size
+- **WHEN** a complete menu keeps an item but omits one of its named variants
+- **THEN** that variant's price is cleared so it no longer ranks, and its nutrition is kept
 
 #### Scenario: Partial menu never marks items gone
 - **WHEN** a batch marks a restaurant's menu partial
@@ -50,7 +54,7 @@ Each nutrition record SHALL belong to an item variant (the empty variant meaning
 - **THEN** the estimated record is saved
 
 ### Requirement: Prices are kept per variant
-Tare SHALL store price and nutrition together on each item variant, so a price-only or nutrition-only update keeps the other. Tare SHALL store a price for each variant the source provides, and every use of nutrition with price SHALL pair a variant's nutrition with that variant's price, falling back to the base price (the price on the item's empty variant) only when the variant has none, and marking the result as using the base price.
+Prices are whole cents in the install's own currency; Tare does not convert currencies. Tare SHALL store price and nutrition together on each item variant, so a price-only or nutrition-only update keeps the other. Tare SHALL store a price for each variant the source provides, and every use of nutrition with price SHALL pair a variant's nutrition with that variant's price, falling back to the base price (the price on the item's empty variant) only when the variant has none, and marking the result as using the base price.
 
 #### Scenario: Base price fallback
 - **WHEN** a named variant has nutrition but no price and the item's empty variant has a price

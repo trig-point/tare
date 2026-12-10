@@ -8,7 +8,7 @@ The owner SHALL be able to record measured nutrition for a restaurant item and v
 - **THEN** the record becomes measured with the new values
 
 ### Requirement: Promote an item to a saved food
-The owner SHALL be able to turn a restaurant item variant with measured or published nutrition into a saved eating-out food, linked to that item and variant, so it can be logged in one step. Estimated nutrition SHALL NOT be promoted. The food carries the existing label provenance. Promoting the same variant again SHALL update its linked food; another variant of the same item gets its own food.
+The owner SHALL be able to turn a restaurant item variant with measured or published nutrition into a saved eating-out food, linked to that item and variant, so it can be logged in one step. Estimated nutrition SHALL NOT be promoted. The food carries the existing label provenance. Each variant links to at most one food. Promoting the same variant again SHALL update its linked food; another variant of the same item gets its own food.
 
 #### Scenario: Promote a measured item
 - **WHEN** the owner promotes a measured item

@@ -8,7 +8,7 @@ Tare SHALL score each live item variant with nutrition and a price as protein pe
 - **THEN** item A scores higher than item B
 
 ### Requirement: Lunch-picks MCP tool
-Tare SHALL provide an MCP tool that returns live items ranked by value score, filtered by place label, maximum distance in miles, minimum protein, maximum kcal and text, each result showing its provenance. Estimated results SHALL be labeled as worth testing rather than known values.
+Tare SHALL provide an MCP tool that returns live items ranked by value score, filtered by place label, maximum distance in miles, minimum protein, maximum kcal and text, each result showing its provenance. Estimated results SHALL be labeled as worth testing rather than known values. The tool SHALL return at most 20 results by default and accept a limit up to 100.
 
 #### Scenario: Filtered picks
 - **WHEN** an agent asks for picks within 2 miles of the place "home" with at least 40 g protein
