@@ -91,20 +91,21 @@ test("an empty catalog differs from no matches, and picks are per user", async (
   const { send, ask, member } = await fixture(context, {
     homeAssistant: { refreshAll: () => refreshes.push("refresh") },
   });
+  refreshes.length = 0;
   const state = async (filters = {}) => {
     const { catalog_empty, message } = await ask(filters);
     return [catalog_empty, message];
   };
   assert.deepEqual(await state(), [true, "No restaurant items yet"]);
+  assert.equal(refreshes.length, 0);
   await send([menu([bowl("Bowl", 40, 500, 10)])]);
-  const sent = refreshes.length;
-  assert.ok(sent > 0);
+  assert.equal(refreshes.length, 1);
   assert.equal((await ask({}, member)).catalog_empty, true);
   assert.deepEqual(await state({ min_protein_g: 500 }), [
     false,
     "No matching items",
   ]);
-  assert.equal(refreshes.length, sent);
+  assert.equal(refreshes.length, 1);
   await send([menu([])]);
   assert.equal((await ask()).catalog_empty, false);
 });
@@ -112,16 +113,25 @@ test("an empty catalog differs from no matches, and picks are per user", async (
 test("a variant without a price uses the live base price; gone rows never appear", async (context) => {
   const { send, picks, database } = await fixture(context);
   const listing = async () =>
-    (await picks({ min_protein_g: 1 })).map((pick: Record<string, unknown>) => [
-      pick.item,
-      pick.variant,
-      pick.price_cents,
-      pick.uses_base_price,
-    ]);
+    (await picks({ min_protein_g: 1 }))
+      .map((pick: Record<string, unknown>) => [
+        pick.item,
+        pick.variant,
+        pick.price_cents,
+        pick.uses_base_price,
+      ])
+      .sort((left: unknown[], right: unknown[]) =>
+        JSON.stringify(left).localeCompare(JSON.stringify(right)),
+      );
   const small = option("small", undefined, facts(400, 40));
   const large = option("large", 1500, facts(700, 60));
   const wrap = item("Wrap", [option("", 1000, facts(400, 40))]);
   await send([menu([item("Bowl", [option("", 1000), small, large]), wrap])]);
+  assert.deepEqual(await listing(), [
+    ["Bowl", "large", 1500, false],
+    ["Bowl", "small", 1000, true],
+    ["Wrap", "", 1000, false],
+  ]);
   await send([menu([item("Bowl", [option("", 1000), small])])]);
   assert.deepEqual(await listing(), [["Bowl", "small", 1000, true]]);
   database
