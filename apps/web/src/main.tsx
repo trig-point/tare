@@ -11,7 +11,13 @@ import {
   useNavigate,
   useRouterState,
 } from "@tanstack/react-router";
-import { ChevronLeft, CloudCheck, MessageCircle, Settings } from "lucide-react";
+import {
+  ChevronLeft,
+  CloudCheck,
+  MessageCircle,
+  Settings,
+  Utensils,
+} from "lucide-react";
 import {
   createContext,
   type FormEvent,
@@ -47,6 +53,7 @@ import {
 } from "./profile-api.ts";
 import { Questions } from "./questions.tsx";
 import { questionsKey, readQuestions } from "./questions-api.ts";
+import { Restaurants } from "./restaurants.tsx";
 import { AccountRow, AccountSettings } from "./settings.tsx";
 import {
   Button,
@@ -337,16 +344,26 @@ function PantryScreen() {
   const { session, online } = useApp();
   return <PantrySection person={session.user.id} online={online} />;
 }
+function RestaurantsScreen() {
+  const { session, online } = useApp();
+  return <Restaurants person={session.user.id} online={online} />;
+}
 function YouScreen() {
   const { runtime, session, online, units } = useApp();
   return (
     <section aria-label="You" className="you-screen p-0">
       <div className="page-head">
         <h1>You</h1>
-        <Link to="/settings" className="button">
-          <Settings aria-hidden="true" size={16} />
-          Settings
-        </Link>
+        <div className="you-links">
+          <Link to="/restaurants" className="button">
+            <Utensils aria-hidden="true" size={16} />
+            Restaurants
+          </Link>
+          <Link to="/settings" className="button">
+            <Settings aria-hidden="true" size={16} />
+            Settings
+          </Link>
+        </div>
       </div>
       <div className="you-grid">
         <div className="you-weight">
@@ -481,6 +498,7 @@ const router = createAppRouter(App, {
   "/pantry": PantryScreen,
   "/you": YouScreen,
   "/settings": SettingsScreen,
+  "/restaurants": RestaurantsScreen,
 });
 const container = document.getElementById("root");
 if (!container) throw new Error("App root missing");
