@@ -32,6 +32,7 @@ async function open(path: string, questions?: number) {
     "/pantry": screen("/pantry"),
     "/you": screen("/you"),
     "/settings": screen("/settings"),
+    "/restaurants": screen("/restaurants"),
   };
   const layout = () =>
     createElement(
@@ -70,10 +71,13 @@ test("a tab URL opens that tab with only its tab marked current", async () => {
   }
 });
 
-test("Settings keeps You current, an Oura return opens Settings, and unknown paths open Today", async () => {
+test("Settings and Restaurants keep You current, an Oura return opens Settings, and unknown paths open Today", async () => {
   const settings = await open("/settings");
   assert.match(settings.html(), /screen \/settings</);
   assert.deepEqual(current(settings.html()), ["You"]);
+  const restaurants = await open("/restaurants");
+  assert.match(restaurants.html(), /screen \/restaurants</);
+  assert.deepEqual(current(restaurants.html()), ["You"]);
   const oura = await open("/?oura=no_data");
   assert.equal(oura.router.state.location.href, "/settings?oura=no_data");
   const unknown = await open("/nowhere/at-all");

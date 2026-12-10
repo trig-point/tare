@@ -25,3 +25,9 @@ main:has(.you-screen) {
     padding-left: var(--spacing-6);
   }
 }
+.you-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--spacing-2);
+}

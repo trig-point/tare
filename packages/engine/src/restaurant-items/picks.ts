@@ -7,14 +7,44 @@ import { selectRestaurantPicks } from "../queries/restaurant-items/select-restau
 const defaultLimit = 20;
 const maxLimit = 100;
 
+export const estimateLabel = "Estimate, worth testing";
+
+export function proteinPer100Kcal(
+  protein_g: number | null,
+  kcal: number | null,
+) {
+  if (protein_g === null || !kcal) return null;
+  return (protein_g / kcal) * 100;
+}
+
+export function proteinPerDollar(
+  protein_g: number | null,
+  price_cents: number | null,
+) {
+  if (protein_g === null || !price_cents) return null;
+  return protein_g / (price_cents / 100);
+}
+
 /** Protein per 100 kcal times protein per dollar; null when any input is missing or kcal or price is zero. */
-function valueScore(
+export function valueScore(
   protein_g: number | null,
   kcal: number | null,
   price_cents: number | null,
 ) {
-  if (protein_g === null || !kcal || !price_cents) return null;
-  return (protein_g / kcal) * 100 * (protein_g / (price_cents / 100));
+  const density = proteinPer100Kcal(protein_g, kcal);
+  const perDollar = proteinPerDollar(protein_g, price_cents);
+  return density === null || perDollar === null ? null : density * perDollar;
+}
+
+/** The variant's own price, else the item's empty-variant price when that variant is live. */
+export function priceWithFallback(
+  price_cents: number | null,
+  base_price_cents: number | null,
+) {
+  return {
+    price_cents: price_cents ?? base_price_cents,
+    uses_base_price: price_cents === null && base_price_cents !== null,
+  };
 }
 
 const text = zod.string().trim().min(1).max(200);
@@ -103,15 +133,17 @@ export const listRestaurantPicks = defineOperation({
     );
     const picks = rows
       .map((row) => {
-        const price_cents = row.price_cents ?? row.base_price_cents;
+        const { price_cents, uses_base_price } = priceWithFallback(
+          row.price_cents,
+          row.base_price_cents,
+        );
         return {
           item_id: row.item_id,
           restaurant: row.restaurant_name,
           item: row.item_name,
           variant: row.variant ?? "",
           price_cents,
-          uses_base_price:
-            row.price_cents === null && row.base_price_cents !== null,
+          uses_base_price,
           kcal: row.kcal,
           protein_g: row.protein_g,
           score: valueScore(row.protein_g, row.kcal, price_cents),
@@ -122,8 +154,7 @@ export const listRestaurantPicks = defineOperation({
             | "estimated"
             | null,
           source_note: row.source_note,
-          label:
-            row.provenance === "estimated" ? "Estimate, worth testing" : null,
+          label: row.provenance === "estimated" ? estimateLabel : null,
         };
       })
       .sort(byScoreThenName)
