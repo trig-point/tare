@@ -31,7 +31,7 @@ Each item has `source_id` (stable in your source) and `name`, optional `descript
 
 Nutrition requires `kcal`, `provenance` and `source_note`, with optional `protein_g`, `carbs_g`, `fat_g` and `fiber_g`. To give a range, send both `kcal_low` and `kcal_high`; `kcal` must sit between them. `source_note` is a non-empty line saying where the numbers came from, such as "label on the menu page" or "weighed order, scale and photo".
 
-Text fields are trimmed and must not be empty, and numbers must not be negative.
+Text fields are trimmed and must not be empty, except `variant`, which may be an empty string. Numbers must not be negative.
 
 ### Example batch
 
@@ -146,7 +146,7 @@ Set `complete: true` only when `items` lists everything the restaurant currently
 - every item of that restaurant that is missing from the batch, and
 - every named variant that an item once had and the batch no longer lists. The empty variant (the item itself) is never marked gone on its own.
 
-Gone items and variants stay stored, so measured nutrition and links to saved foods survive menu changes. They do not show on the Restaurants page or in picks, and a gone variant never borrows the item's price. If one comes back in a later batch, complete or not, it is live again and keeps its nutrition.
+Gone items and variants stay stored, so measured nutrition survives menu changes. They do not show on the Restaurants page or in picks, and a gone variant never borrows the item's price. If one comes back in a later batch, complete or not, it is live again and keeps its nutrition.
 
 With `complete: false`, nothing is marked gone. A closed restaurant is a complete batch with an empty `items` list.
 
@@ -187,7 +187,7 @@ An agent can also send a batch through the `import_restaurant_items` MCP tool, w
 
 The import route accepts the same people and agents as the rest of the API, and writes only to the authenticated person's catalog.
 
-- **Cloudflare Access mode.** Create a Cloudflare Access service token for your importer, add the Access policy that lets it through, and import it with Add an agent in Settings (an administrator does this). The token maps to the account that created it, so its imports go into that account's catalog. Then send the token with each request using Cloudflare's service token headers. See [Deploy Tare](deploy.md#https-and-login-mode).
+- **Cloudflare Access mode.** Create a Cloudflare Access service token for your importer, add the Access policy that lets it through, and import it with Add an agent in Settings (an administrator does this). The token maps to the account the administrator chose when adding the agent, so its imports go into that account's catalog. Then send the token with each request using Cloudflare's service token headers. See [Deploy Tare](deploy.md#https-and-login-mode).
 - **Password mode.** There are no service tokens. Sign in with a JSON `POST /api/session` carrying `username` and `password` and the `X-Requested-With` header, keep the `tare_session` cookie it sets, and send it with each request. Sessions expire after `TARE_SESSION_DAYS` (default 30), counted from sign-in. A scheduled feeder must sign in again when a request returns 401, or before the session ends.
 
 A request that is not a GET must also carry the header `X-Requested-With: XMLHttpRequest`, except with a service token.
@@ -209,7 +209,7 @@ curl -sS --fail-with-body -X POST "https://tare.example.com/api/session" \
   -c cookies.txt \
   -H "X-Requested-With: XMLHttpRequest" \
   -H "Content-Type: application/json" \
-  --data "{\"username\":\"$TARE_FEEDER_USERNAME\",\"password\":\"$TARE_FEEDER_PASSWORD\"}"
+  --data "$(jq -n --arg username "$TARE_FEEDER_USERNAME" --arg password "$TARE_FEEDER_PASSWORD" '{$username, $password}')"
 
 curl -sS --fail-with-body -X POST "https://tare.example.com/api/restaurant-items/import" \
   -b cookies.txt \
