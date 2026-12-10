@@ -70,6 +70,7 @@ export const listRestaurantPicks = defineOperation({
   callerClass: "browser_and_agent",
   admin: false,
   bodyLimit: 4096,
+  skipHomeAssistantRefresh: true,
   input,
   inputIssues: true,
   output: zod.strictObject({
@@ -107,7 +108,7 @@ export const listRestaurantPicks = defineOperation({
           item_id: row.item_id,
           restaurant: row.restaurant_name,
           item: row.item_name,
-          variant: row.variant,
+          variant: row.variant ?? "",
           price_cents,
           uses_base_price:
             row.price_cents === null && row.base_price_cents !== null,

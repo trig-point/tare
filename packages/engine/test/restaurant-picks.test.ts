@@ -44,8 +44,11 @@ function menu(items: unknown[], name = "Example Diner", distances = {}) {
   };
 }
 
-async function fixture(context: Parameters<typeof twoUsers>[0]) {
-  const setup = await twoUsers(context, "fallback");
+async function fixture(
+  context: Parameters<typeof twoUsers>[0],
+  overrides: Parameters<typeof twoUsers>[2] = {},
+) {
+  const setup = await twoUsers(context, "fallback", overrides);
   type Person = typeof setup.admin;
   const send = async (restaurants: unknown[], person: Person = setup.admin) => {
     const response = await person.request("/api/restaurant-items/import", {
@@ -224,6 +227,7 @@ test("missing values give no score and sort last, zero protein scores zero", asy
       bowl("Zero kcal", 40, 0, 10),
       bowl("Free", 40, 500, 0),
       item("No facts", [option("", 1000)]),
+      item("Bare", []),
       item("No price", [option("", undefined, { kcal: 500, protein_g: 40 })]),
       item("No protein listed", [option("", 1000, { kcal: 500 })]),
     ]),
@@ -233,6 +237,7 @@ test("missing values give no score and sort last, zero protein scores zero", asy
     [
       ["Scored", 32],
       ["No protein", 0],
+      ["Bare", null],
       ["Free", null],
       ["No facts", null],
       ["No price", null],
@@ -265,4 +270,16 @@ test("an unauthenticated request is rejected", async (context) => {
     body: "{}",
   });
   assert.equal(response.status, 401);
+});
+
+test("a picks call does not refresh Home Assistant, an import does", async (context) => {
+  const calls: string[] = [];
+  const { send, ask } = await fixture(context, {
+    homeAssistant: { refreshAll: () => calls.push("refresh") },
+  });
+  const setupCalls = calls.length;
+  await send([menu([bowl("Bowl", 40, 500, 10)])]);
+  assert.equal(calls.length, setupCalls + 1);
+  await ask();
+  assert.equal(calls.length, setupCalls + 1);
 });

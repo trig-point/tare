@@ -13,7 +13,7 @@ export type SelectRestaurantPicksResult = {
   restaurant_name: string;
   item_id: number;
   item_name: string;
-  variant: string;
+  variant: string | null;
   price_cents: number | null;
   base_price_cents: number | null;
   kcal: number | null;
@@ -35,16 +35,17 @@ export function selectRestaurantPicks(
 	  v.variant,
 	  v.price_cents,
 	  (SELECT base.price_cents FROM restaurant_item_variants base
-	    WHERE base.item_id = v.item_id AND base.variant = '' AND base.gone_at IS NULL) AS base_price_cents,
+	    WHERE base.item_id = i.id AND base.variant = '' AND base.gone_at IS NULL) AS base_price_cents,
 	  v.kcal,
 	  v.protein_g,
 	  v.provenance,
 	  v.source_note,
 	  r.id AS restaurant_id
-	FROM restaurant_item_variants v
-	JOIN restaurant_items i ON i.id = v.item_id AND i.user_id = v.user_id
+	FROM restaurant_items i
 	JOIN restaurants r ON r.id = i.restaurant_id AND r.user_id = i.user_id
-	WHERE v.user_id = ? AND v.gone_at IS NULL AND i.gone_at IS NULL
+	LEFT JOIN restaurant_item_variants v
+	  ON v.item_id = i.id AND v.user_id = i.user_id AND v.gone_at IS NULL
+	WHERE i.user_id = ? AND i.gone_at IS NULL
 	  AND (? IS NULL OR EXISTS (
 	    SELECT 1 FROM restaurant_distances near
 	    WHERE near.restaurant_id = r.id AND near.user_id = ? AND near.place = ?
