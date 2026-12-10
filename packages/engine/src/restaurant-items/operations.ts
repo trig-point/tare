@@ -14,31 +14,27 @@ import { upsertRestaurantItem } from "../queries/restaurant-items/upsert-restaur
 import { upsertRestaurantItemNutrition } from "../queries/restaurant-items/upsert-restaurant-item-nutrition.ts";
 import { upsertRestaurantItemPrice } from "../queries/restaurant-items/upsert-restaurant-item-price.ts";
 import { listRestaurantCatalog } from "./catalog.ts";
+import {
+  promoteRestaurantVariant,
+  recordRestaurantMeasurement,
+} from "./measurement.ts";
+import {
+  amount,
+  nutritionFields,
+  rangeHolds,
+  rangeMessage,
+  text,
+} from "./nutrition-input.ts";
 import { listRestaurantPicks } from "./picks.ts";
 
-const text = zod.string().trim().min(1);
-const amount = zod.number().nonnegative();
 const count = zod.number().int().nonnegative();
 
 const nutrition = zod
   .strictObject({
-    kcal: amount,
-    kcal_low: amount.optional(),
-    kcal_high: amount.optional(),
-    protein_g: amount.optional(),
-    carbs_g: amount.optional(),
-    fat_g: amount.optional(),
-    fiber_g: amount.optional(),
+    ...nutritionFields,
     provenance: zod.enum(["measured", "published", "estimated"]),
-    source_note: text,
   })
-  .refine(
-    ({ kcal, kcal_low, kcal_high }) =>
-      (kcal_low === undefined) === (kcal_high === undefined) &&
-      (kcal_low === undefined ||
-        (kcal_low <= kcal && kcal <= (kcal_high as number))),
-    "kcal range must hold kcal",
-  );
+  .refine(rangeHolds, rangeMessage);
 const variant = zod.strictObject({
   variant: zod.string().trim(),
   price_cents: count.optional(),
@@ -189,4 +185,6 @@ export const restaurantItemOperations = [
   importRestaurantItems,
   listRestaurantPicks,
   listRestaurantCatalog,
+  recordRestaurantMeasurement,
+  promoteRestaurantVariant,
 ];

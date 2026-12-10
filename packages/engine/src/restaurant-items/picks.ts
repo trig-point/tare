@@ -63,6 +63,7 @@ const input = zod
   );
 
 const pick = zod.strictObject({
+  item_id: zod.number().int().positive(),
   restaurant: zod.string(),
   item: zod.string(),
   variant: zod.string(),
@@ -159,7 +160,7 @@ export const listRestaurantPicks = defineOperation({
       })
       .sort(byScoreThenName)
       .slice(0, request.limit)
-      .map(({ item_id: _itemId, score, ...rest }) => ({
+      .map(({ score, ...rest }) => ({
         ...rest,
         score: score === null ? null : Math.round(score * 100) / 100,
       }));
