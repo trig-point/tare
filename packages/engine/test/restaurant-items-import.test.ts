@@ -53,10 +53,14 @@ test("re-importing updates rows and keeps price and nutrition apart", async (con
       restaurants: [
         menu(
           [
-            item("bowl", [
-              { variant: "", price_cents: 900, nutrition: published },
-              { variant: "large", nutrition: { ...published, kcal: 700 } },
-            ]),
+            {
+              ...item("bowl", [
+                { variant: "", price_cents: 900, nutrition: published },
+                { variant: "large", nutrition: { ...published, kcal: 700 } },
+              ]),
+              description: "Rice",
+              category: "Bowls",
+            },
           ],
           {
             distances: [
@@ -101,10 +105,14 @@ test("re-importing updates rows and keeps price and nutrition apart", async (con
     { name: "Example Diner Two" },
   ]);
   assert.deepEqual(
-    rows("SELECT name, first_seen, last_seen FROM restaurant_items"),
+    rows(
+      "SELECT name, description, category, first_seen, last_seen FROM restaurant_items",
+    ),
     [
       {
         name: "Example Bowl",
+        description: "Rice",
+        category: "Bowls",
         first_seen: "2026-01-01T00:00:00.000Z",
         last_seen: "2026-01-02T00:00:00.000Z",
       },
@@ -129,7 +137,7 @@ test("re-importing updates rows and keeps price and nutrition apart", async (con
 });
 
 test("a complete menu marks missing items gone and a partial menu marks none", async (context) => {
-  const { send, rows, gone } = await fixture(context);
+  const { send, rows, gone, setNow } = await fixture(context);
   const batch = (names: string[], complete = true) => ({
     restaurants: [
       menu(
@@ -140,18 +148,10 @@ test("a complete menu marks missing items gone and a partial menu marks none", a
       ),
     ],
   });
-  await send(
-    batch(["a", "b", "c"]),
-    200,
-    undefined,
-    "2026-01-01T00:00:00.000Z",
-  );
-  const dropped = await send(
-    batch(["a", "c"]),
-    200,
-    undefined,
-    "2026-01-02T00:00:00.000Z",
-  );
+  setNow("2026-01-01T00:00:00.000Z");
+  await send(batch(["a", "b", "c"]));
+  setNow("2026-01-02T00:00:00.000Z");
+  const dropped = await send(batch(["a", "c"]));
   assert.equal(dropped.items_gone, 1);
   assert.deepEqual(gone(), [
     { source_id: "a", gone_at: null },
@@ -159,12 +159,8 @@ test("a complete menu marks missing items gone and a partial menu marks none", a
     { source_id: "c", gone_at: null },
   ]);
   assert.equal(rows("SELECT * FROM restaurant_item_variants").length, 3);
-  const repeat = await send(
-    batch(["a", "c"]),
-    200,
-    undefined,
-    "2026-01-03T00:00:00.000Z",
-  );
+  setNow("2026-01-03T00:00:00.000Z");
+  const repeat = await send(batch(["a", "c"]));
   assert.equal(repeat.items_gone, 0);
   assert.equal(gone()[1]?.gone_at, "2026-01-02T00:00:00.000Z");
   const partial = await send(batch(["a"], false));
@@ -191,7 +187,8 @@ test("a complete menu marks missing items gone and a partial menu marks none", a
       "SELECT gone_at, kcal FROM restaurant_item_variants WHERE variant = 'large'",
     );
   await send(sizes(["", "large"], false));
-  await send(sizes([""], true), 200, undefined, "2026-01-05T00:00:00.000Z");
+  setNow("2026-01-05T00:00:00.000Z");
+  await send(sizes([""], true));
   assert.deepEqual(large(), [
     { gone_at: "2026-01-05T00:00:00.000Z", kcal: 500 },
   ]);

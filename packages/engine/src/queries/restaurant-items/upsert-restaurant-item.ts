@@ -23,8 +23,8 @@ export function upsertRestaurantItem(
 	VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT (restaurant_id, source_id) DO UPDATE SET
 	  name = excluded.name,
-	  description = excluded.description,
-	  category = excluded.category,
+	  description = COALESCE(?, restaurant_items.description),
+	  category = COALESCE(?, restaurant_items.category),
 	  last_seen = excluded.last_seen,
 	  gone_at = NULL
 	RETURNING id;
@@ -42,6 +42,8 @@ export function upsertRestaurantItem(
       params.category,
       params.now,
       params.now,
+      params.description,
+      params.category,
     ]);
 
   return res ? mapArrayToUpsertRestaurantItemResult(res) : null;
