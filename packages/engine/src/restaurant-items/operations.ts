@@ -28,7 +28,7 @@ const nutrition = zod
     fat_g: amount.optional(),
     fiber_g: amount.optional(),
     provenance: zod.enum(["measured", "published", "estimated"]),
-    source_note: text.optional(),
+    source_note: text,
   })
   .refine(
     ({ kcal, kcal_low, kcal_high }) =>
@@ -151,7 +151,7 @@ export const importRestaurantItems = defineOperation({
               fat_g: facts.fat_g ?? null,
               fiber_g: facts.fiber_g ?? null,
               provenance: facts.provenance,
-              source_note: facts.source_note ?? null,
+              source_note: facts.source_note,
               now,
             });
             if (written) body.nutrition_saved += 1;

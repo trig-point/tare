@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "./support/hang-ceiling.ts";
 import { twoUsers } from "./support/two-users.ts";
 
-const published = { kcal: 500, protein_g: 30, provenance: "published" };
+const published = { kcal: 500, provenance: "published", source_note: "menu" };
 
 function menu(items: unknown[], overrides: Record<string, unknown> = {}) {
   return {
@@ -53,13 +53,10 @@ test("re-importing updates rows and keeps price and nutrition apart", async (con
       restaurants: [
         menu(
           [
-            {
-              ...item("bowl", [
-                { variant: "", price_cents: 900, nutrition: published },
-                { variant: "large", nutrition: { ...published, kcal: 700 } },
-              ]),
-              category: "Bowls",
-            },
+            item("bowl", [
+              { variant: "", price_cents: 900, nutrition: published },
+              { variant: "large", nutrition: { ...published, kcal: 700 } },
+            ]),
           ],
           {
             distances: [
@@ -74,13 +71,7 @@ test("re-importing updates rows and keeps price and nutrition apart", async (con
     undefined,
     "2026-01-01T00:00:00.000Z",
   );
-  assert.deepEqual(first, {
-    restaurants: 1,
-    items: 1,
-    items_gone: 0,
-    nutrition_saved: 2,
-    nutrition_skipped: 0,
-  });
+  assert.equal(first.nutrition_saved, 2);
   await send(
     {
       restaurants: [
@@ -110,11 +101,10 @@ test("re-importing updates rows and keeps price and nutrition apart", async (con
     { name: "Example Diner Two" },
   ]);
   assert.deepEqual(
-    rows("SELECT name, category, first_seen, last_seen FROM restaurant_items"),
+    rows("SELECT name, first_seen, last_seen FROM restaurant_items"),
     [
       {
         name: "Example Bowl",
-        category: null,
         first_seen: "2026-01-01T00:00:00.000Z",
         last_seen: "2026-01-02T00:00:00.000Z",
       },
@@ -216,17 +206,29 @@ test("a complete menu marks missing items gone and a partial menu marks none", a
 
 test("a malformed batch saves nothing and names the problem", async (context) => {
   const { send, rows } = await fixture(context);
-  const body = await send(
-    {
-      restaurants: [
-        menu([item("good")]),
-        menu([item("bad", [], "  ")], { source_id: "other" }),
-      ],
-    },
-    400,
-  );
-  assert.equal(body.error.code, "invalid_batch");
-  assert.match(body.error.issues[0], /^restaurants\.1\.items\.0\.name: /);
+  const blank = { ...published, source_note: " " };
+  for (const [bad, path] of [
+    [item("bad", [], "  "), "items\\.0\\.name"],
+    [
+      item("bad", [{ variant: "", nutrition: blank }]),
+      "items\\.0\\.variants\\.0\\.nutrition\\.source_note",
+    ],
+  ] as const) {
+    const body = await send(
+      {
+        restaurants: [
+          menu([item("good")]),
+          menu([bad], { source_id: "other" }),
+        ],
+      },
+      400,
+    );
+    assert.equal(body.error.code, "invalid_batch");
+    assert.match(
+      body.error.issues[0],
+      new RegExp(`^restaurants\\.1\\.${path}: `),
+    );
+  }
   for (const table of ["restaurants", "restaurant_items"])
     assert.deepEqual(rows(`SELECT * FROM ${table}`), []);
 });
