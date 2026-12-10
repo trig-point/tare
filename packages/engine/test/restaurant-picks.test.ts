@@ -21,7 +21,7 @@ async function fixture(
 }
 
 test("ranks by value with unscored last, and filters", async (context) => {
-  const { send, picks } = await fixture(context);
+  const { send, picks, database } = await fixture(context);
   const guess = facts(500, 42, { provenance: "estimated" });
   await send([
     menu(
@@ -73,6 +73,15 @@ test("ranks by value with unscored last, and filters", async (context) => {
     [["Wrap", "estimated", "Estimate, worth testing"]],
   );
   assert.deepEqual(await picks({ text: "b_wl%" }), []);
+  const [wrap] = await picks({ text: "wraps" });
+  assert.equal(
+    wrap.item_id,
+    (
+      database
+        .prepare("SELECT id FROM restaurant_items WHERE name = 'Wrap'")
+        .get() as { id: number }
+    ).id,
+  );
 });
 
 test("limit defaults to 20, is capped at 100, and max_miles needs a place", async (context) => {
