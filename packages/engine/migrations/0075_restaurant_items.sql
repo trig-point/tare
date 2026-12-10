@@ -49,6 +49,7 @@ CREATE TABLE restaurant_item_variants (
   provenance TEXT CHECK (provenance IS NULL OR provenance IN ('measured', 'published', 'estimated')),
   source_note TEXT,
   nutrition_updated_at TEXT CHECK (nutrition_updated_at IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', nutrition_updated_at, '+0 seconds') IS nutrition_updated_at),
+  gone_at TEXT CHECK (gone_at IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', gone_at, '+0 seconds') IS gone_at),
   PRIMARY KEY (item_id, variant),
   FOREIGN KEY (user_id, item_id) REFERENCES restaurant_items(user_id, id) ON DELETE CASCADE,
   CHECK ((kcal IS NULL) = (provenance IS NULL)),

@@ -183,6 +183,35 @@ test("a complete menu marks missing items gone and a partial menu marks none", a
   await send(batch(["a", "b", "c"]));
   assert.ok(gone().every((row) => row.gone_at === null));
   assert.equal(rows("SELECT * FROM restaurant_item_variants").length, 3);
+  const sizes = (names: string[], complete: boolean) => ({
+    restaurants: [
+      menu(
+        [
+          item(
+            "a",
+            names.map((variant) => ({ variant, nutrition: published })),
+          ),
+        ],
+        { complete },
+      ),
+    ],
+  });
+  const large = () =>
+    rows(
+      "SELECT gone_at, kcal FROM restaurant_item_variants WHERE variant = 'large'",
+    );
+  await send(sizes(["", "large"], false));
+  await send(sizes([""], true), 200, undefined, "2026-01-05T00:00:00.000Z");
+  assert.deepEqual(large(), [
+    { gone_at: "2026-01-05T00:00:00.000Z", kcal: 500 },
+  ]);
+  assert.equal(
+    rows("SELECT gone_at FROM restaurant_item_variants WHERE variant = ''")[0]
+      ?.gone_at,
+    null,
+  );
+  await send(sizes(["large"], false));
+  assert.deepEqual(large(), [{ gone_at: null, kcal: 500 }]);
 });
 
 test("a malformed batch saves nothing and names the problem", async (context) => {

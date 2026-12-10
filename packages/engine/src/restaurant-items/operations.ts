@@ -5,7 +5,9 @@ import {
   OperationError,
   operationPerson,
 } from "../operations/registry.ts";
+import { clearRestaurantVariantGone } from "../queries/restaurant-items/clear-restaurant-variant-gone.ts";
 import { markRestaurantItemsGone } from "../queries/restaurant-items/mark-restaurant-items-gone.ts";
+import { markRestaurantVariantsGone } from "../queries/restaurant-items/mark-restaurant-variants-gone.ts";
 import { upsertRestaurant } from "../queries/restaurant-items/upsert-restaurant.ts";
 import { upsertRestaurantDistance } from "../queries/restaurant-items/upsert-restaurant-distance.ts";
 import { upsertRestaurantItem } from "../queries/restaurant-items/upsert-restaurant-item.ts";
@@ -111,6 +113,8 @@ export const importRestaurantItems = defineOperation({
             place,
             miles,
           });
+        // A repeated source_id keeps the last entry, as its upsert does.
+        const lastEntries = new Map<string, [number, string[]]>();
         for (const entry of menu.items) {
           const row = upsertRestaurantItem(database, {
             user_id,
@@ -122,9 +126,14 @@ export const importRestaurantItems = defineOperation({
             now,
           });
           if (!row) throw new Error("Item upsert returned no row");
+          lastEntries.set(entry.source_id, [
+            row.id,
+            entry.variants.map((option) => option.variant),
+          ]);
           body.items += 1;
           for (const option of entry.variants) {
             const key = { user_id, item_id: row.id, variant: option.variant };
+            clearRestaurantVariantGone(database, key);
             if (option.price_cents !== undefined)
               upsertRestaurantItemPrice(database, {
                 ...key,
@@ -149,7 +158,13 @@ export const importRestaurantItems = defineOperation({
             else body.nutrition_skipped += 1;
           }
         }
-        if (menu.complete)
+        if (menu.complete) {
+          for (const [item_id, variants] of lastEntries.values())
+            markRestaurantVariantsGone(
+              database,
+              { now },
+              { user_id, item_id, present_variants: JSON.stringify(variants) },
+            );
           body.items_gone += markRestaurantItemsGone(
             database,
             { now },
@@ -161,6 +176,7 @@ export const importRestaurantItems = defineOperation({
               ),
             },
           ).length;
+        }
       }
     });
     return { status: 200, body };
