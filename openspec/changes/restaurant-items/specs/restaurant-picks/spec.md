@@ -7,6 +7,10 @@ Tare SHALL score each live item variant with nutrition and a price as protein pe
 - **WHEN** item A has 60 g protein, 500 kcal, $12 and item B has 60 g protein, 1,500 kcal, $9
 - **THEN** item A scores higher than item B
 
+#### Scenario: Price breaks a tie on leanness
+- **WHEN** item A and item B both have 50 g protein and 500 kcal, A costs $10 and B costs $15
+- **THEN** item A scores higher than item B
+
 ### Requirement: Lunch-picks MCP tool
 Tare SHALL provide an MCP tool that returns live items ranked by value score, filtered by place label, maximum distance in miles, minimum protein, maximum kcal and text, each result showing its provenance. Estimated results SHALL be labeled as worth testing rather than known values. The tool SHALL return at most 20 results by default and accept a limit up to 100.
 
