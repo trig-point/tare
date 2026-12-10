@@ -293,7 +293,11 @@ function RestaurantBrowser({ catalog }: { catalog: Catalog }) {
               {table.getRowModel().rows.map((row) => (
                 <tr key={row.id}>
                   {row.getAllCells().map((cell) => (
-                    <td key={cell.id} data-column={cell.column.id}>
+                    <td
+                      key={cell.id}
+                      data-column={cell.column.id}
+                      data-label={String(cell.column.columnDef.header)}
+                    >
                       <Cell
                         id={cell.column.id as ColumnId}
                         row={row.original}
