@@ -24,7 +24,7 @@ Tare SHALL accept batches of restaurants, items, variant prices and optional nut
 
 #### Scenario: A complete menu drops a size
 - **WHEN** a complete menu keeps an item but omits one of its named variants
-- **THEN** that variant's price is cleared so it no longer ranks, and its nutrition is kept
+- **THEN** that variant is marked gone, so it neither shows nor ranks and never falls back to the base price; its nutrition is kept, and it is live again if a later batch includes it
 
 #### Scenario: Partial menu never marks items gone
 - **WHEN** a batch marks a restaurant's menu partial
