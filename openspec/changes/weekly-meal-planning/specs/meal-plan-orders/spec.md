@@ -38,6 +38,10 @@ An agent SHALL write a week's order intents through owner-only operations with t
 - **WHEN** two intents on the same weekday for the work payer estimate $14 and $13 against a $25 budget
 - **THEN** the second write is rejected
 
+#### Scenario: Replacement after a cancel
+- **WHEN** the person tapped No on a $20 lunch cart for the work payer and the agent adds a $18 replacement lunch intent that day
+- **THEN** the replacement is accepted because the cancelled intent no longer counts toward the $25 budget
+
 #### Scenario: Lunch day with no order
 - **WHEN** Thursday's budget use is `lunch` and the week has no lunch intent for Thursday
 - **THEN** `check_week` fails Thursday with `lunch_order_missing`

@@ -43,7 +43,7 @@ Each person SHALL keep rotation recipes, written by agents or the browser throug
 - **THEN** one batch and one per-container food exist
 
 ### Requirement: Recipe drafts as questions
-Saving a new recipe as a draft, a new revision of a draft, or a new revision of an `approved` recipe (which returns it to `draft` unless graduation applies) SHALL raise one `recipe_draft` question showing the recipe, its inputs and its per-container nutrition at base scale, superseding any open draft question for that recipe. The answer SHALL be Approve, or Change with a non-empty note of at most 500 characters. Approve SHALL make the recipe `approved`. Change SHALL store the note on the recipe for the agent and keep it a draft.
+Saving a new recipe as a draft, a new revision of a draft, or a new revision of an `approved` recipe (which returns it to `draft`; graduation never applies to a revision) SHALL raise one `recipe_draft` question showing the recipe, its inputs and its per-container nutrition at base scale, superseding any open draft question for that recipe. The answer SHALL be Approve, or Change with a non-empty note of at most 500 characters. Approve SHALL make the recipe `approved`. Change SHALL store the note on the recipe for the agent and keep it a draft.
 
 #### Scenario: Approve a draft
 - **WHEN** the person approves a made-up chicken and rice lunch draft
@@ -52,6 +52,10 @@ Saving a new recipe as a draft, a new revision of a draft, or a new revision of 
 #### Scenario: Change with a note
 - **WHEN** the person answers Change with "no cilantro"
 - **THEN** the recipe stays a draft with that note, and the agent's next revision raises a new question
+
+#### Scenario: Revising an approved recipe
+- **WHEN** the agent saves new inputs for an approved recipe after graduation
+- **THEN** the recipe is a draft again with a `recipe_draft` question, and `plan_batch` rejects it until the person approves
 
 ### Requirement: Graduation
 Once the person's last N recipe draft questions (the graduation count setting, default 5) were each answered Approve on their first question for that recipe, a newly saved recipe SHALL join as `approved` and raise one `recipe_joined` notice instead of a draft question. The notice SHALL accept Keep or Drop; Drop SHALL mark the recipe `dropped` and remove it from future batches, leaving existing batches alone. Any Change answer on a draft SHALL reset the count. A superseded draft question SHALL neither count nor reset the count, and a recipe's first question is its first answered one. A dropped recipe SHALL be restorable through the recipe operations.
