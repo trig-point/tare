@@ -33,7 +33,7 @@ None in `openspec/specs/`, which has no published capabilities yet. This change 
 
 ## Impact
 
-- `packages/engine`: new migrations, queries, operations, question kinds and three scheduled jobs (the morning lunch question, the container sweep, and turning unreported placing orders uncertain); changes to `plan_slot`, `read_day_plan`, `read_plan` and `planned_item_action`; consumption requests gain a batch source.
+- `packages/engine`: new migrations, queries, operations, question kinds and three scheduled jobs (the morning lunch question, the container sweep, and closing order windows, which cancels unplaced orders and marks unreported ones uncertain); changes to `plan_slot`, `read_day_plan`, `read_plan` and `planned_item_action`; consumption requests gain a batch source.
 - `packages/nutrition`: pure functions for the week checker totals and for scaling recipe inputs.
 - `apps/web`: a Week page, a prep view, and answer controls for the new question kinds.
 - `docs/meal-planning.md`: new, including the driver contract.
