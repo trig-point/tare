@@ -35,6 +35,11 @@
 - [ ] 6.3 Prep view on the Week page: each batch's scaled inputs as a cooking list, a Mark prepped action, and Move, Freeze and Discard actions on fridge containers. Builds on 4.1 and 4.2's operations and 6.2's page. (depends on: 4.1, 4.2, 6.2) (complexity: standard) (gate: none)
 - [ ] 6.4 `docs/meal-planning.md`: the weekly flow for a made-up person and week, plan settings, the agent's build loop with `read_week_context`, recipe drafts and graduation, the off-plan rule, payers and the open grocery-store question, and the Saturday low-staples check with shopping minimums and Grocy scanning. No package, documentation only. (depends on: 2.3, 3.3, 4.3, 5.1, 5.3, 6.1) (complexity: standard) (gate: none)
 
+## 7. Private tooling
+
+- [ ] 7.1 Week-building agent skill (a PR in the owner's separate private tooling repository, not this one): each week, read `read_week_context`, pick rotation recipes, plan batches and slots, decide each weekday's payer use, run `check_week` until it passes, and call `submit_week`; on a missed slot or a moved container, replan without asking. Builds on the owner's existing private agent skills. (depends on: 3.3, 6.1) (complexity: standard) (gate: none)
+- [ ] 7.2 Private ordering driver (a PR in the owner's separate private tooling repository, not this one): place approved order intents through the driver contract (list due, claim, report, uncertain) inside the configured limits, with confirm-each for lunch orders. Builds on the owner's existing private delivery-ordering tool. (depends on: 5.2, 5.3) (complexity: judgment) (gate: none)
+
 ## Keel
 
 ```json keel
@@ -59,7 +64,9 @@
     { "task": "6.1", "ticket": null, "noPr": null, "dependsOn": ["1.1", "2.2", "3.1"], "complexity": "standard", "gate": "none" },
     { "task": "6.2", "ticket": null, "noPr": null, "dependsOn": ["1.3", "2.2", "3.1"], "complexity": "standard", "gate": "none" },
     { "task": "6.3", "ticket": null, "noPr": null, "dependsOn": ["4.1", "4.2", "6.2"], "complexity": "standard", "gate": "none" },
-    { "task": "6.4", "ticket": null, "noPr": null, "dependsOn": ["2.3", "3.3", "4.3", "5.1", "5.3", "6.1"], "complexity": "standard", "gate": "none" }
+    { "task": "6.4", "ticket": null, "noPr": null, "dependsOn": ["2.3", "3.3", "4.3", "5.1", "5.3", "6.1"], "complexity": "standard", "gate": "none" },
+    { "task": "7.1", "ticket": null, "noPr": null, "dependsOn": ["3.3", "6.1"], "complexity": "standard", "gate": "none" },
+    { "task": "7.2", "ticket": null, "noPr": null, "dependsOn": ["5.2", "5.3"], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```
