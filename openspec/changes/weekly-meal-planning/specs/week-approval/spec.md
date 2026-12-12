@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Check scope
-`check_week` and `submit_week` SHALL run the week checker and `lunch_order_missing` over the week's days from today onward that are not free, and SHALL run `order_too_early` over every grocery intent that is not `cancelled` and whose order day is today or later, free day or not. Days before today SHALL NOT be judged. On today, a day's total SHALL be its logged intake plus its items still `planned`; on every judged day, `eaten` and `skipped` items SHALL count nothing, and a slot with logged intake SHALL NOT report `empty_slot`. Approval SHALL NOT run the checks, and no later change to an approved week SHALL run them except `check_week` when asked and the sweep's week checker. This is the only rule for which days a check covers; every other requirement that runs a check uses it.
+`check_week` and `submit_week` SHALL run the week checker and `lunch_order_missing` over the week's days from today onward that are not free, and SHALL run `order_too_early` over every grocery intent that is not `cancelled` and whose order day is today or later, free day or not. Days before today SHALL NOT be judged. On today, a slot with logged intake SHALL count only that intake and SHALL NOT report `empty_slot`, and a slot with nothing logged SHALL count its items still `planned`; on every judged day, `eaten` and `skipped` items SHALL count nothing. Approval SHALL NOT run the checks, and no later change to an approved week SHALL run them except `check_week` when asked. The sweep SHALL use the week checker only to decide whether a slot fits a moved container; it SHALL NOT gate approval or orders. This is the only rule for which days a check covers; every other requirement that runs a check uses it.
 
 #### Scenario: Submitting on the day before the week
 - **WHEN** the agent submits next week on Saturday
@@ -16,7 +16,7 @@
 - **THEN** today's lunch counts the logged 450 kcal once
 
 ### Requirement: Submitting a week
-An agent SHALL submit a draft or `changes_requested` week for approval with its revision. Submitting SHALL run the checks under the check scope rule and SHALL be rejected with their result when any judged day fails or any order check fails. A passing submit SHALL record the limits it checked against, move the week to `submitted` and raise one `approve_week` question, "Approve this week?", superseding any open `approve_week` question for that week. An agent planning write to a `submitted` week SHALL move it back to `draft` and supersede its open question.
+An agent SHALL submit a draft or `changes_requested` week for approval with its revision. Submitting SHALL run the checks under the check scope rule and SHALL be rejected with their result when any judged day fails or any order check fails. A passing submit SHALL record the limits it checked against, move the week to `submitted` and raise one `approve_week` question, "Approve this week?", superseding any open `approve_week` question for that week. An agent planning write to a `submitted` week, including an agent cancel of one of its order intents, SHALL move it back to `draft` and supersede its open question.
 
 #### Scenario: Submit a passing week
 - **WHEN** every judged day passes and the agent submits the week
