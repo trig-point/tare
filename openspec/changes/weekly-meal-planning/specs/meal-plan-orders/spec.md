@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Payers and spending limits
-Plan settings SHALL hold named payers, each with an amount per day in cents (or none for an uncapped personal card), the weekdays it can spend on, one or more local spending windows, a delivery label (`work` or `home`), and the channels it can buy (`groceries`, `lunch` or both). Unspent amounts SHALL NOT carry over to another day. Settings SHALL also hold the out-of-pocket overage cap in cents (example 400), the tip rule as a percent of the subtotal, and `auto_order`, which SHALL default to off. A week day whose budget use is `lunch` or `toss_up` SHALL store the payer and window its lunch uses; the payer SHALL allow that weekday and the `lunch` channel. In an approved week, changing a `lunch` or `toss_up` day's payer or window SHALL count as an order change: it SHALL advance the week's order revision and raise re-approval as an intent change does. Tare SHALL store labels only, never a street address, card number or vendor credential. Invalid windows, unknown weekdays and negative amounts SHALL be rejected with a stable error code.
+Plan settings SHALL hold named payers, each with an amount per day in cents (or none for an uncapped personal card), the weekdays it can spend on, one or more local spending windows, a delivery label (`work` or `home`), and the channels it can buy (`groceries`, `lunch` or both). Unspent amounts SHALL NOT carry over to another day. Settings SHALL also hold the out-of-pocket overage cap in cents (example 400), the tip rule as a percent of the subtotal, and `auto_order`, which SHALL default to off. A week day whose budget use is `lunch` or `toss_up` SHALL store the payer, window and estimated lunch total its lunch uses; the payer SHALL allow that weekday and the `lunch` channel. In an approved week, setting a day's budget use to `lunch` or `toss_up`, or changing such a day's payer, window or estimated lunch total, SHALL count as an order change and SHALL follow the order intent lifecycle's day change row; the toss-up Yes row is the only exception. Tare SHALL store labels only, never a street address, card number or vendor credential. Invalid windows, unknown weekdays and negative amounts SHALL be rejected with a stable error code.
 
 #### Scenario: A work budget
 - **WHEN** a made-up person saves a work payer of $25 per day, Monday to Friday, windows 10:00 to 11:30 and 14:00 to 16:00, delivered to `work`, for groceries and lunch
@@ -17,10 +17,14 @@ Plan settings SHALL hold named payers, each with an amount per day in cents (or 
 
 #### Scenario: Toss-up payer changed after approval
 - **WHEN** the agent changes an approved week's Wednesday toss-up payer to another payer
-- **THEN** the order revision advances and an "Approve this week?" question is raised for that change
+- **THEN** the order revision advances, Wednesday's toss-up lunch is unapproved until an "Approve this week?" question for that change is answered Approve, and no lunch question is raised for Wednesday meanwhile
+
+#### Scenario: Payer change while the lunch is claimable
+- **WHEN** Thursday's lunch intent is `claimable` and the agent changes Thursday's payer
+- **THEN** the change is rejected and the intent stays `claimable`
 
 ### Requirement: Order intents and shelf-life timing
-An agent SHALL write a week's order intents through owner-only operations with the week's planning revision. Each intent SHALL have a day, a purpose (`groceries` or `lunch`), a payer allowed that weekday and channel, one window inside the payer's windows (for a lunch intent, the day's stored window), the payer's delivery label, an estimated total in cents, a cap equal to the payer's daily amount plus the overage cap, and for groceries 1 to 60 lines. A grocery intent SHALL belong to the week that contains its order day, and each of its lines SHALL feed the first prep day after that order day. Each line SHALL have a name, a quantity text, an estimated price in cents and a freshness class: `staple`, `frozen`, or `fresh` with an expected keep in days and an optional freeze-on-arrival flag. A day's intents for one payer SHALL NOT exceed that payer's daily amount in estimated totals. The order checks SHALL fail a `fresh` line whose order day plus its keep falls before the prep day it feeds, unless it is marked freeze on arrival, with reason `order_too_early`, and SHALL fail a `lunch` day that is not free and has no lunch intent with reason `lunch_order_missing`. The order checks SHALL run wherever the week checker runs and SHALL judge only the days that the check scope rule in the week-approval capability covers. Delivered groceries SHALL continue to enter the pantry through `record_grocery_order`.
+An agent SHALL write a week's order intents through owner-only operations with the week's planning revision. Each intent SHALL have a day, a purpose (`groceries` or `lunch`), a payer allowed that weekday and channel, one window inside the payer's windows (for a lunch intent, the day's stored window), the payer's delivery label, an estimated total in cents, a cap (for a capped payer, its daily amount plus the overage cap; none for an uncapped payer) that is recorded for approval and display while the out-of-pocket rule below limits spending, and for groceries 1 to 60 lines. A grocery intent SHALL belong to the week that contains its order day, and each of its lines SHALL feed the first prep day after that order day. Each line SHALL have a name, a quantity text, an estimated price in cents and a freshness class: `staple`, `frozen`, or `fresh` with an expected keep in days and an optional freeze-on-arrival flag. A day's intents for one payer SHALL NOT exceed that payer's daily amount in estimated totals. The order checks SHALL fail a `fresh` line whose order day plus its keep falls before the prep day it feeds, unless it is marked freeze on arrival, with reason `order_too_early`, and SHALL fail a `lunch` day that is not free with reason `lunch_order_missing` when no lunch intent for it was ever written or every lunch intent for it was cancelled by the agent. A lunch intent in any other state, including one cancelled by No, Skip or its window closing, SHALL satisfy the check, and today SHALL be exempt once its lunch window has opened. The order checks SHALL run in `check_week`, `submit_week` and approval, not in container moves, and SHALL judge what the check scope rule in the week-approval capability covers. Delivered groceries SHALL continue to enter the pantry through `record_grocery_order`.
 
 #### Scenario: Chicken ordered too early
 - **WHEN** raw chicken with a 2-day keep is ordered on Tuesday for the next Sunday prep
@@ -38,12 +42,20 @@ An agent SHALL write a week's order intents through owner-only operations with t
 - **WHEN** Thursday's budget use is `lunch` and the week has no lunch intent for Thursday
 - **THEN** `check_week` fails Thursday with `lunch_order_missing`
 
+#### Scenario: Lunch declined this morning
+- **WHEN** today is a lunch day, the person tapped No on today's lunch cart, and the agent adds a grocery order this afternoon
+- **THEN** today reports no `lunch_order_missing` and the re-approval is not blocked by it
+
+#### Scenario: Fresh line on a free day
+- **WHEN** a fresh line is ordered on a free Tuesday too early for the next prep
+- **THEN** `check_week` reports `order_too_early` for it
+
 #### Scenario: Free lunch day
 - **WHEN** Thursday's budget use is `lunch`, Thursday is marked free, and there is no lunch intent
 - **THEN** `check_week` reports no `lunch_order_missing` for Thursday
 
 ### Requirement: Remaining budget and out-of-pocket amount
-For a payer and day, the remaining budget SHALL be the payer's daily amount minus the stored cart totals of that payer's same-day intents in `placing` or `uncertain` and the placed totals of those in `placed`. A cart's out-of-pocket amount SHALL be its total minus the remaining budget, or zero when the total is within it. A cart's allowance SHALL be the overage cap, or, when an `order_over_limit` question approved that exact cart, the larger of the cap and the out-of-pocket amount it approved. A cart SHALL be within limits when its out-of-pocket amount does not exceed its allowance, and over the limit when it exceeds it. An uncapped payer SHALL have no daily amount, so its carts SHALL always be within limits. The intent being evaluated SHALL NOT count against its own remaining budget.
+For a payer and day, the remaining budget SHALL be the payer's daily amount minus the stored cart totals of that payer's same-day intents in `placing` or `uncertain` and the placed totals of those in `placed`, and never less than zero. A cart's out-of-pocket amount SHALL be its total minus the remaining budget, or zero when the total is within it. A cart's allowance SHALL be the overage cap, or, when an `order_over_limit` question approved that exact cart, the larger of the cap and the out-of-pocket amount it approved. A cart SHALL be within limits when its out-of-pocket amount does not exceed its allowance, and over the limit when it exceeds it. An uncapped payer SHALL have no daily amount, so its carts SHALL always be within limits. The intent being evaluated SHALL NOT count against its own remaining budget.
 
 #### Scenario: Small overage needs no ask
 - **WHEN** the work payer's first intent today was placed at $22 and the driver reports a $6 cart for a second intent
@@ -53,26 +65,32 @@ For a payer and day, the remaining budget SHALL be the payer's daily amount minu
 - **WHEN** the work payer's first intent today was placed at $22 and the driver reports a $9 cart for a second intent
 - **THEN** the $6 out-of-pocket amount exceeds the $4 cap and the cart is over the limit
 
+#### Scenario: Budget already overspent
+- **WHEN** an approved great deal left the work payer $11 over today's $25 budget and the driver reports a $2 cart for another intent
+- **THEN** the remaining budget is $0 and the cart's out-of-pocket amount is $2, within the $4 cap
+
 #### Scenario: Uncertain checkout holds its budget
 - **WHEN** the first intent's $22 checkout is `uncertain` and the driver reports a $9 cart for a second intent
 - **THEN** the remaining budget is $3 and the cart is over the limit
 
 ### Requirement: Order intent lifecycle
-Each order intent SHALL be in exactly one state: `unapproved`, `approved` (it needs a cart), `awaiting_confirm`, `claimable`, `placing`, `placed`, `failed`, `uncertain` or `cancelled`; `placed`, `failed` and `cancelled` SHALL be terminal. An intent SHALL move only as the transition table below allows, and any other event in a state SHALL be rejected with a stable error code. A cart SHALL need confirmation when the intent is for lunch, or for groceries while `auto_order` is off. Opening a question SHALL supersede any open `confirm_order` or `order_over_limit` question for that intent, and leaving `awaiting_confirm` SHALL supersede its open question. Only an agent adding or changing an intent, and an approved week's lunch or toss-up day payer or window change, SHALL advance the week's order revision; no other row of the table SHALL advance it. Each window below is the intent's own window.
+Each order intent SHALL be in exactly one state: `unapproved`, `approved` (it needs a cart), `awaiting_confirm`, `claimable`, `placing`, `placed`, `failed`, `uncertain` or `cancelled`; `placed`, `failed` and `cancelled` SHALL be terminal. An intent SHALL move only as the transition table below allows, and any other event in a state SHALL be rejected with a stable error code. A cart SHALL need confirmation when the intent is for lunch, or for groceries while `auto_order` is off. Answering a question SHALL close it. Opening a question, or leaving `awaiting_confirm` by any event other than answering, SHALL supersede any other open `confirm_order` or `order_over_limit` question for that intent. Reporting a cart identical to the intent's stored cart SHALL change nothing and raise nothing. Only the rows marked advanced SHALL advance the week's order revision. Each window below is the intent's own window, and a day change applies to the day's live lunch intent.
 
 | State | Event | Actor | Guard | Next state | Question raised | Order revision |
 | --- | --- | --- | --- | --- | --- | --- |
 | (none) | add intent | agent | payer, window and day budget rules hold | `unapproved` | `approve_week` if the week is approved | advanced |
-| (none) | toss-up Yes | person | approved week; the stored toss-up approval covers the day's payer and window | `approved` | none | not advanced |
+| (none) | toss-up Yes | person | approved week; the day's toss-up lunch is approved | `approved`, with the day's payer, window and estimated lunch total; the day's budget use becomes `lunch` | none | not advanced |
 | `unapproved` | approval covering it | person | the approval record's checks pass | `approved` | none | not advanced |
-| `unapproved`, `approved`, `awaiting_confirm` | change intent | agent | the payer, window and day budget rules hold | `unapproved` | `approve_week` if the week is approved | advanced |
+| `unapproved`, `approved`, `awaiting_confirm` | change intent | agent | the payer, window and day budget rules hold | `unapproved` (cart and allowance cleared) | `approve_week` if the week is approved | advanced |
+| (none), `unapproved`, `approved`, `awaiting_confirm` | day change: budget use set to `lunch` or `toss_up`, or the day's payer, window or estimated lunch total changed, in an approved week | agent | the day's lunch intent, if any, is not `claimable`, `placing` or `uncertain` | the day's lunch intent, if any, `unapproved` (cart and allowance cleared); the day's toss-up lunch unapproved | `approve_week` | advanced |
 | `unapproved`, `approved`, `awaiting_confirm`, `claimable` | cancel | agent, or the sweep bumping its lunch day | none | `cancelled` | none | not advanced |
 | `approved`, `awaiting_confirm`, `claimable` | report cart | driver | the window is open; the cart is over the limit | `awaiting_confirm` | `order_over_limit` | not advanced |
 | `approved`, `awaiting_confirm`, `claimable` | report cart | driver | the window is open; within limits; needs confirmation | `awaiting_confirm` | `confirm_order` | not advanced |
 | `approved`, `awaiting_confirm`, `claimable` | report cart | driver | the window is open; within limits; no confirmation needed | `claimable` | none | not advanced |
 | `awaiting_confirm` | Yes on `confirm_order` | person | the cart is still within limits | `claimable` | none | not advanced |
 | `awaiting_confirm` | Yes on `confirm_order` | person | the cart is now over the limit | `awaiting_confirm` | `order_over_limit` | not advanced |
-| `awaiting_confirm` | Approve once on `order_over_limit` | person | none; records the cart's out-of-pocket amount as its allowance | `claimable` | none | not advanced |
+| `awaiting_confirm` | Approve once on `order_over_limit` | person | the cart's current out-of-pocket amount does not exceed the amount the question showed; records the shown amount as the cart's allowance | `claimable` | none | not advanced |
+| `awaiting_confirm` | Approve once on `order_over_limit` | person | the cart's current out-of-pocket amount exceeds the amount the question showed | `awaiting_confirm` | `order_over_limit` with the current amount | not advanced |
 | `awaiting_confirm` | No on `confirm_order`, or Skip on `order_over_limit` | person | none | `cancelled` | none | not advanced |
 | `claimable` | claim | driver | the window is open; the cart is within limits | `placing` | none | not advanced |
 | `claimable` | claim | driver | the window is open; the cart is now over the limit | `awaiting_confirm` | `order_over_limit` | not advanced |
@@ -80,9 +98,12 @@ Each order intent SHALL be in exactly one state: `unapproved`, `approved` (it ne
 | `placing` | report `failed` | driver | the window is open | `approved` (cart cleared, reason kept) | none | not advanced |
 | `placing` | report `failed` | driver | the window has closed | `failed` | none | not advanced |
 | `placing` | report `cart_changed` with the checkout cart | driver | the window is open | as for report cart, with the checkout cart | as for report cart | not advanced |
-| `placing` | window closes with no result | job | none | `uncertain` | none | not advanced |
+| `placing` | report `cart_changed` | driver | the window has closed | `failed` | none | not advanced |
+| `placing` | window closes with no result | job | none | `uncertain` | `order_uncertain` | not advanced |
+| `uncertain` | report `placed` | driver | none | `placed` | none | not advanced |
+| `uncertain` | report `failed` or `cart_changed` | driver | none | `failed` | none | not advanced |
 | `unapproved`, `approved`, `awaiting_confirm`, `claimable` | window closes | job | none | `cancelled` | none | not advanced |
-| `uncertain` | resolve as placed, with the total | person | none | `placed` | none | not advanced |
+| `uncertain` | resolve as placed, with the total, through the owner operation or `order_uncertain` | person | none | `placed` | none | not advanced |
 | `uncertain` | resolve as not placed | person | none | `failed` | none | not advanced |
 | `uncertain` | resolve as abandoned | person | none | `cancelled` | none | not advanced |
 
@@ -101,6 +122,14 @@ Each order intent SHALL be in exactly one state: `unapproved`, `approved` (it ne
 #### Scenario: Approved great deal after other spending
 - **WHEN** the person approved the $36 cart once with an $11 out-of-pocket amount, and another $10 intent for the same payer is placed before the claim
 - **THEN** the out-of-pocket amount is now $21, the claim moves the intent to `awaiting_confirm`, and a new `order_over_limit` question is raised
+
+#### Scenario: Spending while the great-deal question is open
+- **WHEN** the over-limit question showed an $11 out-of-pocket amount, another $10 intent for the same payer is placed, and the person then taps Approve once
+- **THEN** the intent stays `awaiting_confirm` and a new `order_over_limit` question shows $21
+
+#### Scenario: Late result after the window
+- **WHEN** a claimed intent went `uncertain` at its window's close and the driver then reports `placed` with a $19 total
+- **THEN** the intent is `placed` with $19 counted against that day's budget
 
 #### Scenario: Lunch declined
 - **WHEN** the person taps No on a `confirm_order` question
@@ -127,7 +156,7 @@ Each order intent SHALL be in exactly one state: `unapproved`, `approved` (it ne
 - **THEN** the change is rejected and the intent is unchanged
 
 ### Requirement: Weekday budget use and the lunch question
-Each weekday SHALL record how its budget is used: `groceries`, `lunch`, `toss_up` or `none`. On a toss-up day, a job SHALL raise one `order_lunch_today` question, "Order lunch today? It fits the plan.", when the day's stored lunch window opens. Yes SHALL create a lunch order intent for that day with the day's stored payer and window, as the toss-up Yes row of the order intent lifecycle, and unlink the planned lunch container so the sweep moves it. No SHALL keep the planned lunch. The question SHALL be superseded when the day's stored lunch window closes. No question SHALL be raised on a free day or a day whose week is not approved. The Questions screen SHALL show Yes and No controls for it.
+Each weekday SHALL record how its budget is used: `groceries`, `lunch`, `toss_up` or `none`. On a toss-up day, a job SHALL raise one `order_lunch_today` question, "Order lunch today? It fits the plan.", when the day's stored lunch window opens. Yes SHALL create a lunch order intent for that day with the day's stored payer and window, as the toss-up Yes row of the order intent lifecycle, and unlink the planned lunch container so the sweep moves it. No SHALL keep the planned lunch. The question SHALL be superseded when the day's stored lunch window closes. No question SHALL be raised on a free day, a day whose week is not approved, or a day whose toss-up lunch is not approved, and an open question SHALL be superseded by any change to its day. The Questions screen SHALL show Yes and No controls for it.
 
 #### Scenario: Toss-up morning
 - **WHEN** Wednesday is a toss-up day whose stored lunch window opens at 10:00
@@ -146,7 +175,7 @@ Each weekday SHALL record how its budget is used: `groceries`, `lunch`, `toss_up
 - **THEN** it is superseded and the planned lunch stays
 
 ### Requirement: Driver contract
-Tare SHALL expose owner-scoped operations for a private driver, callable by agent tokens: list due orders, report a cart, claim an order, and report an order's result. The due list SHALL hold intents in `approved` or `claimable` whose own window is open now and whose payer allows today, marked `needs_cart` or `claimable`. Reporting a cart SHALL store the exact cart (items, subtotal, tip, total) and move the intent as the order intent lifecycle's report cart rows say. A claim SHALL carry a mutation id, follow the lifecycle's claim rows, and on success return the cart, payer label, delivery label and tip rule; a retry with the same mutation id SHALL return the same claim, and any other claim of a `placing` intent SHALL be rejected. The driver SHALL report `placed` with the total, out-of-pocket amount and an external order id, `failed` with a reason, or `cart_changed` with the checkout cart. A job SHALL apply the lifecycle's window-close rows when each intent's window closes, superseding any open question for a cancelled intent. The person SHALL resolve `uncertain` intents through an owner operation. Tare SHALL NOT place orders itself.
+Tare SHALL expose owner-scoped operations for a private driver, callable by agent tokens: list due orders, report a cart, claim an order, and report an order's result. The due list SHALL hold intents in `approved` or `claimable` whose own window is open now and whose payer allows today, marked `needs_cart` or `claimable`. Reporting a cart SHALL store the exact cart (items, subtotal, tip, total) and move the intent as the order intent lifecycle's report cart rows say. A claim SHALL carry a mutation id, follow the lifecycle's claim rows, and on success return the cart, payer label, delivery label and tip rule; a retry with the same mutation id SHALL return the same claim, and any other claim of a `placing` intent SHALL be rejected. A claim SHALL be void for checkout once the intent's window closes, and a retry after that SHALL return the claim marked expired. The driver SHALL report `placed` with the total, out-of-pocket amount and an external order id, `failed` with a reason, or `cart_changed` with the checkout cart. A job SHALL apply the lifecycle's window-close rows when each intent's window closes, superseding any open question for a cancelled intent. The person SHALL resolve `uncertain` intents through an owner operation. Tare SHALL NOT place orders itself.
 
 #### Scenario: Cart before claim
 - **WHEN** the driver lists due orders and an approved lunch intent has no cart
@@ -161,7 +190,7 @@ Tare SHALL expose owner-scoped operations for a private driver, callable by agen
 - **THEN** it is not listed as due
 
 ### Requirement: Confirm each lunch and ask over the limit
-The `confirm_order` question SHALL show the cart's items, total, tip and delivery label and accept Yes or No. The `order_over_limit` question SHALL show the cart, its out-of-pocket amount and the driver's reason and accept Approve once or Skip. Both SHALL be raised and answered only as the order intent lifecycle says, and a cart reported again with any change SHALL need a new answer. The Questions screen SHALL show the answer controls for both kinds.
+The `confirm_order` question SHALL show the cart's items, total, tip and delivery label and accept Yes or No. The `order_over_limit` question SHALL show the cart, its out-of-pocket amount and the driver's reason and accept Approve once or Skip. The `order_uncertain` question SHALL show the claimed cart and accept Placed (with the total), Not placed or Abandoned, applying the matching `uncertain` row. Both SHALL be raised and answered only as the order intent lifecycle says, and a cart reported again with any change SHALL need a new answer. The Questions screen SHALL show the answer controls for all three kinds.
 
 #### Scenario: Changed cart
 - **WHEN** the person approved a cart once and the driver then reports a different cart for that intent

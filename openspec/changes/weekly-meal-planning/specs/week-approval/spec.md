@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Check scope
-Every check of a week (`check_week`, `submit_week`, initial approval and re-approval) SHALL run the week checker and the order checks over the same days: the week's days from today onward that are not free. Days before today SHALL be frozen: they SHALL NOT be judged and SHALL never fail a check or an approval. On today, a slot whose window has ended SHALL count the intake logged in it in place of its planned items and SHALL NOT report `empty_slot`; an open slot SHALL count its planned items. On every judged day, a planned item that is `eaten` SHALL count its planned nutrition and a `skipped` item SHALL count nothing. This is the only rule for which days a check covers; every other requirement that runs a check uses it.
+Every check of a week (`check_week`, `submit_week`, initial approval and re-approval) SHALL run the week checker and `lunch_order_missing` over the week's days from today onward that are not free, and SHALL run `order_too_early` over every grocery intent that is not `cancelled` and whose order day is today or later, free day or not. Days before today SHALL be frozen: they SHALL NOT be judged and SHALL never fail a check or an approval. On today, a slot whose window has ended with intake logged in it SHALL count that intake and nothing planned, and SHALL NOT report `empty_slot`; a slot whose window has ended with nothing logged SHALL count its planned items; an open slot SHALL count its logged intake plus its items still `planned`. On every judged day, `eaten` and `skipped` items SHALL count nothing, because an eaten item's intake is already counted. Logged intake with incomplete nutrition SHALL count its known values and SHALL be reported as `incomplete_intake`, which SHALL NOT fail the day. This is the only rule for which days a check covers; every other requirement that runs a check uses it.
 
 #### Scenario: Off-plan Monday, re-approval on Wednesday
 - **WHEN** the person ate off plan on Monday so Monday's lunch item was skipped and Monday would be protein short, and on Wednesday the agent adds a grocery order to the approved week
@@ -10,6 +10,14 @@ Every check of a week (`check_week`, `submit_week`, initial approval and re-appr
 #### Scenario: Submitting on the day before the week
 - **WHEN** the agent submits next week on Saturday
 - **THEN** all seven days of next week that are not free are judged
+
+#### Scenario: Lunch logged late
+- **WHEN** today's lunch window has ended with nothing logged and the planned container still planned, and the agent adds a grocery order
+- **THEN** today's lunch counts the planned container and the re-approval is not blocked by it
+
+#### Scenario: Ate three quarters today
+- **WHEN** the person marked today's planned 600 kcal lunch as "ate 3/4" in its open window
+- **THEN** today's lunch counts the logged 450 kcal once
 
 #### Scenario: Ended slot today
 - **WHEN** today's lunch window has ended with a logged 640 kcal, 52 g protein lunch in place of the planned container
@@ -46,7 +54,7 @@ Approving a week SHALL, in one transaction, check the revisions, run the checks 
 - **THEN** the question was already superseded, the week is `draft`, and it needs a new submit
 
 ### Requirement: Approval covers orders only
-After approval, moving, freezing or discarding a container, swapping or replanning a meal, cancelling an order intent, answering a toss-up lunch question, a driver's report and marking a batch prepped SHALL NOT need a new approval and SHALL NOT supersede an open `approve_week` question. Adding an order intent, changing an intent, or changing a `lunch` or `toss_up` day's payer or window SHALL leave the week `approved`, leave that intent or day's lunch unapproved, and raise one `approve_week` question for what is unapproved; until it is answered Approve the driver SHALL NOT see it. Approved intents not touched by the change SHALL stay approved and due.
+After approval, moving, freezing or discarding a container, swapping or replanning a meal, cancelling an order intent, answering a toss-up lunch question, a driver's report and marking a batch prepped SHALL NOT need a new approval and SHALL NOT supersede an open `approve_week` question. Adding an order intent, changing an intent, setting a day's budget use to `lunch` or `toss_up`, or changing such a day's payer, window or estimated lunch total SHALL leave the week `approved`, leave that intent or day's lunch unapproved, and raise one `approve_week` question for what is unapproved; until it is answered Approve the driver SHALL NOT see it. Approved intents not touched by the change SHALL stay approved and due.
 
 #### Scenario: Container moved after approval
 - **WHEN** a container moves from Tuesday's lunch to Wednesday's lunch in an approved week
