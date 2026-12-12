@@ -16,11 +16,23 @@ Each person SHALL keep rotation recipes, written by agents or the browser throug
 - **THEN** another person's recipes are not returned
 
 ### Requirement: Scaling a batch to N containers
-`plan_batch` SHALL take a recipe, a container count and a target slot, and scale the recipe so each container's kcal is as close as possible to the slot's kcal share of the plan limits without passing it. Every scaled input SHALL be rounded to its step (a quarter of the household serving, or 5 g for gram inputs), with no input below one step, and nutrition SHALL be recomputed from the rounded inputs. The batch SHALL save one per-container food through the existing food creation path, with serving size 1, serving unit "container", nutrition equal to the batch total divided by the count, and a source line naming the recipe and the count. The scaled inputs SHALL be returned as display text in household measures or raw grams. `plan_batch` SHALL be idempotent by mutation id.
+`plan_batch` SHALL accept only an `approved` recipe, and SHALL take that recipe, a container count and a target slot, and scale the recipe so each container's kcal is as close as possible to the slot's kcal share of the plan limits without passing it. Every scaled input SHALL be rounded to its step (a quarter of the household serving, or 5 g for gram inputs), with no input below one step, and nutrition SHALL be recomputed from the rounded inputs. In one transaction, the batch SHALL insert one per-container food through the owned-food insert used by the food creation path, with serving size 1, serving unit "container", nutrition equal to the batch total divided by the count, and a source line naming the recipe and the count, and SHALL store its rounded inputs with each input's serving amount on the batch. A later recipe revision SHALL NOT change a planned batch's stored inputs. The scaled inputs SHALL be returned as display text in household measures or raw grams. `plan_batch` SHALL be idempotent by mutation id. A pantry binding on a per-container food SHALL be rejected with a stable error code.
 
 #### Scenario: Scale a lunch batch
-- **WHEN** a made-up recipe totals 2,400 kcal and 240 g protein at base scale, and a batch of 4 containers targets a 650 kcal lunch share
-- **THEN** the inputs scale up to about 1.08 times base (600 kcal per container at base), each rounded to its step, and each container's kcal is at most 650
+- **WHEN** a made-up recipe totals 2,200 kcal and 220 g protein at base scale, and a batch of 4 containers targets a 600 kcal lunch share
+- **THEN** the inputs scale up to about 1.09 times base (550 kcal per container at base), each rounded to its step, and each container's kcal is at most 600
+
+#### Scenario: Draft recipe
+- **WHEN** an agent calls `plan_batch` with a recipe that is still a draft
+- **THEN** it is rejected with a stable error code and no batch or food is created
+
+#### Scenario: Recipe revised after planning
+- **WHEN** a recipe gets a new revision after a batch was planned from it
+- **THEN** the batch keeps its stored inputs and its per-container food
+
+#### Scenario: Binding a container food
+- **WHEN** an agent saves a pantry binding on a per-container food
+- **THEN** it is rejected and the food stays unbound
 
 #### Scenario: Inputs in measures
 - **WHEN** a scaled batch is read

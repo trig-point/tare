@@ -4,8 +4,8 @@
 Each person SHALL have plan settings, read and saved through owner-only operations available to the browser and to agents: a protein floor in grams, a kcal ceiling, the prep weekday (default Sunday), the days cooked food keeps (default 4, integer from 1 to 7), the free days allowed per week (default 1, integer from 0 to 7), and the graduation count for recipe drafts (default 5, integer from 1 to 20). An unset protein floor SHALL default to today's protein target and an unset kcal ceiling to today's base kcal target without the activity bonus. Out-of-range values SHALL be rejected with a stable error code. Another person's settings SHALL never be read or changed.
 
 #### Scenario: Defaults from the daily target
-- **WHEN** a made-up person with a 2,300 kcal base target and a 170 g protein target has saved no floor or ceiling
-- **THEN** the plan limits read as at least 170 g protein and at most 2,300 kcal
+- **WHEN** a made-up person with a 2,100 kcal base target and a 150 g protein target has saved no floor or ceiling
+- **THEN** the plan limits read as at least 150 g protein and at most 2,100 kcal
 
 #### Scenario: Keep days out of range
 - **WHEN** a person saves cooked food keeping 9 days
@@ -16,7 +16,7 @@ Each person SHALL have plan settings, read and saved through owner-only operatio
 - **THEN** another person's settings are unchanged and unreadable to the first
 
 ### Requirement: Plan week
-A plan week SHALL be the seven days starting on the person's prep weekday. A person SHALL have at most one week per start day. Each week SHALL have a state (`draft`, `submitted`, `approved` or `changes_requested`), a revision that advances on every write to the week, its days or its planned items, and an optional change note. Each day of the week SHALL record its day type, a `free` flag and its budget use (`none`, `groceries`, `lunch` or `toss_up`). Starting a week SHALL be idempotent per start day. Marking more days free than the setting allows SHALL be rejected with a stable error code. Writes SHALL carry the week revision, and a stale revision SHALL be rejected.
+A plan week SHALL be the seven days starting on the person's prep weekday. A person SHALL have at most one week per start day. Each week SHALL have a state (`draft`, `submitted`, `approved` or `changes_requested`) and an optional change note; a week whose last day has ended SHALL be closed. Each week SHALL have a planning revision that advances on every agent planning write (a planned item placed through `plan_slot`, a day setting, a batch, an order intent) and an order revision that advances only on order intent writes; container moves, sweep moves, meal actions and intake logging SHALL advance neither. Each day of the week SHALL record a `free` flag, its budget use (`none`, `groceries`, `lunch` or `toss_up`) and, when its budget use is `lunch` or `toss_up`, its payer and window. A day's type SHALL stay recorded only in the existing day type choices. Starting a week SHALL be idempotent per start day. Marking more days free than the setting allows SHALL be rejected with a stable error code. Planning writes SHALL carry the planning revision, and a stale revision SHALL be rejected. Operations that act on a week (`check_week`, `submit_week`, `read_week_context` and the Week page's read) SHALL take an optional week start and, without one, SHALL use the next week when it exists, otherwise the week containing today.
 
 #### Scenario: Start next week
 - **WHEN** an agent starts a week on Saturday for a person whose prep weekday is Sunday
@@ -30,30 +30,38 @@ A plan week SHALL be the seven days starting on the person's prep weekday. A per
 - **WHEN** a person allowed one free day marks a second day free
 - **THEN** the write is rejected and the week is unchanged
 
+#### Scenario: Two open weeks on Saturday
+- **WHEN** on Saturday the approved week ends today and next week's draft exists
+- **THEN** `check_week` without a week start checks next week, and with this week's start checks this week
+
 ### Requirement: Planning future days
-`plan_slot`, `read_day_plan` and `set_day_type` SHALL accept a day that is today or inside the person's current draft or approved week. Without a day they SHALL behave as before and use today. A future day SHALL use that day's selected day type and template. A day outside today and the current week SHALL be rejected with a stable error code. Planning a future day SHALL advance the week revision.
+`plan_slot`, `read_day_plan` and `read_plan` SHALL accept a day that is today or a later day inside a week that is not closed, whatever its state. Without a day they SHALL behave as before and use today. A future day SHALL use that day's selected day type and template. A day that is before today, or after today and outside every week that is not closed, SHALL be rejected with a stable error code. Planning a future day SHALL advance that week's planning revision. `set_day_type` SHALL keep accepting any day, and on a day inside a week SHALL advance that week's planning revision.
 
 #### Scenario: Plan Wednesday's lunch on Saturday
 - **WHEN** an agent plans a container food in Wednesday's lunch slot of the draft week
-- **THEN** reading Wednesday's plan shows it, and today's plan is unchanged
+- **THEN** reading Wednesday's plan through `read_plan` shows it, and today's plan is unchanged
 
-#### Scenario: Day outside the week
-- **WHEN** an agent plans a slot two weeks ahead
+#### Scenario: Day outside every open week
+- **WHEN** an agent plans a slot two weeks ahead with no week started there
 - **THEN** it is rejected and nothing is planned
+
+#### Scenario: Revising after a Change answer
+- **WHEN** the person answered Change on a week and the agent plans a slot in it
+- **THEN** the slot is planned and the week's planning revision advances
 
 #### Scenario: No day given
 - **WHEN** `plan_slot` is called without a day
 - **THEN** it plans today's slot exactly as before this change
 
 ### Requirement: Week checker
-The system SHALL check a week by summing, for each day that is not free, the nutrition of its planned items: a food's nutrition times its servings, and a meal-kit meal's known nutrition. A lunch day's lunch slot SHALL count at its share of the day's limits. A toss-up day SHALL be checked twice, once with its planned lunch and once with the lunch slot at its share, and SHALL pass only if both pass. A day SHALL pass when its protein is at least the floor and its kcal is at most the ceiling. A failing day SHALL report its totals and each reason: `protein_short`, `kcal_over`, `unknown_nutrition` (a planned meal-kit meal without known nutrition) or `empty_slot` (a slot with no planned item on a day that is not free and whose slot is not a lunch-order slot). The checker SHALL never add, remove or change a planned item. `check_week` SHALL return the per-day result for the current week.
+The system SHALL check a week by summing, for each day that is not free, the nutrition of its planned items: a food's nutrition times its servings, and a meal-kit meal's known nutrition. A lunch day's lunch slot SHALL count at its share of the day's limits. A toss-up day SHALL be checked twice, once with its planned lunch and once with the lunch slot at its share, and SHALL pass only if both pass. A day SHALL pass when its protein is at least the floor and its kcal is at most the ceiling. A failing day SHALL report its totals and each reason: `protein_short`, `kcal_over`, `unknown_nutrition` (a planned meal-kit meal without known nutrition) or `empty_slot` (a slot with no planned item on a day that is not free and whose slot is not a lunch-order slot). The checker SHALL never add, remove or change a planned item. `check_week` SHALL return the per-day result for the chosen week, together with the order checks' reasons (`order_too_early`, `lunch_order_missing`), and `submit_week` and approval SHALL run the same checks.
 
 #### Scenario: A day that fits
-- **WHEN** a made-up person's limits are 170 g and 2,300 kcal and Tuesday's planned items total 176 g protein and 2,210 kcal
+- **WHEN** a made-up person's limits are 150 g and 2,100 kcal and Tuesday's planned items total 156 g protein and 2,040 kcal
 - **THEN** Tuesday passes
 
 #### Scenario: Protein short
-- **WHEN** Thursday's planned items total 158 g protein and 2,050 kcal
+- **WHEN** Thursday's planned items total 138 g protein and 1,900 kcal
 - **THEN** Thursday fails with `protein_short` and its totals
 
 #### Scenario: Unknown meal-kit nutrition
@@ -69,7 +77,7 @@ The system SHALL check a week by summing, for each day that is not free, the nut
 - **THEN** Monday fails with `protein_short`
 
 ### Requirement: Week context for agents
-`read_week_context` SHALL return in one owner-scoped read: the plan settings and limits, the current week with its state, revision and change note, each day's day type and budget use, the slot shares of each day's template, the rotation recipes with per-container nutrition, open batches and their containers, meal-kit meals on hand, the pantry suggestion context, the shopping list below minimums, the payers, and a short list of restaurant picks. Each part that is unavailable (no pantry configured, no restaurant items) SHALL be reported as unavailable, never as empty. It SHALL write nothing.
+`read_week_context` SHALL return in one owner-scoped read, for the chosen week: the plan settings and limits, the week with its state, revisions and change note, each day's day type, budget use and payer, the slot shares of each day's template, the rotation recipes with per-container nutrition, open batches and their containers, meal-kit meals on hand, the pantry suggestion context, the shopping list below minimums, the payers, and a short list of restaurant picks. Each part that is unavailable (no pantry configured, no restaurant items) SHALL be reported as unavailable, never as empty. It SHALL write nothing, including to Grocy's shopping list: the shopping part SHALL be read without adding missing products.
 
 #### Scenario: Pantry not configured
 - **WHEN** an install has no Grocy connection
@@ -79,13 +87,17 @@ The system SHALL check a week by summing, for each day that is not free, the nut
 - **WHEN** the person answered "Change" with a note on the week
 - **THEN** the context returns the week as `changes_requested` with that note
 
+#### Scenario: Below-minimum product not on the list
+- **WHEN** a product is below its shopping minimum and Grocy's shopping list does not hold it
+- **THEN** the context lists it as below minimum and Grocy's shopping list is unchanged
+
 ### Requirement: Week page
-The web app SHALL show a Week page for the current week: each day with its slots, planned items, totals against the limits and the checker's result; the batches to prep with their inputs in household measures; the fridge containers with their spoil-by dates; each weekday's budget use and order intents with their payer and state; and the week's approval state with a link to an open approval question. It SHALL fit a phone-width screen.
+The web app SHALL show a Week page for the chosen week, defaulting as the other week operations do and letting the person switch between the open weeks: each day with its slots, planned items, totals against the limits and the checker's result; the batches to prep with their inputs in household measures; the fridge containers with their spoil-by dates; each weekday's budget use and order intents with their payer and state; and the week's approval state with a link to an open approval question. It SHALL fit a phone-width screen.
 
 #### Scenario: Failing day on the page
 - **WHEN** the person opens the Week page and Thursday fails the checker
 - **THEN** Thursday shows its totals and the reason
 
 #### Scenario: No week yet
-- **WHEN** the person has no current week
+- **WHEN** the person has no week that is not closed
 - **THEN** the page says no week is planned
