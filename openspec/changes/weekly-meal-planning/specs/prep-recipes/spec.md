@@ -1,0 +1,57 @@
+## ADDED Requirements
+
+### Requirement: Rotation recipes from raw inputs
+Each person SHALL keep rotation recipes, written by agents or the browser through owner-only operations. A recipe SHALL have a name, the slot it fills (lunch, dinner or snack, by slot name), a base container count from 1 to 12, a state (`draft`, `approved` or `dropped`), a revision, an optional change note, an optional Grocy recipe id for availability, and 1 to 40 inputs. Each input SHALL reference exactly one owned food or source food with known kcal and protein, and an amount in raw grams (the food needs a weight-based serving) or in servings of the food's household measure, plus an optional note of at most 80 characters. A recipe's nutrition SHALL be computed from its inputs' labels with the same ingredient arithmetic as `save_batch_food`, never from a cooked weight. Saving with a stale revision SHALL be rejected. Another person's recipes SHALL never be read or changed.
+
+#### Scenario: Household measure
+- **WHEN** an input references a made-up rice food labeled per 1/4 cup dry (45 g) with 4 servings
+- **THEN** the input reads as "1 cup dry" and contributes 4 servings of the label's nutrition
+
+#### Scenario: Grams on a food without a weight serving
+- **WHEN** an input gives raw grams for a food whose serving is "1 can"
+- **THEN** the save is rejected with a stable error code naming the input
+
+#### Scenario: Two people
+- **WHEN** one person reads rotation recipes
+- **THEN** another person's recipes are not returned
+
+### Requirement: Scaling a batch to N containers
+`plan_batch` SHALL take a recipe, a container count and a target slot, and scale the recipe so each container's kcal is as close as possible to the slot's kcal share of the plan limits without passing it. Every scaled input SHALL be rounded to its step (a quarter of the household serving, or 5 g for gram inputs), with no input below one step, and nutrition SHALL be recomputed from the rounded inputs. The batch SHALL save one per-container food through the existing food creation path, with serving size 1, serving unit "container", nutrition equal to the batch total divided by the count, and a source line naming the recipe and the count. The scaled inputs SHALL be returned as display text in household measures or raw grams. `plan_batch` SHALL be idempotent by mutation id.
+
+#### Scenario: Scale a lunch batch
+- **WHEN** a made-up recipe totals 2,400 kcal and 240 g protein at base scale, and a batch of 4 containers targets a 650 kcal lunch share
+- **THEN** the inputs scale up to about 1.08 times base (600 kcal per container at base), each rounded to its step, and each container's kcal is at most 650
+
+#### Scenario: Inputs in measures
+- **WHEN** a scaled batch is read
+- **THEN** inputs read like "1 1/4 cup dry rice" and "900 g raw chicken thighs", and no cooked weight is asked for
+
+#### Scenario: Retry
+- **WHEN** `plan_batch` is retried with the same mutation id
+- **THEN** one batch and one per-container food exist
+
+### Requirement: Recipe drafts as questions
+Saving a new recipe as a draft, or a new revision of a draft, SHALL raise one `recipe_draft` question showing the recipe, its inputs and its per-container nutrition at base scale, superseding any open draft question for that recipe. The answer SHALL be Approve, or Change with a non-empty note of at most 500 characters. Approve SHALL make the recipe `approved`. Change SHALL store the note on the recipe for the agent and keep it a draft.
+
+#### Scenario: Approve a draft
+- **WHEN** the person approves a made-up chicken and rice lunch draft
+- **THEN** the recipe is `approved` and can be scaled into a batch
+
+#### Scenario: Change with a note
+- **WHEN** the person answers Change with "no cilantro"
+- **THEN** the recipe stays a draft with that note, and the agent's next revision raises a new question
+
+### Requirement: Graduation
+Once the person's last N recipe draft questions (the graduation count setting, default 5) were each answered Approve on their first question for that recipe, a newly saved recipe SHALL join as `approved` and raise one `recipe_joined` notice instead of a draft question. The notice SHALL accept Keep or Drop; Drop SHALL mark the recipe `dropped` and remove it from future batches, leaving existing batches alone. Any Change answer on a draft SHALL reset the count. A dropped recipe SHALL be restorable through the recipe operations.
+
+#### Scenario: Bench is built
+- **WHEN** the last five drafts were approved unchanged and the agent saves a sixth recipe
+- **THEN** it is `approved` at once and a "Keep or Drop" notice is raised
+
+#### Scenario: A change resets the count
+- **WHEN** four drafts were approved unchanged and the fifth gets Change
+- **THEN** the next new recipe is a draft with an approval question
+
+#### Scenario: Drop from the notice
+- **WHEN** the person answers Drop on a joined recipe
+- **THEN** the recipe is `dropped` and existing batches made from it are unchanged
