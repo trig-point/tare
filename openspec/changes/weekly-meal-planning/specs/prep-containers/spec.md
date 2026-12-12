@@ -1,0 +1,73 @@
+## ADDED Requirements
+
+### Requirement: Batches and containers
+A batch from `plan_batch` SHALL belong to one person and one week, record its recipe and revision, scale, rounded inputs with their serving amounts, container count, per-container food and planned prep day, and own one container row per container. A container SHALL be in one state: `planned_prep`, `fridge`, `frozen`, `eaten` or `discarded`, with a revision, and SHALL record the planned item it fills, if any. Placing a container's food in a slot SHALL link that planned item to one container of the batch that is `planned_prep` or `fridge` and has no planned item, and SHALL be rejected when none remains. A container SHALL fill at most one open planned item. Placing a container's food on a day after its spoil-by day SHALL be rejected with a stable error code, using the container's stored spoil-by once it is in the fridge and the batch's planned prep day plus the keep setting before that. When `plan_slot` replaces a container's food in an existing planned item with another reference, the container SHALL be unlinked in the same transaction. Another person's batches and containers SHALL never be read or changed.
+
+#### Scenario: Plan four lunches from one batch
+- **WHEN** an agent plans a 4-container batch and places its food in Monday to Thursday lunch
+- **THEN** each of the four containers is linked to one of those planned items
+
+#### Scenario: More placements than containers
+- **WHEN** an agent places the same batch's food in a fifth slot
+- **THEN** it is rejected with a stable error code and the fifth slot is unchanged
+
+#### Scenario: Placed past spoil-by
+- **WHEN** a batch planned for Sunday prep with the default keep of 4 days is placed in Friday's lunch
+- **THEN** it is rejected and Friday's lunch is unchanged
+
+#### Scenario: Container replaced in its slot
+- **WHEN** an agent replaces Tuesday's planned container with a pantry food through `plan_slot`
+- **THEN** the container is unlinked, and eating Tuesday's lunch does not mark it eaten
+
+### Requirement: Marking a batch prepped
+`mark_batch_prepped` SHALL, in one transaction and idempotent by mutation id, move the batch's `planned_prep` containers to `fridge`, set each one's spoil-by to the day it is marked prepped plus the keep setting, unlink any container whose planned item is on a day before that prep day or after that spoil-by so the sweep re-places it, and create one pantry consumption request for each stored input that has a valid pantry binding, with the amount equal to the input's servings times the binding's amount per serving; a gram input SHALL first be converted to servings through the food's weight serving. The requests SHALL carry the batch in a `prep_batch_id` source column in place of an intake, with a client id derived from the batch and the input's position so a replay cannot create a second request, and SHALL then follow the existing dispatch, uncertain and reconcile rules unchanged. Inputs without a binding SHALL be reported as not consumed. The per-container food cannot be bound, so eating a container SHALL create no consumption request.
+
+#### Scenario: Prep on Sunday
+- **WHEN** a person marks a 4-container batch prepped on a Sunday with the default keep of 4 days
+- **THEN** the containers are in the fridge with a spoil-by of Thursday, and each bound input has one pending consumption request
+
+#### Scenario: Retry
+- **WHEN** marking prepped is retried with the same mutation id
+- **THEN** each bound input still has exactly one consumption request
+
+#### Scenario: Unbound input
+- **WHEN** one input has no pantry binding
+- **THEN** the batch is prepped and the response lists that input as not consumed
+
+### Requirement: Containers follow meal actions
+Eating a container's planned item, in full or in part, through `planned_item_action` SHALL mark the container `eaten` in the same transaction, and SHALL be rejected with a stable error code naming the batch while the container is still `planned_prep`. Skipping it SHALL leave the container in its state (`fridge`, or `planned_prep` before prep) and unlink it from that planned item. When the slot's window has ended with the item still planned and other intake logged in that slot, the sweep SHALL mark the item skipped and unlink the container the same way. A slot that ended with no intake logged SHALL keep the item planned, because the person may log late. A container SHALL be moved, frozen or discarded through owner-only operations with its revision and a mutation id; moving SHALL relink it to a planned item in a later slot on or before its spoil-by day, and freezing SHALL clear its spoil-by and unlink it, marking its planned item skipped.
+
+#### Scenario: Ate the planned container
+- **WHEN** the person marks Tuesday's planned container lunch as eaten
+- **THEN** intake is logged and the container is `eaten`
+
+#### Scenario: Ate something else for lunch
+- **WHEN** the person logs a restaurant lunch in Tuesday's lunch slot while a container is planned there, and the lunch window ends
+- **THEN** the planned item is skipped and the container is in the fridge with no planned item
+
+#### Scenario: Lunch not logged yet
+- **WHEN** Tuesday's lunch window ends with no intake logged in it
+- **THEN** the container stays planned for Tuesday's lunch
+
+#### Scenario: Freeze
+- **WHEN** the person freezes a fridge container
+- **THEN** it is `frozen` with no spoil-by
+
+### Requirement: Off-plan moves
+A sweep job SHALL run every 15 minutes and at the end of each person's day, and SHALL move each fridge container that has no planned item to the earliest later slot of the same slot name that has not ended, on or before its spoil-by day and not on a free day, where the day still passes the week checker, judged under the check scope rule in the week-approval capability, after the move, and never into a slot that already has logged intake. Each move, with any lunch cancellation it causes, SHALL commit in one transaction. It MAY bump a slot holding a meal-kit meal (the meal stays on hand) or a lunch-order day's lunch whose lunch intent, if any, is in a state the order intent lifecycle's cancel row accepts (the day's budget use becomes `none` and the intent is cancelled through that row), and SHALL NOT bump another container. A move SHALL NOT advance the week's revision and SHALL NOT need a new approval. When no slot fits on or before its spoil-by day, the system SHALL raise one `freeze_container` notice that evening naming the container, returning the open one on a job retry, and answering Frozen SHALL freeze it; the Questions screen SHALL show a Frozen control for it. Agents SHALL be able to make the same moves through the container operations.
+
+#### Scenario: Move to the next lunch
+- **WHEN** Tuesday's container lost its slot and Wednesday is a lunch-order day whose lunch intent is `approved`
+- **THEN** the container moves to Wednesday's lunch and Wednesday's lunch order is cancelled
+
+#### Scenario: Bump a meal-kit dinner
+- **WHEN** a dinner container lost its slot and Thursday's dinner holds a meal-kit meal
+- **THEN** the container moves to Thursday's dinner and the meal-kit meal stays on hand
+
+#### Scenario: Nothing fits before it spoils
+- **WHEN** a container's spoil-by is tomorrow and every later lunch slot through tomorrow holds another container
+- **THEN** a notice tells the person to freeze it tonight, and tapping Frozen on the Questions screen freezes it
+
+#### Scenario: Move would fail the day
+- **WHEN** moving a container to Wednesday would put Wednesday over the kcal ceiling
+- **THEN** Wednesday is skipped and the next fitting slot is tried
