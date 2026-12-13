@@ -73,6 +73,11 @@ export function advisory(question: Question) {
   return question.answer_schema.mode === "advisory";
 }
 
+// The engine puts a recipe's slot, inputs and per-container nutrition here.
+export function questionDetails(question: Question) {
+  return z.array(z.string()).catch([]).parse(question.answer_schema.details);
+}
+
 const lateTarget = z.object({
   target: z.object({ type: z.enum(["new", "existing"]) }),
 });

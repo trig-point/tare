@@ -10,6 +10,7 @@ import {
   labelAnswer,
   lateTargetIsNew,
   type Question,
+  questionDetails,
   questionsKey,
   readQuestions,
   refreshAnswered,
@@ -56,6 +57,8 @@ const kindLabels: Record<string, string> = {
   order_manual_entry: "Order entry",
   scale_implausible: "Scale reading",
   scale_unmapped: "Scale user",
+  recipe_draft: "Recipe draft",
+  recipe_joined: "New recipe",
 };
 const kindLabel = (question: Question) =>
   kindLabels[question.kind] ?? "Question";
@@ -375,6 +378,24 @@ function QuestionForm({
           choices={[["Got it", { acknowledged: true }]]}
           answer={answer}
         />
+      ) : question.kind === "recipe_draft" ? (
+        <RecipeDraftForm
+          question={question}
+          answer={answer}
+          disabled={disabled}
+        />
+      ) : question.kind === "recipe_joined" ? (
+        <>
+          <RecipeDetails question={question} />
+          <Choices
+            disabled={disabled}
+            choices={[
+              ["Keep", { action: "keep" }],
+              ["Drop", { action: "drop" }],
+            ]}
+            answer={answer}
+          />
+        </>
       ) : advisory(question) ? (
         <Choices
           disabled={disabled}
@@ -395,6 +416,70 @@ function QuestionForm({
               : "Couldn’t save answer"}
         </p>
       )}
+    </>
+  );
+}
+
+function RecipeDetails({ question }: { question: Question }) {
+  return (
+    <ul className="question-details">
+      {questionDetails(question).map((line, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: lines are plain text and can repeat
+        <li key={index}>{line}</li>
+      ))}
+    </ul>
+  );
+}
+
+function RecipeDraftForm({
+  question,
+  answer,
+  disabled,
+}: {
+  question: Question;
+  answer: Answer;
+  disabled: boolean;
+}) {
+  const [note, setNote] = useState("");
+  const id = `question-${question.id}-note`;
+  return (
+    <>
+      <RecipeDetails question={question} />
+      <Choices
+        disabled={disabled}
+        choices={[["Approve", { action: "approve" }]]}
+        answer={answer}
+      />
+      <form
+        className="question-form"
+        data-slot="form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          answer.mutate({ action: "change", note: note.trim() });
+        }}
+      >
+        <fieldset disabled={disabled} className="question-fields">
+          <div className="span">
+            <label htmlFor={id}>Change note</label>
+            <Input
+              id={id}
+              required
+              maxLength={500}
+              value={note}
+              onChange={(event) => setNote(event.target.value)}
+            />
+          </div>
+          <Button
+            type="submit"
+            size="lg"
+            variant="outline"
+            className="span w-full active:scale-[0.98]"
+            disabled={note.trim() === ""}
+          >
+            Change
+          </Button>
+        </fieldset>
+      </form>
     </>
   );
 }

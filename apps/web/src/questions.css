@@ -58,6 +58,12 @@
 .questions-prompt {
   overflow-wrap: anywhere;
 }
+.question-details {
+  margin: 0 0 var(--spacing-3);
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
 .questions-note {
   color: var(--color-ink-3);
   font-size: var(--step--1);

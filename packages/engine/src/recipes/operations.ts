@@ -13,16 +13,23 @@ import {
   OperationError,
   operationPerson,
 } from "../operations/registry.ts";
+import { storedPlanSettings } from "../plan/weeks.ts";
 import { deleteRecipeInputs } from "../queries/delete-recipe-inputs.ts";
 import { insertRecipe } from "../queries/insert-recipe.ts";
 import { insertRecipeInput } from "../queries/insert-recipe-input.ts";
 import { listRecipeInputs } from "../queries/list-recipe-inputs.ts";
 import { listRecipes } from "../queries/list-recipes.ts";
 import { selectRecipe } from "../queries/select-recipe.ts";
+import { selectRestorableRecipeJoined } from "../queries/select-restorable-recipe-joined.ts";
 import { setRecipeState } from "../queries/set-recipe-state.ts";
 import { updateRecipe } from "../queries/update-recipe.ts";
 import { quantityText, servingsText } from "./amount-text.ts";
 import { type RecipeInputRead, recipeNutrition } from "./nutrition.ts";
+import {
+  graduates,
+  raiseRecipeQuestion,
+  supersedeRecipeQuestions,
+} from "./questions.ts";
 
 const text = zod.string().trim().min(1);
 const identifier = zod.number().int().positive();
@@ -261,17 +268,43 @@ function changeState(
         );
         if (!updated) throw new Error("Recipe state update returned no row");
         const inputs = listRecipeInputs(database, { user_id: person.id });
-        return {
-          status: 200,
-          body: {
-            recipe: view(
-              database,
-              person,
-              updated,
-              inputs.filter((input) => input.recipe_id === id),
-            ),
-          },
-        };
+        const shown = view(
+          database,
+          person,
+          updated,
+          inputs.filter((input) => input.recipe_id === id),
+        );
+        if (dropping)
+          supersedeRecipeQuestions(
+            database,
+            person.id,
+            id,
+            context.clock.now(),
+          );
+        else if (updated.state === "draft")
+          raiseRecipeQuestion(
+            database,
+            person.id,
+            shown,
+            "recipe_draft",
+            context,
+          );
+        // Unless the person kept it, they decide again after a restore.
+        else if (
+          updated.state === "approved" &&
+          selectRestorableRecipeJoined(database, {
+            user_id: person.id,
+            subject_ref: String(id),
+          })
+        )
+          raiseRecipeQuestion(
+            database,
+            person.id,
+            shown,
+            "recipe_joined",
+            context,
+          );
+        return { status: 200, body: { recipe: shown } };
       });
     },
   });
@@ -282,7 +315,7 @@ export const recipeOperations = [
     ...shared,
     name: "save_recipe",
     description:
-      "Save a rotation recipe written as raw or dry inputs, never cooked weights. Send name, slot (the day-plan slot name it fills), containers (1 to 12) and 1 to 40 inputs. Each input has exactly one of food_id or source_food_id, exactly one of grams (the food needs a weight-based serving) or servings (of the food's own serving, so 4 servings of a 1/4 cup dry label is 1 cup dry), and an optional note up to 80 characters. Foods need known kcal and protein. Omit id and revision to create a draft; send both to replace a recipe, which returns it to draft. A stale revision is rejected. Nutrition is computed from the labels.",
+      "Save a rotation recipe written as raw or dry inputs, never cooked weights. Send name, slot (the day-plan slot name it fills), containers (1 to 12) and 1 to 40 inputs. Each input has exactly one of food_id or source_food_id, exactly one of grams (the food needs a weight-based serving) or servings (of the food's own serving, so 4 servings of a 1/4 cup dry label is 1 cup dry), and an optional note up to 80 characters. Foods need known kcal and protein. Omit id and revision to create a draft; send both to replace a recipe, which returns it to draft. A stale revision is rejected. Nutrition is computed from the labels. Each save raises a question for the person, who approves it or answers with a change note; read change_note from list_recipes and save a new revision. After enough drafts approved unchanged, a new recipe joins approved with a Keep or Drop notice.",
     method: "POST",
     path: "/api/recipes",
     bodyLimit: 16384,
@@ -312,6 +345,14 @@ export const recipeOperations = [
         const now = context.clock.now().toISOString();
         const existing =
           input.id === undefined ? null : owned(database, person, input.id);
+        // A revision never graduates; only a new recipe can join approved.
+        const joins =
+          !existing &&
+          graduates(
+            database,
+            person.id,
+            storedPlanSettings(database, person.id).graduation_count,
+          );
         const fields = {
           name: input.name,
           slot: input.slot,
@@ -338,7 +379,13 @@ export const recipeOperations = [
                 id: existing.id,
                 revision: existing.revision,
               })
-            : [insertRecipe(database, { ...fields, user_id: person.id })],
+            : [
+                insertRecipe(database, {
+                  ...fields,
+                  user_id: person.id,
+                  state: joins ? "approved" : "draft",
+                }),
+              ],
         );
         if (!saved) throw new Error("Recipe save returned no row");
         deleteRecipeInputs(database, {
@@ -357,17 +404,20 @@ export const recipeOperations = [
             note: row.note ?? null,
           });
         const inputs = listRecipeInputs(database, { user_id: person.id });
-        return {
-          status: existing ? 200 : 201,
-          body: {
-            recipe: view(
-              database,
-              person,
-              saved,
-              inputs.filter((row) => row.recipe_id === saved.id),
-            ),
-          },
-        };
+        const shown = view(
+          database,
+          person,
+          saved,
+          inputs.filter((row) => row.recipe_id === saved.id),
+        );
+        raiseRecipeQuestion(
+          database,
+          person.id,
+          shown,
+          joins ? "recipe_joined" : "recipe_draft",
+          context,
+        );
+        return { status: existing ? 200 : 201, body: { recipe: shown } };
       });
     },
   }),

@@ -36,7 +36,7 @@ export function updateRecipe(
 ): UpdateRecipeResult[] {
   const sql = `
 	UPDATE recipes SET name = ?, slot = ?, containers = ?,
-	  grocy_recipe_id = ?, state = 'draft', revision = revision + 1, updated_at = ?
+	  grocy_recipe_id = ?, state = 'draft', change_note = NULL, revision = revision + 1, updated_at = ?
 	WHERE user_id = ? AND id = ? AND revision = ? RETURNING *;
 	
 	`;

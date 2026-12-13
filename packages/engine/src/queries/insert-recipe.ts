@@ -5,6 +5,7 @@ export type InsertRecipeParams = {
   name: string;
   slot: string;
   containers: number;
+  state: string;
   grocy_recipe_id: number | null;
   now: string;
 };
@@ -29,8 +30,8 @@ export function insertRecipe(
   params: InsertRecipeParams,
 ): InsertRecipeResult | null {
   const sql = `
-	INSERT INTO recipes (user_id, name, slot, containers, grocy_recipe_id, created_at, updated_at)
-	VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *;
+	INSERT INTO recipes (user_id, name, slot, containers, state, grocy_recipe_id, created_at, updated_at)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *;
 	
 	`;
   const res = db
@@ -41,6 +42,7 @@ export function insertRecipe(
       params.name,
       params.slot,
       params.containers,
+      params.state,
       params.grocy_recipe_id,
       params.now,
       params.now,
