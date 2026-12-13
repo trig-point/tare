@@ -156,7 +156,7 @@ An event entity's state changes each time it fires, so a state trigger on it run
 
 Tare publishes a sensor for each active medication. Its suggested entity ID starts with `sensor.tare_example_medication_`, where `example` is the account slug. Check the first sensor's ID on the device page and use that prefix for the automation. The prefix matches medications added later.
 
-The example below sends a mobile notification while a sensor is due or late: when it enters that state, changes dose key, or reports more late doses. After a restart, the sensor comes back from `unavailable` and sends a reminder again, so a dose that became due during the outage still gets one. The `tag` names the dose, state and late count, so the repeat replaces the earlier notification; `alert_once` keeps it silent on Android. Replace `notify.mobile_app_example` with your phone's notification action.
+The example below sends a mobile notification while a sensor is due or late: when it enters that state, changes dose key, or reports more late doses. After a restart, the sensor comes back from `unavailable` and sends a reminder again, so a dose that became due during the outage still gets one. The `tag` names the dose, state and late count, so the repeat replaces the earlier notification. On Android, `alert_once` keeps the repeat silent while the earlier notification is still showing; iOS, and Android after the notification was dismissed, alert again. Replace `notify.mobile_app_example` with your phone's notification action.
 
 ```yaml
 alias: Tare medication reminder
