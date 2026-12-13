@@ -77,18 +77,26 @@ export function openWeeks(
   });
 }
 
-/** The stored row, or defaults; a pending prep weekday reads as current once no week is open. */
-export function currentPlanSettings(
+/** The saved row or defaults, with a pending prep weekday left as saved. */
+export function storedPlanSettings(
   database: Database,
   userId: number,
-  today: string,
 ): PlanSettingsRow {
   const stored = selectPlanSettings(database, { user_id: userId });
   const { user_id: _owner, ...saved } = stored ?? {
     ...defaultPlanSettings,
     user_id: userId,
   };
-  const row: PlanSettingsRow = saved;
+  return saved;
+}
+
+/** The stored row for display and edits: a pending prep weekday reads as current once no week is open. */
+export function currentPlanSettings(
+  database: Database,
+  userId: number,
+  today: string,
+): PlanSettingsRow {
+  const row = storedPlanSettings(database, userId);
   if (
     row.pending_prep_weekday !== null &&
     openWeeks(database, userId, today).length === 0

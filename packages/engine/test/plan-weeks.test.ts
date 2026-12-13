@@ -233,3 +233,22 @@ test("one person never reads or changes another's settings or weeks", async (con
     true,
   );
 });
+
+test("a pending weekday is saved when the first new week starts after the old one closed", async (context) => {
+  const { admin, setNow } = await setup(context, "2026-01-03T12:00:00.000Z");
+  await call(admin, "POST", "/api/plan/weeks", { start: "2025-12-28" });
+  await call(admin, "POST", "/api/plan/settings", { prep_weekday: "monday" });
+  setNow("2026-01-04T12:00:00.000Z");
+  const started = await call(admin, "POST", "/api/plan/weeks", {});
+  assert.deepEqual(
+    [started.status, started.body.week.start_day],
+    [201, "2026-01-05"],
+  );
+  const read = await call(admin, "GET", "/api/plan/settings");
+  assert.deepEqual(
+    [read.body.settings.prep_weekday, read.body.settings.pending_prep_weekday],
+    ["monday", null],
+  );
+  const again = await call(admin, "POST", "/api/plan/weeks", {});
+  assert.deepEqual([again.status, again.body], [200, started.body]);
+});

@@ -23,6 +23,7 @@ import {
   personToday,
   prepWeekdayFor,
   readPlanLimits,
+  storedPlanSettings,
   weekdayNames,
   weekdayOf,
   weekdaySchema,
@@ -231,11 +232,8 @@ export const planWeekOperations = [
       const person = operationPerson(context);
       const today = personToday(person, context.clock.now());
       const { week, created } = writeTransaction(context.database, () => {
-        const settings = currentPlanSettings(
-          context.database,
-          person.id,
-          today,
-        );
+        // The saved row, not the display view: promoting the pending weekday here must reach the save below.
+        const settings = storedPlanSettings(context.database, person.id);
         const open = openWeeks(context.database, person.id, today);
         let start = input.start;
         if (start === undefined) {
