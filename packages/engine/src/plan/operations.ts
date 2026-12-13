@@ -2,7 +2,6 @@ import type { Database } from "better-sqlite3";
 import { z as zod } from "zod";
 import type { Person } from "../auth/middleware.ts";
 import { writeTransaction } from "../db.ts";
-import { localDay } from "../logging/day.ts";
 import {
   defineOperation,
   type OperationContext,
@@ -370,14 +369,8 @@ export const planOperations = [
     }),
     handler(input, context) {
       const person = operationPerson(context);
-      const day =
-        input.day ??
-        localDay(
-          context.clock.now().toISOString(),
-          person.timezone,
-          person.day_start_hour,
-        );
       const now = context.clock.now();
+      const day = input.day ?? personToday(person, now);
       const { day_type, week_revision } = writeTransaction(
         context.database,
         () => {
