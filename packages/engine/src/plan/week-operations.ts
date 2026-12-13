@@ -130,7 +130,7 @@ export const planWeekOperations = [
     method: "GET",
     path: "/api/plan/settings",
     description:
-      "Plan settings and the effective limits. An unset protein floor or kcal ceiling reads as today's target.",
+      "Plan settings and the effective limits. An unset protein floor reads as today's protein target; an unset kcal ceiling reads as today's base kcal target, without the activity bonus.",
     input: zod.strictObject({}),
     output: settingsOutput,
     handler(_input, context) {
@@ -226,7 +226,7 @@ export const planWeekOperations = [
     name: "start_week",
     path: "/api/plan/weeks",
     description:
-      "Start a plan week of seven days from the prep weekday. Without start it begins on the next prep day after today; the same start returns the existing week.",
+      "Start a plan week of seven days from the prep weekday. Without start it begins on the next prep day after today. While a prep weekday change is pending, it begins on the first new prep weekday after every open week ends. The same start returns the existing week.",
     input: startWeekInput,
     output: zod.strictObject({ week: weekSchema }),
     handler(input, context) {
