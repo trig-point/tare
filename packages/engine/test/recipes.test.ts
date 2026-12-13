@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { insertSourceFood } from "../src/queries/insert-source-food.ts";
+import { servingsText } from "../src/recipes/amount-text.ts";
 import { test } from "./support/hang-ceiling.ts";
 import { json } from "./support/pantry-fake.ts";
 import { twoUsers } from "./support/two-users.ts";
@@ -91,6 +92,18 @@ test("rice labeled per 1/4 cup reads as cups and contributes its servings", asyn
   assert.deepEqual(
     recipe.inputs.map((input: { amount: string }) => input.amount),
     ["900 g", "1 cup dry"],
+  );
+  // A label's own "(45 g)" is dropped, and a tiny amount never reads 0.
+  assert.deepEqual(
+    [
+      servingsText(4, {
+        dimension: "count",
+        amount: 0.25,
+        unit: "cup dry (45 g)",
+      }),
+      servingsText(0.0025, { dimension: "volume", amount: 1, unit: "l" }),
+    ],
+    ["1 cup dry", "0.0025 l"],
   );
   // 9 servings of chicken (165 kcal, 31 g) plus 4 of rice (160 kcal, 3 g); the rice
   // label has no carbs, fat or fiber, so those totals stay unknown.
