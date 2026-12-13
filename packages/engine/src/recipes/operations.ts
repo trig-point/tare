@@ -2,12 +2,7 @@ import type { Database } from "better-sqlite3";
 import { z as zod } from "zod";
 import type { Person } from "../auth/middleware.ts";
 import { scopeDatabase, writeTransaction } from "../db.ts";
-import {
-  findReferenceFood,
-  foodPartError,
-  gramsToServings,
-  readBasisFood,
-} from "../logging/intake.ts";
+import { foodPartError } from "../logging/intake.ts";
 import {
   defineOperation,
   OperationError,
@@ -24,7 +19,7 @@ import { selectRestorableRecipeJoined } from "../queries/select-restorable-recip
 import { setRecipeState } from "../queries/set-recipe-state.ts";
 import { updateRecipe } from "../queries/update-recipe.ts";
 import { quantityText, servingsText } from "./amount-text.ts";
-import { type RecipeInputRead, recipeNutrition } from "./nutrition.ts";
+import { readInputs, recipeNutrition } from "./nutrition.ts";
 import {
   graduates,
   raiseRecipeQuestion,
@@ -103,48 +98,6 @@ const recipeView = zod.strictObject({
 
 type RecipeRow = NonNullable<ReturnType<typeof selectRecipe>>;
 type InputRow = ReturnType<typeof listRecipeInputs>[number];
-type InputValue = zod.output<typeof inputRow>;
-
-function readInputs(
-  database: Database,
-  person: Person,
-  inputs: readonly InputValue[],
-): RecipeInputRead[] {
-  return inputs.map((input, index) => {
-    const part = index + 1;
-    const reference =
-      input.food_id === undefined
-        ? { source_food_id: input.source_food_id as number }
-        : { food_id: input.food_id };
-    let read: ReturnType<typeof readBasisFood>;
-    try {
-      read = readBasisFood(database, person, reference, part);
-    } catch (error) {
-      if (!(error instanceof OperationError)) throw error;
-      // The food may exist with a basis we cannot use; keep it to name the input.
-      const food = findReferenceFood(
-        database,
-        person,
-        input.food_id === undefined
-          ? { kind: "source_food", id: input.source_food_id as number }
-          : { kind: "food", id: input.food_id },
-      );
-      return { error, food: food ?? undefined };
-    }
-    try {
-      const servings =
-        input.grams === undefined
-          ? (input.servings as number)
-          : gramsToServings(input.grams, read.basis, part);
-      return { ...read, servings };
-    } catch (error) {
-      // Keep the food beside the error so the view can still name it.
-      if (error instanceof OperationError) return { ...read, error };
-      throw error;
-    }
-  });
-}
-
 function view(
   database: Database,
   person: Person,

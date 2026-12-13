@@ -43,6 +43,8 @@ test("the spec example scales to 5 servings and 900 g, not the naive 602.5 kcal"
   const amounts = amountsOf(scaleBatch(request([rice, chicken], 4, 600)));
   assert.deepEqual(amounts, [5, 900]);
   assert.equal(kcalPerContainer([rice, chicken], 4, amounts), 600);
+  const result = scaleBatch(request([rice, chicken], 4, 600));
+  assert.ok(result.ok && result.scale > 1.08 && result.scale < 1.09);
 });
 
 test("scales down when the base recipe is over the cap", () => {
