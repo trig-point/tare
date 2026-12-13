@@ -1,3 +1,4 @@
+export * from "./batch-scale.ts";
 export * from "./identity.ts";
 export * from "./record.ts";
 export * from "./resolve.ts";
