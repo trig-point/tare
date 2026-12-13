@@ -124,7 +124,7 @@ export const checkWeekOperation = defineOperation({
   name: "check_week",
   path: "/api/plan/week-check/:week_start?",
   description:
-    "Check a plan week's planned nutrition per day against the limits. Days before today are not_judged and free days are skipped. A lunch day counts its lunch slot at the slot's share and reports lunch_estimated; a toss-up day must pass with its planned lunch and with the lunch at its share (alternate_totals). On today, a slot with logged intake counts only that intake. Totals count known nutrition only. Never changes the plan. Without week_start it checks next week when it exists, otherwise the week containing today.",
+    "Check a plan week's planned nutrition per day against the limits. Days before today are not_judged and free days are skipped. A lunch day counts its lunch slot (the template slot named \"lunch\", any case) at the slot's share and reports lunch_estimated; a toss-up day must pass with its planned lunch and with the lunch at its share (alternate_totals). On today, a slot with logged intake counts only that intake. Totals count known nutrition only. Never changes the plan. Without week_start it checks next week when it exists, otherwise the week containing today.",
   input: zod.strictObject({ week_start: date.optional() }),
   output: zod.strictObject({
     week_start: date,
