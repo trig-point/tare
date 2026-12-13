@@ -188,7 +188,6 @@ export function planSlot(
       (countOpenMealPlans(database, {
         user_id: person.id,
         order_meal_id: values.order_meal_id,
-        except_id: current?.id ?? 0,
         today,
       })?.count ?? 0) >= mealQuantity
     )

@@ -147,7 +147,7 @@ test("a meal-kit meal is planned at most as many times as its quantity", async (
     await plan({ position: 1, meal_id: meal }),
     failure(409, "meal_fully_planned"),
   );
-  // Putting the meal back into its own slot is not a second placement.
+  // Repeating the same placement changes nothing, so it is not a second one.
   const { id, revision } = first.body.item;
   assert.equal(
     (await plan({ position: 0, meal_id: meal, item_id: id, revision })).status,
