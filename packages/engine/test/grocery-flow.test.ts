@@ -34,6 +34,7 @@ import {
   mcpSession,
   signAccessToken,
 } from "./auth-support.ts";
+import { containerFood } from "./support/container-food.ts";
 import { test } from "./support/hang-ceiling.ts";
 import {
   createPantryService,
@@ -211,6 +212,29 @@ function seed(tables: Record<string, Record<string, unknown>[]>) {
     amount: 1,
   });
 }
+
+test("propose_grocery refuses a per-container food and plans an ordinary one", async (context) => {
+  const { admin, database, tables } = await setup(context);
+  seed(tables);
+  const own = Number(
+    database
+      .prepare(
+        "INSERT INTO foods (user_id, name, serving_size, serving_unit, kcal, provenance) VALUES (?, 'Synthetic rice', 45, 'g', 160, 'estimated')",
+      )
+      .run(admin.user.id).lastInsertRowid,
+  );
+  const propose = (food_id: number) =>
+    json(admin, "/api/pantry/groceries/proposal", {
+      ...reuse,
+      food: { food_id },
+    });
+  const refused = await propose(containerFood(database, admin.user.id));
+  assert.deepEqual(
+    [refused.status, refused.body.error.code],
+    [409, "container_food_not_bindable"],
+  );
+  assert.equal((await propose(own)).body.outcome, "plan");
+});
 
 test("propose_grocery plans from empty Grocy and from reuse with no write, and blocks collisions", async (context) => {
   const { admin, tables, methods, changes } = await setup(context);

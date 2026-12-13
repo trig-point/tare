@@ -23,6 +23,7 @@ import {
 } from "../grocy/grocery.ts";
 import type { OperationOptions } from "../operations/registry.ts";
 import { OperationError } from "../operations/registry.ts";
+import { isContainerFood } from "../prep/container-food.ts";
 import { listSteps } from "../queries/grocery/list-steps.ts";
 import { readBindingToken } from "../queries/grocery/read-binding-token.ts";
 import { readDecision } from "../queries/grocery/read-decision.ts";
@@ -422,6 +423,8 @@ export function createGroceryService({
         id: input.food.food_id,
       });
       if (!owned) throw new OperationError(404, "food_not_found");
+      if (isContainerFood(database, userId, owned.id))
+        throw new OperationError(409, "container_food_not_bindable");
       food = owned;
       foodSeen = store.foodFingerprint(owned);
     } else {

@@ -20,7 +20,12 @@ export interface BatchScaleRequest {
 }
 
 export type BatchScaleResult =
-  | { readonly ok: true; readonly amounts: readonly number[] }
+  | {
+      readonly ok: true;
+      readonly amounts: readonly number[];
+      /** The largest scale whose rounded amounts fit; zero-kcal inputs may sit below it. */
+      readonly scale: number;
+    }
   | { readonly ok: false; readonly reason: "no_fit" };
 
 const MAX_DOUBLINGS = 64;
@@ -109,6 +114,7 @@ export function scaleBatch(request: BatchScaleRequest): BatchScaleResult {
 
   return {
     ok: true,
+    scale: bestScale,
     amounts: inputs.map((input, index) =>
       input.baseKcal === 0
         ? roundedAmount(input, zeroKcalScale)
