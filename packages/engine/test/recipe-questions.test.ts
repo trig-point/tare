@@ -274,9 +274,8 @@ test("Keep leaves a joined recipe; Drop changes only that recipe", async (contex
   });
 });
 
-test("dropping closes the open question and restoring a draft raises one", async (context) => {
-  const setup = await twoUsers(context, "access");
-  const food = await pantry(setup.admin);
+test("dropping closes the open question and restoring brings it back", async (context) => {
+  const { setup, food } = await withCount(context, 1);
   const recipe = await save(setup.admin, food, "Example lunch");
   const dropped = await json(setup.admin, "/api/recipes/drop", {
     id: recipe.id,
@@ -288,7 +287,21 @@ test("dropping closes the open question and restoring a draft raises one", async
     revision: dropped.body.recipe.revision,
   });
   assert.equal(restored.body.recipe.state, "draft");
-  assert.equal((await open(setup.admin, "recipe_draft")).length, 1);
+  const draft = await firstOpen(setup.admin, "recipe_draft");
+  await answer(setup.admin, draft.id, approve);
+  const joined = await save(setup.admin, food, "Example joined");
+  assert.equal(joined.state, "approved");
+  const gone = await json(setup.admin, "/api/recipes/drop", {
+    id: joined.id,
+    revision: joined.revision,
+  });
+  assert.equal((await open(setup.admin)).length, 0);
+  const back = await json(setup.admin, "/api/recipes/restore", {
+    id: joined.id,
+    revision: gone.body.recipe.revision,
+  });
+  assert.equal(back.body.recipe.state, "approved");
+  assert.equal((await open(setup.admin, "recipe_joined")).length, 1);
 });
 
 test("an agent token cannot answer either kind", async (context) => {
