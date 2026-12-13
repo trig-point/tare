@@ -13,6 +13,9 @@ export type SelectPlanSettingsResult = {
   keep_days: number;
   free_days_per_week: number;
   graduation_count: number;
+  overage_cap_cents: number;
+  tip_percent: number;
+  auto_order: number;
 };
 
 export function selectPlanSettings(
@@ -20,7 +23,7 @@ export function selectPlanSettings(
   params: SelectPlanSettingsParams,
 ): SelectPlanSettingsResult | null {
   const sql = `
-	SELECT user_id, protein_floor_g, kcal_ceiling, prep_weekday, pending_prep_weekday, keep_days, free_days_per_week, graduation_count
+	SELECT user_id, protein_floor_g, kcal_ceiling, prep_weekday, pending_prep_weekday, keep_days, free_days_per_week, graduation_count, overage_cap_cents, tip_percent, auto_order
 	FROM plan_settings WHERE user_id = ?
 	
 	`;
@@ -39,6 +42,9 @@ function mapArrayToSelectPlanSettingsResult(data: any) {
     keep_days: data[5],
     free_days_per_week: data[6],
     graduation_count: data[7],
+    overage_cap_cents: data[8],
+    tip_percent: data[9],
+    auto_order: data[10],
   };
   return result;
 }

@@ -2,6 +2,7 @@ import type { Database } from "better-sqlite3";
 import { z as zod } from "zod";
 import type { Person } from "../auth/middleware.ts";
 import { localDay, shiftDay } from "../logging/day.ts";
+import { listPlanPayers } from "../queries/plan-payers/list-plan-payers.ts";
 import { listPlanWeekDays } from "../queries/plan-weeks/list-plan-week-days.ts";
 import {
   type ListPlanWeeksResult,
@@ -14,6 +15,7 @@ import {
 import { selectPlanWeek } from "../queries/plan-weeks/select-plan-week.ts";
 import { selectPlanWeekByDay } from "../queries/plan-weeks/select-plan-week-by-day.ts";
 import { readTarget } from "../target/reader.ts";
+import { formatClock } from "./clock.ts";
 
 export const weekdayNames = [
   "sunday",
@@ -42,6 +44,9 @@ export const defaultPlanSettings: PlanSettingsRow = {
   keep_days: 4,
   free_days_per_week: 1,
   graduation_count: 5,
+  overage_cap_cents: 0,
+  tip_percent: 0,
+  auto_order: 0,
 };
 
 export function weekdayOf(day: string): number {
@@ -137,6 +142,12 @@ export function weekView(
   today: string,
 ) {
   const state = week.state as (typeof weekStates)[number];
+  const payerNames = new Map(
+    listPlanPayers(database, { user_id: week.user_id }).map((payer) => [
+      payer.id,
+      payer.name,
+    ]),
+  );
   return {
     start_day: week.start_day,
     end_day: weekEnd(week.start_day),
@@ -151,6 +162,17 @@ export function weekView(
       day: row.day,
       free: row.free === 1,
       budget_use: row.budget_use as (typeof budgetUses)[number],
+      lunch:
+        row.lunch_payer_id === null
+          ? null
+          : {
+              payer: payerNames.get(row.lunch_payer_id) ?? "",
+              window: {
+                start: formatClock(row.lunch_start_minute as number),
+                end: formatClock(row.lunch_end_minute as number),
+              },
+              estimate_cents: row.lunch_estimate_cents as number,
+            },
     })),
   };
 }
