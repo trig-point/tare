@@ -87,11 +87,17 @@ test("a toss-up day also needs its lunch at the share to pass", () => {
     "2026-01-05",
   );
   assert.deepEqual(
-    [result?.reasons, result?.totals, result?.alternate_totals],
+    [
+      result?.reasons,
+      result?.totals,
+      result?.alternate_totals,
+      result?.lunch_estimated,
+    ],
     [
       ["protein_short"],
       { kcal: 2040, protein_g: 150 },
       { kcal: 2030, protein_g: 149 },
+      false,
     ],
   );
 });

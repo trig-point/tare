@@ -122,7 +122,7 @@ export function checkWeek(
       totals: primary.totals,
       alternate_totals: alternate?.totals ?? null,
       reasons,
-      lunch_estimated: primary.estimated || (alternate?.estimated ?? false),
+      lunch_estimated: primary.estimated,
     };
   });
 }
