@@ -192,6 +192,13 @@ test("recipe nutrition equals the batch food arithmetic for the same ingredients
     assert.notEqual(total[key], null);
     assert.ok(Math.abs(total[key] - (batch.body.food[key] * 600) / 100) < 1e-9);
   }
+  // Estimated labels must not read as label values.
+  assert.equal(saved.body.recipe.nutrition.provenance, "label");
+  setup.database
+    .prepare("UPDATE foods SET provenance = 'estimated' WHERE id = ?")
+    .run(lentils.body.food.id);
+  const listed = (await json(setup.admin, "/api/recipes")).body.recipes[0];
+  assert.equal(listed.nutrition.provenance, "estimated");
 });
 
 test("a stale revision is rejected for save, drop and restore", async (context) => {

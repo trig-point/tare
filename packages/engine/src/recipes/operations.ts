@@ -83,7 +83,11 @@ const recipeView = zod.strictObject({
     }),
   ),
   nutrition: zod
-    .strictObject({ total: nutrientView, per_container: nutrientView })
+    .strictObject({
+      total: nutrientView,
+      per_container: nutrientView,
+      provenance: zod.enum(["label", "estimated"]),
+    })
     .nullable(),
   nutrition_issue: zod
     .strictObject({ code: zod.string(), part: identifier.nullable() })

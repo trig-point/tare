@@ -23,7 +23,7 @@ export function recipeNutrition(
   reads: readonly RecipeInputRead[],
   containers: number,
 ) {
-  const { totals } = sumIngredients(reads, (read) => {
+  const { totals, provenance } = sumIngredients(reads, (read) => {
     if (read.error) throw read.error;
     return read;
   });
@@ -43,5 +43,5 @@ export function recipeNutrition(
         )
       : null;
   }
-  return { total, per_container: perContainer };
+  return { total, per_container: perContainer, provenance };
 }
