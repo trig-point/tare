@@ -161,7 +161,7 @@ function requestHash(input: PlanBatchInput) {
 }
 
 /** A serving input moves by a quarter serving, never finer than a quarter of its label unit. */
-function servingStep(basisAmount: number) {
+export function servingStep(basisAmount: number) {
   return 0.25 * Math.max(1, 1 / basisAmount);
 }
 

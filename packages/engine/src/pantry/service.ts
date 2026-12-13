@@ -7,6 +7,7 @@ import { openSlotCount } from "../grocery/store.ts";
 import { createGrocyClient, type GrocyResult } from "../grocy/client.ts";
 import type { GrocyConfig } from "../grocy/config.ts";
 import { OperationError } from "../operations/registry.ts";
+import { isContainerFood } from "../prep/container-food.ts";
 import { cancelPendingRequests } from "../queries/pantry/cancel-pending-requests.ts";
 import { clearBindings } from "../queries/pantry/clear-bindings.ts";
 import { clearIgnoredKeys } from "../queries/pantry/clear-ignored-keys.ts";
@@ -800,6 +801,11 @@ export function createPantryService({
     const check = (database: Database) => {
       if (!referenced(database, userId, input))
         throw new OperationError(404, "food_not_found");
+      if (
+        input.reference_kind === "food" &&
+        isContainerFood(database, userId, input.reference_id)
+      )
+        throw new OperationError(409, "container_food_not_bindable");
       const [existing] = readBinding(database, key);
       if (existing && existing.product_id !== input.product_id)
         throw new OperationError(409, "pantry_binding_conflict");

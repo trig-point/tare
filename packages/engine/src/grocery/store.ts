@@ -6,6 +6,7 @@ import type { GrocyResult } from "../grocy/client.ts";
 import type { PurchaseReceipt } from "../grocy/grocery.ts";
 import { nutrientKeys } from "../logging/schemas.ts";
 import { OperationError } from "../operations/registry.ts";
+import { isContainerFood } from "../prep/container-food.ts";
 import { abandonRequest } from "../queries/grocery/abandon-request.ts";
 import { abandonSteps } from "../queries/grocery/abandon-steps.ts";
 import { adoptStep } from "../queries/grocery/adopt-step.ts";
@@ -219,6 +220,8 @@ export function insertGroceryRequest(
       ? selectFood(database, { user_id: input.userId, id: input.food.food_id })
       : insertOwnedFood(scope, input.userId, input.food.values);
   if (!food) throw new OperationError(404, "food_not_found");
+  if (isContainerFood(database, input.userId, food.id))
+    throw new OperationError(409, "container_food_not_bindable");
   const now = clock.now().toISOString();
   const request = insertRequest(database, {
     user_id: input.userId,

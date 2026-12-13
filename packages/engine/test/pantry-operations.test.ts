@@ -9,6 +9,7 @@ import {
   mcpSession,
   signAccessToken,
 } from "./auth-support.ts";
+import { containerFood } from "./support/container-food.ts";
 import { test } from "./support/hang-ceiling.ts";
 import { createPantryService } from "./support/pantry-fake.ts";
 import { disabledStock } from "./support/stock.ts";
@@ -142,6 +143,7 @@ for (const mode of ["fallback", "access"] as const)
           .run(userId).lastInsertRowid,
       );
     const own = addFood(setup.admin.user.id);
+    const container = containerFood(setup.database, setup.admin.user.id);
     const theirs = addFood(setup.member.user.id);
     const generation = service.read(setup.admin.user.id).generation;
     const binding = (reference_id: number, change = {}) => ({
@@ -185,6 +187,7 @@ for (const mode of ["fallback", "access"] as const)
         400,
       ],
       [setup.admin, "/api/pantry/bindings/proposal", "POST", proposal, 200],
+      [setup.admin, "/api/pantry/bindings", "POST", binding(container), 409],
       [setup.admin, "/api/pantry/bindings", "POST", binding(own), 200],
     ] as const)
       assert.equal(
