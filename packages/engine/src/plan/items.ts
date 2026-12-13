@@ -10,11 +10,11 @@ import {
   type OperationResult,
   operationPerson,
 } from "../operations/registry.ts";
-import { countOpenMealPlans } from "../queries/count-open-meal-plans.ts";
 import {
   type InsertPlannedItemResult,
   insertPlannedItem,
 } from "../queries/insert-planned-item.ts";
+import { listOpenMealPlans } from "../queries/list-open-meal-plans.ts";
 import { listPlannedItems } from "../queries/list-planned-items.ts";
 import { selectOrder } from "../queries/orders/select-order.ts";
 import { selectOrderMeal } from "../queries/orders/select-order-meal.ts";
@@ -182,14 +182,18 @@ export function planSlot(
           ...caveat(week?.revision ?? null),
         },
       };
-    // Rows on past days or detached from a template can no longer be acted on, so they do not count.
+    // Rows that can no longer be acted on do not count: past days, detached rows, and rows under a template their day no longer selects.
     if (
       values.order_meal_id !== null &&
-      (countOpenMealPlans(database, {
+      listOpenMealPlans(database, {
         user_id: person.id,
         order_meal_id: values.order_meal_id,
         today,
-      })?.count ?? 0) >= mealQuantity
+      }).filter(
+        (row) =>
+          selectedTemplate(database, person, row.day, instant).template?.id ===
+          row.template_id,
+      ).length >= mealQuantity
     )
       throw new OperationError(409, "meal_fully_planned");
     const row = current
