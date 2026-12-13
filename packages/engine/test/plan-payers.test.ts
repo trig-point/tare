@@ -355,3 +355,21 @@ test("a payer only past days used is archived on removal and its name can be reu
     [1500],
   );
 });
+
+test("a lunch day whose payer row is missing fails the read instead of showing a blank name", async (context) => {
+  const { admin, database } = await setup(context);
+  await saveSettings(admin, { payers: [workPayer] });
+  const revision = await startWeek(admin);
+  await call(admin, "POST", "/api/plan/weeks/day", {
+    day: "2026-01-05",
+    revision,
+    budget_use: "lunch",
+    payer: "Work",
+    window: { start: "10:00", end: "11:00" },
+    estimate_cents: 2000,
+  });
+  database.pragma("foreign_keys = OFF");
+  database.exec("DELETE FROM plan_payers");
+  const read = await call(admin, "GET", "/api/plan/weeks/2026-01-04");
+  assert.deepEqual([read.status, read.body], failure("internal", 500));
+});

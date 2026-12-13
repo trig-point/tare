@@ -148,6 +148,11 @@ export function weekView(
       payer.name,
     ]),
   );
+  const payerName = (payerId: number) => {
+    const name = payerNames.get(payerId);
+    if (name === undefined) throw new Error("Lunch payer is missing");
+    return name;
+  };
   return {
     start_day: week.start_day,
     end_day: weekEnd(week.start_day),
@@ -166,7 +171,7 @@ export function weekView(
         row.lunch_payer_id === null
           ? null
           : {
-              payer: payerNames.get(row.lunch_payer_id) ?? "",
+              payer: payerName(row.lunch_payer_id),
               window: {
                 start: formatClock(row.lunch_start_minute as number),
                 end: formatClock(row.lunch_end_minute as number),
