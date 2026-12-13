@@ -302,6 +302,37 @@ test("dropping closes the open question and restoring brings it back", async (co
   });
   assert.equal(back.body.recipe.state, "approved");
   assert.equal((await open(setup.admin, "recipe_joined")).length, 1);
+  const restore = async (name: string) => {
+    const current = await recipeNamed(setup.admin, name);
+    assert.equal(current.state, "dropped");
+    return json(setup.admin, "/api/recipes/restore", {
+      id: current.id,
+      revision: current.revision,
+    });
+  };
+  const notices = async (name: string) => {
+    const { id } = await recipeNamed(setup.admin, name);
+    return (await open(setup.admin, "recipe_joined")).filter(
+      (question) => question.subject_ref === String(id),
+    );
+  };
+  await save(setup.admin, food, "Example second");
+  const [second] = await notices("Example second");
+  assert.ok(second);
+  await answer(setup.admin, second.id, { action: "drop" });
+  assert.equal((await restore("Example second")).status, 200);
+  assert.equal((await notices("Example second")).length, 1);
+
+  const [kept] = await notices("Example joined");
+  assert.ok(kept);
+  await answer(setup.admin, kept.id, { action: "keep" });
+  const current = await recipeNamed(setup.admin, "Example joined");
+  await json(setup.admin, "/api/recipes/drop", {
+    id: current.id,
+    revision: current.revision,
+  });
+  assert.equal((await restore("Example joined")).body.recipe.state, "approved");
+  assert.equal((await notices("Example joined")).length, 0);
 });
 
 test("an agent token cannot answer either kind", async (context) => {

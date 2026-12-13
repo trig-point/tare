@@ -20,7 +20,7 @@ import { insertRecipeInput } from "../queries/insert-recipe-input.ts";
 import { listRecipeInputs } from "../queries/list-recipe-inputs.ts";
 import { listRecipes } from "../queries/list-recipes.ts";
 import { selectRecipe } from "../queries/select-recipe.ts";
-import { selectUnansweredRecipeJoined } from "../queries/select-unanswered-recipe-joined.ts";
+import { selectRestorableRecipeJoined } from "../queries/select-restorable-recipe-joined.ts";
 import { setRecipeState } from "../queries/set-recipe-state.ts";
 import { updateRecipe } from "../queries/update-recipe.ts";
 import { quantityText, servingsText } from "./amount-text.ts";
@@ -289,10 +289,10 @@ function changeState(
             "recipe_draft",
             context,
           );
-        // Dropping closed a pending Keep or Drop notice; bring it back.
+        // Unless the person kept it, they decide again after a restore.
         else if (
           updated.state === "approved" &&
-          selectUnansweredRecipeJoined(database, {
+          selectRestorableRecipeJoined(database, {
             user_id: person.id,
             subject_ref: String(id),
           })
