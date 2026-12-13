@@ -236,23 +236,32 @@ export const planWeekOperations = [
         // The saved row, not the display view: promoting the pending weekday here must reach the save below.
         const settings = storedPlanSettings(context.database, person.id);
         const open = openWeeks(context.database, person.id, today);
+        // A pending weekday starts only after the last open week, so look that far ahead.
+        const lastOpen = open.at(-1);
+        const lastOpenEnd = lastOpen ? weekEnd(lastOpen.start_day) : today;
+        const latestStart = shiftDay(
+          settings.pending_prep_weekday !== null && lastOpenEnd > today
+            ? lastOpenEnd
+            : today,
+          7,
+        );
         let start = input.start;
-        if (start === undefined) {
-          for (let offset = 1; offset <= 7 && start === undefined; offset++) {
-            const candidate = shiftDay(today, offset);
-            if (
-              weekdayOf(candidate) === prepWeekdayFor(settings, open, candidate)
-            )
-              start = candidate;
-          }
-        }
+        for (
+          let candidate = shiftDay(today, 1);
+          start === undefined && candidate <= latestStart;
+          candidate = shiftDay(candidate, 1)
+        )
+          if (
+            weekdayOf(candidate) === prepWeekdayFor(settings, open, candidate)
+          )
+            start = candidate;
         if (start === undefined)
           throw new OperationError(400, "invalid_week_start");
         const existing = findWeek(context.database, person.id, start);
         if (existing) return { week: existing, created: false };
         if (
           start < shiftDay(today, -6) ||
-          start > shiftDay(today, 7) ||
+          start > latestStart ||
           weekdayOf(start) !== prepWeekdayFor(settings, open, start)
         )
           throw new OperationError(400, "invalid_week_start");

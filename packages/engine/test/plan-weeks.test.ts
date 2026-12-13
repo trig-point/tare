@@ -273,3 +273,16 @@ test("a start overlapping a closed week is rejected", async (context) => {
     { count: 1 },
   );
 });
+
+test("the default start reaches the first pending weekday after every open week ends", async (context) => {
+  const { admin } = await setup(context, "2026-01-05T12:00:00.000Z");
+  await call(admin, "POST", "/api/plan/weeks", { start: "2026-01-04" });
+  await call(admin, "POST", "/api/plan/settings", {
+    prep_weekday: "wednesday",
+  });
+  const started = await call(admin, "POST", "/api/plan/weeks", {});
+  assert.deepEqual(
+    [started.status, started.body.week.start_day],
+    [201, "2026-01-14"],
+  );
+});
