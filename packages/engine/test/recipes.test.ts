@@ -155,9 +155,22 @@ test("an input the labels cannot price is refused by position and nothing is sav
 test("recipe nutrition equals the batch food arithmetic for the same ingredients", async (context) => {
   const setup = await twoUsers(context, "fallback");
   const foods = await pantry(setup);
+  const lentils = await json(setup.admin, "/api/foods", {
+    mutation_id: crypto.randomUUID(),
+    name: "Example lentils",
+    serving_size: 100,
+    serving_unit: "g",
+    kcal: 116,
+    protein_g: 9,
+    carbs_g: 20,
+    fat_g: 0.4,
+    fiber_g: 8,
+    provenance: "label",
+    source: "Example label",
+  });
   const ingredients = [
     { source_food_id: foods.chicken, grams: 450 },
-    { food_id: foods.beans, grams: 275 },
+    { food_id: lentils.body.food.id, grams: 275 },
   ];
   const batch = await json(setup.admin, "/api/foods/batch", {
     mutation_id: crypto.randomUUID(),
@@ -168,8 +181,16 @@ test("recipe nutrition equals the batch food arithmetic for the same ingredients
   assert.equal(batch.status, 201);
   const saved = await json(setup.admin, "/api/recipes", lunch(ingredients));
   const { total } = saved.body.recipe.nutrition;
-  for (const key of ["kcal", "protein_g", "carbs_g", "fat_g"] as const)
+  for (const key of [
+    "kcal",
+    "protein_g",
+    "carbs_g",
+    "fat_g",
+    "fiber_g",
+  ] as const) {
+    assert.notEqual(total[key], null);
     assert.ok(Math.abs(total[key] - (batch.body.food[key] * 600) / 100) < 1e-9);
+  }
 });
 
 test("a stale revision is rejected for save, drop and restore", async (context) => {
