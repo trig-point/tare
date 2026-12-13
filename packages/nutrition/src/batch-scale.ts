@@ -14,7 +14,7 @@ export interface BatchScaleRequest {
   cap: number;
   /**
    * The only test of whether amounts (in input order) work. If it holds for
-   * some amounts it must hold for smaller ones.
+   * some amounts, it must hold for smaller ones.
    */
   fits: (amounts: readonly number[]) => boolean;
 }
