@@ -252,3 +252,24 @@ test("a pending weekday is saved when the first new week starts after the old on
   const again = await call(admin, "POST", "/api/plan/weeks", {});
   assert.deepEqual([again.status, again.body], [200, started.body]);
 });
+
+test("a start overlapping a closed week is rejected", async (context) => {
+  const { admin, setNow, database } = await setup(
+    context,
+    "2026-01-03T12:00:00.000Z",
+  );
+  await call(admin, "POST", "/api/plan/weeks", { start: "2025-12-28" });
+  setNow("2026-01-04T12:00:00.000Z");
+  await call(admin, "POST", "/api/plan/settings", { prep_weekday: "monday" });
+  const overlap = await call(admin, "POST", "/api/plan/weeks", {
+    start: "2025-12-29",
+  });
+  assert.deepEqual(
+    [overlap.status, overlap.body],
+    [409, { error: { code: "week_overlap" } }],
+  );
+  assert.deepEqual(
+    database.prepare("SELECT count(*) AS count FROM plan_weeks").get(),
+    { count: 1 },
+  );
+});

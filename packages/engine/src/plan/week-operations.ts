@@ -10,6 +10,7 @@ import { advancePlanWeekRevision } from "../queries/plan-weeks/advance-plan-week
 import { insertPlanWeek } from "../queries/plan-weeks/insert-plan-week.ts";
 import { insertPlanWeekDay } from "../queries/plan-weeks/insert-plan-week-day.ts";
 import { listPlanWeekDays } from "../queries/plan-weeks/list-plan-week-days.ts";
+import { listPlanWeeks } from "../queries/plan-weeks/list-plan-weeks.ts";
 import { savePlanSettings } from "../queries/plan-weeks/save-plan-settings.ts";
 import { setPlanWeekDay } from "../queries/plan-weeks/set-plan-week-day.ts";
 import {
@@ -255,12 +256,12 @@ export const planWeekOperations = [
           weekdayOf(start) !== prepWeekdayFor(settings, open, start)
         )
           throw new OperationError(400, "invalid_week_start");
+        // Closed weeks count too: an early start can reach days a week already holds.
         if (
-          open.some(
-            (other) =>
-              start <= weekEnd(other.start_day) &&
-              other.start_day <= weekEnd(start),
-          )
+          listPlanWeeks(context.database, {
+            user_id: person.id,
+            first_open_start: shiftDay(start, -6),
+          }).some((other) => other.start_day <= weekEnd(start))
         )
           throw new OperationError(409, "week_overlap");
         if (
