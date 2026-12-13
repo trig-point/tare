@@ -1,8 +1,10 @@
 import { z as zod } from "zod";
+import type { Person } from "../auth/middleware.ts";
 import { writeTransaction } from "../db.ts";
 import { shiftDay } from "../logging/day.ts";
 import {
   defineOperation,
+  type OperationContext,
   OperationError,
   operationPerson,
 } from "../operations/registry.ts";
@@ -12,7 +14,17 @@ import { insertPlanWeekDay } from "../queries/plan-weeks/insert-plan-week-day.ts
 import { listPlanWeekDays } from "../queries/plan-weeks/list-plan-week-days.ts";
 import { listPlanWeeks } from "../queries/plan-weeks/list-plan-weeks.ts";
 import { savePlanSettings } from "../queries/plan-weeks/save-plan-settings.ts";
+import { setAutoOrder } from "../queries/plan-weeks/set-auto-order.ts";
 import { setPlanWeekDay } from "../queries/plan-weeks/set-plan-week-day.ts";
+import { cents } from "./clock.ts";
+import {
+  payerInput,
+  payerSchema,
+  payerView,
+  readPayers,
+  replacePayers,
+  resolveDayLunch,
+} from "./payers.ts";
 import {
   budgetUses,
   currentPlanSettings,
@@ -49,6 +61,9 @@ const settingsSchema = zod.strictObject({
   keep_days: zod.number().int(),
   free_days_per_week: zod.number().int(),
   graduation_count: zod.number().int(),
+  overage_cap_cents: zod.number().int(),
+  tip_percent: zod.number(),
+  auto_order: zod.boolean(),
 });
 const limitsSchema = zod.strictObject({
   protein_floor_g: zod.number().nullable(),
@@ -57,6 +72,7 @@ const limitsSchema = zod.strictObject({
 const settingsOutput = zod.strictObject({
   settings: settingsSchema,
   limits: limitsSchema,
+  payers: zod.array(payerSchema),
 });
 const weekSchema = zod.strictObject({
   start_day: date,
@@ -70,6 +86,13 @@ const weekSchema = zod.strictObject({
       day: date,
       free: zod.boolean(),
       budget_use: zod.enum(budgetUses),
+      lunch: zod
+        .strictObject({
+          payer: zod.string(),
+          window: zod.strictObject({ start: zod.string(), end: zod.string() }),
+          estimate_cents: zod.number().int(),
+        })
+        .nullable(),
     }),
   ),
 });
@@ -81,12 +104,19 @@ const saveSettingsInput = zod.strictObject({
   keep_days: zod.number().optional(),
   free_days_per_week: zod.number().optional(),
   graduation_count: zod.number().optional(),
+  overage_cap_cents: zod.number().optional(),
+  tip_percent: zod.number().optional(),
+  payers: zod.array(payerInput).max(10).optional(),
 });
 
 const outOfRange = () => new OperationError(400, "setting_out_of_range");
 function integerWithin(value: number, low: number, high: number) {
   if (!Number.isInteger(value) || value < low || value > high)
     throw outOfRange();
+  return value;
+}
+function percentWithin(value: number) {
+  if (!(value >= 0 && value <= 100)) throw outOfRange();
   return value;
 }
 function limitWithin(value: number | null | undefined) {
@@ -98,6 +128,7 @@ function limitWithin(value: number | null | undefined) {
 function settingsView(row: PlanSettingsRow) {
   return {
     ...row,
+    auto_order: row.auto_order === 1,
     prep_weekday: weekdayNames[
       row.prep_weekday
     ] as (typeof weekdayNames)[number],
@@ -110,6 +141,25 @@ function settingsView(row: PlanSettingsRow) {
   };
 }
 
+function settingsBody(
+  context: OperationContext,
+  person: Person,
+  now: Date,
+  settings: PlanSettingsRow,
+) {
+  return {
+    settings: settingsView(settings),
+    limits: readPlanLimits(
+      context.database,
+      person,
+      now,
+      context.config,
+      settings,
+    ),
+    payers: readPayers(context.database, person.id).map(payerView),
+  };
+}
+
 const startWeekInput = zod.strictObject({ start: date.optional() });
 const readWeekInput = zod.strictObject({ week_start: date.optional() });
 const setDayInput = zod
@@ -118,9 +168,20 @@ const setDayInput = zod
     revision: zod.number().int().min(1),
     free: zod.boolean().optional(),
     budget_use: zod.enum(budgetUses).optional(),
+    payer: zod.string().optional(),
+    window: zod
+      .strictObject({ start: zod.string(), end: zod.string() })
+      .optional(),
+    estimate_cents: zod.number().optional(),
   })
-  .refine(
-    (input) => input.free !== undefined || input.budget_use !== undefined,
+  .refine((input) =>
+    [
+      input.free,
+      input.budget_use,
+      input.payer,
+      input.window,
+      input.estimate_cents,
+    ].some((value) => value !== undefined),
   );
 
 export const planWeekOperations = [
@@ -143,25 +204,17 @@ export const planWeekOperations = [
       );
       return {
         status: 200,
-        body: {
-          settings: settingsView(settings),
-          limits: readPlanLimits(
-            context.database,
-            person,
-            now,
-            context.config,
-            settings,
-          ),
-        },
+        body: settingsBody(context, person, now, settings),
       };
     },
   }),
   defineOperation({
     ...write,
+    bodyLimit: 16384,
     name: "save_plan_settings",
     path: "/api/plan/settings",
     description:
-      "Save plan settings; omitted fields keep their value and null clears a limit. A new prep weekday applies after every open week has ended.",
+      "Save plan settings; omitted fields keep their value and null clears a limit. A new prep weekday applies after every open week has ended. Money is in integer cents. payers, when given, is the full list: payers match by name, a missing name is removed, and a payer a day from today on uses cannot be removed or narrowed, and one only past days used is archived. Weekdays are names, windows are local HH:MM. auto_order is not saved here.",
     input: saveSettingsInput,
     output: settingsOutput,
     handler(input, context) {
@@ -192,6 +245,15 @@ export const planWeekOperations = [
             1,
             20,
           ),
+          overage_cap_cents:
+            input.overage_cap_cents === undefined
+              ? current.overage_cap_cents
+              : cents(input.overage_cap_cents),
+          tip_percent:
+            input.tip_percent === undefined
+              ? current.tip_percent
+              : percentWithin(input.tip_percent),
+          auto_order: current.auto_order,
         };
         if (input.prep_weekday !== undefined) {
           const wanted = weekdayNames.indexOf(input.prep_weekday);
@@ -204,21 +266,40 @@ export const planWeekOperations = [
           }
         }
         savePlanSettings(context.database, { user_id: person.id, ...next });
+        if (input.payers)
+          replacePayers(
+            context.database,
+            person.id,
+            input.payers,
+            today,
+            now.toISOString(),
+          );
         return next;
       });
       return {
         status: 200,
-        body: {
-          settings: settingsView(settings),
-          limits: readPlanLimits(
-            context.database,
-            person,
-            now,
-            context.config,
-            settings,
-          ),
-        },
+        body: settingsBody(context, person, now, settings),
       };
+    },
+  }),
+  defineOperation({
+    ...shared,
+    callerClass: "browser",
+    method: "POST",
+    bodyLimit: 4096,
+    name: "set_auto_order",
+    path: "/api/plan/settings/auto-order",
+    description:
+      "Turn automatic ordering on or off. Only the person's browser session can call it.",
+    input: zod.strictObject({ auto_order: zod.boolean() }),
+    output: zod.strictObject({ auto_order: zod.boolean() }),
+    handler(input, context) {
+      const person = operationPerson(context);
+      setAutoOrder(context.database, {
+        user_id: person.id,
+        auto_order: input.auto_order ? 1 : 0,
+      });
+      return { status: 200, body: { auto_order: input.auto_order } };
     },
   }),
   defineOperation({
@@ -333,7 +414,7 @@ export const planWeekOperations = [
     name: "set_plan_day",
     path: "/api/plan/weeks/day",
     description:
-      "Set a day's free flag or budget use (none, groceries, lunch, toss_up). Needs the week's current revision and advances it.",
+      "Set a day's free flag or budget use (none, groceries, lunch, toss_up). A lunch or toss_up day also needs payer (a saved payer's name that allows the weekday and the lunch channel), window (local HH:MM start and end inside one of the payer's windows) and estimate_cents; omitted ones keep their stored value. Needs the week's current revision and advances it.",
     input: setDayInput,
     output: zod.strictObject({ week: weekSchema }),
     handler(input, context) {
@@ -365,11 +446,33 @@ export const planWeekOperations = [
           )
             throw new OperationError(409, "too_many_free_days");
         }
+        const lunch = resolveDayLunch(
+          context.database,
+          person.id,
+          input.day,
+          {
+            budget_use: current.budget_use,
+            lunch:
+              current.lunch_payer_id === null
+                ? null
+                : {
+                    payer_id: current.lunch_payer_id,
+                    start_minute: current.lunch_start_minute as number,
+                    end_minute: current.lunch_end_minute as number,
+                    estimate_cents: current.lunch_estimate_cents as number,
+                  },
+          },
+          input,
+        );
         setPlanWeekDay(
           context.database,
           {
             free: free ? 1 : 0,
             budget_use: input.budget_use ?? current.budget_use,
+            lunch_payer_id: lunch?.payer_id ?? null,
+            lunch_start_minute: lunch?.start_minute ?? null,
+            lunch_end_minute: lunch?.end_minute ?? null,
+            lunch_estimate_cents: lunch?.estimate_cents ?? null,
           },
           { user_id: person.id, week_id: found.id, day: input.day },
         );

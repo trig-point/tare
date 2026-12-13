@@ -659,3 +659,55 @@ test("0071 gives existing pending stock adds distinct markers", (context) => {
     assert.match(String(marker), /^tare-[0-9a-f-]{36}$/);
   assert.equal(new Set(markers).size, 2);
 });
+
+test("0079 keeps stored plan days and settings and enforces the payer link", (context) => {
+  const database = upgrade(context, 78);
+  database.exec(`
+    INSERT INTO users (id, username, timezone, created_at)
+    VALUES (1, 'example-person', 'UTC', '2026-01-01T00:00:00.000Z');
+    INSERT INTO plan_settings (user_id, keep_days) VALUES (1, 6);
+    INSERT INTO plan_weeks (id, user_id, start_day, created_at)
+    VALUES (1, 1, '2026-01-04', '2026-01-01T00:00:00.000Z');
+    INSERT INTO plan_week_days (user_id, week_id, day, free, budget_use)
+    VALUES (1, 1, '2026-01-04', 1, 'none'), (1, 1, '2026-01-05', 0, 'lunch'), (1, 1, '2026-01-06', 0, 'toss_up');
+  `);
+  applyMigrations(database);
+  assert.deepEqual(
+    database
+      .prepare(
+        "SELECT day, free, budget_use, lunch_payer_id FROM plan_week_days ORDER BY day",
+      )
+      .all(),
+    [
+      { day: "2026-01-04", free: 1, budget_use: "none", lunch_payer_id: null },
+      { day: "2026-01-05", free: 0, budget_use: "lunch", lunch_payer_id: null },
+      {
+        day: "2026-01-06",
+        free: 0,
+        budget_use: "toss_up",
+        lunch_payer_id: null,
+      },
+    ],
+  );
+  assert.deepEqual(
+    database
+      .prepare(
+        "SELECT keep_days, overage_cap_cents, tip_percent, auto_order FROM plan_settings",
+      )
+      .get(),
+    { keep_days: 6, overage_cap_cents: 0, tip_percent: 0, auto_order: 0 },
+  );
+  assert.deepEqual(database.pragma("foreign_key_check"), []);
+  assert.throws(
+    () =>
+      database.exec(
+        "UPDATE plan_week_days SET lunch_payer_id = 99, lunch_start_minute = 600, lunch_end_minute = 660, lunch_estimate_cents = 1000 WHERE day = '2026-01-05'",
+      ),
+    /FOREIGN KEY constraint failed/,
+  );
+  database.exec("DELETE FROM plan_weeks");
+  assert.equal(
+    database.prepare("SELECT count(*) FROM plan_week_days").pluck().get(),
+    0,
+  );
+});

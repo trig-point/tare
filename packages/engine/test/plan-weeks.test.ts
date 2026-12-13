@@ -47,7 +47,11 @@ test("unset limits read as today's targets", async (context) => {
     keep_days: 4,
     free_days_per_week: 1,
     graduation_count: 5,
+    overage_cap_cents: 0,
+    tip_percent: 0,
+    auto_order: false,
   });
+  assert.deepEqual(read.body.payers, []);
   assert.deepEqual(read.body.limits, {
     protein_floor_g: 120,
     kcal_ceiling: 2000,
