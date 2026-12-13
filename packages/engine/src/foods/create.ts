@@ -25,8 +25,12 @@ import { selectFood } from "../queries/select-food.ts";
 import { selectFoodReceipt } from "../queries/select-food-receipt.ts";
 import { selectRegularMealFood } from "../queries/select-regular-meal-food.ts";
 import { selectSourceFood } from "../queries/select-source-food.ts";
-
 import { updateOwnedFood } from "../queries/update-owned-food.ts";
+import {
+  checkedBatchAmount,
+  ingredientNutrients,
+  sumIngredients,
+} from "./ingredients.ts";
 
 export type OwnedFoodValues = Numbers & {
   name: string;
@@ -335,22 +339,6 @@ const batchInput = zod.strictObject({
     .max(40),
 });
 
-const batchNutrients = [
-  "kcal",
-  "protein_g",
-  "carbs_g",
-  "fat_g",
-  "fiber_g",
-] as const;
-type BatchNutrient = (typeof batchNutrients)[number];
-type BatchTotal = { amount: number; part: number; complete: boolean };
-
-function checkedBatchAmount(amount: number, positive: boolean, part: number) {
-  if (!Number.isFinite(amount) || (positive && amount === 0))
-    throw foodPartError("amount_out_of_range", part);
-  return amount;
-}
-
 function batchValues(
   scope: WriteScope,
   person: Person,
@@ -360,44 +348,13 @@ function batchValues(
     ingredients,
   }: Omit<zod.output<typeof batchInput>, "mutation_id">,
 ): OwnedFoodValues {
-  const zero = { amount: 0, part: 1, complete: true };
-  const totals: Record<BatchNutrient, BatchTotal> = {
-    kcal: zero,
-    protein_g: zero,
-    carbs_g: zero,
-    fat_g: zero,
-    fiber_g: zero,
-  };
-  let provenance: OwnedFoodValues["provenance"] = "label";
-  for (const [index, ingredient] of ingredients.entries()) {
-    const part = index + 1;
-    const weighed = readWeighedFood(scope, person, ingredient, part);
-    if (weighed.food.kcal === null)
-      throw foodPartError("ingredient_kcal_unknown", part);
-    if (weighed.provenance === "estimated") provenance = "estimated";
-    for (const key of batchNutrients) {
-      const value = weighed.food[key];
-      const total = totals[key];
-      if (value === null) {
-        totals[key] = { ...total, complete: false };
-        continue;
-      }
-      const contribution = checkedBatchAmount(
-        value * weighed.servings,
-        value > 0,
-        part,
-      );
-      if (contribution !== 0)
-        totals[key] = {
-          ...total,
-          amount: checkedBatchAmount(total.amount + contribution, true, part),
-          part,
-        };
-    }
-  }
+  const { totals, provenance } = sumIngredients(
+    ingredients,
+    (ingredient, part) => readWeighedFood(scope, person, ingredient, part),
+  );
 
   const numbers = numbersFrom({});
-  for (const key of batchNutrients) {
+  for (const key of ingredientNutrients) {
     const total = totals[key];
     if (total.complete)
       numbers[key] = checkedBatchAmount(
