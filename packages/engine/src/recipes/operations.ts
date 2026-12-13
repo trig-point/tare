@@ -100,21 +100,26 @@ function readInputs(
 ): RecipeInputRead[] {
   return inputs.map((input, index) => {
     const part = index + 1;
+    const reference =
+      input.food_id === undefined
+        ? { source_food_id: input.source_food_id as number }
+        : { food_id: input.food_id };
+    let read: ReturnType<typeof readBasisFood>;
     try {
-      const reference =
-        input.food_id === undefined
-          ? { source_food_id: input.source_food_id as number }
-          : { food_id: input.food_id };
-      const read = readBasisFood(database, person, reference, part);
-      if (read.food.protein_g === null)
-        throw foodPartError("ingredient_protein_unknown", part);
+      read = readBasisFood(database, person, reference, part);
+    } catch (error) {
+      if (error instanceof OperationError) return { error };
+      throw error;
+    }
+    try {
       const servings =
         input.grams === undefined
           ? (input.servings as number)
           : gramsToServings(input.grams, read.basis, part);
       return { ...read, servings };
     } catch (error) {
-      if (error instanceof OperationError) return error;
+      // Keep the food beside the error so the view can still name it.
+      if (error instanceof OperationError) return { ...read, error };
       throw error;
     }
   });
@@ -154,18 +159,17 @@ function view(
     grocy_recipe_id: recipe.grocy_recipe_id,
     inputs: inputs.map((input, index) => {
       const read = reads[index];
-      const usable = read instanceof OperationError ? null : read;
       return {
         food_id: input.food_id,
         source_food_id: input.source_food_id,
-        food_name: usable?.food.name ?? null,
+        food_name: read?.food?.name ?? null,
         grams: input.grams,
         servings: input.servings,
         amount:
           input.grams !== null
             ? `${quantityText(input.grams)} g`
-            : usable
-              ? servingsText(input.servings as number, usable.basis)
+            : read?.basis
+              ? servingsText(input.servings as number, read.basis)
               : `${quantityText(input.servings as number)} servings`,
         note: input.note,
       };

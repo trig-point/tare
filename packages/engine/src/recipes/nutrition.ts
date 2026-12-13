@@ -4,13 +4,14 @@ import {
   ingredientNutrients,
   sumIngredients,
 } from "../foods/ingredients.ts";
-import type { readBasisFood } from "../logging/intake.ts";
+import { foodPartError, type readBasisFood } from "../logging/intake.ts";
 import type { OperationError } from "../operations/registry.ts";
 
-/** One recipe input read from its food with its servings, or the refusal it earned. */
+type BasisRead = ReturnType<typeof readBasisFood>;
+/** One recipe input read from its food with its servings, or its refusal beside whatever was read. */
 export type RecipeInputRead =
-  | (ReturnType<typeof readBasisFood> & { servings: number })
-  | OperationError;
+  | (BasisRead & { servings: number; error?: undefined })
+  | (Partial<BasisRead> & { error: OperationError });
 
 type NutrientTotals = Record<IngredientNutrient, number | null>;
 
@@ -23,9 +24,12 @@ export function recipeNutrition(
   containers: number,
 ) {
   const { totals } = sumIngredients(reads, (read) => {
-    if (!("food" in read)) throw read;
+    if (read.error) throw read.error;
     return read;
   });
+  for (const [index, read] of reads.entries())
+    if (read.food?.protein_g === null)
+      throw foodPartError("ingredient_protein_unknown", index + 1);
   const total = {} as NutrientTotals;
   const perContainer = {} as NutrientTotals;
   for (const key of ingredientNutrients) {
