@@ -181,7 +181,6 @@ export function assertPlacement(
   database: Database,
   person: Pick<Person, "id" | "timezone" | "day_start_hour">,
   now: Date,
-  today: string,
   placement: {
     day: string;
     purpose: (typeof payerChannels)[number];
@@ -204,7 +203,6 @@ export function assertPlacement(
   assertWindowOpen(
     person,
     day,
-    today,
     placement.startMinute,
     placement.endMinute,
     now,

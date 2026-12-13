@@ -126,7 +126,7 @@ export const planOrderOperations = [
         if (input.day < today) throw new OperationError(409, "day_in_past");
         const payers = readPayers(context.database, person.id);
         let placement: Omit<
-          Parameters<typeof assertPlacement>[4],
+          Parameters<typeof assertPlacement>[3],
           "day" | "purpose" | "exceptId"
         >;
         const lines = input.lines ?? [];
@@ -166,7 +166,7 @@ export const planOrderOperations = [
             estimateCents: linesTotal(lines),
           };
         }
-        assertPlacement(context.database, person, now, today, {
+        assertPlacement(context.database, person, now, {
           day: input.day,
           purpose: input.purpose,
           exceptId: 0,
@@ -241,7 +241,7 @@ export const planOrderOperations = [
         const estimate = input.lines
           ? linesTotal(input.lines)
           : found.estimate_cents;
-        assertPlacement(context.database, person, now, today, {
+        assertPlacement(context.database, person, now, {
           day: found.day,
           purpose: "groceries",
           payer,

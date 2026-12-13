@@ -24,16 +24,15 @@ export function windowInstants(
   return { start: at(startMinute), end: at(endMinute) };
 }
 
-/** Only today's window can have ended; a later day's window is still ahead. */
+/** A window that has ended is closed on any day; a later day's window is still ahead. */
 export function assertWindowOpen(
   person: Pick<Person, "timezone" | "day_start_hour">,
   day: string,
-  today: string,
   startMinute: number,
   endMinute: number,
   now: Date,
 ) {
   const { end } = windowInstants(person, day, startMinute, endMinute);
-  if (day === today && now.getTime() >= end.getTime())
+  if (now.getTime() >= end.getTime())
     throw new OperationError(409, "order_window_closed");
 }

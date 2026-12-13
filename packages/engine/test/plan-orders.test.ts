@@ -551,3 +551,20 @@ test("a window maps to instants in the person's zone and day start", () => {
     code: "window_crosses_day",
   });
 });
+
+test("a change after the window ended on an earlier day is refused", async (context) => {
+  const { admin, setNow, revision } = await setup(context);
+  const first = await add(admin, groceries(revision, 500));
+  setNow("2026-01-06T12:00:00.000Z");
+  const late = await call(admin, "POST", "/api/plan/orders/change", {
+    intent_id: first.body.intent.id,
+    revision: first.body.revision,
+    lines: [line("Beans", 100)],
+  });
+  assert.deepEqual([late.status, late.body], failure("order_window_closed"));
+  const read = await call(admin, "GET", "/api/plan/orders");
+  assert.deepEqual(
+    [read.body.revision, read.body.intents[0].lines[0].name],
+    [first.body.revision, "Rice"],
+  );
+});
