@@ -1,0 +1,392 @@
+import { z as zod } from "zod";
+import { writeTransaction } from "../db.ts";
+import { shiftDay } from "../logging/day.ts";
+import {
+  defineOperation,
+  OperationError,
+  operationPerson,
+} from "../operations/registry.ts";
+import { advancePlanWeekRevision } from "../queries/plan-weeks/advance-plan-week-revision.ts";
+import { insertPlanWeek } from "../queries/plan-weeks/insert-plan-week.ts";
+import { insertPlanWeekDay } from "../queries/plan-weeks/insert-plan-week-day.ts";
+import { listPlanWeekDays } from "../queries/plan-weeks/list-plan-week-days.ts";
+import { listPlanWeeks } from "../queries/plan-weeks/list-plan-weeks.ts";
+import { savePlanSettings } from "../queries/plan-weeks/save-plan-settings.ts";
+import { setPlanWeekDay } from "../queries/plan-weeks/set-plan-week-day.ts";
+import {
+  budgetUses,
+  currentPlanSettings,
+  defaultWeekStart,
+  findWeek,
+  findWeekByDay,
+  openWeeks,
+  type PlanSettingsRow,
+  personToday,
+  prepWeekdayFor,
+  readPlanLimits,
+  storedPlanSettings,
+  weekdayNames,
+  weekdayOf,
+  weekdaySchema,
+  weekEnd,
+  weekStates,
+  weekView,
+} from "./weeks.ts";
+
+const shared = {
+  modes: ["access", "fallback"] as ("access" | "fallback")[],
+  callerClass: "browser_and_agent",
+  admin: false,
+} as const;
+const write = { ...shared, method: "POST", bodyLimit: 4096 } as const;
+const date = zod.iso.date();
+
+const settingsSchema = zod.strictObject({
+  protein_floor_g: zod.number().nullable(),
+  kcal_ceiling: zod.number().nullable(),
+  prep_weekday: weekdaySchema,
+  pending_prep_weekday: weekdaySchema.nullable(),
+  keep_days: zod.number().int(),
+  free_days_per_week: zod.number().int(),
+  graduation_count: zod.number().int(),
+});
+const limitsSchema = zod.strictObject({
+  protein_floor_g: zod.number().nullable(),
+  kcal_ceiling: zod.number().nullable(),
+});
+const settingsOutput = zod.strictObject({
+  settings: settingsSchema,
+  limits: limitsSchema,
+});
+const weekSchema = zod.strictObject({
+  start_day: date,
+  end_day: date,
+  state: zod.enum(weekStates),
+  change_note: zod.string().nullable(),
+  revision: zod.number().int(),
+  closed: zod.boolean(),
+  days: zod.array(
+    zod.strictObject({
+      day: date,
+      free: zod.boolean(),
+      budget_use: zod.enum(budgetUses),
+    }),
+  ),
+});
+
+const saveSettingsInput = zod.strictObject({
+  protein_floor_g: zod.number().nullable().optional(),
+  kcal_ceiling: zod.number().nullable().optional(),
+  prep_weekday: weekdaySchema.optional(),
+  keep_days: zod.number().optional(),
+  free_days_per_week: zod.number().optional(),
+  graduation_count: zod.number().optional(),
+});
+
+const outOfRange = () => new OperationError(400, "setting_out_of_range");
+function integerWithin(value: number, low: number, high: number) {
+  if (!Number.isInteger(value) || value < low || value > high)
+    throw outOfRange();
+  return value;
+}
+function limitWithin(value: number | null | undefined) {
+  if (value == null) return value;
+  if (!(value > 0 && value <= 10_000)) throw outOfRange();
+  return value;
+}
+
+function settingsView(row: PlanSettingsRow) {
+  return {
+    ...row,
+    prep_weekday: weekdayNames[
+      row.prep_weekday
+    ] as (typeof weekdayNames)[number],
+    pending_prep_weekday:
+      row.pending_prep_weekday === null
+        ? null
+        : (weekdayNames[
+            row.pending_prep_weekday
+          ] as (typeof weekdayNames)[number]),
+  };
+}
+
+const startWeekInput = zod.strictObject({ start: date.optional() });
+const readWeekInput = zod.strictObject({ week_start: date.optional() });
+const setDayInput = zod
+  .strictObject({
+    day: date,
+    revision: zod.number().int().min(1),
+    free: zod.boolean().optional(),
+    budget_use: zod.enum(budgetUses).optional(),
+  })
+  .refine(
+    (input) => input.free !== undefined || input.budget_use !== undefined,
+  );
+
+export const planWeekOperations = [
+  defineOperation({
+    ...shared,
+    name: "read_plan_settings",
+    method: "GET",
+    path: "/api/plan/settings",
+    description:
+      "Plan settings and the effective limits. An unset protein floor reads as today's protein target; an unset kcal ceiling reads as today's base kcal target, without the activity bonus.",
+    input: zod.strictObject({}),
+    output: settingsOutput,
+    handler(_input, context) {
+      const person = operationPerson(context);
+      const now = context.clock.now();
+      const settings = currentPlanSettings(
+        context.database,
+        person.id,
+        personToday(person, now),
+      );
+      return {
+        status: 200,
+        body: {
+          settings: settingsView(settings),
+          limits: readPlanLimits(
+            context.database,
+            person,
+            now,
+            context.config,
+            settings,
+          ),
+        },
+      };
+    },
+  }),
+  defineOperation({
+    ...write,
+    name: "save_plan_settings",
+    path: "/api/plan/settings",
+    description:
+      "Save plan settings; omitted fields keep their value and null clears a limit. A new prep weekday applies after every open week has ended.",
+    input: saveSettingsInput,
+    output: settingsOutput,
+    handler(input, context) {
+      const person = operationPerson(context);
+      const now = context.clock.now();
+      const today = personToday(person, now);
+      const settings = writeTransaction(context.database, () => {
+        const current = currentPlanSettings(context.database, person.id, today);
+        const next: PlanSettingsRow = {
+          protein_floor_g:
+            limitWithin(input.protein_floor_g) === undefined
+              ? current.protein_floor_g
+              : (input.protein_floor_g as number | null),
+          kcal_ceiling:
+            limitWithin(input.kcal_ceiling) === undefined
+              ? current.kcal_ceiling
+              : (input.kcal_ceiling as number | null),
+          prep_weekday: current.prep_weekday,
+          pending_prep_weekday: current.pending_prep_weekday,
+          keep_days: integerWithin(input.keep_days ?? current.keep_days, 1, 7),
+          free_days_per_week: integerWithin(
+            input.free_days_per_week ?? current.free_days_per_week,
+            0,
+            7,
+          ),
+          graduation_count: integerWithin(
+            input.graduation_count ?? current.graduation_count,
+            1,
+            20,
+          ),
+        };
+        if (input.prep_weekday !== undefined) {
+          const wanted = weekdayNames.indexOf(input.prep_weekday);
+          if (openWeeks(context.database, person.id, today).length === 0) {
+            next.prep_weekday = wanted;
+            next.pending_prep_weekday = null;
+          } else {
+            next.pending_prep_weekday =
+              wanted === next.prep_weekday ? null : wanted;
+          }
+        }
+        savePlanSettings(context.database, { user_id: person.id, ...next });
+        return next;
+      });
+      return {
+        status: 200,
+        body: {
+          settings: settingsView(settings),
+          limits: readPlanLimits(
+            context.database,
+            person,
+            now,
+            context.config,
+            settings,
+          ),
+        },
+      };
+    },
+  }),
+  defineOperation({
+    ...write,
+    name: "start_week",
+    path: "/api/plan/weeks",
+    description:
+      "Start a plan week of seven days from the prep weekday. Without start it begins on the next prep day after today. While a prep weekday change is pending, it begins on the first new prep weekday after every open week ends. The same start returns the existing week.",
+    input: startWeekInput,
+    output: zod.strictObject({ week: weekSchema }),
+    handler(input, context) {
+      const person = operationPerson(context);
+      const now = context.clock.now();
+      const today = personToday(person, now);
+      const { week, created } = writeTransaction(context.database, () => {
+        // The saved row, not the display view: promoting the pending weekday here must reach the save below.
+        const settings = storedPlanSettings(context.database, person.id);
+        const open = openWeeks(context.database, person.id, today);
+        // A pending weekday starts only after the last open week, so look that far ahead.
+        const lastOpen = open.at(-1);
+        const lastOpenEnd = lastOpen ? weekEnd(lastOpen.start_day) : today;
+        const latestStart = shiftDay(
+          settings.pending_prep_weekday !== null && lastOpenEnd > today
+            ? lastOpenEnd
+            : today,
+          7,
+        );
+        let start = input.start;
+        for (
+          let candidate = shiftDay(today, 1);
+          start === undefined && candidate <= latestStart;
+          candidate = shiftDay(candidate, 1)
+        )
+          if (
+            weekdayOf(candidate) === prepWeekdayFor(settings, open, candidate)
+          )
+            start = candidate;
+        if (start === undefined)
+          throw new OperationError(400, "invalid_week_start");
+        const existing = findWeek(context.database, person.id, start);
+        if (existing) return { week: existing, created: false };
+        if (
+          start < shiftDay(today, -6) ||
+          start > latestStart ||
+          weekdayOf(start) !== prepWeekdayFor(settings, open, start)
+        )
+          throw new OperationError(400, "invalid_week_start");
+        // Closed weeks count too: an early start can reach days a week already holds.
+        if (
+          listPlanWeeks(context.database, {
+            user_id: person.id,
+            first_open_start: shiftDay(start, -6),
+          }).some((other) => other.start_day <= weekEnd(start))
+        )
+          throw new OperationError(409, "week_overlap");
+        if (
+          settings.pending_prep_weekday !== null &&
+          weekdayOf(start) === settings.pending_prep_weekday
+        )
+          savePlanSettings(context.database, {
+            user_id: person.id,
+            ...settings,
+            prep_weekday: settings.pending_prep_weekday,
+            pending_prep_weekday: null,
+          });
+        const row = insertPlanWeek(context.database, {
+          user_id: person.id,
+          start_day: start,
+          created_at: now.toISOString(),
+        });
+        if (!row) throw new Error("Week insert returned no row");
+        for (let offset = 0; offset < 7; offset++)
+          insertPlanWeekDay(context.database, {
+            user_id: person.id,
+            week_id: row.id,
+            day: shiftDay(start, offset),
+          });
+        return { week: row, created: true };
+      });
+      return {
+        status: created ? 201 : 200,
+        body: { week: weekView(context.database, week, today) },
+      };
+    },
+  }),
+  defineOperation({
+    ...shared,
+    name: "read_plan_week",
+    method: "GET",
+    path: "/api/plan/weeks/:week_start?",
+    description:
+      "Read a plan week by its start day. Without one it reads next week when it exists, otherwise the week containing today; week is null when there is none.",
+    input: readWeekInput,
+    output: zod.strictObject({ week: weekSchema.nullable() }),
+    handler(input, context) {
+      const person = operationPerson(context);
+      const today = personToday(person, context.clock.now());
+      const start =
+        input.week_start ??
+        defaultWeekStart(context.database, person.id, today);
+      const week =
+        start === null ? null : findWeek(context.database, person.id, start);
+      if (!week && input.week_start) throw new OperationError(404, "not_found");
+      return {
+        status: 200,
+        body: { week: week ? weekView(context.database, week, today) : null },
+      };
+    },
+  }),
+  defineOperation({
+    ...write,
+    name: "set_plan_day",
+    path: "/api/plan/weeks/day",
+    description:
+      "Set a day's free flag or budget use (none, groceries, lunch, toss_up). Needs the week's current revision and advances it.",
+    input: setDayInput,
+    output: zod.strictObject({ week: weekSchema }),
+    handler(input, context) {
+      const person = operationPerson(context);
+      const today = personToday(person, context.clock.now());
+      const week = writeTransaction(context.database, () => {
+        const found = findWeekByDay(context.database, person.id, input.day);
+        if (!found) throw new OperationError(404, "not_found");
+        if (weekEnd(found.start_day) < today)
+          throw new OperationError(409, "week_closed");
+        if (found.revision !== input.revision)
+          throw new OperationError(409, "stale_revision");
+        const days = listPlanWeekDays(context.database, {
+          user_id: person.id,
+          week_id: found.id,
+        });
+        const current = days.find((row) => row.day === input.day);
+        if (!current) throw new Error("Week day is missing");
+        const free = input.free === undefined ? current.free === 1 : input.free;
+        if (free && current.free === 0) {
+          const settings = currentPlanSettings(
+            context.database,
+            person.id,
+            today,
+          );
+          if (
+            days.filter((row) => row.free === 1).length >=
+            settings.free_days_per_week
+          )
+            throw new OperationError(409, "too_many_free_days");
+        }
+        setPlanWeekDay(
+          context.database,
+          {
+            free: free ? 1 : 0,
+            budget_use: input.budget_use ?? current.budget_use,
+          },
+          { user_id: person.id, week_id: found.id, day: input.day },
+        );
+        if (
+          advancePlanWeekRevision(context.database, {
+            user_id: person.id,
+            id: found.id,
+            revision: found.revision,
+          }).length !== 1
+        )
+          throw new OperationError(409, "stale_revision");
+        return { ...found, revision: found.revision + 1 };
+      });
+      return {
+        status: 200,
+        body: { week: weekView(context.database, week, today) },
+      };
+    },
+  }),
+];
