@@ -296,3 +296,39 @@ test("another person's recipes and foods are never read or changed", async (cont
     { status: 404, body: { error: { code: "food_not_found", part: 1 } } },
   );
 });
+
+test("an input whose food lost its protein keeps its name and amount beside the issue", async (context) => {
+  const setup = await twoUsers(context, "fallback");
+  const foods = await pantry(setup);
+  const { recipe } = (
+    await json(
+      setup.admin,
+      "/api/recipes",
+      lunch([
+        { source_food_id: foods.chicken, grams: 900 },
+        { food_id: foods.rice, servings: 4 },
+      ]),
+    )
+  ).body;
+  const edited = await json(
+    setup.admin,
+    `/api/foods/${foods.rice}`,
+    { protein_g: null },
+    "PATCH",
+  );
+  assert.equal(edited.status, 200);
+  const issue = { code: "ingredient_protein_unknown", part: 2 };
+  const listed = (await json(setup.admin, "/api/recipes")).body.recipes[0];
+  const dropped = (
+    await json(setup.admin, "/api/recipes/drop", {
+      id: recipe.id,
+      revision: 1,
+    })
+  ).body.recipe;
+  for (const view of [listed, dropped]) {
+    assert.equal(view.nutrition, null);
+    assert.deepEqual(view.nutrition_issue, issue);
+    assert.equal(view.inputs[1].food_name, "Example rice");
+    assert.equal(view.inputs[1].amount, "1 cup dry");
+  }
+});
