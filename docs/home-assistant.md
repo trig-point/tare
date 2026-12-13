@@ -156,7 +156,7 @@ An event entity's state changes each time it fires, so a state trigger on it run
 
 Tare publishes a sensor for each active medication. Its suggested entity ID starts with `sensor.tare_example_medication_`, where `example` is the account slug. Check the first sensor's ID on the device page and use that prefix for the automation. The prefix matches medications added later.
 
-The example below sends a mobile notification while a sensor is due or late: when it becomes due or late, changes dose key, or reports more late doses. It skips a sensor coming back from `unavailable` or `unknown` so a restart does not repeat a reminder. Replace `notify.mobile_app_example` with your phone's notification action.
+The example below sends a mobile notification while a sensor is due or late: when it enters that state, changes dose key, or reports more late doses. After a restart, the sensor comes back from `unavailable` and sends a reminder again, so a dose that became due during the outage still gets one. The `tag` names the dose, state and late count, so the repeat replaces the earlier notification; `alert_once` keeps it silent on Android. Replace `notify.mobile_app_example` with your phone's notification action.
 
 ```yaml
 alias: Tare medication reminder
@@ -172,12 +172,10 @@ conditions:
       {{ event.entity_id.startswith('sensor.tare_example_medication_')
          and after is not none
          and after.state in ['due', 'late']
-         and (before is none or (
-           before.state not in ['unavailable', 'unknown'] and
-           (before.state != after.state or
-            before.attributes.get('next_dose_key') != after.attributes.get('next_dose_key') or
-            after.attributes.get('late_count', 0) > before.attributes.get('late_count', 0))
-         )) }}
+         and (before is none or
+              before.state != after.state or
+              before.attributes.get('next_dose_key') != after.attributes.get('next_dose_key') or
+              after.attributes.get('late_count', 0) > before.attributes.get('late_count', 0)) }}
 actions:
   - variables:
       dose_key: "{{ trigger.event.data.new_state.attributes.get('next_dose_key') }}"
@@ -187,6 +185,8 @@ actions:
       title: "{{ trigger.event.data.new_state.name }}"
       message: "{{ 'Dose due' if trigger.event.data.new_state.state == 'due' else 'Late dose' }}"
       data:
+        tag: "{{ 'tare_' ~ dose_key ~ '_' ~ trigger.event.data.new_state.state ~ '_' ~ trigger.event.data.new_state.attributes.get('late_count', 0) }}"
+        alert_once: true
         actions: "{{ [{'action': 'TARE_DOSE_' ~ dose_key, 'title': 'Log dose'}] if can_log else [] }}"
 ```
 
