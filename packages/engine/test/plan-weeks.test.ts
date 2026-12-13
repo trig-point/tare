@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { shiftDay } from "../src/logging/day.ts";
 import { test } from "./support/hang-ceiling.ts";
 import { planDay } from "./support/plan-day.ts";
 import { twoUsers } from "./support/two-users.ts";
@@ -26,7 +27,16 @@ async function setup(context: Parameters<typeof twoUsers>[0], now: string) {
 }
 
 test("unset limits read as today's targets", async (context) => {
-  const { admin } = await setup(context, "2026-01-03T12:00:00.000Z");
+  const { admin, database } = await setup(context, "2026-01-03T12:00:00.000Z");
+  // A 250 kcal bonus for today lifts today's target but not the base-kcal ceiling.
+  const burn = database.prepare(
+    "INSERT INTO daily_signals VALUES (?, ?, 'active_calories', ?, 'oura', '2026-01-03T12:00:00.000Z')",
+  );
+  for (let ago = 1; ago <= 28; ago++)
+    burn.run(admin.user.id, shiftDay("2026-01-03", -ago), 430);
+  burn.run(admin.user.id, "2026-01-03", 680);
+  const plan = await call(admin, "GET", "/api/plan/today");
+  assert.equal(plan.body.budgets.target.kcal, 2250);
   const read = await call(admin, "GET", "/api/plan/settings");
   assert.equal(read.status, 200);
   assert.deepEqual(read.body.settings, {
