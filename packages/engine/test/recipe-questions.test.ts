@@ -207,6 +207,44 @@ test("a superseded question neither counts nor resets the count", async (context
   );
 });
 
+test("approving an unchanged revision after graduation keeps the person graduated", async (context) => {
+  const { setup, food } = await withCount(context, 1);
+  const first = await approveNew(setup.admin, food, "Example one");
+  const current = await recipeNamed(setup.admin, "Example one");
+  await save(setup.admin, food, "Example one", {
+    id: first.id,
+    revision: current.revision,
+  });
+  const revision = await firstOpen(setup.admin, "recipe_draft");
+  assert.equal((await answer(setup.admin, revision.id, approve)).status, 200);
+  assert.equal(
+    (await save(setup.admin, food, "Example two")).state,
+    "approved",
+  );
+});
+
+test("a revision of a joined recipe does not count as a first answer", async (context) => {
+  const { setup, food } = await withCount(context, 1);
+  const first = await approveNew(setup.admin, food, "Example one");
+  const joined = await save(setup.admin, food, "Example two");
+  assert.equal(joined.state, "approved");
+  const one = await recipeNamed(setup.admin, "Example one");
+  await save(setup.admin, food, "Example one", {
+    id: first.id,
+    revision: one.revision,
+  });
+  const change = await firstOpen(setup.admin, "recipe_draft");
+  await answer(setup.admin, change.id, { action: "change", note: "less rice" });
+  const two = await recipeNamed(setup.admin, "Example two");
+  await save(setup.admin, food, "Example two", {
+    id: joined.id,
+    revision: two.revision,
+  });
+  const revision = await firstOpen(setup.admin, "recipe_draft");
+  await answer(setup.admin, revision.id, approve);
+  assert.equal((await save(setup.admin, food, "Example three")).state, "draft");
+});
+
 test("Keep leaves a joined recipe; Drop changes only that recipe", async (context) => {
   const { setup, food } = await withCount(context, 1);
   await approveNew(setup.admin, food, "Example one");

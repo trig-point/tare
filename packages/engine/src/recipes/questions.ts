@@ -112,9 +112,9 @@ export function recipeQuestionKinds(clock: {
 }
 
 /**
- * True when the last `count` answered draft questions were each an Approve on
- * their recipe's first answered question. Superseded questions have no answer
- * and never appear; any Change in the window fails it until it scrolls out.
+ * True when the last `count` window rows are all Approve. The window holds a
+ * Change on any draft question and an Approve only on a recipe's first answered
+ * question; revisions, joined recipes and superseded questions never count.
  */
 export function graduates(
   database: Database,
@@ -129,9 +129,8 @@ export function graduates(
     rows.length === count &&
     rows.every(
       (row) =>
-        row.first_answered === 1 &&
         draftAnswer.parse(JSON.parse(row.answer as string)).action ===
-          "approve",
+        "approve",
     )
   );
 }

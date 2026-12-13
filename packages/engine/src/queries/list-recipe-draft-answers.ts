@@ -7,7 +7,6 @@ export type ListRecipeDraftAnswersParams = {
 
 export type ListRecipeDraftAnswersResult = {
   answer: string | null;
-  first_answered: number;
 };
 
 export function listRecipeDraftAnswers(
@@ -15,16 +14,23 @@ export function listRecipeDraftAnswers(
   params: ListRecipeDraftAnswersParams,
 ): ListRecipeDraftAnswersResult[] {
   const sql = `
-	SELECT question.answer,
-	  NOT EXISTS (
-	    SELECT 1 FROM questions earlier
-	    WHERE earlier.user_id = question.user_id AND earlier.kind = 'recipe_draft'
-	      AND earlier.subject_ref = question.subject_ref
-	      AND earlier.answer IS NOT NULL AND earlier.id < question.id
-	  ) AS first_answered
+	SELECT question.answer
 	FROM questions question
 	WHERE question.user_id = ? AND question.kind = 'recipe_draft'
 	  AND question.status = 'answered' AND question.answer IS NOT NULL
+	  AND (
+	    json_extract(question.answer, '$.action') = 'change'
+	    OR NOT EXISTS (
+	      SELECT 1 FROM questions earlier
+	      WHERE earlier.user_id = question.user_id
+	        AND earlier.subject_ref = question.subject_ref
+	        AND earlier.id < question.id
+	        AND (
+	          (earlier.kind = 'recipe_draft' AND earlier.answer IS NOT NULL)
+	          OR earlier.kind = 'recipe_joined'
+	        )
+	    )
+	  )
 	ORDER BY question.answered_at DESC, question.id DESC
 	LIMIT ?;
 	
@@ -37,7 +43,6 @@ export function listRecipeDraftAnswers(
 function mapArrayToListRecipeDraftAnswersResult(data: any) {
   const result: ListRecipeDraftAnswersResult = {
     answer: data[0],
-    first_answered: data[1],
   };
   return result;
 }
