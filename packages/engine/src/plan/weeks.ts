@@ -3,6 +3,7 @@ import { z as zod } from "zod";
 import type { Person } from "../auth/middleware.ts";
 import { localDay, shiftDay } from "../logging/day.ts";
 import { listPayerNames } from "../queries/plan-payers/list-payer-names.ts";
+import { advancePlanWeekRevision } from "../queries/plan-weeks/advance-plan-week-revision.ts";
 import { listPlanWeekDays } from "../queries/plan-weeks/list-plan-week-days.ts";
 import {
   type ListPlanWeeksResult,
@@ -201,4 +202,23 @@ export function readPlanLimits(
       settings.kcal_ceiling ??
       (target.status === "ready" ? target.base_kcal : null),
   };
+}
+
+/** Advances the revision of the week holding the day and returns the new one, or null when no week holds it. */
+export function advanceWeekRevision(
+  database: Database,
+  userId: number,
+  day: string,
+): number | null {
+  const week = findWeekByDay(database, userId, day);
+  if (!week) return null;
+  const advanced = advancePlanWeekRevision(database, {
+    user_id: userId,
+    id: week.id,
+    revision: week.revision,
+  });
+  // A write transaction holds the database, so a miss means the caller left it.
+  if (advanced.length !== 1)
+    throw new Error("Week revision changed during a write");
+  return week.revision + 1;
 }

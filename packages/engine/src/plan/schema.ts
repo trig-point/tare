@@ -11,13 +11,26 @@ export const planSlotInput = zod
     servings: zod.number().positive().optional(),
     item_id: identifier.optional(),
     revision: identifier.optional(),
+    day: zod.iso
+      .date()
+      .optional()
+      .describe("Today or a later day inside a plan week. Defaults to today."),
+    week_revision: identifier
+      .optional()
+      .describe("The week's revision; needed with a day inside a week."),
   })
   .refine(
     (input) =>
       (input.meal_id === undefined) !== (input.food_id === undefined) &&
       (input.meal_id === undefined || input.servings === undefined) &&
-      (input.item_id === undefined) === (input.revision === undefined),
+      (input.item_id === undefined) === (input.revision === undefined) &&
+      (input.week_revision === undefined || input.day !== undefined),
   );
+export const planDayInput = zod.strictObject({
+  day: zod.iso.date().optional(),
+});
+// Hono's constrained optional segment keeps the date from matching fixed paths like /api/plan/settings.
+export const planDayPath = ":day{\\d{4}-\\d{2}-\\d{2}}?";
 export const plannedItemSchema = zod.strictObject({
   id: identifier,
   revision: identifier,
