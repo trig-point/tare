@@ -41,7 +41,7 @@ export function assignSlot(slots: Slot[], minute: number): Slot | null {
   );
 }
 
-function entrySlot(
+export function entrySlot(
   slots: Slot[],
   entry: Pick<Entry, "eaten_at" | "slot_template_id" | "slot_position">,
   person: DayPerson,
