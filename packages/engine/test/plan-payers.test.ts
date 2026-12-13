@@ -283,6 +283,7 @@ test("a payer a lunch day still uses cannot be removed or narrowed", async (cont
     [],
     [{ ...workPayer, channels: ["groceries"] }],
     [{ ...workPayer, weekdays: ["tuesday"] }],
+    [{ ...workPayer, windows: [{ start: "10:30", end: "11:30" }] }],
   ]) {
     const rejected = await saveSettings(admin, { payers });
     assert.deepEqual(
