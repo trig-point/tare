@@ -3,6 +3,7 @@ import { z as zod } from "zod";
 import type { Person } from "../auth/middleware.ts";
 import { scopeDatabase, writeTransaction } from "../db.ts";
 import {
+  findReferenceFood,
   foodPartError,
   gramsToServings,
   readBasisFood,
@@ -108,8 +109,16 @@ function readInputs(
     try {
       read = readBasisFood(database, person, reference, part);
     } catch (error) {
-      if (error instanceof OperationError) return { error };
-      throw error;
+      if (!(error instanceof OperationError)) throw error;
+      // The food may exist with a basis we cannot use; keep it to name the input.
+      const food = findReferenceFood(
+        database,
+        person,
+        input.food_id === undefined
+          ? { kind: "source_food", id: input.source_food_id as number }
+          : { kind: "food", id: input.food_id },
+      );
+      return { error, food: food ?? undefined };
     }
     try {
       const servings =

@@ -373,4 +373,17 @@ test("an input whose food lost its protein keeps its name and amount beside the 
     assert.equal(view.inputs[1].food_name, "Example rice");
     assert.equal(view.inputs[1].amount, "1 cup dry");
   }
+
+  // A food whose serving basis is gone still names its input.
+  setup.database
+    .prepare(
+      "UPDATE foods SET serving_size = NULL, serving_unit = NULL WHERE id = ?",
+    )
+    .run(foods.rice);
+  const unusable = (await json(setup.admin, "/api/recipes")).body.recipes[0];
+  assert.deepEqual(unusable.nutrition_issue, {
+    code: "no_serving_basis",
+    part: 2,
+  });
+  assert.equal(unusable.inputs[1].food_name, "Example rice");
 });
