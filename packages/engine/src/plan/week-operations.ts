@@ -231,7 +231,8 @@ export const planWeekOperations = [
     output: zod.strictObject({ week: weekSchema }),
     handler(input, context) {
       const person = operationPerson(context);
-      const today = personToday(person, context.clock.now());
+      const now = context.clock.now();
+      const today = personToday(person, now);
       const { week, created } = writeTransaction(context.database, () => {
         // The saved row, not the display view: promoting the pending weekday here must reach the save below.
         const settings = storedPlanSettings(context.database, person.id);
@@ -286,7 +287,7 @@ export const planWeekOperations = [
         const row = insertPlanWeek(context.database, {
           user_id: person.id,
           start_day: start,
-          created_at: context.clock.now().toISOString(),
+          created_at: now.toISOString(),
         });
         if (!row) throw new Error("Week insert returned no row");
         for (let offset = 0; offset < 7; offset++)
