@@ -254,8 +254,11 @@ test("each rejection writes nothing and leaves the week revision unchanged", asy
 test("a replay returns the stored batch after the week and recipe moved on; a different body conflicts", async (context) => {
   const { admin, batch, recipe, rice, written, setNow } = await setup(context);
   const mutation_id = crypto.randomUUID();
+  const untouched = written();
   const first = await batch({ mutation_id });
   assert.equal(first.status, 201);
+  const afterFirst = written();
+  assert.deepEqual(afterFirst, [(untouched[0] as number) + 1, 1, 2, 4]);
   const free = await json(admin, "/api/plan/weeks/day", {
     day: "2026-01-05",
     revision: 2,
@@ -284,7 +287,7 @@ test("a replay returns the stored batch after the week and recipe moved on; a di
   const replay = await batch({ mutation_id });
   assert.equal(replay.status, 200);
   assert.deepEqual(replay.body, { ...first.body, created: false });
-  assert.deepEqual(written(), [written()[0], 1, 2, 4]);
+  assert.deepEqual(written(), afterFirst);
   assert.deepEqual(
     await batch({ mutation_id, containers: 3 }),
     refused(409, "mutation_conflict"),
