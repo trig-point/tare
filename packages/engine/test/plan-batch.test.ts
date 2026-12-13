@@ -165,10 +165,11 @@ test("a batch that fits is planned with the spec amounts, one food, four contain
 
   const food = database
     .prepare(
-      "SELECT serving_size, serving_unit, kcal, protein_g, source FROM foods WHERE id = ? AND user_id = ?",
+      "SELECT name, serving_size, serving_unit, kcal, protein_g, source FROM foods WHERE id = ? AND user_id = ?",
     )
     .get(body.batch.food_id, admin.user.id);
   assert.deepEqual(food, {
+    name: "Example chicken and rice (2026-01-04 batch)",
     serving_size: 1,
     serving_unit: "container",
     kcal: 600,
@@ -194,6 +195,27 @@ test("a batch that fits is planned with the spec amounts, one food, four contain
   assert.deepEqual(
     [servingStep(0.25), servingStep(2), servingStep(1)],
     [1, 0.25, 0.25],
+  );
+});
+
+test("batches of one recipe in different weeks get different food names", async (context) => {
+  const { admin, database, batch, setNow } = await setup(context);
+  const first = await batch();
+  setNow("2026-01-06T12:00:00.000Z");
+  assert.equal(
+    (await json(admin, "/api/plan/weeks", { start: "2026-01-11" })).status,
+    201,
+  );
+  const second = await batch({ week_start: "2026-01-11" });
+  assert.equal(second.status, 201);
+  assert.deepEqual(
+    [first.body.batch.food_id, second.body.batch.food_id].map((id) =>
+      database.prepare("SELECT name FROM foods WHERE id = ?").pluck().get(id),
+    ),
+    [
+      "Example chicken and rice (2026-01-04 batch)",
+      "Example chicken and rice (2026-01-11 batch)",
+    ],
   );
 });
 

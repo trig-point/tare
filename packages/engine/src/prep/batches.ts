@@ -265,15 +265,17 @@ function scaledRecipe(
   return { scale: result.scale, rows, nutrition };
 }
 
+/** The name carries the prep week: rotation recipes return weekly with different per-container nutrition. */
 function batchFoodValues(
   recipeName: string,
+  prepDay: string,
   containers: number,
   nutrition: ReturnType<typeof recipeNutrition>,
 ): OwnedFoodValues {
   const numbers = numbersFrom(nutrition.per_container);
   return {
     ...numbers,
-    name: recipeName,
+    name: `${recipeName} (${prepDay} batch)`,
     serving_size: 1,
     serving_unit: "container",
     provenance: nutrition.provenance,
@@ -367,7 +369,12 @@ export const planBatchOperation = defineOperation({
       const food = insertOwnedFood(
         scope,
         person.id,
-        batchFoodValues(recipe.name, input.containers, scaled.nutrition),
+        batchFoodValues(
+          recipe.name,
+          week.start_day,
+          input.containers,
+          scaled.nutrition,
+        ),
       );
       // 3.3 must count plan_batch among the writes that return a submitted week to draft.
       const revision = advanceWeekRevision(database, person.id, week.start_day);
