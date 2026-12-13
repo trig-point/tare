@@ -147,8 +147,8 @@ test("an input the labels cannot price is refused by position and nothing is sav
     });
   }
   assert.deepEqual(
-    setup.database.prepare("SELECT count(*) AS n FROM recipes").get(),
-    { n: 0 },
+    setup.database.prepare("SELECT count(*) AS count FROM recipes").get(),
+    { count: 0 },
   );
 });
 
