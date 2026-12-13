@@ -1,0 +1,392 @@
+import type { Database } from "better-sqlite3";
+import { z as zod } from "zod";
+import type { Person } from "../auth/middleware.ts";
+import { scopeDatabase, writeTransaction } from "../db.ts";
+import {
+  foodPartError,
+  gramsToServings,
+  readBasisFood,
+} from "../logging/intake.ts";
+import {
+  defineOperation,
+  OperationError,
+  operationPerson,
+} from "../operations/registry.ts";
+import { deleteRecipeInputs } from "../queries/delete-recipe-inputs.ts";
+import { insertRecipe } from "../queries/insert-recipe.ts";
+import { insertRecipeInput } from "../queries/insert-recipe-input.ts";
+import { listRecipeInputs } from "../queries/list-recipe-inputs.ts";
+import { listRecipes } from "../queries/list-recipes.ts";
+import { selectRecipe } from "../queries/select-recipe.ts";
+import { setRecipeState } from "../queries/set-recipe-state.ts";
+import { updateRecipe } from "../queries/update-recipe.ts";
+import { quantityText, servingsText } from "./amount-text.ts";
+import { type RecipeInputRead, recipeNutrition } from "./nutrition.ts";
+
+const text = zod.string().trim().min(1);
+const identifier = zod.number().int().positive();
+const amount = zod.number().positive().max(100_000);
+const inputRow = zod
+  .strictObject({
+    food_id: identifier.optional(),
+    source_food_id: identifier.optional(),
+    grams: amount.optional(),
+    servings: amount.optional(),
+    note: text.max(80).optional(),
+  })
+  .refine(
+    (row) =>
+      (row.food_id === undefined) !== (row.source_food_id === undefined) &&
+      (row.grams === undefined) !== (row.servings === undefined),
+  );
+const saveInput = zod
+  .strictObject({
+    id: identifier.optional(),
+    revision: identifier.optional(),
+    name: text.max(120),
+    slot: text.max(60),
+    containers: zod.number().int().min(1).max(12),
+    grocy_recipe_id: identifier.nullable().optional(),
+    inputs: zod.array(inputRow).min(1).max(40),
+  })
+  .refine(
+    (input) => (input.id === undefined) === (input.revision === undefined),
+  );
+const stateInput = zod.strictObject({ id: identifier, revision: identifier });
+
+const nutrientView = zod.strictObject({
+  kcal: zod.number().nullable(),
+  protein_g: zod.number().nullable(),
+  carbs_g: zod.number().nullable(),
+  fat_g: zod.number().nullable(),
+  fiber_g: zod.number().nullable(),
+});
+const recipeView = zod.strictObject({
+  id: identifier,
+  name: zod.string(),
+  slot: zod.string(),
+  containers: identifier,
+  state: zod.enum(["draft", "approved", "dropped"]),
+  revision: identifier,
+  change_note: zod.string().nullable(),
+  grocy_recipe_id: identifier.nullable(),
+  inputs: zod.array(
+    zod.strictObject({
+      food_id: identifier.nullable(),
+      source_food_id: identifier.nullable(),
+      food_name: zod.string().nullable(),
+      grams: zod.number().nullable(),
+      servings: zod.number().nullable(),
+      amount: zod.string(),
+      note: zod.string().nullable(),
+    }),
+  ),
+  nutrition: zod
+    .strictObject({ total: nutrientView, per_container: nutrientView })
+    .nullable(),
+  nutrition_issue: zod
+    .strictObject({ code: zod.string(), part: identifier.nullable() })
+    .nullable(),
+});
+
+type RecipeRow = NonNullable<ReturnType<typeof selectRecipe>>;
+type InputRow = ReturnType<typeof listRecipeInputs>[number];
+type InputValue = zod.output<typeof inputRow>;
+
+function readInputs(
+  database: Database,
+  person: Person,
+  inputs: readonly InputValue[],
+): RecipeInputRead[] {
+  return inputs.map((input, index) => {
+    const part = index + 1;
+    try {
+      const reference =
+        input.food_id === undefined
+          ? { source_food_id: input.source_food_id as number }
+          : { food_id: input.food_id };
+      const read = readBasisFood(database, person, reference, part);
+      if (read.food.protein_g === null)
+        throw foodPartError("ingredient_protein_unknown", part);
+      const servings =
+        input.grams === undefined
+          ? (input.servings as number)
+          : gramsToServings(input.grams, read.basis, part);
+      return { ...read, servings };
+    } catch (error) {
+      if (error instanceof OperationError) return error;
+      throw error;
+    }
+  });
+}
+
+function view(
+  database: Database,
+  person: Person,
+  recipe: RecipeRow,
+  inputs: readonly InputRow[],
+) {
+  const values = inputs.map((input) => ({
+    ...(input.food_id === null
+      ? { source_food_id: input.source_food_id as number }
+      : { food_id: input.food_id }),
+    ...(input.grams === null
+      ? { servings: input.servings as number }
+      : { grams: input.grams }),
+  }));
+  const reads = readInputs(database, person, values);
+  let nutrition = null;
+  let issue = null;
+  try {
+    nutrition = recipeNutrition(reads, recipe.containers);
+  } catch (error) {
+    if (!(error instanceof OperationError)) throw error;
+    issue = { code: error.code, part: error.part ?? null };
+  }
+  return {
+    id: recipe.id,
+    name: recipe.name,
+    slot: recipe.slot,
+    containers: recipe.containers,
+    state: recipe.state as "draft" | "approved" | "dropped",
+    revision: recipe.revision,
+    change_note: recipe.change_note,
+    grocy_recipe_id: recipe.grocy_recipe_id,
+    inputs: inputs.map((input, index) => {
+      const read = reads[index];
+      const usable = read instanceof OperationError ? null : read;
+      return {
+        food_id: input.food_id,
+        source_food_id: input.source_food_id,
+        food_name: usable?.food.name ?? null,
+        grams: input.grams,
+        servings: input.servings,
+        amount:
+          input.grams !== null
+            ? `${quantityText(input.grams)} g`
+            : usable
+              ? servingsText(input.servings as number, usable.basis)
+              : `${quantityText(input.servings as number)} servings`,
+        note: input.note,
+      };
+    }),
+    nutrition,
+    nutrition_issue: issue,
+  };
+}
+
+function owned(database: Database, person: Person, id: number) {
+  const recipe = selectRecipe(database, { user_id: person.id, id });
+  if (!recipe) throw new OperationError(404, "recipe_not_found");
+  return recipe;
+}
+
+function withRevision(recipe: RecipeRow, revision: number) {
+  if (recipe.revision !== revision)
+    throw new OperationError(409, "stale_revision");
+}
+
+function uniqueName<Result>(callback: () => Result): Result {
+  try {
+    return callback();
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      "code" in error &&
+      error.code === "SQLITE_CONSTRAINT_UNIQUE"
+    )
+      throw new OperationError(409, "recipe_name_taken");
+    throw error;
+  }
+}
+
+const shared = {
+  modes: ["access", "fallback"] as ("access" | "fallback")[],
+  callerClass: "browser_and_agent",
+  admin: false,
+} as const;
+const output = zod.strictObject({ recipe: recipeView });
+
+function changeState(
+  name: "drop_recipe" | "restore_recipe",
+  path: string,
+  description: string,
+) {
+  return defineOperation({
+    ...shared,
+    name,
+    description,
+    method: "POST",
+    path,
+    bodyLimit: 1024,
+    input: stateInput,
+    output,
+    handler({ id, revision }, context) {
+      const person = operationPerson(context);
+      return writeTransaction(context.database, (scope) => {
+        const database = scopeDatabase(scope);
+        const recipe = owned(database, person, id);
+        withRevision(recipe, revision);
+        const dropping = name === "drop_recipe";
+        if (dropping === (recipe.state === "dropped"))
+          throw new OperationError(
+            409,
+            dropping ? "recipe_dropped" : "recipe_not_dropped",
+          );
+        const [updated] = setRecipeState(
+          database,
+          {
+            state: dropping ? "dropped" : (recipe.dropped_from as string),
+            dropped_from: dropping ? recipe.state : null,
+            now: context.clock.now().toISOString(),
+          },
+          { user_id: person.id, id, revision },
+        );
+        if (!updated) throw new Error("Recipe state update returned no row");
+        const inputs = listRecipeInputs(database, { user_id: person.id });
+        return {
+          status: 200,
+          body: {
+            recipe: view(
+              database,
+              person,
+              updated,
+              inputs.filter((input) => input.recipe_id === id),
+            ),
+          },
+        };
+      });
+    },
+  });
+}
+
+export const recipeOperations = [
+  defineOperation({
+    ...shared,
+    name: "save_recipe",
+    description:
+      "Save a rotation recipe written as raw or dry inputs, never cooked weights. Send name, slot (the day-plan slot name it fills), containers (1 to 12) and 1 to 40 inputs. Each input has exactly one of food_id or source_food_id, exactly one of grams (the food needs a weight-based serving) or servings (of the food's own serving, so 4 servings of a 1/4 cup dry label is 1 cup dry), and an optional note up to 80 characters. Foods need known kcal and protein. Omit id and revision to create a draft; send both to replace a recipe, which returns it to draft. A stale revision is rejected. Nutrition is computed from the labels.",
+    method: "POST",
+    path: "/api/recipes",
+    bodyLimit: 16384,
+    input: saveInput,
+    mcpInput: zod.looseObject({
+      id: zod.unknown().optional(),
+      revision: zod.unknown().optional(),
+      name: zod.unknown().optional(),
+      slot: zod.unknown().optional(),
+      containers: zod.unknown().optional(),
+      grocy_recipe_id: zod.unknown().optional(),
+      inputs: zod.union([zod.array(zod.unknown()), zod.unknown()]).optional(),
+    }),
+    inputRejection(error) {
+      const index = error.issues.find(
+        ({ path }) => path[0] === "inputs" && typeof path[1] === "number",
+      )?.path[1];
+      return typeof index === "number"
+        ? foodPartError("invalid_part", index + 1)
+        : undefined;
+    },
+    output,
+    handler(input, context) {
+      const person = operationPerson(context);
+      return writeTransaction(context.database, (scope) => {
+        const database = scopeDatabase(scope);
+        const now = context.clock.now().toISOString();
+        const fields = {
+          name: input.name,
+          slot: input.slot,
+          containers: input.containers,
+          grocy_recipe_id: input.grocy_recipe_id ?? null,
+          now,
+        };
+        const existing =
+          input.id === undefined ? null : owned(database, person, input.id);
+        if (existing) {
+          withRevision(existing, input.revision as number);
+          if (existing.state === "dropped")
+            throw new OperationError(409, "recipe_dropped");
+        }
+        recipeNutrition(
+          readInputs(database, person, input.inputs),
+          input.containers,
+        );
+        const [saved] = uniqueName(() =>
+          existing
+            ? updateRecipe(database, fields, {
+                user_id: person.id,
+                id: existing.id,
+                revision: existing.revision,
+              })
+            : [insertRecipe(database, { ...fields, user_id: person.id })],
+        );
+        if (!saved) throw new Error("Recipe save returned no row");
+        deleteRecipeInputs(database, {
+          user_id: person.id,
+          recipe_id: saved.id,
+        });
+        for (const [position, row] of input.inputs.entries())
+          insertRecipeInput(database, {
+            user_id: person.id,
+            recipe_id: saved.id,
+            position,
+            food_id: row.food_id ?? null,
+            source_food_id: row.source_food_id ?? null,
+            grams: row.grams ?? null,
+            servings: row.servings ?? null,
+            note: row.note ?? null,
+          });
+        const inputs = listRecipeInputs(database, { user_id: person.id });
+        return {
+          status: existing ? 200 : 201,
+          body: {
+            recipe: view(
+              database,
+              person,
+              saved,
+              inputs.filter((row) => row.recipe_id === saved.id),
+            ),
+          },
+        };
+      });
+    },
+  }),
+  defineOperation({
+    ...shared,
+    name: "list_recipes",
+    description:
+      "List the rotation recipes with their inputs in household measures, per-container nutrition computed from the inputs' labels, state and revision. Dropped recipes are included.",
+    method: "GET",
+    path: "/api/recipes",
+    input: zod.strictObject({}),
+    output: zod.strictObject({ recipes: zod.array(recipeView) }),
+    handler(_input, context) {
+      const person = operationPerson(context);
+      const recipes = listRecipes(context.database, { user_id: person.id });
+      const inputs = listRecipeInputs(context.database, { user_id: person.id });
+      return {
+        status: 200,
+        body: {
+          recipes: recipes.map((recipe) =>
+            view(
+              context.database,
+              person,
+              recipe,
+              inputs.filter((input) => input.recipe_id === recipe.id),
+            ),
+          ),
+        },
+      };
+    },
+  }),
+  changeState(
+    "drop_recipe",
+    "/api/recipes/drop",
+    "Drop a recipe so it leaves future batches; existing batches are unchanged. Send id and the current revision.",
+  ),
+  changeState(
+    "restore_recipe",
+    "/api/recipes/restore",
+    "Restore a dropped recipe to the state it had when dropped. Send id and the current revision.",
+  ),
+];

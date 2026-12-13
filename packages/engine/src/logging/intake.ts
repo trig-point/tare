@@ -3,6 +3,7 @@ import {
   type ServingBasis,
   servingsFor,
 } from "@tare/nutrition";
+import type { Database } from "better-sqlite3";
 import type { Person } from "../auth/middleware.ts";
 import { scopeDatabase, type WriteScope } from "../db.ts";
 import { attachFoodBarcode } from "../foods/barcodes.ts";
@@ -119,7 +120,14 @@ export function readReferenceFood(
   person: Person,
   reference: Reference,
 ) {
-  const database = scopeDatabase(scope);
+  return findReferenceFood(scopeDatabase(scope), person, reference);
+}
+
+export function findReferenceFood(
+  database: Database,
+  person: Person,
+  reference: Reference,
+) {
   return reference.kind === "food"
     ? selectFood(database, { user_id: person.id, id: reference.id })
     : selectSourceFood(database, { id: reference.id });
@@ -133,6 +141,7 @@ type FoodPartError =
   | "dimension_mismatch"
   | "amount_out_of_range"
   | "ingredient_kcal_unknown"
+  | "ingredient_protein_unknown"
   | "invalid_part";
 
 export function foodPartError(code: FoodPartError, part: number) {
@@ -165,29 +174,39 @@ type WeighedFood = { grams: number } & (
   | { source_food_id: number }
 );
 
-export function readWeighedFood(
-  scope: WriteScope,
+type FoodReference = { food_id: number } | { source_food_id: number };
+
+/** An owned or source food with its serving basis; refuses a food with no usable basis. */
+export function readBasisFood(
+  database: Database,
   person: Person,
-  input: WeighedFood,
+  input: FoodReference,
   part: number,
 ) {
   const reference: Reference =
     "food_id" in input
       ? { kind: "food", id: input.food_id }
       : { kind: "source_food", id: input.source_food_id };
-  const food = readReferenceFood(scope, person, reference);
+  const food = findReferenceFood(database, person, reference);
   if (!food) throw foodPartError("food_not_found", part);
   if ((food.serving_size === null) !== (food.serving_unit === null))
     throw foodPartError("no_serving_basis", part);
   const provenance = resolveProvenance({}, food);
   const { basis } = fromStoredNutrition({ ...food, provenance });
   if (!basis?.unit.trim()) throw foodPartError("no_serving_basis", part);
+  return { reference, food, provenance, basis };
+}
+
+export function readWeighedFood(
+  scope: WriteScope,
+  person: Person,
+  input: WeighedFood,
+  part: number,
+) {
+  const read = readBasisFood(scopeDatabase(scope), person, input, part);
   return {
-    reference,
-    food,
-    provenance,
-    basis,
-    servings: gramsToServings(input.grams, basis, part),
+    ...read,
+    servings: gramsToServings(input.grams, read.basis, part),
   };
 }
 
