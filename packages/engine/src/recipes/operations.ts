@@ -297,15 +297,18 @@ export const recipeOperations = [
       return writeTransaction(context.database, (scope) => {
         const database = scopeDatabase(scope);
         const now = context.clock.now().toISOString();
+        const existing =
+          input.id === undefined ? null : owned(database, person, input.id);
         const fields = {
           name: input.name,
           slot: input.slot,
           containers: input.containers,
-          grocy_recipe_id: input.grocy_recipe_id ?? null,
+          grocy_recipe_id:
+            input.grocy_recipe_id === undefined
+              ? (existing?.grocy_recipe_id ?? null)
+              : input.grocy_recipe_id,
           now,
         };
-        const existing =
-          input.id === undefined ? null : owned(database, person, input.id);
         if (existing) {
           withRevision(existing, input.revision as number);
           if (existing.state === "dropped")

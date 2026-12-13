@@ -197,8 +197,13 @@ test("a stale revision is rejected for save, drop and restore", async (context) 
   const setup = await twoUsers(context, "fallback");
   const foods = await pantry(setup);
   const inputs = [{ food_id: foods.beans, grams: 200 }];
-  const first = (await json(setup.admin, "/api/recipes", lunch(inputs))).body
-    .recipe;
+  const first = (
+    await json(
+      setup.admin,
+      "/api/recipes",
+      lunch(inputs, { grocy_recipe_id: 7 }),
+    )
+  ).body.recipe;
   const revised = await json(
     setup.admin,
     "/api/recipes",
@@ -207,6 +212,8 @@ test("a stale revision is rejected for save, drop and restore", async (context) 
   assert.equal(revised.status, 200);
   assert.equal(revised.body.recipe.revision, 2);
   assert.equal(revised.body.recipe.containers, 6);
+  // Omitting the link keeps it; only null clears it.
+  assert.equal(revised.body.recipe.grocy_recipe_id, 7);
   const stale = { status: 409, body: { error: { code: "stale_revision" } } };
   assert.deepEqual(
     await json(
