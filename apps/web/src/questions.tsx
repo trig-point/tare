@@ -423,8 +423,9 @@ function QuestionForm({
 function RecipeDetails({ question }: { question: Question }) {
   return (
     <ul className="question-details">
-      {questionDetails(question).map((line) => (
-        <li key={line}>{line}</li>
+      {questionDetails(question).map((line, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: lines are plain text and can repeat
+        <li key={index}>{line}</li>
       ))}
     </ul>
   );
