@@ -419,7 +419,7 @@ test("a cancel sets cancelled_at and another person's intent is not found", asyn
 });
 
 test("a read shows the delivery label, the display cap and the payer of a past intent after its removal", async (context) => {
-  const { admin, database, revision } = await setup(context);
+  const { admin, database, setNow, revision } = await setup(context);
   const first = await add(admin, groceries(revision, 500));
   const read = await call(admin, "GET", "/api/plan/orders/2026-01-04");
   assert.deepEqual(
@@ -430,6 +430,8 @@ test("a read shows the delivery label, the display cap and the payer of a past i
     ],
     ["work", 2900, { start: "10:00", end: "11:30" }],
   );
+  // The intent is on a past day when its payer goes.
+  setNow("2026-01-06T12:00:00.000Z");
   const removed = await call(admin, "POST", "/api/plan/settings", {
     payers: [],
   });
