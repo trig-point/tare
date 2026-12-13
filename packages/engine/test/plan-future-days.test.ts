@@ -206,3 +206,21 @@ test("a meal row that can no longer be acted on does not use up the meal", async
   );
   assert.equal((await plan({ position: 0, meal_id: meal })).status, 201);
 });
+
+test("a meal is judged against the planned day, not today", async (context) => {
+  const { admin, database, start, plan } = await setup(context);
+  await start("2026-01-04");
+  const meal = await orderMeal(
+    database,
+    admin,
+    "2026-01-05",
+    1,
+    "2026-01-03T00:00:00.000Z",
+  );
+  const body = { position: 1, meal_id: meal, week_revision: 1 };
+  assert.deepEqual(
+    await plan({ ...body, day: "2026-01-04" }),
+    failure(409, "meal_not_due"),
+  );
+  assert.equal((await plan({ ...body, day: "2026-01-07" })).status, 201);
+});

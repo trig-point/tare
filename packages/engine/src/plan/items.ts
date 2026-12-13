@@ -10,7 +10,6 @@ import {
   type OperationResult,
   operationPerson,
 } from "../operations/registry.ts";
-import { isDue } from "../orders/index.ts";
 import { countOpenMealPlans } from "../queries/count-open-meal-plans.ts";
 import {
   type InsertPlannedItemResult,
@@ -97,7 +96,12 @@ export function planSlot(
     const person = operationPerson(context);
     const instant = context.clock.now();
     const now = instant.toISOString();
-    const { day, today, week } = resolvePlanDay(database, person, instant, input.day);
+    const { day, today, week } = resolvePlanDay(
+      database,
+      person,
+      instant,
+      input.day,
+    );
     if (input.day !== undefined && week) {
       if (input.week_revision === undefined)
         throw new OperationError(400, "week_revision_required");
@@ -113,7 +117,8 @@ export function planSlot(
       const { meal, order } = ownedMeal(database, person.id, input.meal_id);
       mealQuantity = meal.quantity;
       if (meal.quantity < 1) throw new OperationError(409, "meal_out_of_stock");
-      if (!isDue(order, person, now))
+      // A meal that arrives by the planned day can be planned for it.
+      if (order.delivered_at === null && day < order.delivery_date)
         throw new OperationError(409, "meal_not_due");
     } else {
       if (
