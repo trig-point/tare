@@ -20,7 +20,7 @@ export function windowInstants(
   const midnight = Date.parse(`${date}T00:00:00.000Z`);
   const zone = supportedZone(person.timezone);
   const at = (minute: number) =>
-    wallInstant(new Date(midnight + minute * 60_000), zone);
+    wallInstant(new Date(midnight + minute * 60_000), zone, "boundary");
   return { start: at(startMinute), end: at(endMinute) };
 }
 

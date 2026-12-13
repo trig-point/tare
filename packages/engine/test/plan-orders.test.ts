@@ -547,6 +547,13 @@ test("a window maps to instants in the person's zone and day start", () => {
     "2026-01-06T07:00:00.000Z",
     "2026-01-06T08:00:00.000Z",
   ]);
+  // A window inside the skipped spring-forward hour never ends before it starts.
+  assert.deepEqual(
+    iso(
+      windowInstants({ ...person, day_start_hour: 0 }, "2026-03-08", 150, 195),
+    ),
+    ["2026-03-08T07:00:00.000Z", "2026-03-08T07:15:00.000Z"],
+  );
   assert.throws(() => windowInstants(person, "2026-01-05", 210, 270), {
     code: "window_crosses_day",
   });
