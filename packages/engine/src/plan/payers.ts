@@ -3,6 +3,7 @@ import { z as zod } from "zod";
 import { OperationError } from "../operations/registry.ts";
 import { archivePlanPayer } from "../queries/plan-payers/archive-plan-payer.ts";
 import { countPayerDays } from "../queries/plan-payers/count-payer-days.ts";
+import { countPayerIntents } from "../queries/plan-payers/count-payer-intents.ts";
 import { deletePlanPayer } from "../queries/plan-payers/delete-plan-payer.ts";
 import { deletePlanPayerWindows } from "../queries/plan-payers/delete-plan-payer-windows.ts";
 import { insertPlanPayer } from "../queries/plan-payers/insert-plan-payer.ts";
@@ -88,14 +89,21 @@ export function payerView(payer: StoredPayer): zod.output<typeof payerSchema> {
   };
 }
 
-/** Why a payer cannot buy this lunch, or null when it can. */
-export function lunchRejection(
+/** Why a payer cannot buy this channel in this window, or null when it can. */
+export function payerRejection(
   payer: StoredPayer,
+  channel: (typeof payerChannels)[number],
   weekday: number,
   startMinute: number,
   endMinute: number,
 ): OperationError | null {
-  if (!payer.lunch) return new OperationError(409, "payer_cannot_buy_lunch");
+  if (!payer[channel])
+    return new OperationError(
+      409,
+      channel === "lunch"
+        ? "payer_cannot_buy_lunch"
+        : "payer_cannot_buy_groceries",
+    );
   if (!(payer.weekday_mask & (1 << weekday)))
     return new OperationError(409, "payer_weekday_not_allowed");
   if (
@@ -168,11 +176,12 @@ export function replacePayers(
   )
     throw new OperationError(409, "payer_in_use");
   for (const old of removed) {
-    const past = countPayerDays(database, {
-      user_id: userId,
-      payer_id: old.id,
-    });
-    if (past?.count) {
+    const placement = { user_id: userId, payer_id: old.id };
+    // An intent in any state keeps its payer's name, so the payer is archived.
+    if (
+      countPayerDays(database, placement)?.count ||
+      countPayerIntents(database, placement)?.count
+    ) {
       archivePlanPayer(
         database,
         { archived_at: archivedAt },
@@ -213,8 +222,9 @@ export function replacePayers(
       });
     for (const day of upcoming.filter((row) => row.lunch_payer_id === payerId))
       if (
-        lunchRejection(
+        payerRejection(
           { ...payer, id: payerId },
+          "lunch",
           weekdayOf(day.day),
           day.lunch_start_minute as number,
           day.lunch_end_minute as number,
@@ -272,8 +282,9 @@ export function resolveDayLunch(
       : cents(input.estimate_cents);
   if (!payer || !window || estimate === undefined)
     throw new OperationError(400, "lunch_details_required");
-  const rejection = lunchRejection(
+  const rejection = payerRejection(
     payer,
+    "lunch",
     weekdayOf(day),
     window.start_minute,
     window.end_minute,
