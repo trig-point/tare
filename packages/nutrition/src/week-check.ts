@@ -40,7 +40,7 @@ export interface CheckTotals {
 export interface DayCheck {
   readonly day: string;
   readonly status: "not_judged" | "free" | "pass" | "fail";
-  /** Known nutrition only; unknown items add nothing. */
+  /** Known values only; a missing kcal or protein adds nothing to its own total. */
   readonly totals: CheckTotals | null;
   /** A toss-up day's totals with its lunch at the slot's share. */
   readonly alternate_totals: CheckTotals | null;
@@ -59,6 +59,7 @@ function evaluate(
   const reasons = new Set<CheckReason>();
   let kcal = 0;
   let protein = 0;
+  let proteinUnknown = false;
   let estimated = false;
   for (const slot of day.slots) {
     const hasLogged = slot.logged.length > 0;
@@ -73,18 +74,15 @@ function evaluate(
     for (const item of items) {
       if (item.kcal === null || item.protein_g === null)
         reasons.add("unknown_nutrition");
-      else {
-        kcal += item.kcal;
-        protein += item.protein_g;
-      }
+      if (item.protein_g === null) proteinUnknown = true;
+      // Each nutrient counts on its own: a missing protein must not hide kcal.
+      if (item.kcal !== null) kcal += item.kcal;
+      if (item.protein_g !== null) protein += item.protein_g;
     }
   }
   const totals = { kcal: settle(kcal), protein_g: settle(protein) };
-  // Protein of a partial total says nothing; kcal already over stays over.
-  if (
-    !reasons.has("unknown_nutrition") &&
-    totals.protein_g < limits.protein_floor_g
-  )
+  // A protein total with a missing value says nothing; kcal known so far still counts.
+  if (!proteinUnknown && totals.protein_g < limits.protein_floor_g)
     reasons.add("protein_short");
   if (totals.kcal > limits.kcal_ceiling) reasons.add("kcal_over");
   return { totals, reasons, estimated };

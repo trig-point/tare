@@ -47,6 +47,7 @@ test("each day passes or fails with its reasons and totals", () => {
       ["09", meals([item(640, 46)], [])],
       ["10", meals([]), { budget_use: "lunch" }],
       ["11", meals([]), { free: true }],
+      ["12", meals([item(900, null)])],
     ),
     limits,
     "2026-01-05",
@@ -62,10 +63,12 @@ test("each day passes or fails with its reasons and totals", () => {
       ["fail", "protein_short,empty_slot"],
       ["pass", ""],
       ["free", ""],
+      ["fail", "kcal_over,unknown_nutrition"],
     ],
   );
   assert.deepEqual(results[1]?.totals, { kcal: 2040, protein_g: 156 });
   assert.deepEqual(results[2]?.totals, { kcal: 1900, protein_g: 138 });
+  assert.deepEqual(results[8]?.totals, { kcal: 2300, protein_g: 110 });
   assert.deepEqual(
     [results[6]?.lunch_estimated, results[6]?.totals],
     [true, { kcal: 2030, protein_g: 155 }],
