@@ -89,8 +89,8 @@ test("every amount is a whole multiple of its step", () => {
   for (const cap of [333, 480, 601]) {
     const amounts = amountsOf(scaleBatch(request(inputs, 3, cap)));
     amounts.forEach((amount, index) => {
-      assert.ok(amount >= inputs[index].step);
-      assert.ok(Number.isInteger(amount / inputs[index].step));
+      assert.ok(amount >= (inputs[index]?.step ?? Infinity));
+      assert.ok(Number.isInteger(amount / (inputs[index]?.step ?? 0)));
     });
   }
 });
@@ -98,7 +98,9 @@ test("every amount is a whole multiple of its step", () => {
 test("handles 1 and 12 containers", () => {
   for (const containers of [1, 12]) {
     const cap = 2200 / containers;
-    const amounts = amountsOf(scaleBatch(request([rice, chicken], containers, cap)));
+    const amounts = amountsOf(
+      scaleBatch(request([rice, chicken], containers, cap)),
+    );
     assert.ok(kcalPerContainer([rice, chicken], containers, amounts) <= cap);
     assert.deepEqual(amounts, [4.5, 830]);
   }
