@@ -1,6 +1,7 @@
 import type { Database } from "better-sqlite3";
 import { z as zod } from "zod";
 import { OperationError } from "../operations/registry.ts";
+import { archivePlanPayer } from "../queries/plan-payers/archive-plan-payer.ts";
 import { countPayerDays } from "../queries/plan-payers/count-payer-days.ts";
 import { deletePlanPayer } from "../queries/plan-payers/delete-plan-payer.ts";
 import { deletePlanPayerWindows } from "../queries/plan-payers/delete-plan-payer-windows.ts";
@@ -141,33 +142,45 @@ function parsePayer(input: PayerInput): Omit<StoredPayer, "id"> {
 }
 
 /**
- * Makes the stored payers match the list, matching by name. A payer still named by a
- * week day, or changed so a day from today on no longer fits, is rejected.
+ * Makes the stored payers match the list, matching by name. A payer a day from today on
+ * uses cannot be removed or changed so that day no longer fits. A removed payer only past
+ * days used is archived, and an unused one is deleted.
  */
 export function replacePayers(
   database: Database,
   userId: number,
   inputs: PayerInput[],
   today: string,
+  archivedAt: string,
 ) {
   const parsed = inputs.map(parsePayer);
   const names = new Set(parsed.map((payer) => payer.name.toLowerCase()));
   if (names.size !== parsed.length)
     throw new OperationError(400, "duplicate_payer");
   const stored = readPayers(database, userId);
-  for (const old of stored)
-    if (
-      !names.has(old.name.toLowerCase()) &&
-      countPayerDays(database, { user_id: userId, payer_id: old.id })?.count
-    )
-      throw new OperationError(409, "payer_in_use");
-  for (const old of stored)
-    if (!names.has(old.name.toLowerCase()))
-      deletePlanPayer(database, { user_id: userId, id: old.id });
   const upcoming = listPayerLunchDays(database, {
     user_id: userId,
     first_day: today,
   });
+  const removed = stored.filter((old) => !names.has(old.name.toLowerCase()));
+  if (
+    removed.some((old) => upcoming.some((day) => day.lunch_payer_id === old.id))
+  )
+    throw new OperationError(409, "payer_in_use");
+  for (const old of removed) {
+    const past = countPayerDays(database, {
+      user_id: userId,
+      payer_id: old.id,
+    });
+    if (past?.count) {
+      archivePlanPayer(
+        database,
+        { archived_at: archivedAt },
+        { user_id: userId, id: old.id },
+      );
+      deletePlanPayerWindows(database, { user_id: userId, payer_id: old.id });
+    } else deletePlanPayer(database, { user_id: userId, id: old.id });
+  }
   for (const payer of parsed) {
     const existing = stored.find(
       (old) => old.name.toLowerCase() === payer.name.toLowerCase(),

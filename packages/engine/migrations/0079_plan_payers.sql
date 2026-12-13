@@ -6,6 +6,8 @@ ALTER TABLE plan_settings ADD COLUMN tip_percent REAL NOT NULL DEFAULT 0 CHECK (
 ALTER TABLE plan_settings ADD COLUMN auto_order INTEGER NOT NULL DEFAULT 0 CHECK (auto_order IN (0, 1));
 
 -- A null daily amount is an uncapped payer. Bit n of weekday_mask is weekday n (0 = Sunday).
+-- A payer that only past days use is archived, not deleted: past days keep its name, and
+-- the name becomes free for a new payer.
 CREATE TABLE plan_payers (
   id INTEGER PRIMARY KEY,
   user_id INTEGER NOT NULL REFERENCES users(id),
@@ -15,10 +17,11 @@ CREATE TABLE plan_payers (
   delivery TEXT NOT NULL CHECK (delivery IN ('work', 'home')),
   groceries INTEGER NOT NULL CHECK (groceries IN (0, 1)),
   lunch INTEGER NOT NULL CHECK (lunch IN (0, 1)),
+  archived_at TEXT CHECK (archived_at IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', archived_at, '+0 seconds') IS archived_at),
   CHECK (groceries + lunch >= 1),
-  UNIQUE (user_id, id),
-  UNIQUE (user_id, name)
+  UNIQUE (user_id, id)
 ) STRICT;
+CREATE UNIQUE INDEX plan_payers_active_name ON plan_payers (user_id, name) WHERE archived_at IS NULL;
 
 -- Local clock minutes since midnight.
 CREATE TABLE plan_payer_windows (

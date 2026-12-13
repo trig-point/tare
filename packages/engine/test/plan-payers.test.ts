@@ -326,3 +326,31 @@ test("one person never reads or uses another's payers or auto_order", async (con
   const adminRead = await call(admin, "GET", "/api/plan/settings");
   assert.deepEqual(adminRead.body.payers, [workPayer]);
 });
+
+test("a payer only past days used is archived on removal and its name can be reused", async (context) => {
+  const { admin, setNow } = await setup(context);
+  await saveSettings(admin, { payers: [workPayer] });
+  const revision = await startWeek(admin);
+  await call(admin, "POST", "/api/plan/weeks/day", {
+    day: "2026-01-05",
+    revision,
+    budget_use: "lunch",
+    payer: "Work",
+    window: { start: "10:00", end: "11:00" },
+    estimate_cents: 2000,
+  });
+  setNow("2026-01-12T12:00:00.000Z");
+  const removed = await saveSettings(admin, { payers: [] });
+  assert.deepEqual([removed.status, removed.body.payers], [200, []]);
+  const past = await call(admin, "GET", "/api/plan/weeks/2026-01-04");
+  assert.equal(past.body.week.days[1].lunch.payer, "Work");
+  const reused = await saveSettings(admin, {
+    payers: [{ ...workPayer, daily_cents: 1500 }],
+  });
+  assert.deepEqual(
+    reused.body.payers.map(
+      (payer: { daily_cents: number }) => payer.daily_cents,
+    ),
+    [1500],
+  );
+});

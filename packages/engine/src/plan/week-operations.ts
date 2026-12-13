@@ -214,7 +214,7 @@ export const planWeekOperations = [
     name: "save_plan_settings",
     path: "/api/plan/settings",
     description:
-      "Save plan settings; omitted fields keep their value and null clears a limit. A new prep weekday applies after every open week has ended. Money is in integer cents. payers, when given, is the full list: payers match by name, a missing name is removed, and a payer a week day still uses cannot be removed or narrowed. Weekdays are names, windows are local HH:MM. auto_order is not saved here.",
+      "Save plan settings; omitted fields keep their value and null clears a limit. A new prep weekday applies after every open week has ended. Money is in integer cents. payers, when given, is the full list: payers match by name, a missing name is removed, and a payer a day from today on uses cannot be removed or narrowed, and one only past days used is archived. Weekdays are names, windows are local HH:MM. auto_order is not saved here.",
     input: saveSettingsInput,
     output: settingsOutput,
     handler(input, context) {
@@ -267,7 +267,13 @@ export const planWeekOperations = [
         }
         savePlanSettings(context.database, { user_id: person.id, ...next });
         if (input.payers)
-          replacePayers(context.database, person.id, input.payers, today);
+          replacePayers(
+            context.database,
+            person.id,
+            input.payers,
+            today,
+            now.toISOString(),
+          );
         return next;
       });
       return {

@@ -2,7 +2,7 @@ import type { Database } from "better-sqlite3";
 import { z as zod } from "zod";
 import type { Person } from "../auth/middleware.ts";
 import { localDay, shiftDay } from "../logging/day.ts";
-import { listPlanPayers } from "../queries/plan-payers/list-plan-payers.ts";
+import { listPayerNames } from "../queries/plan-payers/list-payer-names.ts";
 import { listPlanWeekDays } from "../queries/plan-weeks/list-plan-week-days.ts";
 import {
   type ListPlanWeeksResult,
@@ -143,7 +143,7 @@ export function weekView(
 ) {
   const state = week.state as (typeof weekStates)[number];
   const payerNames = new Map(
-    listPlanPayers(database, { user_id: week.user_id }).map((payer) => [
+    listPayerNames(database, { user_id: week.user_id }).map((payer) => [
       payer.id,
       payer.name,
     ]),
