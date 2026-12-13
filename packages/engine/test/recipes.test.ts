@@ -102,8 +102,9 @@ test("rice labeled per 1/4 cup reads as cups and contributes its servings", asyn
         unit: "cup dry (45 g)",
       }),
       servingsText(0.0025, { dimension: "volume", amount: 1, unit: "l" }),
+      servingsText(1, { dimension: "count", amount: 1, unit: "slice (large)" }),
     ],
-    ["1 cup dry", "0.0025 l"],
+    ["1 cup dry", "0.0025 l", "1 slice (large)"],
   );
   // 9 servings of chicken (165 kcal, 31 g) plus 4 of rice (160 kcal, 3 g); the rice
   // label has no carbs, fat or fiber, so those totals stay unknown.

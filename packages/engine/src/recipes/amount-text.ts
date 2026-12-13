@@ -12,6 +12,7 @@ const fractions = [
   [7, 8],
 ] as const;
 const tolerance = 1e-6;
+const weightNote = /\s*\(\s*\d+(?:\.\d+)?\s*(?:g|kg|oz|lb)\s*\)\s*$/i;
 
 /** Whole numbers and common fractions read as a cook would say them: 1 1/4, 2/3, 900. */
 export function quantityText(value: number) {
@@ -31,7 +32,7 @@ export function quantityText(value: number) {
 
 /** An input's amount in the food's own measure: 4 servings of 1/4 cup dry read "1 cup dry". */
 export function servingsText(servings: number, basis: ServingBasis) {
-  // A label's own "(45 g)" would no longer match the scaled amount.
-  const unit = basis.unit.replace(/\s*\([^)]*\)\s*$/, "").replace("_", " ");
+  // A label's own weight, as in "(45 g)", would no longer match the scaled amount.
+  const unit = basis.unit.replace(weightNote, "").replace("_", " ");
   return `${quantityText(servings * basis.amount)} ${unit}`;
 }
