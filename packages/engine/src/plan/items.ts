@@ -2,7 +2,6 @@ import type { Database } from "better-sqlite3";
 import type { z as zod } from "zod";
 import { writeTransaction } from "../db.ts";
 import { resolveGrocyOwner } from "../grocy/config.ts";
-import { localDay } from "../logging/day.ts";
 import { foodChoiceEatingOut } from "../logging/eating-out.ts";
 import { mealNutritionState } from "../meal-nutrition/index.ts";
 import {
@@ -11,19 +10,21 @@ import {
   type OperationResult,
   operationPerson,
 } from "../operations/registry.ts";
-import { isDue } from "../orders/index.ts";
 import {
   type InsertPlannedItemResult,
   insertPlannedItem,
 } from "../queries/insert-planned-item.ts";
+import { listOpenMealPlans } from "../queries/list-open-meal-plans.ts";
 import { listPlannedItems } from "../queries/list-planned-items.ts";
 import { selectOrder } from "../queries/orders/select-order.ts";
 import { selectOrderMeal } from "../queries/orders/select-order-meal.ts";
 import { selectFood } from "../queries/select-food.ts";
 import { selectPlannedSlot } from "../queries/select-planned-slot.ts";
 import { updatePlannedItem } from "../queries/update-planned-item.ts";
+import { resolvePlanDay } from "./future-days.ts";
 import { selectedTemplate } from "./reader.ts";
 import { plannedItemSchema, type planSlotInput } from "./schema.ts";
+import { advanceWeekRevision } from "./weeks.ts";
 
 function ownedMeal(database: Database, user_id: number, id: number) {
   const meal = selectOrderMeal(database, { user_id, id });
@@ -95,15 +96,29 @@ export function planSlot(
     const person = operationPerson(context);
     const instant = context.clock.now();
     const now = instant.toISOString();
-    const day = localDay(now, person.timezone, person.day_start_hour);
+    const { day, today, week } = resolvePlanDay(
+      database,
+      person,
+      instant,
+      input.day,
+    );
+    if (input.day !== undefined && week) {
+      if (input.week_revision === undefined)
+        throw new OperationError(400, "week_revision_required");
+      if (week.revision !== input.week_revision)
+        throw new OperationError(409, "stale_revision");
+    }
     const plan = selectedTemplate(database, person, day, instant);
     if (!plan.template) throw new OperationError(409, "no_day_type");
     if (!plan.slots.some((slot) => slot.position === input.position))
       throw new OperationError(400, "slot_not_found");
+    let mealQuantity = 0;
     if (input.meal_id !== undefined) {
       const { meal, order } = ownedMeal(database, person.id, input.meal_id);
+      mealQuantity = meal.quantity;
       if (meal.quantity < 1) throw new OperationError(409, "meal_out_of_stock");
-      if (!isDue(order, person, now))
+      // A meal that arrives by the planned day can be planned for it.
+      if (order.delivered_at === null && day < order.delivery_date)
         throw new OperationError(409, "meal_not_due");
     } else {
       if (
@@ -135,15 +150,18 @@ export function planSlot(
       servings: input.food_id === undefined ? null : (input.servings ?? 1),
       updated_at: now,
     };
-    const caveat = () => {
-      if (values.food_id === null || values.servings === null) return {};
+    const caveat = (revision: number | null) => {
+      const week_revision =
+        revision === null ? {} : { week_revision: revision };
+      if (values.food_id === null || values.servings === null)
+        return week_revision;
       const pantry = context.pantry?.foodAvailability(
         person.id,
         values.food_id,
         values.servings,
         instant,
       );
-      return pantry ? { pantry } : {};
+      return pantry ? { ...week_revision, pantry } : week_revision;
     };
     if (
       input.item_id === undefined
@@ -159,8 +177,25 @@ export function planSlot(
     )
       return {
         status: 200,
-        body: { item: itemView(database, current), ...caveat() },
+        body: {
+          item: itemView(database, current),
+          ...caveat(week?.revision ?? null),
+        },
       };
+    // Rows that can no longer be acted on do not count: past days, detached rows, and rows under a template their day no longer selects.
+    if (
+      values.order_meal_id !== null &&
+      listOpenMealPlans(database, {
+        user_id: person.id,
+        order_meal_id: values.order_meal_id,
+        today,
+      }).filter(
+        (row) =>
+          selectedTemplate(database, person, row.day, instant).template?.id ===
+          row.template_id,
+      ).length >= mealQuantity
+    )
+      throw new OperationError(409, "meal_fully_planned");
     const row = current
       ? updatePlannedItem(database, values, {
           ...key,
@@ -172,9 +207,10 @@ export function planSlot(
       if (current) throw new OperationError(409, "stale_revision");
       throw new Error("Planned item insert returned no row");
     }
+    const revision = advanceWeekRevision(database, person.id, day);
     return {
       status: current ? 200 : 201,
-      body: { item: itemView(database, row), ...caveat() },
+      body: { item: itemView(database, row), ...caveat(revision) },
     };
   });
 }

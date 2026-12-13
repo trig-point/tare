@@ -2,7 +2,6 @@ import type { Database } from "better-sqlite3";
 import { z as zod } from "zod";
 import type { Person } from "../auth/middleware.ts";
 import { writeTransaction } from "../db.ts";
-import { localDay } from "../logging/day.ts";
 import {
   defineOperation,
   type OperationContext,
@@ -32,16 +31,20 @@ import { selectSignedOffIntake } from "../queries/select-signed-off-intake.ts";
 import { selectTemplateSlots } from "../queries/select-template-slots.ts";
 import { setDayType } from "../queries/set-day-type.ts";
 import { setDefaultDayType } from "../queries/set-default-day-type.ts";
+import { skipPlannedItemsOffTemplate } from "../queries/skip-planned-items-off-template.ts";
 import { updateDayTemplate } from "../queries/update-day-template.ts";
 import { updateDayType } from "../queries/update-day-type.ts";
 import { updateSlotShare } from "../queries/update-slot-share.ts";
 import { readTarget } from "../target/reader.ts";
+import { resolvePlanDay } from "./future-days.ts";
 import { planSlot, readPlannedItems } from "./items.ts";
 import { selectedTemplate } from "./reader.ts";
 import {
   budgetStatus,
   dayTypeSchema,
   identifier,
+  planDayInput,
+  planDayPath,
   plannedItemSchema,
   planSchema,
   planSlotInput,
@@ -59,6 +62,7 @@ import {
   slotBudgets,
   suggestShares,
 } from "./slots.ts";
+import { advanceWeekRevision, personToday } from "./weeks.ts";
 
 type TargetConfig = Pick<
   OperationContext["config"],
@@ -70,24 +74,29 @@ export function readDayPlan(
   person: Person,
   now: Date,
   config: TargetConfig,
+  requestedDay?: string,
 ) {
-  const day = localDay(
-    now.toISOString(),
-    person.timezone,
-    person.day_start_hour,
-  );
+  const { day, today } = resolvePlanDay(database, person, now, requestedDay);
   const plan = selectedTemplate(database, person, day, now);
   const target = readTarget(database, person, now, config);
   const status = plan.status === "no_day_type" ? plan.status : target.status;
+  // A later day cannot know its activity bonus, so it budgets the base kcal.
+  const dayTarget =
+    target.status === "ready"
+      ? {
+          kcal: day > today ? target.base_kcal : target.kcal,
+          protein_g: target.protein_g,
+        }
+      : null;
   const budgets =
-    status === "ready" && target.status === "ready"
+    status === "ready" && dayTarget
       ? {
           status,
-          target: { kcal: target.kcal, protein_g: target.protein_g },
+          target: dayTarget,
           slots: slotBudgets(
             plan.slots,
             selectLedgerEntries(database, { user_id: person.id, day }),
-            target,
+            dayTarget,
             day,
             now.toISOString(),
             person,
@@ -97,12 +106,13 @@ export function readDayPlan(
   return { ...plan, budgets };
 }
 
-const readPlan = (context: OperationContext) =>
+const readPlan = (context: OperationContext, day?: string) =>
   readDayPlan(
     context.database,
     operationPerson(context),
     context.clock.now(),
     context.config,
+    day,
   );
 
 export function nextSlot(
@@ -346,48 +356,71 @@ export const planOperations = [
     ...write,
     name: "set_day_type",
     path: "/api/plan/day-type",
+    description:
+      "Choose a day's type. On a later day inside a plan week, open planned items under the previous template are skipped and the week's revision advances.",
     input: zod.strictObject({
       day_type_id: identifier,
       day: zod.iso.date().optional(),
     }),
-    output: zod.strictObject({ day: zod.iso.date(), day_type: dayTypeSchema }),
+    output: zod.strictObject({
+      day: zod.iso.date(),
+      day_type: dayTypeSchema,
+      week_revision: identifier.optional(),
+    }),
     handler(input, context) {
       const person = operationPerson(context);
-      const day =
-        input.day ??
-        localDay(
-          context.clock.now().toISOString(),
-          person.timezone,
-          person.day_start_hour,
-        );
-      const day_type = writeTransaction(context.database, () => {
-        const row = owned(
-          selectDayType(context.database, {
+      const now = context.clock.now();
+      const day = input.day ?? personToday(person, now);
+      const { day_type, week_revision } = writeTransaction(
+        context.database,
+        () => {
+          const row = owned(
+            selectDayType(context.database, {
+              user_id: person.id,
+              id: input.day_type_id,
+            }),
+          );
+          setDayType(context.database, {
             user_id: person.id,
-            id: input.day_type_id,
-          }),
-        );
-        setDayType(context.database, {
-          user_id: person.id,
+            day,
+            day_type_id: row.id,
+          });
+          const revision = advanceWeekRevision(
+            context.database,
+            person.id,
+            day,
+          );
+          // The agent replans a changed day, so items left under the old template would only hide.
+          if (revision !== null && day > personToday(person, now))
+            skipPlannedItemsOffTemplate(
+              context.database,
+              { updated_at: now.toISOString() },
+              { user_id: person.id, day, template_id: row.template_id },
+            );
+          return { day_type: row, week_revision: revision };
+        },
+      );
+      return {
+        status: 200,
+        body: {
           day,
-          day_type_id: row.id,
-        });
-        return row;
-      });
-      return { status: 200, body: { day, day_type } };
+          day_type,
+          ...(week_revision === null ? {} : { week_revision }),
+        },
+      };
     },
   }),
   defineOperation({
     ...shared,
     name: "read_day_plan",
     method: "GET",
-    path: "/api/plan/today",
-    input: zod.strictObject({}),
+    path: `/api/plan/today/${planDayPath}`,
+    input: planDayInput,
     output: planSchema,
-    handler(_input, context) {
+    handler(input, context) {
       return {
         status: 200,
-        body: readPlan(context),
+        body: readPlan(context, input.day),
       };
     },
   }),
@@ -399,6 +432,7 @@ export const planOperations = [
     output: zod.strictObject({
       item: plannedItemSchema,
       pantry: availabilitySchema.optional(),
+      week_revision: identifier.optional(),
     }),
     handler: planSlot,
   }),
@@ -428,8 +462,8 @@ export const planOperations = [
     ...shared,
     name: "read_plan",
     method: "GET",
-    path: "/api/plan",
-    input: zod.strictObject({}),
+    path: `/api/plan/${planDayPath}`,
+    input: planDayInput,
     output: planSchema.safeExtend({
       planned_items: zod.array(plannedItemSchema),
       suggested_shares: zod
@@ -441,8 +475,8 @@ export const planOperations = [
         )
         .nullable(),
     }),
-    handler(_input, context) {
-      const plan = readPlan(context);
+    handler(input, context) {
+      const plan = readPlan(context, input.day);
       const person = operationPerson(context);
       const user_id = { user_id: person.id };
       const signedOff = countSignedOffDays(context.database, user_id);

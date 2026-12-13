@@ -1,4 +1,5 @@
 import type { Person } from "../auth/middleware.ts";
+import { localDay } from "../logging/day.ts";
 import type { SelectLedgerEntriesResult } from "../queries/select-ledger-entries.ts";
 import type { SelectTemplateSlotsResult } from "../queries/select-template-slots.ts";
 
@@ -97,7 +98,11 @@ export function slotBudgets(
   now: string,
   person: DayPerson,
 ) {
-  const minute = minuteOfDay(now, person);
+  // Only today's windows can have ended.
+  const minute =
+    localDay(now, person.timezone, person.day_start_hour) === day
+      ? minuteOfDay(now, person)
+      : 0;
   const ordered = slots.toSorted(
     (left, right) => left.start_minute - right.start_minute,
   );
