@@ -11,6 +11,8 @@ export type ApplyOutcome =
 export interface QuestionKind {
   name: string;
   answer: zod.ZodType;
+  /** Only a signed-in person may answer; agent and service tokens get `person_only`. */
+  personOnly?: true;
   apply(
     scope: WriteScope,
     question: SelectQuestionResult,

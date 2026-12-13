@@ -1,3 +1,3 @@
 UPDATE recipes SET name = :name, slot = :slot, containers = :containers,
-  grocy_recipe_id = :grocy_recipe_id, state = 'draft', revision = revision + 1, updated_at = :now
+  grocy_recipe_id = :grocy_recipe_id, state = 'draft', change_note = NULL, revision = revision + 1, updated_at = :now
 WHERE user_id = :user_id AND id = :id AND revision = :revision RETURNING *;

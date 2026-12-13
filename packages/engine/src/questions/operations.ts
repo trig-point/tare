@@ -15,8 +15,7 @@ import { askEntryNutrition } from "./entry-nutrition.ts";
 
 function visibility(context: OperationContext) {
   const actorId = operationPerson(context).id;
-  const browser =
-    context.credential === "session" || context.credential === "access";
+  const browser = isPersonCredential(context);
   return {
     actor_id: actorId,
     actor_is_admin_browser: Number(
@@ -25,6 +24,9 @@ function visibility(context: OperationContext) {
     ),
   };
 }
+
+const isPersonCredential = ({ credential }: OperationContext) =>
+  credential === "session" || credential === "access";
 
 const questionOutput = zod.strictObject({
   id: zod.number().int(),
@@ -105,6 +107,8 @@ export const questionOperations = [
         const kind = kinds?.get(question.kind);
         if (!kind || !kinds)
           throw new OperationError(409, "kind_not_supported");
+        if (kind.personOnly && !isPersonCredential(context))
+          throw new OperationError(403, "person_only");
         const answer = kind.answer.safeParse(input.answer);
         if (!answer.success) throw new OperationError(400, "invalid_answer");
         const outcome = kind.apply(scope, question, answer.data, kinds);
