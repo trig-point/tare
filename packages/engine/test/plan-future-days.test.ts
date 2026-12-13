@@ -173,3 +173,36 @@ test("another person's week is not visible or changed", async (context) => {
   assert.equal(change.body.week_revision, undefined);
   assert.equal(await revisionOf("2026-01-04"), 2);
 });
+
+test("a meal row that can no longer be acted on does not use up the meal", async (context) => {
+  const { admin, database, start, plan, setNow } = await setup(context);
+  await start("2025-12-28");
+  const meal = await orderMeal(
+    database,
+    admin,
+    "2026-01-03",
+    1,
+    "2026-01-03T00:00:00.000Z",
+  );
+  assert.equal((await plan({ position: 0, meal_id: meal })).status, 201);
+  // The day ends with the meal unlogged.
+  setNow("2026-01-04T12:00:00.000Z");
+  assert.equal((await plan({ position: 1, meal_id: meal })).status, 201);
+  // Saving the template detaches its planned items.
+  const { template } = (await call(admin, "GET", "/api/plan")).body;
+  const slots = [
+    { name: "Breakfast", start_minute: 0, end_minute: 600, share: 72 },
+    { name: "Dinner", start_minute: 600, end_minute: 1440, share: 28 },
+  ];
+  const saved = {
+    action: "update",
+    id: template.id,
+    name: "Example day",
+    slots,
+  };
+  assert.equal(
+    (await call(admin, "POST", "/api/plan/templates", saved)).status,
+    200,
+  );
+  assert.equal((await plan({ position: 0, meal_id: meal })).status, 201);
+});

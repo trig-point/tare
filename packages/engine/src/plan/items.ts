@@ -97,7 +97,7 @@ export function planSlot(
     const person = operationPerson(context);
     const instant = context.clock.now();
     const now = instant.toISOString();
-    const { day, week } = resolvePlanDay(database, person, instant, input.day);
+    const { day, today, week } = resolvePlanDay(database, person, instant, input.day);
     if (input.day !== undefined && week) {
       if (input.week_revision === undefined)
         throw new OperationError(400, "week_revision_required");
@@ -177,13 +177,14 @@ export function planSlot(
           ...caveat(week?.revision ?? null),
         },
       };
-    // Replacing this slot's own item frees its place, so it does not count.
+    // Rows on past days or detached from a template can no longer be acted on, so they do not count.
     if (
       values.order_meal_id !== null &&
       (countOpenMealPlans(database, {
         user_id: person.id,
         order_meal_id: values.order_meal_id,
         except_id: current?.id ?? 0,
+        today,
       })?.count ?? 0) >= mealQuantity
     )
       throw new OperationError(409, "meal_fully_planned");
