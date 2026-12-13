@@ -156,7 +156,7 @@ An event entity's state changes each time it fires, so a state trigger on it run
 
 Tare publishes a sensor for each active medication. Its suggested entity ID starts with `sensor.tare_example_medication_`, where `example` is the account slug. Check the first sensor's ID on the device page and use that prefix for the automation. The prefix matches medications added later.
 
-The example below sends a mobile notification when a sensor becomes due or late, changes dose key while due or late, or reports more late doses. Replace `notify.mobile_app_example` with your phone's notification action.
+The example below sends a mobile notification while a sensor is due or late: when it becomes due or late, changes dose key, or reports more late doses. It skips a sensor coming back from `unavailable` or `unknown` so a restart does not repeat a reminder. Replace `notify.mobile_app_example` with your phone's notification action.
 
 ```yaml
 alias: Tare medication reminder
@@ -171,13 +171,13 @@ conditions:
       {% set after = event.new_state %}
       {{ event.entity_id.startswith('sensor.tare_example_medication_')
          and after is not none
-         and (
-           (after.state in ['due', 'late'] and
-            (before is none or before.state != after.state or
-             before.attributes.get('next_dose_key') != after.attributes.get('next_dose_key')))
-           or after.attributes.get('late_count', 0) >
-              (before.attributes.get('late_count', 0) if before else 0)
-         ) }}
+         and after.state in ['due', 'late']
+         and (before is none or (
+           before.state not in ['unavailable', 'unknown'] and
+           (before.state != after.state or
+            before.attributes.get('next_dose_key') != after.attributes.get('next_dose_key') or
+            after.attributes.get('late_count', 0) > before.attributes.get('late_count', 0))
+         )) }}
 actions:
   - variables:
       dose_key: "{{ trigger.event.data.new_state.attributes.get('next_dose_key') }}"
