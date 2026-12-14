@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import type { Database } from "better-sqlite3";
 import { createOrderWindowCloseJob } from "../src/plan/order-window-close.ts";
 import { test } from "./support/hang-ceiling.ts";
-import { groceryCart, lunchCart, withIntents } from "./support/plan-orders.ts";
+import {
+  groceryCart,
+  lunchCart,
+  memberLunch,
+  withIntents,
+} from "./support/plan-orders.ts";
 
 const claimId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
@@ -22,7 +27,7 @@ const openQuestion = (database: Database, userId: number, intentId: number) =>
 const questionStatus = (database: Database, id: number) =>
   database.prepare("SELECT status FROM questions WHERE id = ?").pluck().get(id);
 
-/** The job on a clock the test steps, as the setup's own clock is not exposed. */
+/** The job on a clock the test steps, because the setup's clock is not exposed. */
 function closeJob(setup: Awaited<ReturnType<typeof withIntents>>) {
   let current = new Date("2026-01-01T00:00:10.000Z");
   const job = createOrderWindowCloseJob({
@@ -76,4 +81,66 @@ test("once the window closes the job cancels an approved lunch and supersedes it
   assert.equal(stateOf(database, groceryId), "placing");
   assert.equal(await run("2026-01-06T11:30:00.000Z"), "order_windows_closed:1");
   assert.equal(stateOf(database, groceryId), "uncertain");
+});
+
+test("one person's close never moves another's, each judged in their own timezone", async (context) => {
+  const setup = await withIntents(context);
+  const { database, lunchId } = setup;
+  const memberId = await memberLunch(setup, "America/New_York");
+  const run = closeJob(setup);
+  const states = () => [
+    stateOf(database, lunchId),
+    stateOf(database, memberId),
+  ];
+
+  // 11:30 UTC is past the admin's window and 6:30 AM for the member.
+  assert.equal(await run("2026-01-05T11:30:00.000Z"), "order_windows_closed:1");
+  assert.deepEqual(states(), ["cancelled", "approved"]);
+  assert.equal(await run("2026-01-05T16:29:59.999Z"), "order_windows_closed:0");
+  assert.equal(await run("2026-01-05T16:30:00.000Z"), "order_windows_closed:1");
+  assert.deepEqual(states(), ["cancelled", "cancelled"]);
+});
+
+test("a cancel of an unapproved intent in a submitted week leaves the week's state and revision", async (context) => {
+  const setup = await withIntents(context);
+  const { database, lunchId } = setup;
+  database.exec("UPDATE plan_order_intents SET state = 'unapproved'");
+  database.exec("UPDATE plan_weeks SET state = 'submitted'");
+  const week = () =>
+    database.prepare("SELECT state, revision FROM plan_weeks").all();
+  const before = week();
+  assert.equal(
+    await closeJob(setup)("2026-01-05T11:30:00.000Z"),
+    "order_windows_closed:1",
+  );
+  assert.equal(stateOf(database, lunchId), "cancelled");
+  assert.deepEqual(week(), before);
+});
+
+test("a window that no longer maps closes with its plan day, and one bad intent does not stop the rest", async (context) => {
+  const setup = await withIntents(context);
+  const { database, admin, lunchId, groceryId } = setup;
+  // 05:00 to 07:00 crosses the 06:00 day start, so it has no instants.
+  database
+    .prepare("UPDATE users SET day_start_hour = 6 WHERE id = ?")
+    .run(admin.user.id);
+  database
+    .prepare(
+      "UPDATE plan_order_intents SET start_minute = 300, end_minute = 420 WHERE id = ?",
+    )
+    .run(lunchId);
+  const run = closeJob(setup);
+  assert.equal(await run("2026-01-06T05:59:00.000Z"), "order_windows_closed:0");
+  assert.equal(stateOf(database, lunchId), "approved");
+
+  // A placing intent with no claim cannot be judged.
+  database
+    .prepare("UPDATE plan_order_intents SET state = 'placing' WHERE id = ?")
+    .run(groceryId);
+  await assert.rejects(
+    run("2026-01-06T06:00:00.000Z"),
+    /Order window close failed/,
+  );
+  assert.equal(stateOf(database, lunchId), "cancelled");
+  assert.equal(stateOf(database, groceryId), "placing");
 });

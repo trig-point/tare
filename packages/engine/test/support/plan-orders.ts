@@ -178,3 +178,41 @@ export const groceryCart = (overrides: Record<string, unknown> = {}) => ({
   restaurant_variant: null,
   ...overrides,
 });
+
+/**
+ * An approved lunch intent for the other person on the same day, in their timezone. Run it
+ * straight after `withIntents`, while the browser steps still work.
+ */
+export async function memberLunch(
+  { database, member }: Awaited<ReturnType<typeof withIntents>>,
+  timezone = "UTC",
+) {
+  database
+    .prepare("UPDATE users SET timezone = ? WHERE id = ?")
+    .run(timezone, member.user.id);
+  await call(member, "POST", "/api/plan/settings", {
+    payers: [workPayer],
+    overage_cap_cents: 400,
+  });
+  const started = await call(member, "POST", "/api/plan/weeks", {});
+  const set = await call(member, "POST", "/api/plan/weeks/day", {
+    day,
+    revision: started.body.week.revision,
+    budget_use: "lunch",
+    payer: "Work",
+    window: { start: "10:00", end: "11:30" },
+    estimate_cents: 2000,
+  });
+  const lunch = await call(member, "POST", "/api/plan/orders", {
+    day,
+    revision: set.body.week.revision,
+    purpose: "lunch",
+  });
+  assert.equal(lunch.status, 201);
+  database
+    .prepare(
+      "UPDATE plan_order_intents SET state = 'approved' WHERE user_id = ?",
+    )
+    .run(member.user.id);
+  return lunch.body.intent.id as number;
+}

@@ -2,7 +2,10 @@ import type { Database } from "better-sqlite3";
 import type { Person } from "../auth/middleware.ts";
 import { OperationError } from "../operations/registry.ts";
 import { selectClaimByMutation } from "../queries/plan-orders/select-claim-by-mutation.ts";
+import { selectClaimByResolveMutation } from "../queries/plan-orders/select-claim-by-resolve-mutation.ts";
+import { selectLatestClaim } from "../queries/plan-orders/select-latest-claim.ts";
 import { selectOrderCart } from "../queries/plan-orders/select-order-cart.ts";
+import { setClaimResolution } from "../queries/plan-orders/set-claim-resolution.ts";
 import { setClaimResult } from "../queries/plan-orders/set-claim-result.ts";
 import { cartAllowance, outOfPocket, remainingOnDay } from "./order-budget.ts";
 import {
@@ -12,8 +15,17 @@ import {
   intentPayer,
   reportCart,
 } from "./order-carts.ts";
-import { type ClaimView, claimView, requireIntent } from "./order-claims.ts";
-import { type IntentState, moveIntent } from "./order-lifecycle.ts";
+import {
+  type ClaimRow,
+  type ClaimView,
+  claimView,
+  requireIntent,
+} from "./order-claims.ts";
+import {
+  type IntentState,
+  moveIntent,
+  type Resolution,
+} from "./order-lifecycle.ts";
 import { storedPlanSettings } from "./weeks.ts";
 
 export type DriverResult =
@@ -184,4 +196,87 @@ export function reportResult(
     "report_cart_changed",
   );
   return outcome(true, report.reason);
+}
+
+const resolutionMoves = {
+  placed: { event: "resolve_placed", to: "placed" },
+  not_placed: { event: "resolve_not_placed", to: "failed" },
+  abandoned: { event: "resolve_abandoned", to: "cancelled" },
+} as const;
+
+export interface ResolveOutcome {
+  intent_id: number;
+  state: IntentState;
+  claim: ClaimView;
+}
+
+/**
+ * Resolves an `uncertain` intent from the person's word, never touching the driver's result.
+ * The mutation id is null for the answer path, which has none. A replay with the same id and the
+ * same outcome returns the stored resolution. Callers hold the write transaction.
+ */
+export function resolveUncertain(
+  database: Database,
+  userId: number,
+  input: {
+    intent_id: number;
+    mutation_id: string | null;
+    outcome: Resolution;
+    total_cents: number | null;
+    answeringQuestionId?: number | null;
+  },
+  now: Date,
+): ResolveOutcome {
+  const view = (claim: ClaimRow): ResolveOutcome => ({
+    intent_id: input.intent_id,
+    state: requireIntent(database, userId, input.intent_id)
+      .state as IntentState,
+    claim: claimView(database, userId, claim, now),
+  });
+  if (input.mutation_id !== null) {
+    const [replayed] = selectClaimByResolveMutation(database, {
+      user_id: userId,
+      resolve_mutation_id: input.mutation_id,
+    });
+    if (replayed) {
+      if (
+        replayed.intent_id !== input.intent_id ||
+        replayed.resolution !== input.outcome ||
+        replayed.resolved_total_cents !== input.total_cents
+      )
+        throw new OperationError(409, "mutation_conflict");
+      return view(replayed);
+    }
+  }
+  const intent = requireIntent(database, userId, input.intent_id);
+  const move = resolutionMoves[input.outcome];
+  const at = now.toISOString();
+  moveIntent(database, intent, {
+    event: move.event,
+    to: move.to,
+    at,
+    answeringQuestionId: input.answeringQuestionId,
+  });
+  const claim = selectLatestClaim(database, {
+    user_id: userId,
+    intent_id: intent.id,
+  });
+  if (!claim) throw new Error("Uncertain intent has no claim");
+  const stored = setClaimResolution(
+    database,
+    {
+      resolution: input.outcome,
+      resolved_total_cents: input.total_cents,
+      resolved_at: at,
+      resolve_mutation_id: input.mutation_id,
+    },
+    { user_id: userId, id: claim.id },
+  );
+  if (stored.changes !== 1) throw new OperationError(409, "mutation_conflict");
+  const resolved = selectLatestClaim(database, {
+    user_id: userId,
+    intent_id: intent.id,
+  });
+  if (!resolved) throw new Error("Claim is missing");
+  return view(resolved);
 }
