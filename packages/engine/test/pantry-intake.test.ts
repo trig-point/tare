@@ -191,3 +191,41 @@ test("meal actions consume planned grocery food only and replay the current stoc
   assert.equal("stock" in eaten.body, false);
   assert.equal(count(), 2);
 });
+
+test("log_food and log_regular_meal refuse a prep batch client id and write nothing", async (context) => {
+  const harness = await setup(context);
+  const { admin, database, send, count } = harness;
+  const food = harness.addFood(admin.user.id);
+  harness.bindAll();
+  const refused = { status: 400, body: { error: { code: "invalid_request" } } };
+  assert.deepEqual(
+    await send(admin, "/api/intake", {
+      client_id: "prep-batch:1:0",
+      food_id: food,
+      servings: 1,
+    }),
+    refused,
+  );
+  const { body: saved } = await send(admin, "/api/regular-meals", {
+    action: "create",
+    name: "Synthetic bowl",
+    kcal: 500,
+    protein_g: 30,
+    baseline: "estimate",
+  });
+  assert.deepEqual(
+    await send(admin, "/api/regular-meals/log", {
+      id: saved.meal.id,
+      client_id: "prep-batch:1:1",
+      eaten_at: "2026-01-01T00:00:00.000Z",
+    }),
+    refused,
+  );
+  assert.deepEqual(
+    [
+      database.prepare("SELECT count(*) FROM intake_entries").pluck().get(),
+      count(),
+    ],
+    [0, 0],
+  );
+});

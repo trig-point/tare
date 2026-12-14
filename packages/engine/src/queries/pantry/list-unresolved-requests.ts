@@ -22,6 +22,7 @@ export type ListUnresolvedRequestsResult = {
   uncertain_since: string | null;
   updated_at: string | null;
   resolved_at: string | null;
+  prep_batch_id: number | null;
 };
 
 export function listUnresolvedRequests(
@@ -59,6 +60,7 @@ function mapArrayToListUnresolvedRequestsResult(data: any) {
     uncertain_since: data[18],
     updated_at: data[19],
     resolved_at: data[20],
+    prep_batch_id: data[21],
   };
   return result;
 }

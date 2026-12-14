@@ -8,7 +8,11 @@ import type { Person } from "../auth/middleware.ts";
 import { scopeDatabase, type WriteScope } from "../db.ts";
 import { attachFoodBarcode } from "../foods/barcodes.ts";
 import { OperationError } from "../operations/registry.ts";
-import type { PantryStock, StockOutcome } from "../pantry/requests.ts";
+import {
+  type PantryStock,
+  prepBatchPrefix,
+  type StockOutcome,
+} from "../pantry/requests.ts";
 import { selectedTemplate } from "../plan/reader.ts";
 import { assignSlot, minuteOfDay } from "../plan/slots.ts";
 import { insertIntakeEntry } from "../queries/insert-intake-entry.ts";
@@ -336,6 +340,9 @@ function writeIntake(
     client_id: input.client_id,
   });
   if (replay) return { entry: replay, created: false };
+  // Batch requests own this prefix, so no intake can hold a batch input's key.
+  if (input.client_id.startsWith(prepBatchPrefix))
+    throw new OperationError(400, "invalid_request");
   if (
     input.client_id.startsWith(mealPartPrefix) &&
     !mealPartFood &&
