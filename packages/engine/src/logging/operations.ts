@@ -6,6 +6,7 @@ import {
   operationPerson,
   operationStock,
 } from "../operations/registry.ts";
+import { returnEatenMeal } from "../orders/eat.ts";
 import { stockResult, stockView } from "../pantry/stock-view.ts";
 import { deleteIntake } from "../queries/delete-intake.ts";
 import { deleteWeight } from "../queries/delete-weight.ts";
@@ -372,6 +373,7 @@ const removeIntake = defineOperation({
       );
       // The delete trigger cancels or detaches the request; report its state afterwards.
       deleteIntake(context.database, owner);
+      returnEatenMeal(scope, person, stored, context.clock.now().toISOString());
       return {
         deleted: true as const,
         id: stored.id,

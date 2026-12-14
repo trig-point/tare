@@ -4,15 +4,20 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { ApiError } from "./api.ts";
 import {
   advisory,
+  answerNotice,
   answerQuestion,
+  answerSuperseded,
   approveAnswer,
   blankLabel,
+  dollarsText,
+  dollarsToCents,
   forgetApproval,
   type LabelValues,
   labelAnswer,
   lateTargetIsNew,
   lunchHint,
-  lunchNotice,
+  orderChoices,
+  orderView,
   type Question,
   questionDetails,
   questionsKey,
@@ -66,6 +71,9 @@ const kindLabels: Record<string, string> = {
   approve_week: "Week plan",
   recipe_joined: "New recipe",
   order_lunch_today: "Lunch order",
+  confirm_order: "Confirm order",
+  order_over_limit: "Over limit",
+  order_uncertain: "Order check",
 };
 const kindLabel = (question: Question) =>
   kindLabels[question.kind] ?? "Question";
@@ -349,8 +357,13 @@ function useAnswer(
     },
     // Someone else may have answered, or the save landed and its reply was lost.
     onError: (error) => {
-      const notice = lunchNotice(question, error);
+      const notice = answerNotice(question, error);
       if (notice) onNotice?.(notice);
+      // The answer closed this question, so its buttons must not stay live while the refetch runs.
+      if (answerSuperseded(question, error))
+        client.setQueryData<Question[]>(questionsKey(person), (list) =>
+          list?.filter(({ id }) => id !== question.id),
+        );
       if (!(error instanceof ApiError && error.status === 400))
         void refreshAnswered(
           client,
@@ -449,6 +462,10 @@ function QuestionForm({
             answer={answer}
           />
         </>
+      ) : question.kind === "confirm_order" ||
+        question.kind === "order_over_limit" ||
+        question.kind === "order_uncertain" ? (
+        <OrderForm question={question} answer={answer} disabled={disabled} />
       ) : advisory(question) ? (
         <Choices
           disabled={disabled}
@@ -459,7 +476,7 @@ function QuestionForm({
         <p className="question-hint">Answer this one with your agent.</p>
       )}
       {!online && <p className="question-hint">Answers need a connection.</p>}
-      {answer.isError && !lunchNotice(question, answer.error) && (
+      {answer.isError && !answerNotice(question, answer.error) && (
         <p role="alert">
           {answer.error instanceof ApiError &&
           answer.error.code === "scale_day_unknown"
@@ -469,6 +486,85 @@ function QuestionForm({
               : "Couldn’t save answer"}
         </p>
       )}
+    </>
+  );
+}
+
+function OrderForm({
+  question,
+  answer,
+  disabled,
+}: {
+  question: Question;
+  answer: Answer;
+  disabled: boolean;
+}) {
+  const view = orderView(question);
+  // Only a total the driver reported is prefilled; the cart total shows as the placeholder estimate.
+  const [total, setTotal] = useState(
+    view?.placedCents == null ? "" : dollarsText(view.placedCents),
+  );
+  const id = `question-${question.id}-total`;
+  const placed = dollarsToCents(total);
+  return (
+    <>
+      {view ? (
+        <>
+          <ul className="question-details">
+            {view.lines.map((line, index) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: lines are plain text and can repeat
+              <li key={index}>{line}</li>
+            ))}
+          </ul>
+          {view.facts.map((fact) => (
+            <p key={fact} className="question-hint">
+              {fact}
+            </p>
+          ))}
+        </>
+      ) : (
+        <p className="question-hint">Reload to see the cart.</p>
+      )}
+      {question.kind === "order_uncertain" && (
+        <form
+          className="question-form"
+          data-slot="form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (placed !== null)
+              answer.mutate({ action: "placed", total_cents: placed });
+          }}
+        >
+          <fieldset disabled={disabled} className="question-fields">
+            <div className="span">
+              <label htmlFor={id}>
+                Placed total <span>($)</span>
+              </label>
+              <Input
+                id={id}
+                inputMode="decimal"
+                className="numeric"
+                value={total}
+                placeholder={view ? dollarsText(view.totalCents) : ""}
+                onChange={(event) => setTotal(event.target.value)}
+              />
+            </div>
+            <Button
+              type="submit"
+              size="lg"
+              className="span w-full active:scale-[0.98]"
+              disabled={placed === null}
+            >
+              Placed
+            </Button>
+          </fieldset>
+        </form>
+      )}
+      <Choices
+        disabled={disabled}
+        choices={orderChoices(question)}
+        answer={answer}
+      />
     </>
   );
 }
