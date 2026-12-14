@@ -119,12 +119,14 @@ export function QuestionList({
   const [sheet, setSheet] = useState({ open: false, start: 0, round: 0 });
   // Kept here because a closed question leaves the deck before its notice can show.
   const [notice, setNotice] = useState<string | null>(null);
+  const autoOpened = useRef(false);
   const openSheet = (start: number) => {
+    // A person's own tap wins over the automatic open still waiting on a refetch.
+    autoOpened.current = true;
     setNotice(null);
     setSheet((current) => ({ open: true, start, round: current.round + 1 }));
   };
   const closeSheet = () => setSheet((current) => ({ ...current, open: false }));
-  const autoOpened = useRef(false);
   const first = questions?.[0];
   useEffect(() => {
     // A cached list can predate the requested question, so wait for the refetch.
