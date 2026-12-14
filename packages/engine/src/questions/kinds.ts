@@ -2,11 +2,12 @@ import type { Database } from "better-sqlite3";
 import { z as zod } from "zod";
 import type { WriteScope } from "../db.ts";
 import { OperationError } from "../operations/registry.ts";
+import type { WeekApproval } from "../plan/approval.ts";
 import { insertQuestion } from "../queries/insert-question.ts";
 import type { SelectQuestionResult } from "../queries/select-question.ts";
 
 export type ApplyOutcome =
-  | { status: "applied"; weight_logged?: boolean }
+  | { status: "applied"; weight_logged?: boolean; approval?: WeekApproval }
   | { status: "superseded" };
 export interface QuestionKind {
   name: string;
@@ -19,6 +20,12 @@ export interface QuestionKind {
     answer: unknown,
     questionKinds: ReadonlyMap<string, QuestionKind>,
   ): ApplyOutcome;
+  /** Opt in to replay an answered question: return the stored outcome when this answer repeats the first one, else null. */
+  replay?(
+    scope: WriteScope,
+    question: SelectQuestionResult,
+    answer: unknown,
+  ): ApplyOutcome | null;
 }
 
 export function createQuestion(

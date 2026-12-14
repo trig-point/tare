@@ -143,3 +143,13 @@ export function returnToApproved(
     { user_id: intent.user_id, id: intent.id },
   );
 }
+
+/** Callers hold the write transaction and record the intent as covered by the week's approval. */
+export function approveIntent(database: Database, intent: StoredIntentState) {
+  assertTransition(intent.state, "week_approval", "approved");
+  setOrderIntentState(
+    database,
+    { state: "approved", changed_after_approval: 0, cancelled_at: null },
+    { user_id: intent.user_id, id: intent.id },
+  );
+}

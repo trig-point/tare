@@ -7,6 +7,12 @@ import { mcpSession } from "./auth-support.ts";
 import { test } from "./support/hang-ceiling.ts";
 import { createPantryService, grocy, json } from "./support/pantry-fake.ts";
 import { prepare, setup } from "./support/prep-batch.ts";
+import {
+  assertReturnedToDraft,
+  questionRow,
+  seedSubmitted,
+  weekRow,
+} from "./support/week-approval.ts";
 
 const refused = (status: number, code: string) => ({
   status,
@@ -344,4 +350,16 @@ test("a gram input is queued from its stored servings, never converted again", a
       .all(),
     [{ quantity: gram.servings * 0.5, reference_kind: "source_food" }],
   );
+});
+
+test("a batch returns a submitted week to draft, and a replay leaves it submitted", async (context) => {
+  const { admin, database, batch } = await setup(context);
+  const mutation_id = crypto.randomUUID();
+  const first = seedSubmitted(database, admin.user.id, "2026-01-04");
+  assert.equal((await batch({ mutation_id, week_revision: 1 })).status, 201);
+  await assertReturnedToDraft(database, admin, first);
+  const second = seedSubmitted(database, admin.user.id, "2026-01-04");
+  assert.equal((await batch({ mutation_id, week_revision: 1 })).status, 200);
+  assert.equal(weekRow(database, second.weekId).state, "submitted");
+  assert.equal(questionRow(database, second.questionId).status, "open");
 });

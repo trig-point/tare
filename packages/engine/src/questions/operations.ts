@@ -94,6 +94,13 @@ export const questionOperations = [
       id: zod.number().int(),
       status: zod.literal("answered"),
       weight_logged: zod.boolean().optional(),
+      approval: zod
+        .strictObject({
+          id: zod.number().int(),
+          revision: zod.number().int(),
+          covered_intent_ids: zod.array(zod.number().int()),
+        })
+        .optional(),
     }),
     handler(input, context) {
       const { database, clock } = context;
@@ -101,10 +108,16 @@ export const questionOperations = [
         const actor = visibility(context);
         const question = selectQuestion(database, { ...actor, id: input.id });
         if (!question) throw new OperationError(404, "not_found");
-        if (question.status === "answered")
-          throw new OperationError(409, "already_answered");
         const kinds = context.questionKinds;
         const kind = kinds?.get(question.kind);
+        if (question.status === "answered") {
+          if (!kind?.replay) throw new OperationError(409, "already_answered");
+          if (kind.personOnly && !isPersonCredential(context))
+            throw new OperationError(403, "person_only");
+          const replayed = kind.replay(scope, question, input.answer);
+          if (!replayed) throw new OperationError(409, "already_answered");
+          return { outcome: replayed, id: question.id };
+        }
         if (!kind || !kinds)
           throw new OperationError(409, "kind_not_supported");
         if (kind.personOnly && !isPersonCredential(context))
@@ -133,6 +146,9 @@ export const questionOperations = [
           ...(result.outcome.weight_logged === undefined
             ? {}
             : { weight_logged: result.outcome.weight_logged }),
+          ...(result.outcome.approval === undefined
+            ? {}
+            : { approval: result.outcome.approval }),
         },
       };
     },
