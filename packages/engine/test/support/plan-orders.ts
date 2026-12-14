@@ -168,3 +168,13 @@ export async function withIntents(context: Parameters<typeof twoUsers>[0]) {
     agent,
   };
 }
+
+export const groceryCart = (overrides: Record<string, unknown> = {}) => ({
+  items: [{ name: "Rice", quantity: "1", price_cents: 900 }],
+  subtotal_cents: 900,
+  tip_cents: 0,
+  total_cents: 900,
+  restaurant_item_id: null,
+  restaurant_variant: null,
+  ...overrides,
+});

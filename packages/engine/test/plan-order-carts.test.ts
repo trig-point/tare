@@ -6,6 +6,7 @@ import { windowOpenNow } from "../src/plan/order-window.ts";
 import { test } from "./support/hang-ceiling.ts";
 import {
   day,
+  groceryCart,
   lunchCart,
   rowCount,
   withIntents,
@@ -53,16 +54,6 @@ test("a lunch cart report is refused before its window and then leaves the inten
   });
   assert.equal(repeated.state, "awaiting_confirm");
   assert.equal(rowCount(database, "plan_order_carts"), 1);
-});
-
-const groceryCart = (overrides: Record<string, unknown> = {}) => ({
-  items: [{ name: "Rice", quantity: "1", price_cents: 900 }],
-  subtotal_cents: 900,
-  tip_cents: 0,
-  total_cents: 900,
-  restaurant_item_id: null,
-  restaurant_variant: null,
-  ...overrides,
 });
 
 test("a different cart after the first was cleared still needs a new answer", async (context) => {
@@ -318,19 +309,20 @@ function seedRestaurantItem(
   database: Database,
   userId: number,
   variants = [""],
+  key = "1",
 ) {
   const restaurant = database
     .prepare(
       "INSERT INTO restaurants (user_id, source, source_id, name) VALUES (?, 'example', ?, 'Example Grill') RETURNING id",
     )
     .pluck()
-    .get(userId, `r${userId}`);
+    .get(userId, `r${userId}-${key}`);
   const item = database
     .prepare(
-      "INSERT INTO restaurant_items (user_id, restaurant_id, source_id, name, first_seen, last_seen) VALUES (?, ?, 'i1', 'Chicken bowl', ?, ?) RETURNING id",
+      "INSERT INTO restaurant_items (user_id, restaurant_id, source_id, name, first_seen, last_seen) VALUES (?, ?, ?, 'Chicken bowl', ?, ?) RETURNING id",
     )
     .pluck()
-    .get(userId, restaurant, at, at) as number;
+    .get(userId, restaurant, `i${key}`, at, at) as number;
   for (const variant of variants)
     database
       .prepare(
@@ -477,6 +469,45 @@ test("a catalog item with no variant row takes its empty variant, and a named va
       .prepare("SELECT variant FROM restaurant_item_variants WHERE item_id = ?")
       .all(bare),
     [{ variant: "" }],
+  );
+});
+
+test("an item or variant marked gone is refused as not found and no empty variant is inserted for a gone item", async (context) => {
+  const { database, admin, setNow, agent, lunchId } =
+    await withIntents(context);
+  const named = seedRestaurantItem(database, admin.user.id, ["", "Large"]);
+  const bare = seedRestaurantItem(database, admin.user.id, [], "2");
+  setNow("2026-01-05T10:30:00.000Z");
+  const reference = (item: number, variant: string) =>
+    agent("report_order_cart", {
+      intent_id: lunchId,
+      ...lunchCart({ restaurant_item_id: item, restaurant_variant: variant }),
+    });
+  const gone = "2026-01-01T00:00:00.000Z";
+  database
+    .prepare(
+      "UPDATE restaurant_item_variants SET gone_at = ? WHERE variant = 'Large'",
+    )
+    .run(gone);
+  assert.deepEqual(await reference(named, "Large"), {
+    error: "restaurant_item_not_found",
+  });
+  database
+    .prepare("UPDATE restaurant_items SET gone_at = ? WHERE id IN (?, ?)")
+    .run(gone, named, bare);
+  for (const [item, variant] of [
+    [named, ""],
+    [bare, ""],
+  ] as const)
+    assert.deepEqual(await reference(item, variant), {
+      error: "restaurant_item_not_found",
+    });
+  assert.equal(rowCount(database, "plan_order_carts"), 0);
+  assert.deepEqual(
+    database
+      .prepare("SELECT item_id FROM restaurant_item_variants WHERE item_id = ?")
+      .all(bare),
+    [],
   );
 });
 
