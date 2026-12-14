@@ -1,6 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { z } from "zod";
-import { api } from "./api.ts";
+import { ApiError, api } from "./api.ts";
 import { dayName } from "./goals-api.ts";
 import { clientId } from "./outbox-store.ts";
 import { planKey } from "./plan-api.ts";
@@ -99,6 +99,32 @@ export function weekRange(question: Question) {
     Date.parse(`${parsed.data}T12:00:00Z`) + 6 * 86_400_000,
   );
   return `${dayName(parsed.data)} to ${dayName(last.toISOString().slice(0, 10))}`;
+}
+
+const lunchExtras = z.object({
+  window_start: z.string(),
+  window_end: z.string(),
+  estimate_cents: z.number().int().nonnegative(),
+  payer: z.string(),
+});
+
+/** The window, estimate and payer an order_lunch_today question was raised for, or null when the extras are unusable. */
+export function lunchHint(question: Question) {
+  const parsed = lunchExtras.safeParse(question.answer_schema);
+  if (!parsed.success) return null;
+  const { window_start, window_end, estimate_cents, payer } = parsed.data;
+  return `${window_start} to ${window_end}, about $${(estimate_cents / 100).toFixed(2)}, ${payer}`;
+}
+
+/** Shown on the screen after a lunch answer, because the question leaves the deck once it closes. */
+export function lunchNotice(question: Question, error: unknown) {
+  if (question.kind !== "order_lunch_today" || !(error instanceof ApiError))
+    return null;
+  if (error.status === 409 && error.code === "order_superseded")
+    return "Plan kept";
+  if (error.status === 409 && error.code === "already_answered")
+    return "Question closed";
+  return null;
 }
 
 // The engine puts a recipe's slot, inputs and per-container nutrition here.

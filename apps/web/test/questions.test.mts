@@ -13,6 +13,7 @@ import {
   weekStart,
 } from "../../../packages/engine/test/support/submit-week.ts";
 import { twoUsers } from "../../../packages/engine/test/support/two-users.ts";
+import { ApiError } from "../src/api.ts";
 import { findFood } from "../src/food-api.ts";
 import { dayName } from "../src/goals-api.ts";
 import {
@@ -21,6 +22,7 @@ import {
   blankLabel,
   forgetApproval,
   labelAnswer,
+  lunchNotice,
   readQuestions,
 } from "../src/questions-api.ts";
 import { test } from "./support.mts";
@@ -216,4 +218,59 @@ test("a week approval shows its dates, keeps one id until answered, and answers 
     setup.database.prepare("SELECT state FROM plan_weeks").pluck().get(),
     "approved",
   );
+});
+
+test("a lunch question shows its hint, Yes and No, and a notice for a closed answer", () => {
+  const lunch = question(1, "order_lunch_today", {
+    window_start: "10:00",
+    window_end: "11:30",
+    estimate_cents: 2000,
+    payer: "Work",
+  });
+  const markup = deck([lunch], 1);
+  assert.match(markup, />Lunch order</);
+  assert.match(markup, />10:00 to 11:30, about \$20\.00, Work</);
+  assert.deepEqual(markup.match(/>(Yes|No)</g), [">Yes<", ">No<"]);
+  const bare = deck(
+    [question(2, "order_lunch_today", { window_start: 10 })],
+    2,
+  );
+  assert.match(bare, />No</);
+  assert.doesNotMatch(bare, /question-hint/);
+  assert.equal(
+    lunchNotice(lunch, new ApiError(409, "order_superseded")),
+    "Plan kept",
+  );
+  assert.equal(
+    lunchNotice(lunch, new ApiError(409, "already_answered")),
+    "Question closed",
+  );
+  assert.equal(lunchNotice(lunch, new ApiError(500)), null);
+  assert.equal(
+    lunchNotice(
+      question(3, "approve_week"),
+      new ApiError(409, "order_superseded"),
+    ),
+    null,
+  );
+});
+
+test("a lunch notice renders inside the open sheet, also after the card has left", () => {
+  const lunch = question(1, "order_lunch_today", {});
+  const sheet = (questions: ReturnType<typeof question>[]) =>
+    withClient(
+      createElement(QuestionDeck, {
+        person: 1,
+        questions,
+        online: true,
+        start: 1,
+        notice: "Plan kept",
+        onClose: () => {},
+      }),
+    );
+  assert.match(sheet([lunch]), />Plan kept</);
+  const gone = sheet([]);
+  assert.match(gone, />All caught up</);
+  assert.match(gone, />Plan kept</);
+  assert.doesNotMatch(deck([lunch], 1), /Plan kept/);
 });

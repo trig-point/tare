@@ -11,6 +11,8 @@ import {
   type LabelValues,
   labelAnswer,
   lateTargetIsNew,
+  lunchHint,
+  lunchNotice,
   type Question,
   questionDetails,
   questionsKey,
@@ -63,6 +65,7 @@ const kindLabels: Record<string, string> = {
   recipe_draft: "Recipe draft",
   approve_week: "Week plan",
   recipe_joined: "New recipe",
+  order_lunch_today: "Lunch order",
 };
 const kindLabel = (question: Question) =>
   kindLabels[question.kind] ?? "Question";
@@ -80,14 +83,19 @@ export function QuestionList({
 }) {
   // The deck stays mounted while closed so the sheet keeps its content as it slides out.
   const [sheet, setSheet] = useState({ open: false, start: 0, round: 0 });
-  const openSheet = (start: number) =>
+  // Kept here because a closed question leaves the deck before its notice can show.
+  const [notice, setNotice] = useState<string | null>(null);
+  const openSheet = (start: number) => {
+    setNotice(null);
     setSheet((current) => ({ open: true, start, round: current.round + 1 }));
+  };
   const closeSheet = () => setSheet((current) => ({ ...current, open: false }));
   const autoOpened = useRef(false);
   const first = questions?.[0];
   useEffect(() => {
     if (first && !autoOpened.current) {
       autoOpened.current = true;
+      setNotice(null);
       setSheet((current) => ({
         open: true,
         start: first.id,
@@ -111,6 +119,7 @@ export function QuestionList({
         </p>
       </div>
       {failed && <p role="alert">Couldn’t load questions</p>}
+      {notice && !sheet.open && <Notice text={notice} />}
       {questions && questions.length > 0 && (
         <>
           <Button
@@ -174,6 +183,8 @@ export function QuestionList({
               questions={questions}
               online={online}
               start={sheet.start}
+              notice={notice}
+              onNotice={setNotice}
               onClose={closeSheet}
             />
           )}
@@ -208,17 +219,30 @@ export function startRound(open: number[], start: number) {
   return [...open.slice(index), ...open.slice(0, index)];
 }
 
+/** Shown inside the sheet while it is open, since the page behind it is hidden from view and screen readers. */
+function Notice({ text }: { text: string }) {
+  return (
+    <p className="questions-note" aria-live="polite">
+      {text}
+    </p>
+  );
+}
+
 export function QuestionDeck({
   person,
   questions,
   online,
   start,
+  notice,
+  onNotice,
   onClose,
 }: {
   person: number;
   questions: Question[];
   online: boolean;
   start: number;
+  notice?: string | null;
+  onNotice?: (notice: string | null) => void;
   onClose: () => void;
 }) {
   const ids = questions.map(({ id }) => id);
@@ -240,6 +264,7 @@ export function QuestionDeck({
     const left = questions.length;
     return (
       <div className="question-done">
+        {notice && <Notice text={notice} />}
         <p>{left > 0 ? `${left} skipped` : "All caught up"}</p>
         <div className="question-done-actions">
           {left > 0 && (
@@ -264,6 +289,7 @@ export function QuestionDeck({
   }
   return (
     <div className="question-deck">
+      {notice && <Notice text={notice} />}
       <div className="question-progress">
         <span className="numeric" aria-live="polite">
           {position + 1} of {order.length}
@@ -282,6 +308,7 @@ export function QuestionDeck({
           question={question}
           online={online}
           onAnswered={answeredIn(pass.current, position)}
+          onNotice={onNotice}
         />
       </article>
       <div className="question-footer">
@@ -297,10 +324,16 @@ export function QuestionDeck({
   );
 }
 
-function useAnswer(person: number, question: Question, onAnswered: () => void) {
+function useAnswer(
+  person: number,
+  question: Question,
+  onAnswered: () => void,
+  onNotice?: (notice: string | null) => void,
+) {
   const client = useQueryClient();
   return useMutation({
     mutationFn: (answer: unknown) => answerQuestion(question.id, answer),
+    onMutate: () => onNotice?.(null),
     onSuccess: async ({ weight_logged }) => {
       // Drop it now so a failed refetch cannot leave it waiting.
       client.setQueryData<Question[]>(questionsKey(person), (list) =>
@@ -316,6 +349,8 @@ function useAnswer(person: number, question: Question, onAnswered: () => void) {
     },
     // Someone else may have answered, or the save landed and its reply was lost.
     onError: (error) => {
+      const notice = lunchNotice(question, error);
+      if (notice) onNotice?.(notice);
       if (!(error instanceof ApiError && error.status === 400))
         void refreshAnswered(
           client,
@@ -333,13 +368,15 @@ function QuestionForm({
   question,
   online,
   onAnswered,
+  onNotice,
 }: {
   person: number;
   question: Question;
   online: boolean;
   onAnswered: () => void;
+  onNotice?: (notice: string | null) => void;
 }) {
-  const answer = useAnswer(person, question, onAnswered);
+  const answer = useAnswer(person, question, onAnswered, onNotice);
   const disabled = !online || answer.isPending;
   return (
     <>
@@ -398,6 +435,20 @@ function QuestionForm({
             answer={answer}
           />
         </>
+      ) : question.kind === "order_lunch_today" ? (
+        <>
+          {lunchHint(question) && (
+            <p className="question-hint">{lunchHint(question)}</p>
+          )}
+          <Choices
+            disabled={disabled}
+            choices={[
+              ["Yes", { action: "yes" }],
+              ["No", { action: "no" }],
+            ]}
+            answer={answer}
+          />
+        </>
       ) : advisory(question) ? (
         <Choices
           disabled={disabled}
@@ -408,7 +459,7 @@ function QuestionForm({
         <p className="question-hint">Answer this one with your agent.</p>
       )}
       {!online && <p className="question-hint">Answers need a connection.</p>}
-      {answer.isError && (
+      {answer.isError && !lunchNotice(question, answer.error) && (
         <p role="alert">
           {answer.error instanceof ApiError &&
           answer.error.code === "scale_day_unknown"
