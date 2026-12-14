@@ -25,8 +25,6 @@ export interface CheckDay {
   readonly free: boolean;
   readonly budget_use: "none" | "groceries" | "lunch" | "toss_up";
   readonly slots: readonly CheckSlot[];
-  /** Known nutrition of a lunch day's ordered restaurant item; it replaces the lunch slot's share. */
-  readonly lunch_order?: CheckTotals;
 }
 
 export interface CheckLimits {
@@ -66,11 +64,6 @@ function evaluate(
   for (const slot of day.slots) {
     const hasLogged = slot.logged.length > 0;
     if (!hasLogged && slot.is_lunch && lunchAtShare) {
-      if (day.budget_use === "lunch" && day.lunch_order) {
-        kcal += day.lunch_order.kcal;
-        protein += day.lunch_order.protein_g;
-        continue;
-      }
       kcal += (limits.kcal_ceiling * slot.share_bp) / basisPoints;
       protein += (limits.protein_floor_g * slot.share_bp) / basisPoints;
       estimated = true;
@@ -98,8 +91,8 @@ function evaluate(
 /**
  * Totals each day and lists why it misses the limits. Days before today are
  * not judged and free days are skipped. A lunch day counts its lunch slot at
- * the slot's share, or at its ordered item's nutrition when that is known; a
- * toss-up day must pass with its planned lunch and with the lunch at its share.
+ * the slot's share; a toss-up day must pass with its planned lunch and with
+ * the lunch at its share.
  */
 export function checkWeek(
   days: readonly CheckDay[],
