@@ -348,9 +348,9 @@ test("Move offers the open weeks' slots the engine accepts, keyed by day and pos
     expected,
   );
   assert.equal(offered.length, 64);
-  await actions.move(first, { day: "2026-01-12", position: 0, label: "" });
+  await actions.move(first, { day: "2026-01-12", position: 0 });
   await assert.rejects(
-    actions.move(second, { day: "2026-01-13", position: 0, label: "" }),
+    actions.move(second, { day: "2026-01-13", position: 0 }),
     (error) => prepFailureText(error) === "It spoils before then",
   );
 });
