@@ -411,6 +411,22 @@ const fixture = (kind: string) =>
     ),
   );
 
+function assertMatchesFixture(raised: QuestionRow) {
+  const expected = fixture(raised.kind);
+  assert.equal(raised.kind, expected.kind);
+  const keys = (value: object) => Object.keys(value).sort();
+  assert.deepEqual(keys(raised.schema), keys(expected.answer_schema));
+  assert.deepEqual(raised.schema.oneOf, expected.answer_schema.oneOf);
+  assert.deepEqual(
+    keys(raised.schema.cart as object),
+    keys(expected.answer_schema.cart),
+  );
+  assert.deepEqual(
+    keys((raised.schema.cart as { items: object[] }).items[0] ?? {}),
+    keys(expected.answer_schema.cart.items[0]),
+  );
+}
+
 test("the questions the engine raises match the shared contract fixtures", async (context) => {
   const setup = await withIntents(context);
   const { database, setNow, lunchId, groceryId } = setup;
@@ -421,25 +437,9 @@ test("the questions the engine raises match the shared contract fixtures", async
   });
   setNow(groceryTime);
   await reportGrocery(setup, bigCart);
-  for (const intentId of [lunchId, groceryId]) {
-    const raised = firstQuestion(database, intentId);
-    const expected = fixture(raised.kind);
-    assert.equal(raised.kind, expected.kind);
-    const keys = (value: object) => Object.keys(value).sort();
-    assert.deepEqual(keys(raised.schema), keys(expected.answer_schema));
-    assert.deepEqual(raised.schema.oneOf, expected.answer_schema.oneOf);
-    assert.deepEqual(
-      keys(raised.schema.cart as object),
-      keys(expected.answer_schema.cart),
-    );
-    assert.deepEqual(
-      keys((raised.schema.cart as { items: object[] }).items[0] ?? {}),
-      keys(expected.answer_schema.cart.items[0]),
-    );
-  }
+  for (const intentId of [lunchId, groceryId])
+    assertMatchesFixture(firstQuestion(database, intentId));
 });
-
-const keysOf = (value: object) => Object.keys(value).sort();
 
 /** A grocery claim whose placed total is over the allowance, which leaves the intent uncertain. */
 async function placedOverAllowance(setup: Setup) {
@@ -466,10 +466,7 @@ test("a placed result over the allowance raises one order_uncertain question, an
   const asked = firstQuestion(database, groceryId);
   assert.equal(asked.kind, "order_uncertain");
   assert.equal(questionsFor(database, groceryId).length, 1);
-  assert.deepEqual(
-    keysOf(asked.schema),
-    keysOf(fixture("order_uncertain").answer_schema),
-  );
+  assertMatchesFixture(asked);
   assert.deepEqual(
     [asked.schema.placed_total_cents, asked.schema.overage_cents],
     [3650, 750],
@@ -481,4 +478,99 @@ test("a placed result over the allowance raises one order_uncertain question, an
   });
   assert.equal(answered.status, 200);
   assert.equal(stateOf(database, groceryId), "placed");
+});
+
+const lateResult = () => ({
+  mutation_id: firstClaim,
+  result: {
+    kind: "placed",
+    total_cents: 3650,
+    out_of_pocket_cents: 1150,
+    external_order_id: "example-1003",
+  },
+});
+
+test("a late placed result over the allowance on an uncertain intent replaces the open question", async (context) => {
+  const setup = await withIntents(context);
+  const { database, agent, groceryId } = setup;
+  setup.setNow(groceryTime);
+  await reportGrocery(setup);
+  await claim(setup, groceryId);
+  database
+    .prepare("UPDATE plan_order_intents SET state = 'uncertain' WHERE id = ?")
+    .run(groceryId);
+  const reply = await agent("report_order_result", {
+    ...lateResult(),
+    intent_id: groceryId,
+  });
+  assert.deepEqual([reply.applied, reply.state], [true, "uncertain"]);
+  assert.deepEqual(
+    questionsFor(database, groceryId).map((question) => question.kind),
+    ["order_uncertain"],
+  );
+});
+
+for (const [action, state, total] of [
+  ["placed", "placed", 3000],
+  ["not_placed", "failed", undefined],
+  ["abandoned", "cancelled", undefined],
+] as const)
+  test(`answering an uncertain order ${action} makes it ${state}`, async (context) => {
+    const setup = await withIntents(context);
+    const { database, groceryId } = setup;
+    await placedOverAllowance(setup);
+    const asked = firstQuestion(database, groceryId);
+    const reply = await answer(setup, groceryTime, asked.id, {
+      action,
+      ...(total === undefined ? {} : { total_cents: total }),
+    });
+    assert.equal(reply.status, 200);
+    assert.equal(stateOf(database, groceryId), state);
+    assert.deepEqual(questionsFor(database, groceryId), []);
+    assert.deepEqual(
+      database
+        .prepare(
+          "SELECT resolution, resolved_total_cents, resolve_mutation_id FROM plan_order_claims WHERE intent_id = ?",
+        )
+        .get(groceryId),
+      {
+        resolution: action,
+        resolved_total_cents: total ?? null,
+        resolve_mutation_id: null,
+      },
+    );
+  });
+
+test("Placed without a total is rejected and leaves the intent uncertain with its question open", async (context) => {
+  const setup = await withIntents(context);
+  const { database, groceryId } = setup;
+  await placedOverAllowance(setup);
+  const asked = firstQuestion(database, groceryId);
+  const reply = await answer(setup, groceryTime, asked.id, "placed");
+  assert.deepEqual(
+    [reply.status, reply.body.error.code],
+    [400, "invalid_answer"],
+  );
+  assert.equal(stateOf(database, groceryId), "uncertain");
+  assert.equal(firstQuestion(database, groceryId).id, asked.id);
+});
+
+test("an agent cannot answer an uncertain-order question and another person cannot see or answer it", async (context) => {
+  const setup = await withIntents(context);
+  const { database, agent, memberAgent, member, groceryId } = setup;
+  await placedOverAllowance(setup);
+  const asked = firstQuestion(database, groceryId);
+  assert.deepEqual(
+    await agent("answer_question", {
+      id: asked.id,
+      answer: { action: "abandoned" },
+    }),
+    { error: "person_only" },
+  );
+  assert.equal(
+    (await answer(setup, groceryTime, asked.id, "abandoned", member)).status,
+    404,
+  );
+  assert.deepEqual((await memberAgent("list_questions", {})).questions, []);
+  assert.equal(stateOf(database, groceryId), "uncertain");
 });

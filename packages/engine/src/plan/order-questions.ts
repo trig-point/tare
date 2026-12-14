@@ -1,6 +1,7 @@
 import type { Database } from "better-sqlite3";
 import { z as zod } from "zod";
 import { scopeDatabase } from "../db.ts";
+import { selectLatestClaim } from "../queries/plan-orders/select-latest-claim.ts";
 import { selectOrderIntent } from "../queries/plan-orders/select-order-intent.ts";
 import { setCartAllowance } from "../queries/plan-orders/set-cart-allowance.ts";
 import { supersedeOrderQuestions } from "../queries/plan-orders/supersede-order-questions.ts";
@@ -28,6 +29,7 @@ import {
   type orderQuestionKinds,
   orderQuestionSubject,
 } from "./order-lifecycle.ts";
+import { resolveUncertain } from "./order-results.ts";
 import { storedPlanSettings } from "./weeks.ts";
 
 export type OrderAsk = Exclude<
@@ -45,6 +47,14 @@ const answerSchemas = {
     zod.strictObject({ action: zod.literal("skip") }),
   ]),
 };
+const uncertainAnswer = zod.discriminatedUnion("action", [
+  zod.strictObject({
+    action: zod.literal("placed"),
+    total_cents: zod.number().int().min(0).max(1_000_000),
+  }),
+  zod.strictObject({ action: zod.literal("not_placed") }),
+  zod.strictObject({ action: zod.literal("abandoned") }),
+]);
 const cartExtras = zod.object({
   intent_id: zod.number().int(),
   cart_id: zod.number().int(),
@@ -95,6 +105,23 @@ function currentAmount(
   };
 }
 
+function supersedeOpenQuestions(
+  database: Database,
+  intent: { readonly id: number; readonly user_id: number },
+  at: Date,
+  answeringQuestionId?: number,
+) {
+  supersedeOrderQuestions(
+    database,
+    { now: at.toISOString() },
+    {
+      user_id: intent.user_id,
+      subject_ref: orderQuestionSubject(intent.id),
+      except_id: answeringQuestionId ?? 0,
+    },
+  );
+}
+
 /**
  * Asks the person about the intent's current cart, closing its other open order questions
  * except the one being answered. The amount is read from the cart now, never passed in, so a
@@ -108,15 +135,7 @@ export function askAboutOrder(
   questionKinds: ReadonlyMap<string, QuestionKind>,
   answeringQuestionId?: number,
 ) {
-  supersedeOrderQuestions(
-    database,
-    { now: at.toISOString() },
-    {
-      user_id: intent.user_id,
-      subject_ref: orderQuestionSubject(intent.id),
-      except_id: answeringQuestionId ?? 0,
-    },
-  );
+  supersedeOpenQuestions(database, intent, at, answeringQuestionId);
   const cart = latestCart(database, intent.user_id, intent.id);
   if (!cart || cart.cleared_at !== null)
     throw new Error("Order intent has no current cart");
@@ -160,6 +179,49 @@ export function askForReason(
   if (reason === null) return;
   if (!questionKinds) throw new Error("Question kinds missing");
   askAboutOrder(database, intent, reasonAsks[reason], at, questionKinds);
+}
+
+/**
+ * Asks whether an uncertain order went through. The cart, label and totals come from the latest
+ * claim, which is what the driver checked out, not from the intent's current cart.
+ */
+export function askAboutUncertainOrder(
+  database: Database,
+  intent: Pick<AskedIntent, "id" | "user_id" | "purpose">,
+  at: Date,
+  questionKinds: ReadonlyMap<string, QuestionKind> | undefined,
+) {
+  if (!questionKinds) throw new Error("Question kinds missing");
+  supersedeOpenQuestions(database, intent, at);
+  const claim = selectLatestClaim(database, {
+    user_id: intent.user_id,
+    intent_id: intent.id,
+  });
+  if (!claim) throw new Error("Uncertain intent has no claim");
+  const cart = cartView(database, intent.user_id, claim.cart_id);
+  return createQuestion(
+    database,
+    {
+      userId: intent.user_id,
+      kind: "order_uncertain",
+      subjectRef: orderQuestionSubject(intent.id),
+      prompt: `Did the ${dollars(claim.result_total_cents ?? cart.total_cents)} order go through?`,
+      answerSchema: {
+        ...zod.toJSONSchema(uncertainAnswer, {
+          target: "draft-7",
+          io: "input",
+        }),
+        intent_id: intent.id,
+        purpose: intent.purpose,
+        delivery: claim.delivery_label,
+        cart,
+        placed_total_cents: claim.result_total_cents,
+        overage_cents: claim.overage_cents,
+      },
+    },
+    { now: () => at },
+    questionKinds,
+  );
 }
 
 function orderQuestionKind(
@@ -241,11 +303,47 @@ function orderQuestionKind(
   };
 }
 
+function uncertainQuestionKind(clock: { now(): Date }): QuestionKind {
+  return {
+    name: "order_uncertain",
+    answer: uncertainAnswer,
+    personOnly: true,
+    apply(scope, question, value): ApplyOutcome {
+      const database = scopeDatabase(scope);
+      const userId = question.user_id;
+      if (userId === null) throw new Error("Order question has no owner");
+      const [intent] = selectOrderIntent(database, {
+        user_id: userId,
+        id: Number(question.subject_ref),
+      });
+      if (!intent) throw new Error("Order question has no intent");
+      if (intent.state !== "uncertain") return { status: "superseded" };
+      const choice = uncertainAnswer.parse(value);
+      resolveUncertain(
+        database,
+        userId,
+        {
+          intent_id: intent.id,
+          mutation_id: null,
+          answeringQuestionId: question.id,
+          ...(choice.action === "placed"
+            ? { outcome: choice.action, total_cents: choice.total_cents }
+            : { outcome: choice.action, total_cents: null }),
+        },
+        clock.now(),
+      );
+      return { status: "applied" };
+    },
+  };
+}
+
 export function planOrderQuestionKinds(clock: {
   now(): Date;
 }): [string, QuestionKind][] {
-  return (["confirm_order", "order_over_limit"] as const).map((name) => [
-    name,
-    orderQuestionKind(name, clock),
-  ]);
+  return [
+    ...(["confirm_order", "order_over_limit"] as const).map(
+      (name): [string, QuestionKind] => [name, orderQuestionKind(name, clock)],
+    ),
+    ["order_uncertain", uncertainQuestionKind(clock)],
+  ];
 }

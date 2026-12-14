@@ -6,12 +6,14 @@ import { OperationError } from "../operations/registry.ts";
 import { listPeople } from "../queries/home-assistant/list-people.ts";
 import { listClosableIntents } from "../queries/plan-orders/list-closable-intents.ts";
 import { selectLatestClaim } from "../queries/plan-orders/select-latest-claim.ts";
+import type { QuestionKind } from "../questions/kinds.ts";
 import { requireIntent } from "./order-claims.ts";
 import {
   type IntentEvent,
   type IntentState,
   moveIntent,
 } from "./order-lifecycle.ts";
+import { askAboutUncertainOrder } from "./order-questions.ts";
 import { windowInstants } from "./order-window.ts";
 
 interface ClosablePerson {
@@ -73,6 +75,7 @@ export function closeWindowsForPerson(
   database: Database,
   person: ClosablePerson,
   now: Date,
+  questionKinds?: ReadonlyMap<string, QuestionKind>,
 ): { closed: number; failed: number } {
   let closed = 0;
   let failed = 0;
@@ -94,6 +97,8 @@ export function closeWindowsForPerson(
         );
         if (!move) return false;
         moveIntent(database, intent, { ...move, at: now.toISOString() });
+        if (move.to === "uncertain")
+          askAboutUncertainOrder(database, intent, now, questionKinds);
         return true;
       });
       if (moved) closed++;
@@ -112,9 +117,11 @@ export function closeWindowsForPerson(
 export function createOrderWindowCloseJob({
   database,
   clock,
+  questionKinds,
 }: {
   database: Database;
   clock: { now(): Date };
+  questionKinds?: ReadonlyMap<string, QuestionKind>;
 }) {
   return {
     name: "plan-order-window-close",
@@ -125,7 +132,12 @@ export function createOrderWindowCloseJob({
       let failed = 0;
       for (const person of listPeople(database)) {
         await setImmediate(undefined, { signal });
-        const result = closeWindowsForPerson(database, person, clock.now());
+        const result = closeWindowsForPerson(
+          database,
+          person,
+          clock.now(),
+          questionKinds,
+        );
         closed += result.closed;
         failed += result.failed;
       }

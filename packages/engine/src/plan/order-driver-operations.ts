@@ -15,10 +15,11 @@ import { listDueOrders } from "./order-due.ts";
 import {
   assertTransition,
   intentStates,
+  type Resolution,
   resolutions,
   resultKinds,
 } from "./order-lifecycle.ts";
-import { askForReason } from "./order-questions.ts";
+import { askAboutUncertainOrder, askForReason } from "./order-questions.ts";
 import { reportResult, resolveUncertain } from "./order-results.ts";
 import { windowOpenNow } from "./order-window.ts";
 import { deliveryLabels, payerChannels } from "./payers.ts";
@@ -268,7 +269,7 @@ export const planOrderDriverOperations = [
     admin: false,
     bodyLimit: 65_536,
     description:
-      "Report how a claimed checkout ended, keyed by the claim's mutation_id and its intent_id. result is one of: placed (total_cents, out_of_pocket_cents, external_order_id; Tare judges the out-of-pocket amount itself, so a total over the allowance leaves the intent uncertain and the claim's overage_cents says by how much), failed (reason; nothing was bought), or cart_changed (cart, the checkout cart as for report_order_cart; nothing was bought). The first result for a claim wins: a later report returns applied false with the stored result. It also reports applied false once the person resolved the claim. A cart_changed result that needs an answer asks the person. A failed result inside the window returns the intent to approved; after the window, or on an uncertain intent, it is failed. Errors: 404 not_found, restaurant_item_not_found; 400 restaurant_item_on_groceries; 409 mutation_conflict, order_transition_not_allowed.",
+      "Report how a claimed checkout ended, keyed by the claim's mutation_id and its intent_id. result is one of: placed (total_cents, out_of_pocket_cents, external_order_id; Tare judges the out-of-pocket amount itself, so a total over the allowance leaves the intent uncertain and the claim's overage_cents says by how much), failed (reason; nothing was bought), or cart_changed (cart, the checkout cart as for report_order_cart; nothing was bought). The first result for a claim wins: a later report returns applied false with the stored result. It also reports applied false once the person resolved the claim. A cart_changed result that needs an answer asks the person, and so does a placed result that leaves the intent uncertain. A failed result inside the window returns the intent to approved; after the window, or on an uncertain intent, it is failed. Errors: 404 not_found, restaurant_item_not_found; 400 restaurant_item_on_groceries; 409 mutation_conflict, order_transition_not_allowed.",
     input: zod.strictObject({
       intent_id: intentId,
       mutation_id: mutationId,
@@ -309,14 +310,28 @@ export const planOrderDriverOperations = [
           },
           now,
         );
-        if (outcome.applied)
-          askForReason(
+        if (outcome.applied) {
+          const intent = requireIntent(
             context.database,
-            requireIntent(context.database, person.id, input.intent_id),
-            outcome.reason,
-            now,
-            context.questionKinds,
+            person.id,
+            input.intent_id,
           );
+          if (outcome.state === "uncertain")
+            askAboutUncertainOrder(
+              context.database,
+              intent,
+              now,
+              context.questionKinds,
+            );
+          else
+            askForReason(
+              context.database,
+              intent,
+              outcome.reason,
+              now,
+              context.questionKinds,
+            );
+        }
         return outcome;
       });
       return { status: 200, body };
@@ -340,7 +355,16 @@ export const planOrderDriverOperations = [
         total_cents: money.optional(),
       })
       .refine(
-        (resolve) =>
+        (
+          resolve,
+        ): resolve is typeof resolve &
+          (
+            | { outcome: "placed"; total_cents: number }
+            | {
+                outcome: Exclude<Resolution, "placed">;
+                total_cents?: undefined;
+              }
+          ) =>
           (resolve.outcome === "placed") ===
           (resolve.total_cents !== undefined),
       ),
@@ -355,7 +379,9 @@ export const planOrderDriverOperations = [
         resolveUncertain(
           context.database,
           person.id,
-          { ...input, total_cents: input.total_cents ?? null },
+          input.outcome === "placed"
+            ? { ...input, total_cents: input.total_cents }
+            : { ...input, total_cents: null },
           context.clock.now(),
         ),
       );
