@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { setup } from "../../../packages/engine/test/support/prep-batch.ts";
 import {
   call,
   passingWeek,
@@ -168,4 +169,18 @@ test("a week whose days pass but whose order fails shows the order's reason", as
   assert.match(monday, /Pass/);
   assert.match(monday, /Order too early: Chicken/);
   assert.match(html, /Week fails its checks/);
+});
+
+test("a batch shows its inputs as a cooking list in household measures", async (context) => {
+  const { admin, batch } = await setup(context);
+  assert.equal((await batch()).status, 201);
+  context.mock.method(globalThis, "fetch", admin.request);
+  const html = await render(admin.user.id, "/week", [
+    [
+      weekViewKey(admin.user.id, undefined),
+      await readWeekView(undefined, signal),
+    ],
+  ]);
+  assert.match(html, /900 g Example chicken/);
+  assert.match(html, /1 1\/4 cup dry Example rice/);
 });
