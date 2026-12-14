@@ -339,18 +339,41 @@ test("Move offers the open weeks' slots the engine accepts, keyed by day and pos
   assert.equal((await json(admin, "/api/plan/weeks", {})).status, 201);
   const html = await page("/week?start=2026-01-04");
   const offered = [...html.matchAll(/<option value="(\d{4}-[^"]+)">/g)];
-  const expected = ["05", "06", "07", "08", "09", "10", "11", "12"].flatMap(
-    (day) => [0, 1].map((position) => `2026-01-${day}:${position}`),
-  );
+  const expected = ["05", "06", "07", "08", "09", "10", "11", "12"]
+    .flatMap((day) => [0, 1].map((position) => `2026-01-${day}:${position}`))
+    // Lunch on Jan 5 ended at noon.
+    .slice(1);
   // Each of the four fridge containers is offered today through its spoil-by day across both weeks.
   assert.deepEqual(
-    offered.slice(0, 16).map((match) => match[1]),
+    offered.slice(0, 15).map((match) => match[1]),
     expected,
   );
-  assert.equal(offered.length, 64);
+  assert.equal(offered.length, 60);
   await actions.move(first, { day: "2026-01-12", position: 0 });
   await assert.rejects(
     actions.move(second, { day: "2026-01-13", position: 0 }),
     (error) => prepFailureText(error) === "It spoils before then",
+  );
+});
+
+test("Move offers a placed container only slots after its own", async (context) => {
+  const { admin, setNow, batchId, actions, containers, page } =
+    await prepWeek(context);
+  setNow("2026-01-05T12:00:00.000Z");
+  await json(admin, "/api/plan/settings", { keep_days: 7 });
+  await actions.markPrepped(batchId);
+  const [first] = await containers();
+  assert.ok(first);
+  await actions.move(first, { day: "2026-01-08", position: 1 });
+  const html = await page("/week?start=2026-01-04");
+  const [, afterLabel = ""] = html.split('aria-label="Move container 1 to"');
+  const options = [
+    ...(afterLabel.split("</select>")[0] ?? "").matchAll(
+      /value="(\d{4}-[^"]+)"/g,
+    ),
+  ];
+  assert.deepEqual(
+    options.map((match) => match[1]),
+    ["2026-01-09:0", "2026-01-09:1", "2026-01-10:0", "2026-01-10:1"],
   );
 });
