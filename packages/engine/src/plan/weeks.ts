@@ -125,6 +125,39 @@ export function prepWeekdayFor(
     : settings.prep_weekday;
 }
 
+/** The latest day a week could start after `after`; a pending weekday starts only once every open week ends, so look that far ahead. */
+export function latestPrepStart(
+  settings: PlanSettingsRow,
+  open: ListPlanWeeksResult[],
+  after: string,
+): string {
+  const lastOpen = open.at(-1);
+  const lastOpenEnd = lastOpen ? weekEnd(lastOpen.start_day) : after;
+  return shiftDay(
+    settings.pending_prep_weekday !== null && lastOpenEnd > after
+      ? lastOpenEnd
+      : after,
+    7,
+  );
+}
+
+/** The first prep day after `after`, judging each candidate day by the weekday that applies to it. */
+export function nextPrepDay(
+  settings: PlanSettingsRow,
+  open: ListPlanWeeksResult[],
+  after: string,
+): string | null {
+  const latest = latestPrepStart(settings, open, after);
+  for (
+    let candidate = shiftDay(after, 1);
+    candidate <= latest;
+    candidate = shiftDay(candidate, 1)
+  )
+    if (weekdayOf(candidate) === prepWeekdayFor(settings, open, candidate))
+      return candidate;
+  return null;
+}
+
 /** The week every week operation uses without a week start: next week when it exists, else the week containing today. */
 export function defaultWeekStart(
   database: Database,
