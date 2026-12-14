@@ -159,15 +159,8 @@ function judgeContainer(
   return "released";
 }
 
-/** One person's sweep at one sampled instant. A failed container is recorded and not retried. */
-export async function sweepContainers(
-  database: Database,
-  person: SweepPerson,
-  now: Date,
-  signal: AbortSignal,
-): Promise<SweepResult> {
-  const today = personToday(person as Person, now);
-  const result: SweepResult = {
+function emptyResult(): SweepResult {
+  return {
     moved: [],
     released: [],
     eaten: [],
@@ -175,6 +168,17 @@ export async function sweepContainers(
     deferred: [],
     notJudged: [],
   };
+}
+
+/** One person's sweep at one sampled instant; a caller passing `result` keeps what committed if an abort cuts the sweep short. A failed container is recorded and not retried. */
+export async function sweepContainers(
+  database: Database,
+  person: SweepPerson,
+  now: Date,
+  signal: AbortSignal,
+  result: SweepResult = emptyResult(),
+): Promise<SweepResult> {
+  const today = personToday(person as Person, now);
   for (const row of listSweepContainers(database, { user_id: person.id })) {
     if (row.item_state !== "planned") continue;
     await setImmediate(undefined, { signal });
@@ -207,29 +211,40 @@ export function createContainerSweepJob({
       signal.throwIfAborted();
       const total = { moved: 0, released: 0, eaten: 0, unfit: 0, deferred: 0 };
       let failed = 0;
-      for (const person of listPeople(database)) {
-        await setImmediate(undefined, { signal });
-        try {
-          const result = await sweepContainers(
-            database,
-            person,
-            clock.now(),
-            signal,
-          );
-          for (const key of Object.keys(total) as (keyof typeof total)[])
-            total[key] += result[key].length;
-          failed += result.notJudged.length;
-        } catch (error) {
-          signal.throwIfAborted();
-          failed++;
-          console.error("container_sweep_failed", person.id, errorName(error));
+      try {
+        for (const person of listPeople(database)) {
+          await setImmediate(undefined, { signal });
+          const result = emptyResult();
+          try {
+            await sweepContainers(
+              database,
+              person,
+              clock.now(),
+              signal,
+              result,
+            );
+          } catch (error) {
+            signal.throwIfAborted();
+            failed++;
+            console.error(
+              "container_sweep_failed",
+              person.id,
+              errorName(error),
+            );
+          } finally {
+            for (const key of Object.keys(total) as (keyof typeof total)[])
+              total[key] += result[key].length;
+            failed += result.notJudged.length;
+          }
         }
-      }
-      if (total.moved + total.released + total.eaten > 0) {
-        try {
-          homeAssistant?.refreshAll();
-        } catch (error) {
-          console.error("home_assistant_refresh_failed", errorName(error));
+      } finally {
+        // An abort mid-run still leaves committed changes that Home Assistant must show.
+        if (total.moved + total.released + total.eaten > 0) {
+          try {
+            homeAssistant?.refreshAll();
+          } catch (error) {
+            console.error("home_assistant_refresh_failed", errorName(error));
+          }
         }
       }
       if (failed) throw new Error("Container sweep failed");
