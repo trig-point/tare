@@ -487,3 +487,88 @@ test("two people's containers move on their own plans", async (context) => {
   assert.equal(sweep.placement(lunch).day, thursday);
   assert.equal(sweep.placement(theirs).old, "planned");
 });
+
+test("a container whose judging failed in this run is neither moved nor unfit", async (context) => {
+  const { users, sweep, owner, lunch } = await arrange(context);
+  sweep.dinners(owner, [thursday]);
+  sweep.log(lunch);
+  users.database.exec(
+    "CREATE TRIGGER block_eat BEFORE UPDATE ON prep_containers WHEN NEW.state = 'eaten' BEGIN SELECT RAISE(ABORT, 'blocked'); END",
+  );
+
+  const result = await sweep.outcomeOf(owner);
+  assert.deepEqual(
+    [
+      result.failed,
+      result.notJudged,
+      result.moved,
+      result.unfit,
+      result.deferred,
+    ],
+    [[lunch.containerId], [lunch.containerId], [], [], []],
+  );
+  assert.equal(sweep.placement(lunch).old, "planned");
+});
+
+/** A dinner linked to today's old template, which a new one-slot template then replaces. */
+async function afterTemplateChange(
+  context: Parameters<typeof setup>[0],
+  options: { spoilBy?: string; protein?: number } = {},
+) {
+  const users = await setup(context);
+  const sweep = sweepSetup(users);
+  const owner = users.admin;
+  const dinner = sweep.plant(owner, {
+    day: wednesday,
+    spoilBy: options.spoilBy ?? saturday,
+    slot: "Dinner",
+    protein: options.protein ?? 200,
+  });
+  return { users, sweep, owner, dinner };
+}
+const oneSlot = (name: string) => [
+  { name, start_minute: 0, end_minute: 1440, share: 100 },
+];
+
+test("after a template change today, other food in the old slot does not hold a dinner back", async (context) => {
+  const { sweep, owner, dinner } = await afterTemplateChange(context);
+  sweep.log(dinner, { position: 1, foodId: sweep.soup });
+  await sweep.newTemplate(owner, oneSlot("Dinner"));
+
+  assert.equal(await sweep.run(), moved(1));
+  assert.equal(sweep.placement(dinner).old, "skipped");
+});
+
+test("after a template change today, an ended old slot whose own-food entry is reserved does not hold a lunch back", async (context) => {
+  const {
+    users,
+    sweep,
+    owner,
+    dinner: lunch,
+  } = await afterTemplateChange(context);
+  users.database.exec("UPDATE prep_batches SET slot = 'Lunch'");
+  users.database.exec("UPDATE planned_items SET position = 0");
+  const entry = sweep.log(lunch, { position: 0 });
+  const other = sweep.plant(owner, { day: "2026-01-06", twin: lunch });
+  users.database
+    .prepare(
+      "UPDATE prep_containers SET state = 'eaten', eaten_entry_client_id = ? WHERE id = ?",
+    )
+    .run(entry.clientId, other.containerId);
+  await sweep.newTemplate(owner, oneSlot("Lunch"));
+
+  assert.equal(await sweep.run(), moved(1));
+  assert.equal(sweep.placement(lunch).old, "skipped");
+});
+
+test("a container that spoils today reaches unfit when nothing fits, even with other food in its old slot", async (context) => {
+  const { sweep, owner, dinner } = await afterTemplateChange(context, {
+    spoilBy: wednesday,
+    protein: 60,
+  });
+  sweep.log(dinner, { position: 1, foodId: sweep.soup });
+  await sweep.newTemplate(owner, oneSlot("Dinner"));
+
+  const result = await sweep.outcomeOf(owner);
+  assert.deepEqual([result.moved, result.unfit], [[], [dinner.containerId]]);
+});
