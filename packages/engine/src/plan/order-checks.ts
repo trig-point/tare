@@ -42,7 +42,7 @@ export interface TooEarlyLine {
   readonly prep_day: string;
 }
 
-/** A lunch intent that is not cancelled counts; on today, so does one cancelled once its window had opened. */
+/** A lunch intent that is not cancelled counts; on today, so does one cancelled once its window opened. */
 function satisfiesLunch(intent: OrderCheckIntent, today: string): boolean {
   if (intent.state !== "cancelled") return true;
   return (
