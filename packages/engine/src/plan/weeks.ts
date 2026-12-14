@@ -15,6 +15,7 @@ import {
 } from "../queries/plan-weeks/select-plan-settings.ts";
 import { selectPlanWeek } from "../queries/plan-weeks/select-plan-week.ts";
 import { selectPlanWeekByDay } from "../queries/plan-weeks/select-plan-week-by-day.ts";
+import { supersedeApproveWeekQuestions } from "../queries/plan-weeks/supersede-approve-week-questions.ts";
 import { readTarget } from "../target/reader.ts";
 import { formatClock } from "./clock.ts";
 
@@ -237,21 +238,32 @@ export function readPlanLimits(
   };
 }
 
-/** Advances the revision of the week holding the day and returns the new one, or null when no week holds it. */
+/**
+ * Advances the revision of the week holding the day, returns a submitted week to draft and
+ * supersedes its open approval question. Returns the new revision and state, or null when no week holds the day.
+ */
 export function advanceWeekRevision(
   database: Database,
   userId: number,
   day: string,
-): number | null {
+  now: Date,
+): { revision: number; state: (typeof weekStates)[number] } | null {
   const week = findWeekByDay(database, userId, day);
   if (!week) return null;
-  const advanced = advancePlanWeekRevision(database, {
+  const [advanced] = advancePlanWeekRevision(database, {
     user_id: userId,
     id: week.id,
     revision: week.revision,
   });
   // A write transaction holds the database, so a miss means the caller left it.
-  if (advanced.length !== 1)
-    throw new Error("Week revision changed during a write");
-  return week.revision + 1;
+  if (!advanced) throw new Error("Week revision changed during a write");
+  supersedeApproveWeekQuestions(
+    database,
+    { now: now.toISOString() },
+    { user_id: userId, subject_ref: String(week.id) },
+  );
+  return {
+    revision: week.revision + 1,
+    state: advanced.state as (typeof weekStates)[number],
+  };
 }

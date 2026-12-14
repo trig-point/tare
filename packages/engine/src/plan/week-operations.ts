@@ -8,7 +8,6 @@ import {
   OperationError,
   operationPerson,
 } from "../operations/registry.ts";
-import { advancePlanWeekRevision } from "../queries/plan-weeks/advance-plan-week-revision.ts";
 import { insertPlanWeek } from "../queries/plan-weeks/insert-plan-week.ts";
 import { insertPlanWeekDay } from "../queries/plan-weeks/insert-plan-week-day.ts";
 import { listPlanWeekDays } from "../queries/plan-weeks/list-plan-week-days.ts";
@@ -27,6 +26,7 @@ import {
   resolveDayLunch,
 } from "./payers.ts";
 import {
+  advanceWeekRevision,
   budgetUses,
   currentPlanSettings,
   defaultWeekStart,
@@ -468,15 +468,14 @@ export const planWeekOperations = [
           },
           { user_id: person.id, week_id: found.id, day: input.day },
         );
-        if (
-          advancePlanWeekRevision(context.database, {
-            user_id: person.id,
-            id: found.id,
-            revision: found.revision,
-          }).length !== 1
-        )
-          throw new OperationError(409, "stale_revision");
-        return { ...found, revision: found.revision + 1 };
+        const advanced = advanceWeekRevision(
+          context.database,
+          person.id,
+          input.day,
+          now,
+        );
+        if (!advanced) throw new Error("Week vanished during set_plan_day");
+        return { ...found, ...advanced };
       });
       return {
         status: 200,
