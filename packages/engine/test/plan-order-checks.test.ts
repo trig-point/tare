@@ -48,10 +48,10 @@ async function call(
 }
 
 // Saturday noon; the week starts Sunday 2026-01-04 and Monday is its first judged day.
-async function setup(context: Parameters<typeof twoUsers>[0]) {
+async function setup(context: Parameters<typeof twoUsers>[0], zone = "UTC") {
   const users = await twoUsers(context, "fallback");
-  await planDay(users.database, users.admin, "UTC");
-  await planDay(users.database, users.member, "UTC");
+  await planDay(users.database, users.admin, zone);
+  await planDay(users.database, users.member, zone);
   users.setNow("2026-01-03T12:00:00.000Z");
   const saved = await call(users.admin, "POST", "/api/plan/settings", {
     payers: [workPayer, homePayer],
@@ -310,4 +310,29 @@ test("a person's check never sees another person's orders", async (context) => {
     false,
   );
   assert.equal((await check(admin)).orders.length, 1);
+});
+
+test("moving the day start inside a lunch window cancelled today leaves the check running", async (context) => {
+  const { admin, write, check, setNow } = await setup(
+    context,
+    "America/New_York",
+  );
+  await write("/api/plan/weeks/day", lunchDay);
+  const lunch = await write("/api/plan/orders", {
+    day: monday,
+    purpose: "lunch",
+  });
+  // 11:15 AM in New York, 75 minutes after the window opened.
+  setNow("2026-01-05T16:15:00.000Z");
+  await write("/api/plan/orders/cancel", { intent_id: lunch.intent.id });
+  const missing = async () =>
+    dayOf(await check(), monday).reasons.includes("lunch_order_missing");
+  assert.equal(await missing(), false);
+  const moved = await call(admin, "PATCH", "/api/me", {
+    timezone: "America/New_York",
+    day_start_hour: 11,
+  });
+  assert.equal(moved.status, 200);
+  // The window now straddles the day start, so it has no instant to compare.
+  assert.equal(await missing(), true);
 });

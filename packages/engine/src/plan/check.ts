@@ -131,6 +131,23 @@ function gatherDay(
 
 type CheckConfig = Parameters<typeof readPlanLimits>[3];
 
+/** Null when the stored window no longer maps to instants, for example after the day start moved inside it; a check never throws on stored data. */
+function windowStartMs(
+  person: Person,
+  row: { day: string; start_minute: number; end_minute: number },
+): number | null {
+  try {
+    return windowInstants(
+      person,
+      row.day,
+      row.start_minute,
+      row.end_minute,
+    ).start.getTime();
+  } catch {
+    return null;
+  }
+}
+
 function orderCheckIntents(
   database: Database,
   person: Person,
@@ -153,12 +170,7 @@ function orderCheckIntents(
       row.cancelled_at === null ? null : Date.parse(row.cancelled_at),
     window_start_ms:
       row.purpose === "lunch" && row.state === "cancelled" && row.day === today
-        ? windowInstants(
-            person,
-            row.day,
-            row.start_minute,
-            row.end_minute,
-          ).start.getTime()
+        ? windowStartMs(person, row)
         : null,
     lines: lines
       .filter((line) => line.intent_id === row.id)
