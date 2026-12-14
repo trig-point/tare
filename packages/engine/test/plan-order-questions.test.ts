@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { Database } from "better-sqlite3";
+import { createOrderQuestionKinds } from "../src/inbound/questions.ts";
+import { createOrderWindowCloseJob } from "../src/plan/order-window-close.ts";
 import { test } from "./support/hang-ceiling.ts";
 import {
   call,
@@ -496,17 +498,32 @@ test("a late placed result over the allowance on an uncertain intent replaces th
   setup.setNow(groceryTime);
   await reportGrocery(setup);
   await claim(setup, groceryId);
-  database
-    .prepare("UPDATE plan_order_intents SET state = 'uncertain' WHERE id = ?")
-    .run(groceryId);
+  // The window closing with no result leaves the intent uncertain with its first question.
+  const closedAt = new Date("2026-01-06T11:30:00.000Z");
+  const clock = { now: () => closedAt };
+  await createOrderWindowCloseJob({
+    database,
+    clock,
+    questionKinds: createOrderQuestionKinds({ clock }),
+  }).run({ signal: new AbortController().signal });
+  const first = firstQuestion(database, groceryId);
+  assert.equal(first.kind, "order_uncertain");
+  assert.equal(first.schema.placed_total_cents, null);
+
+  setup.setNow("2026-01-06T11:31:00.000Z");
   const reply = await agent("report_order_result", {
     ...lateResult(),
     intent_id: groceryId,
   });
   assert.deepEqual([reply.applied, reply.state], [true, "uncertain"]);
   assert.deepEqual(
-    questionsFor(database, groceryId).map((question) => question.kind),
-    ["order_uncertain"],
+    questionsFor(database, groceryId, "answered").map(({ id }) => id),
+    [first.id],
+  );
+  const open = questionsFor(database, groceryId);
+  assert.deepEqual(
+    open.map((question) => [question.kind, question.schema.placed_total_cents]),
+    [["order_uncertain", 3650]],
   );
 });
 
