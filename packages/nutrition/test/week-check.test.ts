@@ -114,3 +114,30 @@ test("today counts logged intake once", () => {
     [{ kcal: 1750, protein_g: 148 }, ["protein_short"]],
   );
 });
+
+test("a lunch day credits its ordered item instead of the share, unless intake or the alternate pass applies", () => {
+  const lunch_order = { kcal: 500, protein_g: 40 };
+  const [ordered, loggedLunch, tossUp] = checkWeek(
+    days(
+      ["05", meals([]), { budget_use: "lunch", lunch_order }],
+      [
+        "06",
+        [slot([item(600, 50)]), logged([item(400, 30)], []), slot([])],
+        { budget_use: "lunch", lunch_order },
+      ],
+      [
+        "07",
+        meals([item(640, 46)], [item(800, 54)]),
+        { budget_use: "toss_up", lunch_order },
+      ],
+    ),
+    limits,
+    "2026-01-05",
+  );
+  assert.deepEqual(
+    [ordered?.totals, ordered?.lunch_estimated],
+    [{ kcal: 1900, protein_g: 150 }, false],
+  );
+  assert.deepEqual(loggedLunch?.totals, { kcal: 1000, protein_g: 80 });
+  assert.deepEqual(tossUp?.alternate_totals, { kcal: 2030, protein_g: 149 });
+});
