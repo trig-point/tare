@@ -14,6 +14,7 @@ import {
 } from "../../../packages/engine/test/support/submit-week.ts";
 import { twoUsers } from "../../../packages/engine/test/support/two-users.ts";
 import { findFood } from "../src/food-api.ts";
+import { dayName } from "../src/goals-api.ts";
 import {
   answerQuestion,
   approveAnswer,
@@ -189,7 +190,9 @@ test("a round starts at the chosen question and keeps answered ones in place", (
 test("a week approval shows its dates, keeps one id until answered, and answers a real submit", async (context) => {
   const week = question(11, "approve_week", { week_start: weekStart });
   const markup = deck([week], 11);
-  assert.match(markup, />Sun, Jan 4 to Sat, Jan 10</);
+  assert.ok(
+    markup.includes(`>${dayName("2026-01-04")} to ${dayName("2026-01-10")}<`),
+  );
   assert.deepEqual(markup.match(/>(Approve|Change)</g), [
     ">Approve<",
     ">Change<",

@@ -159,7 +159,7 @@ test("an unknown, stale, submitted, approved or ended week is refused and its qu
   assert.deepEqual([first.status, first.body.submitted], [200, true]);
   const open = snapshot(database);
   assert.deepEqual(
-    await refusal(submit(admin, revision, weekStart)),
+    await refusal(submit(admin, revision + 1, weekStart)),
     failure(409, "week_already_submitted"),
   );
   assert.deepEqual(snapshot(database), open);
@@ -169,7 +169,7 @@ test("an unknown, stale, submitted, approved or ended week is refused and its qu
   );
   const approved = snapshot(database);
   assert.deepEqual(
-    await refusal(submit(admin, revision, weekStart)),
+    await refusal(submit(admin, revision + 1, weekStart)),
     failure(409, "week_already_approved"),
   );
   assert.deepEqual(snapshot(database), approved);
@@ -180,7 +180,7 @@ test("an unknown, stale, submitted, approved or ended week is refused and its qu
   );
 });
 
-test("a fractional limit is stored, and stored limits match check_week; the check runs inside the write", async (context) => {
+test("a fractional limit is stored and the check runs inside the write", async (context) => {
   const { admin, database } = await passingWeek(context);
   await call(admin, "POST", "/api/plan/settings", {
     protein_floor_g: 150.5,
@@ -204,16 +204,52 @@ test("a fractional limit is stored, and stored limits match check_week; the chec
       )
       .get();
   assert.deepEqual(stored(), { protein_floor_g: 150.5, kcal_ceiling: 2100.5 });
-  // Unset limits read from the target, which the submit's catch-up may refresh first.
+  // A resubmit replaces the question still open from the first submit.
   database.prepare("UPDATE plan_weeks SET state = 'draft'").run();
+  const again = await submit(admin, await weekRevision(admin), weekStart);
+  assert.equal(again.body.submitted, true);
+  assert.deepEqual(questionRow(database, fractional.body.question_id), {
+    status: "answered",
+    answer: null,
+  });
+  assert.deepEqual(
+    database
+      .prepare(
+        "SELECT id FROM questions WHERE kind = 'approve_week' AND status = 'open'",
+      )
+      .pluck()
+      .all(),
+    [again.body.question_id],
+  );
+});
+
+test("unset limits follow a target a newer body scan refreshes before the write", async (context) => {
+  const { admin, database } = await passingWeek(context);
   await call(admin, "POST", "/api/plan/settings", {
     protein_floor_g: null,
     kcal_ceiling: null,
   });
-  const targeted = await submit(admin, await weekRevision(admin), weekStart);
-  assert.equal(targeted.body.submitted, true);
+  await call(admin, "POST", "/api/body-scans", {
+    day: "2026-01-01",
+    method: "dexa",
+    total_mass_kg: 80,
+    body_fat_pct: 20,
+    fat_mass_kg: 16,
+    lean_mass_kg: 60,
+    bone_mineral_kg: 3,
+  });
+  // Dropping the refreshed row leaves the stored target older than the scan.
+  database.prepare("DELETE FROM target_results WHERE id > 1").run();
+  const submitted = await submit(admin, await weekRevision(admin), weekStart);
+  assert.equal(submitted.body.submitted, true);
+  const stored = database
+    .prepare(
+      "SELECT submitted_protein_floor_g AS protein_floor_g, submitted_kcal_ceiling AS kcal_ceiling FROM plan_weeks",
+    )
+    .get();
   const checked = await call(admin, "GET", `/api/plan/week-check/${weekStart}`);
-  assert.deepEqual(stored(), checked.body.limits);
+  assert.deepEqual(stored, checked.body.limits);
+  assert.notDeepEqual(stored, { protein_floor_g: 120, kcal_ceiling: 2000 });
 });
 
 test("a missing limit refuses the submit before any write", async (context) => {
