@@ -478,6 +478,25 @@ export function createGroceryClient(dependencies: GrocyDependencies) {
           }),
         ),
       ),
+    /** Like shoppingProducts, with each product's minimum stock; reads only. */
+    shoppingStockProducts: (userId: number) =>
+      request(
+        userId,
+        "/objects/products",
+        z.array(
+          shoppingProductSchema
+            .pick({
+              id: true,
+              name: true,
+              min_stock_amount: true,
+              shopping_location_id: true,
+            })
+            .extend(
+              groceryProductSchema.pick({ active: true, qu_id_stock: true })
+                .shape,
+            ),
+        ),
+      ),
     units: (userId: number) =>
       request(
         userId,
