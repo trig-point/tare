@@ -19,7 +19,7 @@ Alex's prep weekday is Sunday. Alex's limits are at least 150 g protein and at m
 9. **Sunday, Jan 4.** Alex cooks and taps Mark prepped. The three containers go to the fridge with a spoil-by of Thursday, Jan 8, and Tare asks Grocy to consume the ingredients that have a pantry binding.
 10. **During the week.** Meal actions mark containers eaten. When Alex eats something else, the container sweep moves the container or asks Alex to freeze it (see The off-plan rule). The ordering driver handles the orders (see The ordering driver).
 
-These writes take the week's revision and return the new one: `set_plan_day`, `plan_batch` and `plan_slot` with a `day` (as `week_revision`), and `add_order_intent`, `change_order_intent` and `cancel_order_intent`. A stale revision is rejected with `stale_revision`. `set_day_type` takes no revision but still advances the week's revision, and so does `plan_slot` without a `day` in a week that contains today. Any planning write to a `submitted` week sends it back to `draft` and closes its approval question without raising a new one, so the agent submits the week again. A submitted week is therefore always the one that was checked. Once a week is `approved`, changes do not require a second approval. After replanning an approved week, the agent runs `check_week` itself. A new or changed order in an approved week gets its own confirmation question when the driver reports its cart.
+These writes take the week's revision and return the new one: `set_plan_day`, `add_order_intent`, `change_order_intent` and `cancel_order_intent` (as `revision`), and `plan_batch` and `plan_slot` with a `day` (as `week_revision`). A stale revision is rejected with `stale_revision`. `set_day_type` takes no revision but advances the revision of a week that holds the day; `plan_slot` without a `day` does the same for a week that contains today. A planning write that changes the week's revision sends a `submitted` week back to `draft` and closes its approval question without raising a new one, so the agent submits the week again. Once a week is `approved`, changes do not require a second approval. After replanning an approved week, the agent runs `check_week` itself. A new or changed order in an approved week gets its own confirmation question when the driver reports its cart.
 
 ## Plan settings
 
@@ -57,7 +57,7 @@ The last three fields are either `{ "status": "available", "data": ... }` or `{ 
 
 Build the week in this order:
 
-1. Call `start_week`, which returns the week if it already exists, then read the context with its `start_day` as `week_start`.
+1. Call `start_week`, then read the context with the returned `start_day` as `week_start`. Pass that `start_day` as `start` on any later call.
 2. Save recipes that are missing and wait for the person to approve them.
 3. Set each day: `set_plan_day` for free days and budget use, `set_day_type` where the day needs a different template.
 4. Plan batches with `plan_batch`, then place their containers and fill every other slot with `plan_slot` and a `day`.
@@ -82,7 +82,7 @@ A new recipe starts as a draft, and a revision of an approved recipe returns it 
 
 `plan_batch` accepts only approved recipes (`recipe_not_approved`).
 
-Once the last five drafts (`graduation_count`) have each been approved unchanged on their first question, a new recipe skips the draft. It saves as `approved` and raises `recipe_joined`, "Chicken and rice joined your rotation. Keep it?". Keep leaves it approved. Drop marks it `dropped`; batches already made from it stay. Any Change answer resets the count. A recipe counts once, on its first answered question; a later revision, a recipe that joined and a superseded question do not count. Restoring a dropped draft raises a new Approve question. Restoring a recipe that joined the rotation and was dropped with Drop raises a new Keep or Drop notice. Any other restored recipe returns to `approved` with no notice.
+Once the last five drafts (`graduation_count`) have each been approved unchanged on their first question, a new recipe skips the draft. It saves as `approved` and raises `recipe_joined`, "Chicken and rice joined your rotation. Keep it?". Keep leaves it approved. Drop marks it `dropped`; batches already made from it stay. Any Change answer resets the count. An Approve counts only on a recipe's first answered question; a later revision, a recipe that joined, and a superseded question do not count. Restoring a dropped draft raises a new Approve question. Restoring a recipe that joined the rotation raises a new Keep or Drop notice unless the person had kept it.
 
 Only the person can answer these questions. An agent token gets `person_only`.
 
@@ -135,12 +135,12 @@ A payer is a named entry in the plan settings, saved with `save_plan_settings`:
 | `delivery` | `work` or `home`. Tare stores labels, never addresses or card details |
 | `channels` | `groceries`, `lunch` or both |
 
-The `payers` list replaces the saved list. A save is refused with `payer_in_use` when it removes a payer that an upcoming lunch day uses, or narrows a payer below a live order intent. Lowering `daily_cents` below a day's estimates is refused with `day_budget_exceeded`.
+The `payers` list replaces the saved list. A payer used by a lunch day or a live order intent from today onward cannot be removed or changed so it no longer fits (`payer_in_use`). A daily amount cannot sit below the estimates of a day's order intents (`day_budget_exceeded`).
 
 Each weekday records a budget use with `set_plan_day`:
 
 - `none`: no order.
-- `groceries`: a label for the plan. `add_order_intent` does not check it for a grocery intent, which only needs a payer that allows the weekday, channel and window.
+- `groceries`: a label for the plan. `add_order_intent` does not check it for a grocery intent; the payer's weekday, channel, window and daily amount still apply.
 - `lunch`: the day carries a lunch order. It needs a payer whose channels include `lunch` and allow that weekday, a window and an estimate in cents. The check fails with `lunch_order_missing` until a lunch intent exists.
 - `toss_up`: the day holds a prepped or pantry lunch, and Alex may order instead. When the day's lunch window opens in an approved week and the estimate fits the budget, Tare raises `order_lunch_today`, "Order lunch today? It fits the plan." Yes turns the day into a lunch day with an approved lunch order and leaves the prepped container unplaced for the sweep. No keeps the plan.
 
