@@ -209,7 +209,7 @@ export function ownedContainer(
   return container;
 }
 
-/** Skips the item a container still fills; the caller then clears the link in its own single update. */
+/** Skips the item a container still fills; the caller then clears the link in a single update. */
 function skipLinkedItem(
   scope: WriteScope,
   userId: number,

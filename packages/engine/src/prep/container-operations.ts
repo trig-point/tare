@@ -51,7 +51,7 @@ function requestHash(
     .digest("hex");
 }
 
-/** Replay, owner lookup and revision guard come before the core's own state checks. */
+/** Replay, owner lookup and revision guard come before the core's state checks. */
 function runContainerAction(
   context: OperationContext,
   input: ContainerRequest,
