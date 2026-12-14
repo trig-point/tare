@@ -152,7 +152,7 @@ export function readDayAttribution(
       });
   }
   const templateSlots = new Map(
-    open.map(({ templateId }) => [
+    [...new Set(open.map(({ templateId }) => templateId))].map((templateId) => [
       templateId,
       selectTemplateSlots(database, {
         user_id: person.id,

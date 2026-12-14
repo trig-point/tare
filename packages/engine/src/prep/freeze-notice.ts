@@ -13,7 +13,7 @@ import { freezeContainer, linkIsLive } from "./containers.ts";
 export const freezeQuestionKind = "freeze_container";
 const freezeAnswer = zod.strictObject({ action: zod.literal("frozen") });
 
-/** The container when it is still a fridge container with no live slot, else null. */
+/** The container if it is still a fridge container with no live slot; otherwise null. */
 function unplacedFridge(
   database: Database,
   person: Person,
@@ -34,7 +34,7 @@ function unplacedFridge(
 
 /**
  * Closes the person's open notices whose container is no longer unplaced in the fridge, then
- * raises one notice for each unfit container that has none open. Retries find the open notice.
+ * raises one notice for each unfit container without an open notice. Retries find the open notice.
  */
 export function syncFreezeNotices(
   database: Database,

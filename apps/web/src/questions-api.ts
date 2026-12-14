@@ -223,13 +223,17 @@ export function orderChoices(question: Question): [string, unknown][] {
   ];
 }
 
-/** True when the answer closed an order or lunch question. Other kinds throw the same code and stay open. */
+/** True when the answer closed an order, lunch or freeze question. Other kinds throw the same code and stay open. */
 export const answerSuperseded = (question: Question, error: unknown) =>
   answerNotice(question, error) !== null &&
   error instanceof ApiError &&
   error.code === "order_superseded";
 
-const noticeKinds = ["order_lunch_today", ...Object.keys(orderExtras)];
+const noticeKinds = [
+  "order_lunch_today",
+  "freeze_container",
+  ...Object.keys(orderExtras),
+];
 
 /** Shown on the screen after an order answer, because the question leaves the deck once it closes. */
 export function answerNotice(question: Question, error: unknown) {
@@ -242,7 +246,9 @@ export function answerNotice(question: Question, error: unknown) {
   if (error.code === "order_superseded")
     return question.kind === "order_lunch_today"
       ? "Plan kept"
-      : "Order changed";
+      : question.kind === "freeze_container"
+        ? "No longer in the fridge"
+        : "Order changed";
   if (error.code === "already_answered") return "Question closed";
   return null;
 }

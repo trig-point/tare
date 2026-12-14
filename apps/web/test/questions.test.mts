@@ -259,6 +259,17 @@ test("a lunch question shows its hint, Yes and No, and a notice for a closed ans
   );
 });
 
+test("a freeze notice shows its prompt and a Frozen control, and a notice for a closed answer", () => {
+  const notice = question(1, "freeze_container", {});
+  const markup = deck([notice], 1);
+  assert.match(markup, />Freeze</);
+  assert.deepEqual(markup.match(/>Frozen</g), [">Frozen<"]);
+  assert.equal(
+    answerNotice(notice, new ApiError(409, "order_superseded")),
+    "No longer in the fridge",
+  );
+});
+
 test("a lunch notice renders inside the open sheet, also after the card has left", () => {
   const lunch = question(1, "order_lunch_today", {});
   const sheet = (questions: ReturnType<typeof question>[]) =>
