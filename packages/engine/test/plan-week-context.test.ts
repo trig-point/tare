@@ -244,7 +244,6 @@ test("read_week_context lists below-minimum products without writing Grocy's lis
       ["Example soup", 2, "Bags"],
     ],
   );
-  assert.equal(list.length, 1);
   assert.deepEqual([...new Set(fake.methods)], ["GET"]);
   assert.equal((await read(member)).body.shopping.reason, "forbidden");
 
