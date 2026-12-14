@@ -12,6 +12,7 @@ import {
 const firstClaim = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const otherClaim = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const laterClaim = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const lastClaim = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
 
 type Setup = Awaited<ReturnType<typeof withIntents>>;
 interface DueOrder {
@@ -245,10 +246,19 @@ test("placed within the allowance ends placed; the first result wins and replays
     null,
     "the claimed cart stays current",
   );
-  // A holding intent with no total would stop a fresh budget read; replays must not read it.
-  setState(database, groceryId, "placing");
-  const replay = await report({ kind: "failed", reason: "Item sold out" });
-  assert.deepEqual([replay.applied, replay.state], [false, "placed"]);
+  // A cartless placing intent on the lunch's own day would stop a fresh budget read, so a replay must not make one.
+  database
+    .prepare(
+      "UPDATE plan_order_intents SET day = ?, state = 'placing' WHERE id = ?",
+    )
+    .run(day, groceryId);
+  for (const result of [
+    placed(2100),
+    { kind: "failed", reason: "Item sold out" },
+  ]) {
+    const replay = await report(result);
+    assert.deepEqual([replay.applied, replay.state], [false, "placed"]);
+  }
   assert.equal(claims(database)[0]?.result_kind, "placed");
   const retried = await agent("claim_order", {
     intent_id: lunchId,
@@ -406,6 +416,25 @@ test("cart_changed follows the report cart rules inside the window and fails aft
     ],
   );
 
+  // An uncertain intent takes the table's row whatever the window: failed, with no new cart.
+  await claimable(setup, lunchId, lunchCart({ total_cents: 1900 }));
+  await agent("claim_order", { intent_id: lunchId, mutation_id: lastClaim });
+  setState(database, lunchId, "uncertain");
+  const uncertain = await changed(
+    lunchId,
+    lastClaim,
+    lunchCart({ total_cents: 1500 }),
+  );
+  assert.deepEqual(
+    [uncertain.applied, uncertain.state, uncertain.reason],
+    [true, "failed", null],
+  );
+  assert.equal(
+    database.prepare("SELECT count(*) FROM plan_order_carts").pluck().get(),
+    2,
+  );
+  assert.equal(claims(database)[2]?.result_kind, "cart_changed");
+
   setNow("2026-01-06T10:30:00.000Z");
   await claimable(setup, groceryId, groceryCart());
   await agent("claim_order", { intent_id: groceryId, mutation_id: laterClaim });
@@ -460,8 +489,14 @@ test("a result needs the claim's own intent, and a report after a resolve is not
 test("another owner can neither see, claim nor report on an intent", async (context) => {
   const setup = await withIntents(context);
   const { memberAgent, agent, lunchId } = setup;
-  await claimedLunch(setup);
+  setup.setNow("2026-01-05T10:30:00.000Z");
+  await claimable(setup, lunchId, lunchCart());
+  assert.deepEqual(
+    (await due(agent)).map((order) => order.intent_id),
+    [lunchId],
+  );
   assert.deepEqual(await due(memberAgent), []);
+  await agent("claim_order", { intent_id: lunchId, mutation_id: firstClaim });
   assert.deepEqual(
     await memberAgent("claim_order", {
       intent_id: lunchId,
@@ -476,10 +511,5 @@ test("another owner can neither see, claim nor report on an intent", async (cont
       result: placed(2100),
     }),
     { error: "not_found" },
-  );
-  assert.equal(
-    (await due(agent)).length,
-    0,
-    "the owner's placing intent is not due",
   );
 });

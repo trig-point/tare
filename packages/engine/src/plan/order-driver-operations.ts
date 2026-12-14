@@ -223,7 +223,7 @@ export const planOrderDriverOperations = [
     admin: false,
     bodyLimit: 1024,
     description:
-      "Claim a claimable order intent for checkout with a UUID mutation_id. Within limits it moves to placing and the reply carries the claim: the cart, payer and delivery labels, tip percent and the window end, after which checkout is void (expired true). Over the limit it returns over_limit true with no claim and the intent awaits the person (out_of_pocket_cents says by how much); list due orders again later. A retry with the same mutation_id returns the first claim with its current state, result and resolution. Another claim of a placing intent fails with 409 order_claimed. Errors: 404 not_found; 409 order_window_closed, order_transition_not_allowed, mutation_conflict.",
+      "Claim a claimable order intent for checkout with a UUID mutation_id. Within limits it moves to placing and the reply carries the claim: the cart, payer and delivery labels, tip percent and the window end, after which checkout is void (expired true). Over the limit it returns over_limit true with no claim and the intent awaits the person (out_of_pocket_cents says by how much); list due orders again later. A retry with the same mutation_id returns the first claim with its current state, result and resolution. Another claim of a placing intent fails with 409 order_claimed. Errors: 404 not_found; 409 order_claimed, order_window_closed, order_transition_not_allowed, mutation_conflict.",
     input: zod.strictObject({ intent_id: intentId, mutation_id: mutationId }),
     output: zod.strictObject({
       intent_id: zod.number().int(),
@@ -249,7 +249,7 @@ export const planOrderDriverOperations = [
     admin: false,
     bodyLimit: 65_536,
     description:
-      "Report how a claimed checkout ended, keyed by the claim's mutation_id and its intent_id. result is one of: placed (total_cents, out_of_pocket_cents, external_order_id; Tare judges the out-of-pocket amount itself, so a total over the allowance leaves the intent uncertain and the claim's overage_cents says by how much), failed (reason; nothing was bought), or cart_changed (cart, the checkout cart as for report_order_cart; nothing was bought). The first result for a claim wins: a later report returns applied false with the stored result. It also reports applied false once the person resolved the claim. A failed result inside the window returns the intent to approved; after the window, or on an uncertain intent, it is failed. Errors: 404 not_found; 409 mutation_conflict, order_transition_not_allowed.",
+      "Report how a claimed checkout ended, keyed by the claim's mutation_id and its intent_id. result is one of: placed (total_cents, out_of_pocket_cents, external_order_id; Tare judges the out-of-pocket amount itself, so a total over the allowance leaves the intent uncertain and the claim's overage_cents says by how much), failed (reason; nothing was bought), or cart_changed (cart, the checkout cart as for report_order_cart; nothing was bought). The first result for a claim wins: a later report returns applied false with the stored result. It also reports applied false once the person resolved the claim. A failed result inside the window returns the intent to approved; after the window, or on an uncertain intent, it is failed. Errors: 404 not_found, restaurant_item_not_found; 400 restaurant_item_on_groceries; 409 mutation_conflict, order_transition_not_allowed.",
     input: zod.strictObject({
       intent_id: intentId,
       mutation_id: mutationId,
