@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import type { TestContext } from "node:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
@@ -273,4 +274,25 @@ test("a lunch notice renders inside the open sheet, also after the card has left
   assert.match(gone, />All caught up</);
   assert.match(gone, />Plan kept</);
   assert.doesNotMatch(deck([lunch], 1), /Plan kept/);
+});
+
+const orderFixture = (kind: string, id: number) => ({
+  ...JSON.parse(
+    readFileSync(
+      new URL(
+        `../../../packages/engine/test/fixtures/order-questions/${kind}.json`,
+        import.meta.url,
+      ),
+      "utf8",
+    ),
+  ),
+  id,
+  created_at: "2026-01-01T00:00:00.000Z",
+});
+
+test("a confirm_order question from its fixture shows the cart total with Yes and No", () => {
+  const markup = deck([orderFixture("confirm_order", 1)], 1);
+  assert.match(markup, />Confirm order</);
+  assert.match(markup, /Total \$26\.00/);
+  assert.deepEqual(markup.match(/>(Yes|No)</g), [">Yes<", ">No<"]);
 });

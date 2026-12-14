@@ -1,0 +1,63 @@
+{
+  "kind": "order_over_limit",
+  "prompt": "This order needs $11.00 of your own money.",
+  "subject_ref": "order-intent:12",
+  "answer_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "oneOf": [
+      {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "const": "approve_once"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "const": "skip"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      }
+    ],
+    "intent_id": 12,
+    "purpose": "lunch",
+    "delivery": "work",
+    "cart": {
+      "items": [
+        {
+          "position": 1,
+          "name": "Example bowl",
+          "quantity": "1",
+          "price_cents": 2800
+        },
+        {
+          "position": 2,
+          "name": "Example side",
+          "quantity": "2",
+          "price_cents": 400
+        }
+      ],
+      "subtotal_cents": 3200,
+      "tip_cents": 400,
+      "total_cents": 3600,
+      "restaurant_item_id": null,
+      "restaurant_variant": null,
+      "over_limit_reason": "Over the lunch budget"
+    },
+    "cart_id": 32,
+    "out_of_pocket_cents": 1100
+  }
+}

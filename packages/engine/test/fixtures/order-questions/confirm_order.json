@@ -1,0 +1,62 @@
+{
+  "kind": "confirm_order",
+  "prompt": "Place this order for $26.00?",
+  "subject_ref": "order-intent:12",
+  "answer_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "oneOf": [
+      {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "const": "yes"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "const": "no"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      }
+    ],
+    "intent_id": 12,
+    "purpose": "lunch",
+    "delivery": "work",
+    "cart": {
+      "items": [
+        {
+          "position": 1,
+          "name": "Example bowl",
+          "quantity": "1",
+          "price_cents": 1950
+        },
+        {
+          "position": 2,
+          "name": "Example side",
+          "quantity": "2",
+          "price_cents": 350
+        }
+      ],
+      "subtotal_cents": 2300,
+      "tip_cents": 300,
+      "total_cents": 2600,
+      "restaurant_item_id": null,
+      "restaurant_variant": null,
+      "over_limit_reason": null
+    },
+    "cart_id": 31
+  }
+}
