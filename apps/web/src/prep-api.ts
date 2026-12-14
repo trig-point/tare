@@ -53,14 +53,24 @@ type Slot = { day: string; position: number };
 
 export const slotKey = ({ day, position }: Slot) => `${day}:${position}`;
 
-/** The slots the engine can accept by day: not past and not after the spoil-by. */
-export function movableSlots<Option extends Slot>(
+type Placement = { day: string; start: number };
+type Offer = Slot & { start: number; ended: boolean };
+
+/** The slots the engine can accept: open, not past, within spoil-by and after the container's own slot. */
+export function movableSlots<Option extends Offer>(
   slots: Option[],
   { spoil_by }: Pick<Container, "spoil_by">,
   today: string,
+  current?: Placement,
 ) {
   return slots.filter(
-    ({ day }) => day >= today && (spoil_by === null || day <= spoil_by),
+    ({ day, start, ended }) =>
+      !ended &&
+      day >= today &&
+      (spoil_by === null || day <= spoil_by) &&
+      (!current ||
+        day > current.day ||
+        (day === current.day && start > current.start)),
   );
 }
 

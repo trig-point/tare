@@ -37,6 +37,7 @@ const container = z.object({
   state: z.enum(["planned_prep", "fridge", "frozen", "eaten", "discarded"]),
   revision: z.number(),
   spoil_by: z.string().nullable(),
+  planned_item_id: z.number().nullable(),
 });
 const batch = z.object({
   id: z.number(),
@@ -77,8 +78,17 @@ const weekViewSchema = z.discriminatedUnion("status", [
         plan: z
           .object({
             slots: z.array(
-              z.object({ position: z.number(), name: z.string() }),
+              z.object({
+                position: z.number(),
+                name: z.string(),
+                start_minute: z.number(),
+              }),
             ),
+            budgets: z.object({
+              slots: z.array(
+                z.object({ position: z.number(), ended: z.boolean() }),
+              ),
+            }),
             planned_items: z.array(plannedItemSchema),
           })
           .nullable(),

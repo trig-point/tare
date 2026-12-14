@@ -17,8 +17,20 @@ import {
   weekViewQuery,
 } from "./week-api.ts";
 
-type Slot = { day: string; position: number; label: string };
-type Shared = { slots: Slot[]; today: string; person: number; online: boolean };
+type Slot = {
+  day: string;
+  position: number;
+  label: string;
+  start: number;
+  ended: boolean;
+};
+type Shared = {
+  slots: Slot[];
+  placements: Map<number, { day: string; start: number }>;
+  today: string;
+  person: number;
+  online: boolean;
+};
 
 const stateText = {
   planned_prep: "Planned",
@@ -47,7 +59,7 @@ function PrepSection({ view, starts, person, online }: PrepProps) {
       .filter((start) => start !== view.week.start_day)
       .map((start) => ({ ...weekViewQuery(person, start), enabled: online })),
   });
-  const slots = [
+  const plans = [
     view,
     ...others.flatMap(({ data }) =>
       data?.status === "open_week" ? [data] : [],
@@ -56,14 +68,31 @@ function PrepSection({ view, starts, person, online }: PrepProps) {
     .sort((left, right) =>
       left.week.start_day.localeCompare(right.week.start_day),
     )
-    .flatMap(({ day_plans }) => day_plans)
-    .flatMap(({ day, plan }) =>
-      (plan?.slots ?? []).map((slot) => ({
-        day,
-        position: slot.position,
-        label: `${dayName(day)} ${slot.name}`,
-      })),
-    );
+    .flatMap(({ day_plans }) => day_plans);
+  const slots = plans.flatMap(({ day, plan }) =>
+    (plan?.slots ?? []).map((slot) => ({
+      day,
+      position: slot.position,
+      label: `${dayName(day)} ${slot.name}`,
+      start: slot.start_minute,
+      // A missing budget row counts as open; the engine still refuses a late move.
+      ended:
+        plan?.budgets.slots.find((budget) => budget.position === slot.position)
+          ?.ended ?? false,
+    })),
+  );
+  const placements = new Map(
+    plans.flatMap(({ day, plan }) =>
+      (plan?.planned_items ?? []).flatMap((item) => {
+        const slot = plan?.slots.find(
+          ({ position }) => position === item.position,
+        );
+        return slot
+          ? [[item.id, { day, start: slot.start_minute }] as const]
+          : [];
+      }),
+    ),
+  );
   return (
     <section aria-label="Prep" className="mt-5 border-t border-border pt-5">
       <h2 className="m-0">Prep</h2>
@@ -72,6 +101,7 @@ function PrepSection({ view, starts, person, online }: PrepProps) {
           key={batch.id}
           batch={batch}
           slots={slots}
+          placements={placements}
           today={view.today}
           person={person}
           online={online}
@@ -129,6 +159,7 @@ function BatchPrep({ batch, ...shared }: { batch: Batch } & Shared) {
 function ContainerRow({
   container,
   slots,
+  placements,
   today,
   person,
   online,
@@ -139,7 +170,12 @@ function ContainerRow({
   const act = useMutation({
     mutationFn: (run: () => Promise<unknown>) => run(),
   });
-  const offered = movableSlots(slots, container, today);
+  const offered = movableSlots(
+    slots,
+    container,
+    today,
+    placements.get(container.planned_item_id ?? 0),
+  );
   const chosen = offered.find((slot) => slotKey(slot) === target);
   const busy = !online || act.isPending;
   const press = (event: "discard" | "keep") => {
