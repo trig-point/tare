@@ -18,7 +18,7 @@ import {
   resolutions,
   resultKinds,
 } from "./order-lifecycle.ts";
-import { reportResult, resolveUncertain } from "./order-results.ts";
+import { reportResult } from "./order-results.ts";
 import { windowOpenNow } from "./order-window.ts";
 import { deliveryLabels, payerChannels } from "./payers.ts";
 
@@ -287,46 +287,6 @@ export const planOrderDriverOperations = [
                   }
                 : result,
           },
-          context.clock.now(),
-        ),
-      );
-      return { status: 200, body };
-    },
-  }),
-  defineOperation({
-    name: "resolve_order",
-    method: "POST",
-    path: "/api/plan/orders/resolve",
-    modes: ["access", "fallback"],
-    callerClass: "browser",
-    admin: false,
-    bodyLimit: 1024,
-    description:
-      "Resolve an uncertain order intent as placed (with total_cents), not_placed or abandoned, with a UUID mutation_id. Placed counts the total against the intent's own day; not_placed makes it failed; abandoned cancels it. A retry with the same mutation_id and outcome returns the stored resolution. The driver's result is never overwritten.",
-    input: zod
-      .strictObject({
-        intent_id: intentId,
-        mutation_id: mutationId,
-        outcome: zod.enum(resolutions),
-        total_cents: money.optional(),
-      })
-      .refine(
-        (resolve) =>
-          (resolve.outcome === "placed") ===
-          (resolve.total_cents !== undefined),
-      ),
-    output: zod.strictObject({
-      intent_id: zod.number().int(),
-      state: zod.enum(intentStates),
-      claim: claimSchema,
-    }),
-    handler(input, context) {
-      const person = operationPerson(context);
-      const body = writeTransaction(context.database, () =>
-        resolveUncertain(
-          context.database,
-          person.id,
-          { ...input, total_cents: input.total_cents ?? null },
           context.clock.now(),
         ),
       );
