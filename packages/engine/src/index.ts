@@ -34,6 +34,7 @@ import { createPantryService } from "./pantry/service.ts";
 import { createShoppingService } from "./pantry/shopping.ts";
 import { createLunchQuestionJob } from "./plan/lunch-question.ts";
 import { createOrderWindowCloseJob } from "./plan/order-window-close.ts";
+import { createContainerSweepJob } from "./prep/sweep.ts";
 import { deleteExpiredSessions } from "./queries/delete-expired-sessions.ts";
 import { createScaleSubscriber, resolveScaleUsers } from "./scale/ingest.ts";
 import { createTargetRecomputeJob } from "./target/job.ts";
@@ -227,6 +228,13 @@ async function startEngine(scaleUsers: Map<string, number> | null) {
       database: connection.database,
       clock,
       questionKinds,
+    }),
+  );
+  runner.register(
+    createContainerSweepJob({
+      database: connection.database,
+      clock,
+      homeAssistant,
     }),
   );
   runner.register(

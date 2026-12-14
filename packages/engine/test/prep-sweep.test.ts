@@ -109,7 +109,7 @@ function sweepSetup(users: Setup, now = afterLunch) {
     link: planted.item,
     item: "planned",
   });
-  const released = (planted: Planted, container = "fridge") => ({
+  const released = (container = "fridge") => ({
     container,
     link: null,
     item: "skipped",
@@ -140,7 +140,9 @@ function sweepSetup(users: Setup, now = afterLunch) {
     eaten,
     snapshot,
     run: () => job.run({ signal: new AbortController().signal }),
-    at: (value: string) => void (current = new Date(value)),
+    at: (value: string) => {
+      current = new Date(value);
+    },
     refreshes: () => refreshes,
   };
 }
@@ -157,7 +159,7 @@ test("off-plan intake in an ended slot releases the container and leaves the wee
     .get(lunch.containerId) as number;
 
   assert.equal(await sweep.run(), code(1));
-  assert.deepEqual(sweep.outcome(lunch), sweep.released(lunch));
+  assert.deepEqual(sweep.outcome(lunch), sweep.released());
   assert.equal(
     users.database
       .prepare("SELECT revision FROM prep_containers WHERE id = ?")
@@ -195,12 +197,9 @@ test("each kind of intake is judged on its own past day, and a day with nothing 
 
   assert.equal(await sweep.run(), code(3, 1));
   assert.deepEqual(sweep.outcome(sideDish), sweep.eaten(sideDish));
-  assert.deepEqual(sweep.outcome(noFood), sweep.released(noFood));
-  assert.deepEqual(sweep.outcome(receipted), sweep.released(receipted));
-  assert.deepEqual(
-    sweep.outcome(prepping),
-    sweep.released(prepping, "planned_prep"),
-  );
+  assert.deepEqual(sweep.outcome(noFood), sweep.released());
+  assert.deepEqual(sweep.outcome(receipted), sweep.released());
+  assert.deepEqual(sweep.outcome(prepping), sweep.released("planned_prep"));
   assert.deepEqual(sweep.outcome(nothing), sweep.kept(nothing));
   assert.deepEqual(sweep.outcome(lunchToday), sweep.kept(lunchToday));
 });
@@ -231,7 +230,7 @@ test("a past day is judged under the item's own template when today's day type d
   ]);
 
   assert.equal(await sweep.run(), code(1));
-  assert.deepEqual(sweep.outcome(dinner), sweep.released(dinner));
+  assert.deepEqual(sweep.outcome(dinner), sweep.released());
 });
 
 test("after rollover with a later day start, a container eaten in the last slot of its spoil-by day is marked eaten", async (context) => {
@@ -275,7 +274,7 @@ test("a person's intake never releases another person's container", async (conte
   sweep.log(own, { foodId: sweep.soup });
 
   assert.equal(await sweep.run(), code(1));
-  assert.deepEqual(sweep.outcome(own), sweep.released(own));
+  assert.deepEqual(sweep.outcome(own), sweep.released());
   assert.deepEqual(sweep.outcome(theirs), sweep.kept(theirs));
 });
 
@@ -292,5 +291,5 @@ test("a container that fails is not judged, the rest still run, and the job fail
 
   await assert.rejects(sweep.run(), { message: "Container sweep failed" });
   assert.deepEqual(sweep.outcome(broken), sweep.kept(broken));
-  assert.deepEqual(sweep.outcome(fine), sweep.released(fine));
+  assert.deepEqual(sweep.outcome(fine), sweep.released());
 });
