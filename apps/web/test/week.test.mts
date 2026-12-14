@@ -217,7 +217,8 @@ test("a batch shows its inputs as a cooking list in household measures", async (
 test("Mark prepped sends a fresh mutation id, fills the fridge and refreshes the week", async (context) => {
   const { sent, client, key, batchId, actions, page } = await prepWeek(context);
   assert.match(await page(), /Mark prepped/);
-  await actions.markPrepped(batchId);
+  // Without a pantry connected there is nothing to tell the person.
+  assert.deepEqual(await actions.markPrepped(batchId), []);
   assert.equal(client.getQueryState(key)?.isInvalidated, true);
   assert.equal(sent[0]?.path, "/api/plan/batch/prepped");
   assert.match(sent[0]?.body.mutation_id ?? "", /^[0-9a-f-]{36}$/);

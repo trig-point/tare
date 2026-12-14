@@ -83,8 +83,8 @@ function BatchPrep({ batch, ...shared }: { batch: Batch } & Shared) {
       )}
       {prep.isError && <Failure error={prep.error} />}
       {prep.data?.map((item) => (
-        <p key={item.food_name} className="m-0 mt-1 text-step--1 text-ink-2">
-          {`Not taken from pantry: ${item.food_name} (${item.reason.replaceAll("_", " ")})`}
+        <p key={item.position} className="m-0 mt-1 text-step--1 text-ink-2">
+          {`Not taken from pantry: ${item.text}`}
         </p>
       ))}
       <ul className="m-0 mt-2 list-none p-0">

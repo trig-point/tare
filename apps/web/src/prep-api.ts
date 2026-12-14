@@ -1,13 +1,28 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import { ApiError, api } from "./api.ts";
+import { clientId } from "./outbox-store.ts";
 import { type Container, weekViewsKey } from "./week-api.ts";
 
 const markPreppedResult = z.object({
   not_consumed: z.array(
-    z.object({ food_name: z.string(), reason: z.string() }),
+    z.object({
+      position: z.number(),
+      food_name: z.string(),
+      reason: z.string(),
+    }),
   ),
 });
+
+// No pantry connected, or not the owner: nothing the person can act on.
+const unnoticed = new Set(["disabled", "not_owner"]);
+const stockText: Record<string, string> = {
+  reset_required: "pantry needs a reset",
+  no_binding: "no pantry product linked",
+  product_missing: "pantry product missing",
+  unit_mismatch: "pantry unit differs",
+  tare_enabled: "pantry product uses tare weight",
+};
 
 const refusalText: Record<string, string> = {
   stale_revision: "Changed elsewhere, try again",
@@ -32,6 +47,8 @@ const refusalText: Record<string, string> = {
   slot_has_intake: "That slot has food logged",
 };
 
+type Slot = { day: string; position: number };
+
 /** One short notice for a refused or failed write. */
 export function prepFailureText(error: unknown) {
   return (
@@ -46,7 +63,7 @@ export function prepActions(client: QueryClient, person: number) {
     try {
       return await api(path, {
         method: "POST",
-        body: JSON.stringify({ mutation_id: crypto.randomUUID(), ...body }),
+        body: JSON.stringify({ mutation_id: clientId(crypto), ...body }),
       });
     } finally {
       await client.invalidateQueries({ queryKey: weekViewsKey(person) });
@@ -67,11 +84,18 @@ export function prepActions(client: QueryClient, person: number) {
       const done = await write("/api/plan/batch/prepped", {
         batch_id: batchId,
       });
-      return markPreppedResult.parse(done).not_consumed;
+      return markPreppedResult
+        .parse(done)
+        .not_consumed.filter(({ reason }) => !unnoticed.has(reason))
+        .map(({ position, food_name, reason }) => ({
+          position,
+          text: `${food_name}, ${stockText[reason] ?? "pantry not updated"}`,
+        }));
     },
     freeze: (container: Container) => onContainer("freeze", container),
     discard: (container: Container) => onContainer("discard", container),
-    move: (container: Container, target: { day: string; position: number }) =>
-      onContainer("move", container, target),
+    // Only the engine's fields go out; the page's slot choice also carries a label.
+    move: (container: Container, { day, position }: Slot) =>
+      onContainer("move", container, { day, position }),
   };
 }
