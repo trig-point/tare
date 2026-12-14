@@ -117,6 +117,7 @@ export function grocyFetch(routes: Record<string, GrocyRoute>) {
 export async function pantryHarness(
   context: TestContext,
   groceryOrderIssuers?: AppOptions["groceryOrderIssuers"],
+  mode: "access" | "fallback" = "access",
 ) {
   const wired: { pantry?: PantryService; stock?: PantryStock } = {};
   // The owner exists only after the app does, so both are wired in afterwards.
@@ -125,13 +126,13 @@ export async function pantryHarness(
       get: (_target, key) => Reflect.get(read() as Value, key),
     });
   const egress = { ...grocy };
-  const harness = await twoUsers(context, "access", {
+  const harness = await twoUsers(context, mode, {
     groceryOrderIssuers,
     pantry: late(() => wired.pantry),
     stock: late(() => wired.stock),
     config: {
       ...loadConfig({ DATABASE_URL: ":memory:" }),
-      ...accessConfig,
+      ...(mode === "access" ? accessConfig : {}),
       grocy: egress,
     },
   });
