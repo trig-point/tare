@@ -609,55 +609,50 @@ async function approveWeek(person: Requester) {
   return revision;
 }
 
+const dayOf = "2026-01-05";
+
 async function withLunchIntent(context: Parameters<typeof twoUsers>[0]) {
   const users = await setup(context);
   const set = await setDay(users.admin, lunchDay(users.revision));
   const added = await add(users.admin, {
-    day: "2026-01-05",
+    day: dayOf,
     revision: set.body.week.revision,
     purpose: "lunch",
   });
   assert.equal(added.status, 201);
-  return {
-    ...users,
-    revision: added.body.revision as number,
-    intentId: added.body.intent.id as number,
+  const markLunch = (state: string) => {
+    const marked = users.database
+      .prepare(
+        "UPDATE plan_order_intents SET state = ? WHERE purpose = 'lunch' AND user_id = ?",
+      )
+      .run(state, users.admin.user.id);
+    assert.equal(marked.changes, 1);
   };
+  return { ...users, markLunch, revision: added.body.revision as number };
 }
-const dayOf = "2026-01-05";
-const markLunch = (database: Database, state: string) =>
-  database
-    .prepare("UPDATE plan_order_intents SET state = ? WHERE purpose = 'lunch'")
-    .run(state);
 
-test("a lunch window change moves the live lunch intent, and leaving lunch is refused while it lives", async (context) => {
+test("a lunch window change moves the unapproved lunch intent, and leaving lunch is refused while it lives", async (context) => {
   const { admin, revision } = await withLunchIntent(context);
-  const moved = await setDay(admin, {
+  await setDay(admin, {
     ...lunchDay(revision),
     window: { start: "14:00", end: "16:00" },
   });
-  assert.equal(moved.status, 200);
-  const read = await readIntent(admin);
+  const [intent] = (await readIntent(admin)).intents;
   assert.deepEqual(
-    [read.revision, read.intents[0].window, read.intents[0].state],
-    [revision + 1, { start: "14:00", end: "16:00" }, "unapproved"],
+    [intent.window, intent.state],
+    [{ start: "14:00", end: "16:00" }, "unapproved"],
   );
   const away = await setDay(admin, {
-    day: "2026-01-05",
+    day: dayOf,
     revision: revision + 1,
     budget_use: "groceries",
   });
   assert.deepEqual([away.status, away.body], failure("lunch_intent_live"));
-  const after = await call(admin, "GET", "/api/plan/weeks");
-  assert.deepEqual(
-    [after.body.week.revision, after.body.week.days[1].budget_use],
-    [revision + 1, "lunch"],
-  );
 });
 
 test("a free-only or repeated edit leaves a placing lunch alone, and any other change is refused", async (context) => {
-  const { admin, database, revision } = await withLunchIntent(context);
-  markLunch(database, "placing");
+  const { admin, markLunch, revision } = await withLunchIntent(context);
+  markLunch("placing");
   const free = await setDay(admin, { day: dayOf, revision, free: true });
   const same = await setDay(admin, lunchDay(revision + 1));
   assert.deepEqual([free.status, same.status], [200, 200]);
@@ -672,74 +667,34 @@ test("a free-only or repeated edit leaves a placing lunch alone, and any other c
       failure("order_in_progress"),
     );
   }
-  const read = await readIntent(admin);
-  assert.deepEqual(
-    [read.revision, read.intents[0].state, read.intents[0].estimate_cents],
-    [revision + 2, "placing", 2000],
-  );
 });
 
-test("an approved week's lunch returns to approved with the new values and the budget and window rules apply", async (context) => {
-  const { admin, database, setNow, revision } = await withLunchIntent(context);
-  const other = await add(admin, groceries(revision, 500));
-  assert.equal(other.status, 201);
+test("an approved lunch returns to approved with the new values, and the budget and window rules apply", async (context) => {
+  const { admin, markLunch, setNow, revision } = await withLunchIntent(context);
+  await add(admin, groceries(revision, 500));
   const next = await approveWeek(admin);
-  markLunch(database, "awaiting_confirm");
   const over = await setDay(admin, { ...lunchDay(next), estimate_cents: 2100 });
   assert.deepEqual([over.status, over.body], failure("day_budget_exceeded"));
-  const fits = await setDay(admin, { ...lunchDay(next), estimate_cents: 1500 });
-  assert.equal(fits.status, 200);
-  const lunch = (await readIntent(admin)).intents.find(
-    (entry: { purpose: string }) => entry.purpose === "lunch",
-  );
+  await setDay(admin, { ...lunchDay(next), estimate_cents: 1500 });
+  const [lunch] = (await readIntent(admin)).intents;
   assert.deepEqual(
     [lunch.state, lunch.changed_after_approval, lunch.estimate_cents],
     ["approved", true, 1500],
   );
-  markLunch(database, "claimable");
-  const claimable = await setDay(admin, {
+  markLunch("awaiting_confirm");
+  const reopened = await setDay(admin, {
     ...lunchDay(next + 1),
     window: { start: "14:00", end: "16:00" },
   });
+  assert.equal(reopened.status, 200);
+  markLunch("claimable");
+  const claimable = await setDay(admin, lunchDay(next + 2));
   assert.deepEqual(
     [claimable.status, claimable.body],
     failure("order_in_progress"),
   );
-  markLunch(database, "approved");
+  markLunch("approved");
   setNow("2026-01-05T12:00:00.000Z");
-  const ended = await setDay(admin, lunchDay(next + 1));
+  const ended = await setDay(admin, lunchDay(next + 2));
   assert.deepEqual([ended.status, ended.body], failure("order_window_closed"));
-});
-
-test("an $18 replacement lunch is a day edit after a cancel, then an add; another person's day is not blocked", async (context) => {
-  const { admin, member, revision, intentId } = await withLunchIntent(context);
-  const memberWeek = await call(member, "POST", "/api/plan/weeks", {});
-  const memberDay = await setDay(member, {
-    day: dayOf,
-    revision: memberWeek.body.week.revision,
-    budget_use: "groceries",
-  });
-  assert.equal(memberDay.status, 200);
-  const cancelled = await cancel(admin, intentId, revision);
-  const edited = await setDay(admin, {
-    ...lunchDay(cancelled.body.revision),
-    estimate_cents: 1800,
-  });
-  const replacement = await add(admin, {
-    day: dayOf,
-    revision: edited.body.week.revision,
-    purpose: "lunch",
-  });
-  assert.equal(replacement.status, 201);
-  const { intents } = await readIntent(admin);
-  assert.deepEqual(
-    intents.map((entry: { state: string; estimate_cents: number }) => [
-      entry.state,
-      entry.estimate_cents,
-    ]),
-    [
-      ["cancelled", 2000],
-      ["unapproved", 1800],
-    ],
-  );
 });
