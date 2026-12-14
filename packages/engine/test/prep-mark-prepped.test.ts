@@ -333,15 +333,23 @@ test("a second person preps their own batch and cannot prep the owner's", async 
 });
 
 test("eating a prepped container creates no second request", async (context) => {
-  const { admin, database, containerIds, prep, requests, revision, setNow } =
-    await withBatch(context);
+  const {
+    admin,
+    bind,
+    database,
+    containerIds,
+    prep,
+    requests,
+    revision,
+    setNow,
+  } = await withBatch(context);
   setNow("2026-01-04T12:00:00.000Z");
   const prepped = await prep();
   assert.equal(prepped.status, 201);
   const food_id = database
     .prepare("SELECT food_id FROM prep_batches")
     .pluck()
-    .get();
+    .get() as number;
   const placed = await json(admin, "/api/plan/slot", {
     food_id,
     position: 0,
@@ -349,6 +357,8 @@ test("eating a prepped container creates no second request", async (context) => 
     week_revision: revision(),
   });
   assert.equal(placed.status, 201);
+  // The product cannot bind a container food, so it is bound here to give a leak a request to create.
+  bind("food", food_id, 7);
   const before = requests();
 
   const ate = await json(admin, "/api/plan/items/action", {
