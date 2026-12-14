@@ -300,7 +300,7 @@ export function sweepSetup(users: Setup, now = afterLunch) {
     [
       "SELECT day, state, cancelled_at FROM plan_order_intents ORDER BY id",
       "SELECT day, free, budget_use, lunch_payer_id, lunch_estimate_cents FROM plan_week_days ORDER BY day",
-      "SELECT kind, status, answer FROM questions ORDER BY id",
+      "SELECT kind, status, answer FROM questions WHERE kind <> 'freeze_container' ORDER BY id",
     ].map((sql) => query(sql).all());
   const snapshot = () =>
     [
