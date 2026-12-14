@@ -95,7 +95,12 @@ test("a batch request is named by its recipe and input, an unnamed one by its fo
   const batch = {
     ...request(2),
     intake: null,
-    prep_batch: { recipe_name: "Synthetic lunch", food_name: "Synthetic rice" },
+    prep_batch: {
+      batch_id: 5,
+      recipe_name: "Synthetic lunch",
+      position: 1,
+      food_name: "Synthetic rice",
+    },
   };
   const markup = render(ready, {
     state: "ready",
