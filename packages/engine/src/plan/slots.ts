@@ -90,6 +90,24 @@ export function suggestShares(
   return largestShare.share >= 1 ? shares : null;
 }
 
+/** Only today's windows can have ended, and the last slot of the day never does. */
+export function slotEnded(
+  slots: Slot[],
+  slot: Slot,
+  day: string,
+  now: string,
+  person: DayPerson,
+) {
+  const minute =
+    localDay(now, person.timezone, person.day_start_hour) === day
+      ? minuteOfDay(now, person)
+      : 0;
+  const last = slots
+    .toSorted((left, right) => left.start_minute - right.start_minute)
+    .at(-1);
+  return slot !== last && minute >= slot.end_minute;
+}
+
 export function slotBudgets(
   slots: Slot[],
   entries: Entry[],
@@ -98,18 +116,13 @@ export function slotBudgets(
   now: string,
   person: DayPerson,
 ) {
-  // Only today's windows can have ended.
-  const minute =
-    localDay(now, person.timezone, person.day_start_hour) === day
-      ? minuteOfDay(now, person)
-      : 0;
   const ordered = slots.toSorted(
     (left, right) => left.start_minute - right.start_minute,
   );
   const assigned = entries
     .filter((entry) => entry.day === day)
     .map((entry) => ({ entry, slot: entrySlot(ordered, entry, person) }));
-  const rows = ordered.map((slot, index) => {
+  const rows = ordered.map((slot) => {
     const matches = assigned
       .filter((value) => value.slot === slot)
       .map((value) => value.entry);
@@ -132,7 +145,7 @@ export function slotBudgets(
       name: slot.name,
       window_start: slot.start_minute,
       window_end: slot.end_minute,
-      ended: index < ordered.length - 1 && minute >= slot.end_minute,
+      ended: slotEnded(ordered, slot, day, now, person),
       kcal: total("kcal"),
       protein_g: total("protein_g"),
     };
