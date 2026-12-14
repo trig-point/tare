@@ -71,6 +71,25 @@ const lifecycle: Record<string, Partial<Record<StateOrNone, StateOrNone[]>>> = {
 
 export type IntentEvent = keyof typeof lifecycle;
 
+/** The day's lunch intent is the one that is not placed, failed or cancelled. */
+export const isLiveState = (state: string) =>
+  !["placed", "failed", "cancelled"].includes(state);
+
+/** A day that stops being a lunch day cannot take its live intent with it; the person cancels first. */
+export function refuseLeavingLunch(state: string): never {
+  throw new OperationError(
+    409,
+    lifecycle.cancel?.[state as StateOrNone]
+      ? "lunch_intent_live"
+      : "order_in_progress",
+  );
+}
+
+export function assertDayChangeAllowed(state: string) {
+  if (!lifecycle.day_change?.[state as StateOrNone])
+    throw new OperationError(409, "order_in_progress");
+}
+
 export function assertTransition(from: string, event: string, to: string) {
   if (
     !(lifecycle[event]?.[from as StateOrNone] ?? []).includes(to as IntentState)
