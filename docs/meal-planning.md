@@ -32,6 +32,15 @@ The driver never resolves an `uncertain` order. The person does that in the app 
 
 An `unapproved` intent is never listed.
 
+### Confirmation questions
+
+Whenever an intent is left `awaiting_confirm`, Tare asks the person in the same step, so the driver never raises a question itself:
+
+- `confirm_order`, for a lunch, a changed cart, auto-order turned off, or an order changed after approval. Yes makes the intent `claimable` while the cart is within limits; No cancels it.
+- `order_over_limit`, for a cart or a claim over the limit. Approve once allows the shown out-of-pocket amount for that cart only; Skip cancels the intent.
+
+If the amount has grown since the question was shown, the person is asked again with the new amount and the intent stays `awaiting_confirm`. A different cart or a new report replaces the open question. Only the person can answer; an agent token gets `person_only`. The driver does nothing while a question is open; list due orders again later.
+
 ### Retry rules
 
 - A claim over the limit returns `over_limit: true`, `state: "awaiting_confirm"` and `claim: null`, and writes no claim. The intent waits for the person; list due orders again later.
@@ -61,7 +70,7 @@ All names and amounts are made up. A person on UTC has a lunch intent (id 41) fo
 
 1. At 10:05 `list_due_orders` returns intent 41 as `needs_cart`.
 2. The driver builds a 2100 cent cart and calls `report_order_cart` with `intent_id: 41`, two items, `subtotal_cents: 1900`, `tip_cents: 200` and `total_cents: 2100`. A lunch always needs the person's answer, so the reply is `state: "awaiting_confirm"`, `reason: "needs_confirmation"`.
-3. The person says yes. (Nothing on main confirms a lunch yet; the question arrives with the order questions, task 5.3.) At 10:20 `list_due_orders` returns intent 41 as `claimable`.
+3. The same call raised a `confirm_order` question: "Place this order for $21.00?". The person answers Yes in the app. At 10:20, `list_due_orders` returns intent 41 as `claimable`.
 4. The driver calls `claim_order` with `intent_id: 41` and `mutation_id: "0b1f6d1e-5c2a-4d7e-9a3b-2f4e8c1d7a90"`. The reply has `state: "placing"` and `claim.window_end: "2026-01-05T11:30:00.000Z"`.
 5. Checkout succeeds. The driver calls `report_order_result` with the same `mutation_id`, `intent_id: 41` and `result: { kind: "placed", total_cents: 2100, out_of_pocket_cents: 0, external_order_id: "example-1001" }`. The reply is `applied: true`, `state: "placed"`.
 

@@ -1,52 +1,440 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import type { Database } from "better-sqlite3";
 import { test } from "./support/hang-ceiling.ts";
 import {
   call,
+  day,
+  groceryCart,
+  groceryDay,
   lunchCart,
-  type Requester,
   withIntents,
 } from "./support/plan-orders.ts";
 
-const lunchOpensAt = "2026-01-05T10:30:00.000Z";
+type Setup = Awaited<ReturnType<typeof withIntents>>;
+type Kind = "confirm_order" | "order_over_limit";
 
-const openQuestions = (database: Database, intentId: number) =>
+const lunchTime = "2026-01-05T10:30:00.000Z";
+const groceryTime = "2026-01-06T10:30:00.000Z";
+// A browser's Access token expires, so a person answers with the clock set back.
+const browserTime = "2026-01-01T00:00:20.000Z";
+const firstClaim = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const bigCart = groceryCart({
+  items: [{ name: "Rice", quantity: "1", price_cents: 3200 }],
+  subtotal_cents: 3200,
+  tip_cents: 400,
+  total_cents: 3600,
+});
+
+interface QuestionRow {
+  id: number;
+  kind: string;
+  prompt: string;
+  status: string;
+  schema: Record<string, unknown>;
+}
+
+function questionsFor(
+  database: Database,
+  intentId: number,
+  status = "open",
+): QuestionRow[] {
+  return (
+    database
+      .prepare(
+        "SELECT id, kind, prompt, status, answer_schema FROM questions WHERE subject_ref = ? AND status = ? ORDER BY id",
+      )
+      .all(String(intentId), status) as (QuestionRow & {
+      answer_schema: string;
+    })[]
+  ).map(({ answer_schema, ...row }) => ({
+    ...row,
+    schema: JSON.parse(answer_schema),
+  }));
+}
+
+function firstQuestion(database: Database, intentId: number, status = "open") {
+  const [row] = questionsFor(database, intentId, status);
+  assert.ok(row, `no ${status} question for intent ${intentId}`);
+  return row;
+}
+
+const stateOf = (database: Database, intentId: number) =>
+  database
+    .prepare("SELECT state FROM plan_order_intents WHERE id = ?")
+    .pluck()
+    .get(intentId);
+
+const allowanceOf = (database: Database, intentId: number) =>
   database
     .prepare(
-      "SELECT id, kind, prompt, answer_schema FROM questions WHERE subject_ref = ? AND status = 'open' ORDER BY id",
+      "SELECT approved_out_of_pocket_cents FROM plan_order_carts WHERE intent_id = ? AND cleared_at IS NULL",
     )
-    .all(String(intentId)) as {
-    id: number;
-    kind: string;
-    prompt: string;
-    answer_schema: string;
-  }[];
+    .pluck()
+    .get(intentId);
 
-const intentState = (database: Database, intentId: number) =>
-  (
-    database
-      .prepare("SELECT state FROM plan_order_intents WHERE id = ?")
-      .get(intentId) as { state: string }
-  ).state;
+async function answer(
+  setup: Setup,
+  driverTime: string,
+  id: number,
+  action: string,
+  person = setup.admin,
+) {
+  setup.setNow(browserTime);
+  const reply = await call(person, "POST", "/api/questions/answer", {
+    id,
+    answer: { action },
+  });
+  setup.setNow(driverTime);
+  return reply;
+}
 
-const answer = (person: Requester, id: number, action: string) =>
-  call(person, "POST", "/api/questions/answer", { id, answer: { action } });
+/** Another intent holds `total` of the payer's budget on `onDay`. */
+function spendElsewhere(
+  setup: Setup,
+  otherId: number,
+  onDay: string,
+  total: number,
+) {
+  const { database } = setup;
+  database
+    .prepare(
+      "UPDATE plan_order_intents SET day = ?, state = 'placing' WHERE id = ?",
+    )
+    .run(onDay, otherId);
+  database
+    .prepare("DELETE FROM plan_order_carts WHERE intent_id = ?")
+    .run(otherId);
+  database
+    .prepare(
+      "INSERT INTO plan_order_carts (user_id, intent_id, subtotal_cents, tip_cents, total_cents, created_at) VALUES (?, ?, ?, 0, ?, '2026-01-01T00:00:05.000Z')",
+    )
+    .run(setup.admin.user.id, otherId, total, total);
+}
 
-test("a lunch cart that needs confirmation raises one question, and Yes within limits makes it claimable", async (context) => {
-  const { database, setNow, agent, admin, lunchId } =
-    await withIntents(context);
-  setNow(lunchOpensAt);
+const reportGrocery = (setup: Setup, cart = groceryCart()) =>
+  setup.agent("report_order_cart", { intent_id: setup.groceryId, ...cart });
+const claim = (setup: Setup, intentId: number) =>
+  setup.agent("claim_order", { intent_id: intentId, mutation_id: firstClaim });
+
+test("a lunch is confirmed with a real Yes, claimed and placed", async (context) => {
+  const setup = await withIntents(context);
+  const { database, setNow, agent, lunchId } = setup;
+  setNow(lunchTime);
   const reported = await agent("report_order_cart", {
     intent_id: lunchId,
     ...lunchCart(),
   });
   assert.equal(reported.reason, "needs_confirmation");
+  const question = firstQuestion(database, lunchId);
+  assert.equal(question.kind, "confirm_order");
+  assert.equal(questionsFor(database, lunchId).length, 1);
+  assert.match(question.prompt, /\$21\.00/);
 
-  const [question, ...others] = openQuestions(database, lunchId);
-  assert.equal(question?.kind, "confirm_order");
-  assert.deepEqual(others, []);
+  assert.equal(
+    (await answer(setup, lunchTime, question.id, "yes")).status,
+    200,
+  );
+  assert.equal(stateOf(database, lunchId), "claimable");
+  assert.equal((await claim(setup, lunchId)).state, "placing");
+  const placed = await agent("report_order_result", {
+    intent_id: lunchId,
+    mutation_id: firstClaim,
+    result: {
+      kind: "placed",
+      total_cents: 2100,
+      out_of_pocket_cents: 0,
+      external_order_id: "example-1001",
+    },
+  });
+  assert.deepEqual([placed.applied, placed.state], [true, "placed"]);
+});
 
-  const yes = await answer(admin, question.id, "yes");
-  assert.equal(yes.status, 200);
-  assert.equal(intentState(database, lunchId), "claimable");
+const raiseRows: [string, Kind, (setup: Setup) => Promise<unknown>][] = [
+  [
+    "a lunch cart that needs confirmation",
+    "confirm_order",
+    async (setup) => {
+      setup.setNow(lunchTime);
+      await setup.agent("report_order_cart", {
+        intent_id: setup.lunchId,
+        ...lunchCart(),
+      });
+    },
+  ],
+  [
+    "a grocery cart over the limit",
+    "order_over_limit",
+    async (setup) => {
+      setup.setNow(groceryTime);
+      await reportGrocery(setup, bigCart);
+    },
+  ],
+  [
+    "a grocery cart that differs from the stored one",
+    "confirm_order",
+    async (setup) => {
+      setup.setNow(groceryTime);
+      await reportGrocery(setup);
+      await reportGrocery(
+        setup,
+        groceryCart({ total_cents: 950, subtotal_cents: 950 }),
+      );
+    },
+  ],
+  [
+    "a claim over the limit",
+    "order_over_limit",
+    async (setup) => {
+      setup.setNow(groceryTime);
+      await reportGrocery(setup);
+      spendElsewhere(setup, setup.lunchId, groceryDay, 2100);
+      await claim(setup, setup.groceryId);
+    },
+  ],
+  [
+    "a checkout cart that changed",
+    "confirm_order",
+    async (setup) => {
+      setup.setNow(groceryTime);
+      await reportGrocery(setup);
+      await claim(setup, setup.groceryId);
+      await setup.agent("report_order_result", {
+        intent_id: setup.groceryId,
+        mutation_id: firstClaim,
+        result: {
+          kind: "cart_changed",
+          cart: groceryCart({ total_cents: 950, subtotal_cents: 950 }),
+        },
+      });
+    },
+  ],
+];
+for (const [name, kind, act] of raiseRows)
+  test(`${name} raises one ${kind} question`, async (context) => {
+    const setup = await withIntents(context);
+    await act(setup);
+    const raised = [setup.lunchId, setup.groceryId].flatMap((id) =>
+      questionsFor(setup.database, id),
+    );
+    assert.deepEqual(
+      raised.map((question) => question.kind),
+      [kind],
+    );
+  });
+
+test("an identical report or a repeated result keeps the same question and raises nothing", async (context) => {
+  const setup = await withIntents(context);
+  const { database, setNow, agent, lunchId } = setup;
+  setNow(lunchTime);
+  await agent("report_order_cart", { intent_id: lunchId, ...lunchCart() });
+  const first = firstQuestion(database, lunchId);
+  await agent("report_order_cart", { intent_id: lunchId, ...lunchCart() });
+  assert.deepEqual(
+    questionsFor(database, lunchId).map((question) => question.id),
+    [first.id],
+  );
+
+  await answer(setup, lunchTime, first.id, "yes");
+  await claim(setup, lunchId);
+  const changed = {
+    intent_id: lunchId,
+    mutation_id: firstClaim,
+    result: { kind: "cart_changed", cart: lunchCart({ total_cents: 1900 }) },
+  };
+  assert.equal((await agent("report_order_result", changed)).applied, true);
+  const second = firstQuestion(database, lunchId);
+  assert.equal((await agent("report_order_result", changed)).applied, false);
+  assert.deepEqual(
+    questionsFor(database, lunchId).map((question) => question.id),
+    [second.id],
+  );
+});
+
+test("an identical checkout cart that is now over the limit asks again", async (context) => {
+  const setup = await withIntents(context);
+  const { database, setNow, agent, lunchId, groceryId } = setup;
+  setNow(groceryTime);
+  await reportGrocery(setup);
+  await claim(setup, groceryId);
+  spendElsewhere(setup, lunchId, groceryDay, 2100);
+  const reply = await agent("report_order_result", {
+    intent_id: groceryId,
+    mutation_id: firstClaim,
+    result: { kind: "cart_changed", cart: groceryCart() },
+  });
+  assert.deepEqual(
+    [reply.state, reply.reason],
+    ["awaiting_confirm", "over_limit"],
+  );
+  assert.deepEqual(
+    questionsFor(database, groceryId).map((question) => question.kind),
+    ["order_over_limit"],
+  );
+});
+
+test("Yes on a cart that is now over the limit asks the over-limit question instead", async (context) => {
+  const setup = await withIntents(context);
+  const { database, setNow, agent, lunchId, groceryId } = setup;
+  setNow(lunchTime);
+  await agent("report_order_cart", { intent_id: lunchId, ...lunchCart() });
+  const asked = firstQuestion(database, lunchId);
+  spendElsewhere(setup, groceryId, day, 900);
+  const yes = await answer(setup, lunchTime, asked.id, "yes");
+  assert.deepEqual(
+    [yes.status, yes.body.error.code],
+    [409, "order_superseded"],
+  );
+  assert.equal(stateOf(database, lunchId), "awaiting_confirm");
+  assert.equal(firstQuestion(database, lunchId, "answered").id, asked.id);
+  const next = firstQuestion(database, lunchId);
+  assert.equal(next.kind, "order_over_limit");
+  assert.equal(questionsFor(database, lunchId).length, 1);
+  assert.equal(next.schema.out_of_pocket_cents, 500);
+});
+
+test("Approve once on a higher current amount asks again with the new amount", async (context) => {
+  const setup = await withIntents(context);
+  const { database, setNow, lunchId, groceryId } = setup;
+  setNow(groceryTime);
+  await reportGrocery(setup, bigCart);
+  const shown = firstQuestion(database, groceryId);
+  assert.equal(shown.schema.out_of_pocket_cents, 1100);
+  assert.match(shown.prompt, /\$11\.00/);
+  spendElsewhere(setup, lunchId, groceryDay, 1000);
+  const stale = await answer(setup, groceryTime, shown.id, "approve_once");
+  assert.deepEqual(
+    [stale.status, stale.body.error.code],
+    [409, "order_superseded"],
+  );
+  assert.equal(stateOf(database, groceryId), "awaiting_confirm");
+  assert.equal(allowanceOf(database, groceryId), null);
+  const again = firstQuestion(database, groceryId);
+  assert.equal(again.schema.out_of_pocket_cents, 2100);
+  assert.match(again.prompt, /\$21\.00/);
+  assert.equal(questionsFor(database, groceryId).length, 1);
+});
+
+test("Approve once at the shown amount makes the order claimable until more is spent, and a changed cart is judged against the cap again", async (context) => {
+  const setup = await withIntents(context);
+  const { database, setNow, lunchId, groceryId } = setup;
+  setNow(groceryTime);
+  await reportGrocery(setup, bigCart);
+  const shown = firstQuestion(database, groceryId);
+  assert.equal(
+    (await answer(setup, groceryTime, shown.id, "approve_once")).status,
+    200,
+  );
+  assert.deepEqual(
+    [stateOf(database, groceryId), allowanceOf(database, groceryId)],
+    ["claimable", 1100],
+  );
+
+  spendElsewhere(setup, lunchId, groceryDay, 1000);
+  const bounced = await claim(setup, groceryId);
+  assert.deepEqual(
+    [bounced.over_limit, bounced.out_of_pocket_cents],
+    [true, 2100],
+  );
+  assert.equal(
+    firstQuestion(database, groceryId).schema.out_of_pocket_cents,
+    2100,
+  );
+
+  const changed = await reportGrocery(setup, { ...bigCart, total_cents: 3650 });
+  assert.equal(changed.reason, "over_limit");
+  assert.equal(allowanceOf(database, groceryId), null);
+  assert.equal(questionsFor(database, groceryId).length, 1);
+});
+
+test("No and Skip cancel the order", async (context) => {
+  const setup = await withIntents(context);
+  const { database, setNow, lunchId, groceryId } = setup;
+  setNow(lunchTime);
+  await setup.agent("report_order_cart", {
+    intent_id: lunchId,
+    ...lunchCart(),
+  });
+  setNow(groceryTime);
+  await reportGrocery(setup, bigCart);
+  for (const [intentId, action, time] of [
+    [lunchId, "no", lunchTime],
+    [groceryId, "skip", groceryTime],
+  ] as const) {
+    const asked = firstQuestion(database, intentId);
+    assert.equal((await answer(setup, time, asked.id, action)).status, 200);
+    assert.equal(stateOf(database, intentId), "cancelled");
+    assert.deepEqual(questionsFor(database, intentId), []);
+  }
+});
+
+test("an agent cannot answer, another person cannot see or answer, and a closed question stays closed", async (context) => {
+  const setup = await withIntents(context);
+  const { database, setNow, agent, memberAgent, member, lunchId, groceryId } =
+    setup;
+  setNow(lunchTime);
+  await agent("report_order_cart", { intent_id: lunchId, ...lunchCart() });
+  setNow(groceryTime);
+  await reportGrocery(setup, bigCart);
+  const asked = [lunchId, groceryId].map((id) => firstQuestion(database, id));
+  const [lunchAsk] = asked;
+  assert.ok(lunchAsk);
+  for (const question of asked) {
+    const action = question.kind === "confirm_order" ? "yes" : "approve_once";
+    assert.deepEqual(
+      await agent("answer_question", { id: question.id, answer: { action } }),
+      { error: "person_only" },
+    );
+    assert.equal(
+      (await answer(setup, groceryTime, question.id, action, member)).status,
+      404,
+    );
+  }
+  assert.deepEqual((await memberAgent("list_questions", {})).questions, []);
+
+  assert.equal(
+    (await answer(setup, groceryTime, lunchAsk.id, "yes")).status,
+    200,
+  );
+  const again = await answer(setup, groceryTime, lunchAsk.id, "yes");
+  assert.deepEqual(
+    [again.status, again.body.error.code],
+    [409, "already_answered"],
+  );
+});
+
+const fixture = (kind: string) =>
+  JSON.parse(
+    readFileSync(
+      new URL(`./fixtures/order-questions/${kind}.json`, import.meta.url),
+      "utf8",
+    ),
+  );
+
+test("the questions the engine raises match the shared contract fixtures", async (context) => {
+  const setup = await withIntents(context);
+  const { database, setNow, lunchId, groceryId } = setup;
+  setNow(lunchTime);
+  await setup.agent("report_order_cart", {
+    intent_id: lunchId,
+    ...lunchCart(),
+  });
+  setNow(groceryTime);
+  await reportGrocery(setup, bigCart);
+  for (const intentId of [lunchId, groceryId]) {
+    const raised = firstQuestion(database, intentId);
+    const expected = fixture(raised.kind);
+    assert.equal(raised.kind, expected.kind);
+    const keys = (value: object) => Object.keys(value).sort();
+    assert.deepEqual(keys(raised.schema), keys(expected.answer_schema));
+    assert.deepEqual(raised.schema.oneOf, expected.answer_schema.oneOf);
+    assert.deepEqual(
+      keys(raised.schema.cart as object),
+      keys(expected.answer_schema.cart),
+    );
+    assert.deepEqual(
+      keys((raised.schema.cart as { items: object[] }).items[0] ?? {}),
+      keys(expected.answer_schema.cart.items[0]),
+    );
+  }
 });
