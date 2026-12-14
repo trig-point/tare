@@ -577,3 +577,45 @@ test("a change after the window ended on an earlier day is refused", async (cont
     [first.body.revision, "Rice"],
   );
 });
+
+const setDay = (person: Requester, body: object) =>
+  call(person, "POST", "/api/plan/weeks/day", body);
+const readIntent = async (person: Requester) =>
+  (await call(person, "GET", "/api/plan/orders")).body;
+
+async function withLunchIntent(context: Parameters<typeof twoUsers>[0]) {
+  const users = await setup(context);
+  const set = await setDay(users.admin, lunchDay(users.revision));
+  const added = await add(users.admin, {
+    day: "2026-01-05",
+    revision: set.body.week.revision,
+    purpose: "lunch",
+  });
+  assert.equal(added.status, 201);
+  return { ...users, revision: added.body.revision as number };
+}
+
+test("a lunch window change moves the live lunch intent, and leaving lunch is refused while it lives", async (context) => {
+  const { admin, revision } = await withLunchIntent(context);
+  const moved = await setDay(admin, {
+    ...lunchDay(revision),
+    window: { start: "14:00", end: "16:00" },
+  });
+  assert.equal(moved.status, 200);
+  const read = await readIntent(admin);
+  assert.deepEqual(
+    [read.revision, read.intents[0].window, read.intents[0].state],
+    [revision + 1, { start: "14:00", end: "16:00" }, "unapproved"],
+  );
+  const away = await setDay(admin, {
+    day: "2026-01-05",
+    revision: revision + 1,
+    budget_use: "groceries",
+  });
+  assert.deepEqual([away.status, away.body], failure("lunch_intent_live"));
+  const after = await call(admin, "GET", "/api/plan/weeks");
+  assert.deepEqual(
+    [after.body.week.revision, after.body.week.days[1].budget_use],
+    [revision + 1, "lunch"],
+  );
+});
