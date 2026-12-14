@@ -69,7 +69,7 @@
 - [ ] 8.8 Window-close and resolve follow-ups from #348 (5.2c): trim its tests to at most 1:1 without dropping a guard, tighten the five tests the review named (failure isolation order, the `abandoned` question close, the stored window end, the unchanged placed total, a `placed` result without `total_cents`), and make `closingMove` return null for a state outside the closable set. (depends on: 5.2c) (complexity: standard) (gate: none)
 - [ ] 8.9 Container operation test gaps from #357 (4.1b): the meal kit replacement, the same-day `slot_not_later` branch, refusals for eaten, discarded and `no_day_type`, refusal snapshots, receipt replay by day and UUID case, an unchanged week revision after discard, move and freeze in the two-user test, and spoil-by and slot-end boundary days. (depends on: 4.1b) (complexity: standard) (gate: none)
 - [ ] 8.10 Tighten the mark-prepped tests from #359 (4.2b): a replay with a released container and a later clock, a clean MCP control beside the egress check, full input consumption on a partly discarded batch, and the stale `seedFridge` comment. (depends on: 4.2b) (complexity: standard) (gate: none)
-- [ ] 8.11 Prep view follow-ups from #360 (6.4): Move offers only slots the engine accepts, including next week's slots up to spoil-by, with options keyed on day and position; the operator decides whether Discard asks first. (depends on: 6.4) (complexity: standard) (gate: none)
+- [ ] 8.11 Prep view follow-ups from #360 (6.4): Move offers only slots the engine accepts, including next week's slots up to spoil-by, with options keyed on day and position; Discard asks first (operator decision, Dec 14). (depends on: 6.4) (complexity: standard) (gate: none)
 
 ## Keel
 
