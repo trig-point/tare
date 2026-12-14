@@ -110,7 +110,13 @@ test("a submitted week links to its open approval question", async (context) => 
     [weekViewKey(admin.user.id, undefined), view],
   ]);
   assert.match(html, /Waiting for your approval/);
-  assert.match(html, /<a[^>]*href="\/questions"[^>]*>Open approval question/);
+  assert.ok(view.status === "open_week" && view.approval.question);
+  assert.match(
+    html,
+    new RegExp(
+      `<a[^>]*href="/questions\\?question=${view.approval.question.id}"[^>]*>Open approval question`,
+    ),
+  );
 });
 
 test("the week switch lists each open week and marks the chosen one", async (context) => {
