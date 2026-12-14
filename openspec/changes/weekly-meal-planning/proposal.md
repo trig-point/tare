@@ -38,4 +38,4 @@ None in `openspec/specs/`, which has no published capabilities yet. This change 
 - `apps/web`: a Week page, a prep view, and answer controls for the new question kinds.
 - `docs/meal-planning.md`: new, including the driver contract.
 - No new runtime dependency is expected; the work builds on the operation registry, the job runner (croner), the questions queue, the pantry delivery path, the food creation path and restaurant picks.
-- Out of this repository, as tasks 7.1 and 7.2 in the owner's private tooling repository: the agent skill that builds the week and drafts recipes, and the private driver that places delivery orders. Before the driver places any order without a person confirming it, the operator records a spending ruling outside the repository; until then `auto_order` stays off.
+- Out of this repository, as tasks 7.1 and 7.2a to 7.2c in the owner's private tooling repository: the agent skill that builds the week and drafts recipes, and the private driver that places delivery orders. Before the driver places any order without a person confirming it, the operator records a spending ruling outside the repository; until then `auto_order` stays off.

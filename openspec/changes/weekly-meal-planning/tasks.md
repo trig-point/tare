@@ -53,7 +53,7 @@
 - [ ] 7.1 Week-building agent skill (a PR in the owner's separate private tooling repository, not this one): each week, read `read_week_context`, draft new recipes as needed, pick rotation recipes, plan batches and slots, decide each weekday's payer use, write the week's order intents, run `check_week` until it passes, and call `submit_week`; on a missed slot or a moved container, replan without asking. Builds on the owner's existing private agent skills. (depends on: 2.3, 3.2a, 3.2b, 3.2c, 3.3b, 4.1a, 4.1b, 4.3, 6.1) (complexity: standard) (gate: none)
 - [ ] 7.2a Private ordering driver, carts only: build lunch carts from the owner's regulars and report them through the driver contract inside the configured limits, with the journal, lock, scheduler, credentials, dry-run and a no-purchase smoke; checkout stays off. Split from 7.2 by its approach gate; a PR in the owner's separate private tooling repository, not this one. Builds on the owner's existing private delivery-ordering tool. (depends on: 5.2c, 5.2d, 5.3c) (complexity: judgment) (gate: none)
 - [ ] 7.2b Private ordering driver, checkout: claim a confirmed lunch, submit it at most once, poll and reconcile its status, and report the result, including the changed-cart path; an unknown outcome is left to the uncertain question. Split from 7.2 by its approach gate; a PR in the owner's separate private tooling repository, not this one. (depends on: 7.2a) (complexity: judgment) (gate: none)
-- [ ] 7.2c Private ordering driver, grocery carts: build grocery carts from the shopping list and report them through the driver contract inside the configured limits. Split from 7.2 by its approach gate; a PR in the owner's separate private tooling repository, not this one. (depends on: 7.2a) (complexity: judgment) (gate: none)
+- [ ] 7.2c Private ordering driver, groceries: build grocery carts from the shopping list and report them, then claim, submit and report the result for grocery intents through 7.2b's checkout path, inside the configured limits and the operator's spending ruling. Split from 7.2 by its approach gate; a PR in the owner's separate private tooling repository, not this one. (depends on: 7.2a, 7.2b) (complexity: judgment) (gate: none)
 
 ## Keel
 
@@ -96,7 +96,7 @@
     { "task": "7.1", "ticket": "MHA-469", "noPr": null, "dependsOn": ["2.3", "3.2a", "3.2b", "3.2c", "3.3b", "4.1a", "4.1b", "4.3", "6.1"], "complexity": "standard", "gate": "none" },
     { "task": "7.2a", "ticket": "MHA-495", "noPr": null, "dependsOn": ["5.2c", "5.2d", "5.3c"], "complexity": "judgment", "gate": "none" },
     { "task": "7.2b", "ticket": "MHA-496", "noPr": null, "dependsOn": ["7.2a"], "complexity": "judgment", "gate": "none" },
-    { "task": "7.2c", "ticket": "MHA-497", "noPr": null, "dependsOn": ["7.2a"], "complexity": "judgment", "gate": "none" }
+    { "task": "7.2c", "ticket": "MHA-497", "noPr": null, "dependsOn": ["7.2a", "7.2b"], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```
