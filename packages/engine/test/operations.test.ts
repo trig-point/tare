@@ -136,6 +136,7 @@ test("registry constrains public and administrator operations and inventories ev
       "cancel_order_intent",
       "read_order_intents",
       "check_week",
+      "read_week_context",
       "plan_batch",
       "list_pantry",
       "refresh_pantry",

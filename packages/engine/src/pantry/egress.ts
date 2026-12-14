@@ -64,6 +64,7 @@ export const isPantryOperation = (name: string) =>
     "save_recipe_nutrition_link",
     "delete_recipe_nutrition_link",
     "pantry_suggestion_context",
+    "read_week_context",
     "list_pantry_requests",
     "read_pantry_link",
     "list_pantry_products",
@@ -74,6 +75,10 @@ export const isPantryOperation = (name: string) =>
   ].includes(name);
 export const isPantryPath = (path: string) =>
   path === "/api/pantry" || path.startsWith("/api/pantry/");
+// The week context carries the pantry snapshot and Grocy's shopping list.
+const isWeekContextPath = (path: string) =>
+  path === "/api/plan/week-context" ||
+  path.startsWith("/api/plan/week-context/");
 // Logging and planning responses can carry stock details, so they get the same outgoing checks as pantry reads.
 const stockOperations = [
   "log_food",
@@ -89,6 +94,7 @@ export const isGuardedOperation = (name: string) =>
   isPantryOperation(name) || stockOperations.includes(name);
 const isGuardedPath = (path: string) =>
   isPantryPath(path) ||
+  isWeekContextPath(path) ||
   path === "/api/intake" ||
   path.startsWith("/api/intake/") ||
   [
