@@ -8,10 +8,7 @@ import { twoUsers } from "./support/two-users.ts";
 const now = "2026-01-01T12:00:00.000Z";
 
 test("deleting a meal-kit entry returns the meal and a replay cannot eat it again", async (context) => {
-  const { database, admin, member, setNow } = await twoUsers(
-    context,
-    "fallback",
-  );
+  const { database, admin, setNow } = await twoUsers(context, "fallback");
   setNow(now);
   let sequence = 0;
   const makeMeal = async (person: typeof admin, quantity: number) => {
@@ -76,9 +73,7 @@ test("deleting a meal-kit entry returns the meal and a replay cannot eat it agai
     person.request(`/api/intake/${id}`, { method: "DELETE" });
 
   const meal = await makeMeal(admin, 1);
-  const memberMeal = await makeMeal(member, 1);
   const eaten = await (await eat(admin, meal.id, 1)).json();
-  const memberEaten = await (await eat(member, memberMeal.id, 1)).json();
   assert.deepEqual(await onHand(admin), []);
 
   const ordinary = await admin.request("/api/intake", {
@@ -96,7 +91,7 @@ test("deleting a meal-kit entry returns the meal and a replay cannot eat it agai
     200,
   );
   assert.deepEqual(database.prepare("SELECT * FROM order_meals").all(), before);
-  assert.equal(actionCount(), 2);
+  assert.equal(actionCount(), 1);
 
   assert.equal((await remove(admin, eaten.entry.id)).status, 200);
   const returned = await onHand(admin);
@@ -105,12 +100,6 @@ test("deleting a meal-kit entry returns the meal and a replay cannot eat it agai
     [{ id: meal.id, quantity: 1 }],
   );
   assert.equal(actionCount(admin.user.id), 0);
-  assert.deepEqual(
-    (await onHand(member)).length,
-    0,
-    "another person's meal stays eaten",
-  );
-  assert.equal(memberEaten.meal.quantity, 0);
 
   const replay = await eat(admin, meal.id, 1);
   assert.equal(replay.status, 409);

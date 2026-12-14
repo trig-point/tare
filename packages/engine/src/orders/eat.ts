@@ -16,8 +16,11 @@ import {
 } from "../prep/containers.ts";
 import { markPlannedItem } from "../queries/mark-planned-item.ts";
 import { consumeOrderMeal } from "../queries/orders/consume-order-meal.ts";
+import { deleteMealAction } from "../queries/orders/delete-meal-action.ts";
 import { insertMealAction } from "../queries/orders/insert-meal-action.ts";
+import { returnOrderMeal } from "../queries/orders/return-order-meal.ts";
 import { selectMealAction } from "../queries/orders/select-meal-action.ts";
+import { selectMealActionByEntry } from "../queries/orders/select-meal-action-by-entry.ts";
 import { selectOrder } from "../queries/orders/select-order.ts";
 import { selectOrderMeal } from "../queries/orders/select-order-meal.ts";
 import { selectIntakeByClient } from "../queries/select-intake-by-client.ts";
@@ -270,6 +273,33 @@ function applyMealAction(
   });
   if (inserted.changes !== 1) throw new Error("Meal action insert failed");
   return { ...result, stock: stockView(database, outcome) };
+}
+
+/** Gives back the one meal a deleted entry consumed and drops its receipt. */
+export function returnEatenMeal(
+  scope: WriteScope,
+  person: Person,
+  entry: { id: number; client_id: string },
+  now: string,
+) {
+  const database = scopeDatabase(scope);
+  // A reused entry id must also match the receipt's mutation id.
+  const receipt = selectMealActionByEntry(database, {
+    user_id: person.id,
+    intake_entry_id: entry.id,
+    mutation_id: entry.client_id,
+  });
+  if (!receipt || receipt.order_meal_id === null) return;
+  const returned = returnOrderMeal(
+    database,
+    { updated_at: now },
+    { user_id: person.id, id: receipt.order_meal_id },
+  );
+  if (!returned) throw new Error("Meal return updated no row");
+  deleteMealAction(database, {
+    user_id: person.id,
+    mutation_id: receipt.mutation_id,
+  });
 }
 
 /** Current stock for a stored receipt; only planned grocery food ever had a request. */
