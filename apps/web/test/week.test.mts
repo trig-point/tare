@@ -238,7 +238,16 @@ test("Move, Freeze and Discard call their operations and the week follows", asyn
   assert.ok(first && second && third);
   await actions.freeze(first);
   await actions.discard(second);
-  await actions.move(third, { day: "2026-01-06", position: 0 });
+  // The page passes its whole slot choice, label included.
+  const slot = { day: "2026-01-06", position: 0, label: "Tue, Jan 6 Lunch" };
+  await actions.move(third, slot);
+  assert.deepEqual(Object.keys(sent[3]?.body ?? {}).sort(), [
+    "container_id",
+    "day",
+    "mutation_id",
+    "position",
+    "revision",
+  ]);
   assert.deepEqual(
     sent.map((write) => write.path),
     [
