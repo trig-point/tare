@@ -19,6 +19,8 @@ import { selectOrder } from "../queries/orders/select-order.ts";
 import { selectOrderMeal } from "../queries/orders/select-order-meal.ts";
 import { listOrderIntents } from "../queries/plan-orders/list-order-intents.ts";
 import { listOrderLines } from "../queries/plan-orders/list-order-lines.ts";
+import { selectLunchCreditIntent } from "../queries/plan-orders/select-lunch-credit-intent.ts";
+import { selectLunchOrderNutrition } from "../queries/plan-orders/select-lunch-order-nutrition.ts";
 import { listPlanWeekDays } from "../queries/plan-weeks/list-plan-week-days.ts";
 import { selectFood } from "../queries/select-food.ts";
 import { selectLedgerEntries } from "../queries/select-ledger-entries.ts";
@@ -90,6 +92,23 @@ function plannedItem(
     : { kcal: null, protein_g: null };
 }
 
+/** The live lunch intent, else the newest placed one, credits its cart's item only when kcal and protein are both known. */
+function lunchOrderTotals(
+  database: Database,
+  userId: number,
+  day: string,
+): CheckDay["lunch_order"] {
+  const intent = selectLunchCreditIntent(database, { user_id: userId, day });
+  if (!intent) return undefined;
+  const [item] = selectLunchOrderNutrition(database, {
+    user_id: userId,
+    intent_id: intent.id,
+  });
+  return item && item.kcal !== null && item.protein_g !== null
+    ? { kcal: item.kcal, protein_g: item.protein_g }
+    : undefined;
+}
+
 function gatherDay(
   database: Database,
   person: Person,
@@ -126,7 +145,11 @@ function gatherDay(
       .filter((entry) => entrySlot(plan.slots, entry, person) === slot)
       .map((entry) => ({ kcal: entry.kcal, protein_g: entry.protein_g })),
   }));
-  return { ...base, slots };
+  const lunchOrder =
+    base.budget_use === "lunch"
+      ? lunchOrderTotals(database, person.id, row.day)
+      : undefined;
+  return { ...base, slots, ...(lunchOrder ? { lunch_order: lunchOrder } : {}) };
 }
 
 type CheckConfig = Parameters<typeof readPlanLimits>[3];
@@ -253,6 +276,40 @@ export function checkWeekAndOrders(
   };
 }
 
+/** The check_week body, shared with submit_week, which returns it on both outcomes. */
+export const checkWeekShape = {
+  week_start: date,
+  revision: zod.number().int(),
+  today: date,
+  limits: zod.strictObject({
+    protein_floor_g: zod.number(),
+    kcal_ceiling: zod.number(),
+  }),
+  days: zod.array(
+    zod.strictObject({
+      day: date,
+      status: zod.enum(["not_judged", "free", "pass", "fail"]),
+      budget_use: zod.enum(budgetUses),
+      totals: totalsSchema.nullable(),
+      alternate_totals: totalsSchema.nullable(),
+      reasons: zod.array(zod.enum([...checkReasons, ...dayReasons])),
+      lunch_estimated: zod.boolean(),
+    }),
+  ),
+  orders: zod.array(
+    zod.strictObject({
+      reason: zod.literal("order_too_early"),
+      intent_id: zod.number().int(),
+      day: date,
+      position: zod.number().int(),
+      name: zod.string(),
+      prep_day: date,
+    }),
+  ),
+  pass: zod.boolean(),
+  week_state: zod.enum(weekStates),
+};
+
 export const checkWeekOperation = defineOperation({
   modes: ["access", "fallback"],
   callerClass: "browser_and_agent",
@@ -261,40 +318,9 @@ export const checkWeekOperation = defineOperation({
   name: "check_week",
   path: "/api/plan/week-check/:week_start?",
   description:
-    "Check a plan week's planned nutrition per day against the limits, and its order intents. Days before today are not_judged and free days are skipped. A lunch day counts its lunch slot (the template slot named \"lunch\", any case) at the slot's share and reports lunch_estimated; a toss-up day must pass with its planned lunch and with the lunch at its share (alternate_totals). On today, a slot with logged intake counts only that intake. Totals count known nutrition only. A lunch day that is not free and has no lunch intent that is not cancelled fails with lunch_order_missing. orders lists each fresh grocery line, on a day from today on, that would spoil before the prep day it feeds (order_too_early, line position from 1). pass is true when no day fails and orders is empty. Never changes the plan. Without week_start it checks next week when it exists, otherwise the week containing today.",
+    "Check a plan week's planned nutrition per day against the limits, and its order intents. Days before today are not_judged and free days are skipped. A lunch day counts its lunch slot (the template slot named \"lunch\", any case) at its ordered restaurant item's known kcal and protein when the lunch order's current cart has one, else at the slot's share and reports lunch_estimated; a toss-up day must pass with its planned lunch and with the lunch at its share (alternate_totals). On today, a slot with logged intake counts only that intake. Totals count known nutrition only. A lunch day that is not free and has no lunch intent that is not cancelled fails with lunch_order_missing. orders lists each fresh grocery line, on a day from today on, that would spoil before the prep day it feeds (order_too_early, line position from 1). pass is true when no day fails and orders is empty. Never changes the plan. Without week_start it checks next week when it exists, otherwise the week containing today.",
   input: zod.strictObject({ week_start: date.optional() }),
-  output: zod.strictObject({
-    week_start: date,
-    revision: zod.number().int(),
-    today: date,
-    limits: zod.strictObject({
-      protein_floor_g: zod.number(),
-      kcal_ceiling: zod.number(),
-    }),
-    days: zod.array(
-      zod.strictObject({
-        day: date,
-        status: zod.enum(["not_judged", "free", "pass", "fail"]),
-        budget_use: zod.enum(budgetUses),
-        totals: totalsSchema.nullable(),
-        alternate_totals: totalsSchema.nullable(),
-        reasons: zod.array(zod.enum([...checkReasons, ...dayReasons])),
-        lunch_estimated: zod.boolean(),
-      }),
-    ),
-    orders: zod.array(
-      zod.strictObject({
-        reason: zod.literal("order_too_early"),
-        intent_id: zod.number().int(),
-        day: date,
-        position: zod.number().int(),
-        name: zod.string(),
-        prep_day: date,
-      }),
-    ),
-    pass: zod.boolean(),
-    week_state: zod.enum(weekStates),
-  }),
+  output: zod.strictObject(checkWeekShape),
   handler(input, context) {
     const { database } = context;
     const person = operationPerson(context);

@@ -201,7 +201,7 @@ function SlotBlock({
   );
 }
 
-function Badge({
+export function Badge({
   tone = "plain",
   children,
 }: {
@@ -314,6 +314,13 @@ function Figure({
   );
 }
 
+/** The item's name, with its servings when not one. */
+export function itemName(item: PlannedItem) {
+  return item.servings === null || item.servings === 1
+    ? item.reference.name
+    : `${item.reference.name} × ${displayNumber(item.servings)}`;
+}
+
 function ItemRow({
   person,
   item,
@@ -346,14 +353,10 @@ function ItemRow({
       }
     },
   });
-  const name =
-    item.servings === null || item.servings === 1
-      ? item.reference.name
-      : `${item.reference.name} × ${displayNumber(item.servings)}`;
   return (
     <div className="mt-4 border-t border-border pt-4">
       <div className="flex items-start justify-between gap-3">
-        <h3 className="m-0 [overflow-wrap:anywhere]">{name}</h3>
+        <h3 className="m-0 [overflow-wrap:anywhere]">{itemName(item)}</h3>
         {item.state === "eaten" && <Badge tone="ok">Eaten</Badge>}
         {item.state === "skipped" && <Badge>Skipped</Badge>}
       </div>

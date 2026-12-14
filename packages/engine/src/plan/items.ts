@@ -228,7 +228,8 @@ export function planSlot(
         itemId: row.id,
         day,
       });
-    const revision = advanceWeekRevision(database, person.id, day);
+    const revision =
+      advanceWeekRevision(database, person.id, day, instant)?.revision ?? null;
     return {
       status: current ? 200 : 201,
       body: { item: itemView(database, row), ...caveat(revision) },

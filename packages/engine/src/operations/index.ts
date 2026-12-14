@@ -20,9 +20,12 @@ import { ouraOperations } from "../oura/operations.ts";
 import { pantryOperations } from "../pantry/operations.ts";
 import { checkWeekOperation } from "../plan/check.ts";
 import { planOperations } from "../plan/operations.ts";
+import { planOrderDriverOperations } from "../plan/order-driver-operations.ts";
 import { planOrderOperations } from "../plan/order-operations.ts";
+import { submitWeekOperation } from "../plan/submit-week.ts";
 import { readWeekContext } from "../plan/week-context.ts";
 import { planWeekOperations } from "../plan/week-operations.ts";
+import { listOpenWeeks, readWeekView } from "../plan/week-view.ts";
 import { planBatchOperation } from "../prep/batches.ts";
 import { containerOperations } from "../prep/container-operations.ts";
 import { profileOperations } from "../profile/operations.ts";
@@ -64,8 +67,12 @@ export const operations: Operation[] = [
   ...planOperations,
   ...planWeekOperations,
   ...planOrderOperations,
+  ...planOrderDriverOperations,
   checkWeekOperation,
+  submitWeekOperation,
   readWeekContext,
+  readWeekView,
+  listOpenWeeks,
   planBatchOperation,
   ...containerOperations,
   ...pantryOperations,

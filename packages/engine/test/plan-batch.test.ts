@@ -1,9 +1,18 @@
 import assert from "node:assert/strict";
+import { writeTransaction } from "../src/db.ts";
+import { createPantryStock } from "../src/pantry/requests.ts";
 import { servingStep } from "../src/prep/batches.ts";
+import { listPrepBatchInputs } from "../src/queries/prep/list-prep-batch-inputs.ts";
 import { mcpSession } from "./auth-support.ts";
 import { test } from "./support/hang-ceiling.ts";
-import { json } from "./support/pantry-fake.ts";
+import { createPantryService, grocy, json } from "./support/pantry-fake.ts";
 import { prepare, setup } from "./support/prep-batch.ts";
+import {
+  assertReturnedToDraft,
+  questionRow,
+  seedSubmitted,
+  weekRow,
+} from "./support/week-approval.ts";
 
 const refused = (status: number, code: string) => ({
   status,
@@ -293,4 +302,64 @@ test("an unset ceiling reads the target when it is ready and refuses when it is 
     await batch({ week_revision: 2 }),
     refused(409, "plan_limits_unavailable"),
   );
+});
+
+test("a gram input is queued from its stored servings, never converted again", async (context) => {
+  const { admin, database, batch, chicken } = await setup(context);
+  // A 85 g weight serving, so the stored servings are not grams over 100.
+  database
+    .prepare(
+      "UPDATE source_foods SET serving_size = 85, kcal = 170, protein_g = 20.4 WHERE id = ?",
+    )
+    .run(chicken);
+  const planned = await batch();
+  assert.equal(planned.status, 201);
+  const owner = admin.user.id;
+  const clock = { now: () => new Date("2026-01-03T12:00:00.000Z") };
+  createPantryService({ database, config: grocy, ownerId: owner, clock });
+  database
+    .prepare(
+      "INSERT INTO pantry_bindings VALUES (?, 1, 'source_food', ?, 7, 2, 0.5, 'valid', 'token')",
+    )
+    .run(owner, chicken);
+  const stock = createPantryStock({
+    config: grocy,
+    ownerId: owner,
+    clock,
+    report: assert.fail,
+  });
+  const inputs = listPrepBatchInputs(database, {
+    user_id: owner,
+    batch_id: planned.body.batch.id,
+  });
+  const gram = inputs.find((input) => input.source_food_id === chicken);
+  assert.ok(gram?.grams && gram.servings);
+  assert.ok(Math.abs(gram.servings - gram.grams / 100) > 1);
+  writeTransaction(database, (scope) =>
+    stock.recordBatch(
+      scope,
+      owner,
+      { id: planned.body.batch.id },
+      inputs,
+      true,
+    ),
+  );
+  assert.deepEqual(
+    database
+      .prepare("SELECT quantity, reference_kind FROM pantry_requests")
+      .all(),
+    [{ quantity: gram.servings * 0.5, reference_kind: "source_food" }],
+  );
+});
+
+test("a batch returns a submitted week to draft, and a replay leaves it submitted", async (context) => {
+  const { admin, database, batch } = await setup(context);
+  const mutation_id = crypto.randomUUID();
+  const first = seedSubmitted(database, admin.user.id, "2026-01-04");
+  assert.equal((await batch({ mutation_id, week_revision: 1 })).status, 201);
+  await assertReturnedToDraft(database, admin, first);
+  const second = seedSubmitted(database, admin.user.id, "2026-01-04");
+  assert.equal((await batch({ mutation_id, week_revision: 1 })).status, 200);
+  assert.equal(weekRow(database, second.weekId).state, "submitted");
+  assert.equal(questionRow(database, second.questionId).status, "open");
 });

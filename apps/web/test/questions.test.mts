@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import type { TestContext } from "node:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
@@ -6,12 +7,26 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { writeTransaction } from "../../../packages/engine/src/db.ts";
 import { mealNutritionKinds } from "../../../packages/engine/src/meal-nutrition/index.ts";
 import { createOrder } from "../../../packages/engine/src/orders/index.ts";
-import { twoUsers } from "../../../packages/engine/test/support/two-users.ts";
-import { findFood } from "../src/food-api.ts";
 import {
+  passingWeek,
+  submit,
+  weekRevision,
+  weekStart,
+} from "../../../packages/engine/test/support/submit-week.ts";
+import { twoUsers } from "../../../packages/engine/test/support/two-users.ts";
+import { ApiError } from "../src/api.ts";
+import { findFood } from "../src/food-api.ts";
+import { dayName } from "../src/goals-api.ts";
+import {
+  answerNotice,
   answerQuestion,
+  answerSuperseded,
+  approveAnswer,
   blankLabel,
+  dollarsToCents,
+  forgetApproval,
   labelAnswer,
+  orderChoices,
   readQuestions,
 } from "../src/questions-api.ts";
 import { test } from "./support.mts";
@@ -176,4 +191,221 @@ test("a round starts at the chosen question and keeps answered ones in place", (
   assert.equal(deckPosition(round, new Set([12]), 2), 2);
   assert.equal(deckPosition(round, new Set([10, 11]), 2), 3);
   assert.match(deck([], 0), />All caught up</);
+});
+
+test("a week approval shows its dates, keeps one id until answered, and answers a real submit", async (context) => {
+  const week = question(11, "approve_week", { week_start: weekStart });
+  const markup = deck([week], 11);
+  assert.ok(
+    markup.includes(`>${dayName("2026-01-04")} to ${dayName("2026-01-10")}<`),
+  );
+  assert.deepEqual(markup.match(/>(Approve|Change)</g), [
+    ">Approve<",
+    ">Change<",
+  ]);
+  const first = approveAnswer(week);
+  assert.deepEqual(approveAnswer(week), first);
+  forgetApproval(week.id);
+  assert.notEqual(approveAnswer(week).mutation_id, first.mutation_id);
+  // A recipe draft keeps its payload without an id.
+  assert.deepEqual(approveAnswer(question(12, "recipe_draft")), {
+    action: "approve",
+  });
+  const setup = await passingWeek(context);
+  context.mock.method(globalThis, "fetch", setup.admin.request);
+  await submit(setup.admin, await weekRevision(setup.admin), weekStart);
+  const [raised] = await readQuestions(signal);
+  assert.equal(raised?.kind, "approve_week");
+  await answerQuestion(raised?.id as number, approveAnswer(raised as never));
+  assert.deepEqual(await readQuestions(signal), []);
+  assert.equal(
+    setup.database.prepare("SELECT state FROM plan_weeks").pluck().get(),
+    "approved",
+  );
+});
+
+test("a lunch question shows its hint, Yes and No, and a notice for a closed answer", () => {
+  const lunch = question(1, "order_lunch_today", {
+    window_start: "10:00",
+    window_end: "11:30",
+    estimate_cents: 2000,
+    payer: "Work",
+  });
+  const markup = deck([lunch], 1);
+  assert.match(markup, />Lunch order</);
+  assert.match(markup, />10:00 to 11:30, about \$20\.00, Work</);
+  assert.deepEqual(markup.match(/>(Yes|No)</g), [">Yes<", ">No<"]);
+  const bare = deck(
+    [question(2, "order_lunch_today", { window_start: 10 })],
+    2,
+  );
+  assert.match(bare, />No</);
+  assert.doesNotMatch(bare, /question-hint/);
+  assert.equal(
+    answerNotice(lunch, new ApiError(409, "order_superseded")),
+    "Plan kept",
+  );
+  assert.equal(
+    answerNotice(lunch, new ApiError(409, "already_answered")),
+    "Question closed",
+  );
+  assert.equal(answerNotice(lunch, new ApiError(500)), null);
+  assert.equal(
+    answerNotice(
+      question(3, "approve_week"),
+      new ApiError(409, "order_superseded"),
+    ),
+    null,
+  );
+});
+
+test("a lunch notice renders inside the open sheet, also after the card has left", () => {
+  const lunch = question(1, "order_lunch_today", {});
+  const sheet = (questions: ReturnType<typeof question>[]) =>
+    withClient(
+      createElement(QuestionDeck, {
+        person: 1,
+        questions,
+        online: true,
+        start: 1,
+        notice: "Plan kept",
+        onClose: () => {},
+      }),
+    );
+  assert.match(sheet([lunch]), />Plan kept</);
+  const gone = sheet([]);
+  assert.match(gone, />All caught up</);
+  assert.match(gone, />Plan kept</);
+  assert.doesNotMatch(deck([lunch], 1), /Plan kept/);
+});
+
+const orderFixture = (kind: string, id: number) => ({
+  ...JSON.parse(
+    readFileSync(
+      new URL(
+        `../../../packages/engine/test/fixtures/order-questions/${kind}.json`,
+        import.meta.url,
+      ),
+      "utf8",
+    ),
+  ),
+  id,
+  created_at: "2026-01-01T00:00:00.000Z",
+});
+
+const withoutCart = (fixture: ReturnType<typeof orderFixture>) => ({
+  ...fixture,
+  answer_schema: { ...fixture.answer_schema, cart: null },
+});
+const buttons = (markup: string) =>
+  markup.match(/>(Yes|No|Approve once|Skip|Placed|Not placed|Abandoned)</g);
+
+test("a confirm_order question from its fixture shows the cart total, and Yes sends yes", () => {
+  const confirm = orderFixture("confirm_order", 1);
+  const markup = deck([confirm], 1);
+  assert.match(markup, />Confirm order</);
+  assert.match(markup, />1 x Example bowl, \$19\.50</);
+  assert.match(markup, />Total \$26\.00, tip \$3\.00</);
+  assert.match(markup, />Deliver to work</);
+  assert.deepEqual(buttons(markup), [">Yes<", ">No<"]);
+  assert.deepEqual(orderChoices(confirm), [
+    ["Yes", { action: "yes" }],
+    ["No", { action: "no" }],
+  ]);
+});
+
+test("an order_over_limit question shows the amount and reason, with Approve once and Skip", () => {
+  const over = orderFixture("order_over_limit", 2);
+  const markup = deck([over], 2);
+  assert.match(markup, />Your own money \$11\.00</);
+  assert.match(markup, />Over the lunch budget</);
+  assert.deepEqual(buttons(markup), [">Approve once<", ">Skip<"]);
+  assert.deepEqual(orderChoices(over), [
+    ["Approve once", { action: "approve_once" }],
+    ["Skip", { action: "skip" }],
+  ]);
+});
+
+test("an order_uncertain question prefills only a reported total and sends no total for the others", () => {
+  const uncertain = orderFixture("order_uncertain", 3);
+  const markup = deck([uncertain], 3);
+  assert.match(markup, />Placed total \$36\.50</);
+  assert.match(markup, />Over by \$11\.50</);
+  assert.match(markup, /value="36\.50"/);
+  assert.deepEqual(buttons(markup), [
+    ">Placed<",
+    ">Not placed<",
+    ">Abandoned<",
+  ]);
+  assert.deepEqual(orderChoices(uncertain), [
+    ["Not placed", { action: "not_placed" }],
+    ["Abandoned", { action: "abandoned" }],
+  ]);
+  const unreported = deck(
+    [
+      {
+        ...uncertain,
+        answer_schema: {
+          ...uncertain.answer_schema,
+          placed_total_cents: null,
+          overage_cents: null,
+        },
+      },
+    ],
+    3,
+  );
+  assert.match(unreported, />Placed total unknown</);
+  assert.match(unreported, /placeholder="36\.00" value=""/);
+});
+
+test("spending controls are withheld when the cart cannot be shown", () => {
+  const markup = deck([withoutCart(orderFixture("confirm_order", 1))], 1);
+  assert.match(markup, />Reload to see the cart\.</);
+  assert.deepEqual(buttons(markup), [">No<"]);
+  assert.deepEqual(
+    buttons(deck([withoutCart(orderFixture("order_over_limit", 2))], 2)),
+    [">Skip<"],
+  );
+  assert.deepEqual(
+    buttons(deck([withoutCart(orderFixture("order_uncertain", 3))], 3)),
+    [">Placed<", ">Not placed<", ">Abandoned<"],
+  );
+});
+
+test("a superseded order answer shows one notice, and a closed one says so", () => {
+  const confirm = orderFixture("confirm_order", 1);
+  assert.equal(
+    answerNotice(confirm, new ApiError(409, "order_superseded")),
+    "Order changed",
+  );
+  assert.equal(
+    answerNotice(confirm, new ApiError(409, "already_answered")),
+    "Question closed",
+  );
+  assert.equal(
+    answerNotice(confirm, new ApiError(400, "invalid_answer")),
+    null,
+  );
+});
+
+test("a superseded answer on a kind that stays open keeps its card and error alert", () => {
+  const superseded = new ApiError(409, "order_superseded");
+  const late = question(4, "order_late_list", { target: { type: "new" } });
+  assert.equal(answerNotice(late, superseded), null);
+  assert.equal(answerSuperseded(late, superseded), false);
+  assert.equal(
+    answerSuperseded(orderFixture("confirm_order", 1), superseded),
+    true,
+  );
+});
+
+test("dollars parse to cents from the text alone", () => {
+  assert.deepEqual(
+    ["12", "12.5", "12.50", " 0 ", "0.07", "10000", "10000.00", "19.99"].map(
+      dollarsToCents,
+    ),
+    [1200, 1250, 1250, 0, 7, 1_000_000, 1_000_000, 1999],
+  );
+  for (const bad of ["", " ", "-1", "1.234", "10000.01", "1,000", ".5", "$5"])
+    assert.equal(dollarsToCents(bad), null, bad);
 });

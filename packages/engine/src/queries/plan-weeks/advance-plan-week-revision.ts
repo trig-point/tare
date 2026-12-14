@@ -8,6 +8,7 @@ export type AdvancePlanWeekRevisionParams = {
 
 export type AdvancePlanWeekRevisionResult = {
   id: number;
+  state: string;
 };
 
 export function advancePlanWeekRevision(
@@ -15,9 +16,10 @@ export function advancePlanWeekRevision(
   params: AdvancePlanWeekRevisionParams,
 ): AdvancePlanWeekRevisionResult[] {
   const sql = `
-	UPDATE plan_weeks SET revision = revision + 1
+	UPDATE plan_weeks
+	SET revision = revision + 1, state = CASE WHEN state = 'submitted' THEN 'draft' ELSE state END
 	WHERE user_id = ? AND id = ? AND revision = ?
-	RETURNING id
+	RETURNING id, state
 	
 	`;
   const rows = db
@@ -31,6 +33,7 @@ export function advancePlanWeekRevision(
 function mapArrayToAdvancePlanWeekRevisionResult(data: any) {
   const result: AdvancePlanWeekRevisionResult = {
     id: data[0],
+    state: data[1],
   };
   return result;
 }

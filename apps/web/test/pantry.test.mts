@@ -79,6 +79,7 @@ const request = (unit: number) => ({
   frozen: { product_id: 7, stock_unit_id: unit, quantity: 2 },
   reference: { kind: "food", id: 1 },
   intake: { name: `Example meal ${unit}` },
+  prep_batch: null,
   edit_notice: null,
   retry: { eligible: false, not_before: null },
 });
@@ -88,6 +89,26 @@ test("a disabled pantry says so instead of showing empty stock", () => {
   assert.match(markup, /Pantry not set up/);
   assert.doesNotMatch(markup, /Stock from Grocy/);
   assert.doesNotMatch(markup, /No stock|>Refresh</);
+});
+
+test("a batch request is named by its recipe and input, an unnamed one by its food", () => {
+  const batch = {
+    ...request(2),
+    intake: null,
+    prep_batch: {
+      batch_id: 5,
+      recipe_name: "Synthetic lunch",
+      position: 1,
+      food_name: "Synthetic rice",
+    },
+  };
+  const markup = render(ready, {
+    state: "ready",
+    unresolved: [batch, { ...request(3), intake: null }],
+    history: [],
+  });
+  assert.match(text(markup), /Synthetic lunch: Synthetic rice/);
+  assert.match(text(markup), /Food 1/);
 });
 
 test("a reset-required pantry offers a reset and no bindings", () => {
@@ -146,6 +167,24 @@ test("a request frozen in another unit keeps its own unit", () => {
     text(markup),
     /Recent requests Example meal 4 2 unit 4 \/ Delivered Edited to 2 servings/,
   );
+});
+
+test("the request parser keeps every field of a batch request's prep_batch", async (context) => {
+  const prepBatch = {
+    batch_id: 5,
+    recipe_name: "Synthetic lunch",
+    position: 1,
+    food_name: "Synthetic rice",
+  };
+  context.mock.method(globalThis, "fetch", async () =>
+    Response.json({
+      state: "ready",
+      unresolved: [{ ...request(2), intake: null, prep_batch: prepBatch }],
+      history: [],
+    }),
+  );
+  const { unresolved } = await readRequests();
+  assert.deepEqual(unresolved[0]?.prep_batch, prepBatch);
 });
 
 test("abandoning a pending request moves it to history and keeps its error code", async (context) => {

@@ -7,6 +7,7 @@ import { openDatabase, writeTransaction } from "../src/db.ts";
 import { createGrocyClient } from "../src/grocy/client.ts";
 import { insertIntake } from "../src/logging/intake.ts";
 import { createPantryDispatcher } from "../src/pantry/dispatch.ts";
+import { createReconciliation } from "../src/pantry/reconcile.ts";
 import { createPantryStock, recoverRequests } from "../src/pantry/requests.ts";
 import { test } from "./support/hang-ceiling.ts";
 import {
@@ -14,6 +15,7 @@ import {
   createPantryService,
   grocyFetch,
 } from "./support/pantry-fake.ts";
+import { seedBatchInputs } from "./support/prep-batch-inputs.ts";
 
 const clock = { now: () => new Date("2026-01-01T00:00:00.000Z") };
 const unit = { id: 2, name: "can", name_plural: null };
@@ -134,6 +136,8 @@ function setup(context: TestContext) {
     path,
     ownerId,
     memberId,
+    food,
+    stock,
     grocy,
     service,
     reports,
@@ -351,4 +355,52 @@ test("stop admits no new claims and drains the send in flight", async (context) 
   reading.release();
   await Promise.all([lateRun, lateStopped]);
   assert.equal(consumes(), 1);
+});
+
+test("a batch request is sent once, named in the reconcile view, and a replay sends nothing more", async (context) => {
+  const { database, ownerId, food, stock, dispatcher, request, consumes } =
+    setup(context);
+  const batch = seedBatchInputs(database, ownerId, [{ food, servings: 2 }]);
+  const queue = (created: boolean) =>
+    writeTransaction(database, (scope) =>
+      stock.recordBatch(
+        scope,
+        ownerId,
+        { id: batch.id },
+        batch.inputs,
+        created,
+      ),
+    );
+  const [queued] = queue(true);
+  await dispatcher.job.run();
+  assert.deepEqual(request(queued?.request_id ?? ""), {
+    state: "delivered",
+    reason: null,
+  });
+  const [replayed] = queue(false);
+  assert.equal(replayed?.state, "delivered");
+  await dispatcher.job.run();
+  assert.equal(consumes(), 1);
+  const { history } = createReconciliation({
+    database,
+    ownerId,
+    clock,
+    stopping: () => false,
+    refresh: () => {},
+    report: assert.fail,
+  }).list();
+  assert.deepEqual(
+    history.map(({ frozen, prep_batch }) => [frozen.quantity, prep_batch]),
+    [
+      [
+        1,
+        {
+          batch_id: batch.id,
+          recipe_name: "Synthetic lunch 0",
+          position: 0,
+          food_name: "Input 0",
+        },
+      ],
+    ],
+  );
 });

@@ -22,19 +22,19 @@ import { personToday } from "./weeks.ts";
 
 const pickCount = 10;
 
-function named(operations: Operation[], name: string) {
+export function named(operations: Operation[], name: string) {
   const found = operations.find((operation) => operation.name === name);
   if (!found) throw new Error(`Operation ${name} is missing`);
   return found;
 }
 const readSettings = named(planWeekOperations, "read_plan_settings");
-const readWeek = named(planWeekOperations, "read_plan_week");
-const readIntents = named(planOrderOperations, "read_order_intents");
+export const readWeek = named(planWeekOperations, "read_plan_week");
+export const readIntents = named(planOrderOperations, "read_order_intents");
 const listRecipes = named(recipeOperations, "list_recipes");
 const listMeals = named(orderOperations, "list_meals_on_hand");
 
 /** One field of an operation's output object, so the context reuses the schema each read already answers with. */
-function field(operation: Operation, key: string): zod.ZodType {
+export function field(operation: Operation, key: string): zod.ZodType {
   const shape = (operation.output as zod.ZodObject).shape as Record<
     string,
     zod.ZodType | undefined
@@ -43,7 +43,7 @@ function field(operation: Operation, key: string): zod.ZodType {
   if (!found) throw new Error(`${operation.name} has no ${key}`);
   return found;
 }
-async function run<Body>(
+export async function run<Body>(
   operation: Operation,
   input: object,
   context: OperationContext,
@@ -52,7 +52,7 @@ async function run<Body>(
   return result.body as Body;
 }
 
-const available = <Data extends zod.ZodType>(data: Data) =>
+export const available = <Data extends zod.ZodType>(data: Data) =>
   zod.union([
     zod.strictObject({ status: zod.literal("available"), data }),
     zod.strictObject({
@@ -60,8 +60,11 @@ const available = <Data extends zod.ZodType>(data: Data) =>
       reason: zod.string(),
     }),
   ]);
-const ready = <Data>(data: Data) => ({ status: "available" as const, data });
-const unavailable = (reason: string) => ({
+export const ready = <Data>(data: Data) => ({
+  status: "available" as const,
+  data,
+});
+export const unavailable = (reason: string) => ({
   status: "unavailable" as const,
   reason,
 });
@@ -76,7 +79,7 @@ function unavailableFrom(caught: unknown) {
 }
 
 const identifier = zod.number().int().positive();
-const batchSchema = zod.strictObject({
+export const batchSchema = zod.strictObject({
   id: identifier,
   recipe_id: identifier,
   recipe_name: zod.string(),
@@ -108,7 +111,11 @@ const batchSchema = zod.strictObject({
   ),
 });
 
-function weekBatches(database: Database, userId: number, weekStart: string) {
+export function weekBatches(
+  database: Database,
+  userId: number,
+  weekStart: string,
+) {
   const key = { user_id: userId, week_start: weekStart };
   const containers = listWeekContainers(database, key);
   return listWeekBatches(database, key).map((batch) => ({
@@ -129,6 +136,27 @@ function weekBatches(database: Database, userId: number, weekStart: string) {
     containers: containers
       .filter((container) => container.batch_id === batch.id)
       .map(({ batch_id: _batch, ...container }) => container),
+  }));
+}
+
+export const dayPlansSchema = zod.array(
+  zod.strictObject({ day: zod.iso.date(), plan: planSchema.nullable() }),
+);
+
+/** A day before today has no plan to read. */
+export function weekDayPlans(
+  context: OperationContext,
+  days: { day: string }[],
+  today: string,
+) {
+  const person = operationPerson(context);
+  const now = context.clock.now();
+  return days.map(({ day }) => ({
+    day,
+    plan:
+      day < today
+        ? null
+        : readDayPlan(context.database, person, now, context.config, day),
   }));
 }
 
@@ -188,12 +216,7 @@ export const readWeekContext = defineOperation({
     limits: field(readSettings, "limits"),
     payers: field(readSettings, "payers"),
     week: field(readWeek, "week"),
-    day_plans: zod.array(
-      zod.strictObject({
-        day: zod.iso.date(),
-        plan: planSchema.nullable(),
-      }),
-    ),
+    day_plans: dayPlansSchema,
     recipes: field(listRecipes, "recipes"),
     batches: zod.array(batchSchema),
     order_intents: field(readIntents, "intents"),
@@ -229,13 +252,7 @@ export const readWeekContext = defineOperation({
         limits: settings.limits,
         payers: settings.payers,
         week,
-        day_plans: (week?.days ?? []).map(({ day }) => ({
-          day,
-          plan:
-            day < today
-              ? null
-              : readDayPlan(context.database, person, now, context.config, day),
-        })),
+        day_plans: weekDayPlans(context, week?.days ?? [], today),
         recipes: (await run<{ recipes: unknown[] }>(listRecipes, {}, context))
           .recipes,
         batches: week

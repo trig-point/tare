@@ -1,6 +1,8 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { z } from "zod";
-import { api } from "./api.ts";
+import { ApiError, api } from "./api.ts";
+import { dayName } from "./goals-api.ts";
+import { clientId } from "./outbox-store.ts";
 import { planKey } from "./plan-api.ts";
 import { historyKey } from "./profile-api.ts";
 import { todayKey } from "./today-api.ts";
@@ -71,6 +73,178 @@ export function labelAnswer(values: LabelValues) {
 // An advisory review accepts a bare confirmation; a blocking one needs corrections.
 export function advisory(question: Question) {
   return question.answer_schema.mode === "advisory";
+}
+
+const approvalIds = new Map<number, string>();
+
+/** Approve for a question; a week approval keeps one id until it is answered, so a retry after a lost reply replays. */
+export function approveAnswer(question: Question): {
+  action: "approve";
+  mutation_id?: string;
+} {
+  if (question.kind !== "approve_week") return { action: "approve" as const };
+  const mutation_id =
+    approvalIds.get(question.id) ?? clientId(globalThis.crypto);
+  approvalIds.set(question.id, mutation_id);
+  return { action: "approve" as const, mutation_id };
+}
+
+export const forgetApproval = (id: number) => approvalIds.delete(id);
+
+/** The week an approve_week question is about, as "Sun, Jan 4 to Sat, Jan 10". */
+export function weekRange(question: Question) {
+  const parsed = z.iso.date().safeParse(question.answer_schema.week_start);
+  if (!parsed.success) return null;
+  const last = new Date(
+    Date.parse(`${parsed.data}T12:00:00Z`) + 6 * 86_400_000,
+  );
+  return `${dayName(parsed.data)} to ${dayName(last.toISOString().slice(0, 10))}`;
+}
+
+const lunchExtras = z.object({
+  window_start: z.string(),
+  window_end: z.string(),
+  estimate_cents: z.number().int().nonnegative(),
+  payer: z.string(),
+});
+
+/** The window, estimate and payer an order_lunch_today question was raised for, or null when the extras are unusable. */
+export function lunchHint(question: Question) {
+  const parsed = lunchExtras.safeParse(question.answer_schema);
+  if (!parsed.success) return null;
+  const { window_start, window_end, estimate_cents, payer } = parsed.data;
+  return `${window_start} to ${window_end}, about ${formatCents(estimate_cents)}, ${payer}`;
+}
+
+/** Whole cents as dollars text such as "12.50", built from integers so nothing rounds. */
+export const dollarsText = (amount: number) =>
+  `${Math.trunc(amount / 100)}.${String(amount % 100).padStart(2, "0")}`;
+export const formatCents = (amount: number) => `$${dollarsText(amount)}`;
+
+const maxPlacedCents = 1_000_000;
+
+/** Typed dollars ("12", "12.5", "12.50") to whole cents, or null for blank, signed, three-decimal or over-bound text. */
+export function dollarsToCents(text: string) {
+  const match = /^(\d{1,7})(?:\.(\d{1,2}))?$/.exec(text.trim());
+  if (!match) return null;
+  const amount =
+    Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0"));
+  return amount <= maxPlacedCents ? amount : null;
+}
+
+const cents = z.number().int().nonnegative();
+const orderBase = {
+  intent_id: z.number().int(),
+  purpose: z.enum(["lunch", "groceries"]),
+  delivery: z.string(),
+  cart: z.object({
+    items: z.array(
+      z.object({ name: z.string(), quantity: z.string(), price_cents: cents }),
+    ),
+    subtotal_cents: cents,
+    tip_cents: cents,
+    total_cents: cents,
+    over_limit_reason: z.string().nullable(),
+  }),
+};
+const orderExtras = {
+  confirm_order: z.object({ ...orderBase, cart_id: z.number().int() }),
+  order_over_limit: z.object({
+    ...orderBase,
+    cart_id: z.number().int(),
+    out_of_pocket_cents: cents,
+  }),
+  order_uncertain: z.object({
+    ...orderBase,
+    placed_total_cents: cents.nullable(),
+    overage_cents: cents.nullable(),
+  }),
+};
+type OrderExtras = z.infer<(typeof orderExtras)[keyof typeof orderExtras]>;
+const orderKind = (kind: string): kind is keyof typeof orderExtras =>
+  kind in orderExtras;
+
+/** What the card shows for an order question, or null when its extras are unusable and the cart cannot be shown. */
+export function orderView(question: Question) {
+  if (!orderKind(question.kind)) return null;
+  const schema: z.ZodType<OrderExtras> = orderExtras[question.kind];
+  const parsed = schema.safeParse(question.answer_schema);
+  if (!parsed.success) return null;
+  const extras = parsed.data;
+  const { cart } = extras;
+  const facts = [
+    `Total ${formatCents(cart.total_cents)}, tip ${formatCents(cart.tip_cents)}`,
+    `Deliver to ${extras.delivery}`,
+  ];
+  if ("out_of_pocket_cents" in extras) {
+    facts.push(`Your own money ${formatCents(extras.out_of_pocket_cents)}`);
+    if (cart.over_limit_reason) facts.push(cart.over_limit_reason);
+  }
+  if ("placed_total_cents" in extras) {
+    const { placed_total_cents, overage_cents } = extras;
+    facts.push(
+      placed_total_cents === null
+        ? "Placed total unknown"
+        : `Placed total ${formatCents(placed_total_cents)}`,
+    );
+    if (overage_cents !== null)
+      facts.push(`Over by ${formatCents(overage_cents)}`);
+  }
+  return {
+    lines: cart.items.map(
+      (item) =>
+        `${item.quantity} x ${item.name}, ${formatCents(item.price_cents)}`,
+    ),
+    facts,
+    totalCents: cart.total_cents,
+    placedCents:
+      "placed_total_cents" in extras ? extras.placed_total_cents : null,
+  };
+}
+
+/** The buttons for an order question. Yes and Approve once need the cart on screen; the others never do. */
+export function orderChoices(question: Question): [string, unknown][] {
+  const shown = orderView(question) !== null;
+  if (question.kind === "confirm_order")
+    return [
+      ...(shown ? [["Yes", { action: "yes" }] as [string, unknown]] : []),
+      ["No", { action: "no" }],
+    ];
+  if (question.kind === "order_over_limit")
+    return [
+      ...(shown
+        ? [["Approve once", { action: "approve_once" }] as [string, unknown]]
+        : []),
+      ["Skip", { action: "skip" }],
+    ];
+  return [
+    ["Not placed", { action: "not_placed" }],
+    ["Abandoned", { action: "abandoned" }],
+  ];
+}
+
+/** True when the answer closed an order or lunch question. Other kinds throw the same code and stay open. */
+export const answerSuperseded = (question: Question, error: unknown) =>
+  answerNotice(question, error) !== null &&
+  error instanceof ApiError &&
+  error.code === "order_superseded";
+
+const noticeKinds = ["order_lunch_today", ...Object.keys(orderExtras)];
+
+/** Shown on the screen after an order answer, because the question leaves the deck once it closes. */
+export function answerNotice(question: Question, error: unknown) {
+  if (
+    !noticeKinds.includes(question.kind) ||
+    !(error instanceof ApiError) ||
+    error.status !== 409
+  )
+    return null;
+  if (error.code === "order_superseded")
+    return question.kind === "order_lunch_today"
+      ? "Plan kept"
+      : "Order changed";
+  if (error.code === "already_answered") return "Question closed";
+  return null;
 }
 
 // The engine puts a recipe's slot, inputs and per-container nutrition here.

@@ -1,0 +1,391 @@
+import { z as zod } from "zod";
+import { writeTransaction } from "../db.ts";
+import {
+  defineOperation,
+  OperationError,
+  operationPerson,
+} from "../operations/registry.ts";
+import {
+  assertRestaurantReference,
+  cartReasons,
+  reportCart,
+} from "./order-carts.ts";
+import { claimOrder, requireIntent } from "./order-claims.ts";
+import { listDueOrders } from "./order-due.ts";
+import {
+  assertTransition,
+  intentStates,
+  type Resolution,
+  resolutions,
+  resultKinds,
+} from "./order-lifecycle.ts";
+import { askAboutUncertainOrder, askForReason } from "./order-questions.ts";
+import { reportResult, resolveUncertain } from "./order-results.ts";
+import { windowOpenNow } from "./order-window.ts";
+import { deliveryLabels, payerChannels } from "./payers.ts";
+
+const money = zod.number().int().min(0).max(1_000_000);
+const cartItem = zod.strictObject({
+  name: zod.string().trim().min(1).max(80),
+  quantity: zod.string().trim().min(1).max(40),
+  price_cents: money,
+});
+const restaurantPair = (cart: {
+  restaurant_item_id?: number | null;
+  restaurant_variant?: string | null;
+}) => (cart.restaurant_item_id == null) === (cart.restaurant_variant == null);
+// 60 items of these lengths plus a reason stay under the body limit even with every character escaped.
+const cartFields = {
+  items: zod.array(cartItem).min(1).max(60),
+  subtotal_cents: money,
+  tip_cents: money,
+  total_cents: money,
+  restaurant_item_id: zod.number().int().min(1).nullish(),
+  restaurant_variant: zod.string().max(80).nullish(),
+  over_limit_reason: zod.string().trim().min(1).max(200).optional(),
+};
+const intentId = zod.number().int().min(1);
+const cartInput = zod
+  .strictObject({ intent_id: intentId, ...cartFields })
+  .refine(restaurantPair);
+const mutationId = zod.uuid().transform((value) => value.toLowerCase());
+
+const storedCart = zod.strictObject({
+  items: zod.array(
+    zod.strictObject({
+      position: zod.number().int(),
+      name: zod.string(),
+      quantity: zod.string(),
+      price_cents: zod.number().int(),
+    }),
+  ),
+  subtotal_cents: zod.number().int(),
+  tip_cents: zod.number().int(),
+  total_cents: zod.number().int(),
+  restaurant_item_id: zod.number().int().nullable(),
+  restaurant_variant: zod.string().nullable(),
+  over_limit_reason: zod.string().nullable(),
+});
+const claimSchema = zod.strictObject({
+  mutation_id: zod.string(),
+  cart: storedCart,
+  payer: zod.string(),
+  delivery: zod.enum(deliveryLabels),
+  tip_percent: zod.number(),
+  window_end: zod.string(),
+  expired: zod.boolean(),
+  result: zod
+    .strictObject({
+      kind: zod.enum(resultKinds),
+      total_cents: zod.number().int().nullable(),
+      out_of_pocket_cents: zod.number().int().nullable(),
+      overage_cents: zod.number().int().nullable(),
+      external_order_id: zod.string().nullable(),
+      failure_reason: zod.string().nullable(),
+      at: zod.string().nullable(),
+    })
+    .nullable(),
+  resolution: zod
+    .strictObject({
+      outcome: zod.enum(resolutions),
+      total_cents: zod.number().int().nullable(),
+      at: zod.string().nullable(),
+    })
+    .nullable(),
+});
+const resultInput = zod.discriminatedUnion("kind", [
+  zod.strictObject({
+    kind: zod.literal("placed"),
+    total_cents: money,
+    out_of_pocket_cents: money,
+    external_order_id: zod.string().trim().min(1).max(120),
+  }),
+  zod.strictObject({
+    kind: zod.literal("failed"),
+    reason: zod.string().trim().min(1).max(200),
+  }),
+  zod.strictObject({
+    kind: zod.literal("cart_changed"),
+    cart: zod.strictObject(cartFields).refine(restaurantPair),
+  }),
+]);
+const dueOrder = zod.strictObject({
+  intent_id: zod.number().int(),
+  status: zod.enum(["needs_cart", "claimable"]),
+  day: zod.iso.date(),
+  purpose: zod.enum(payerChannels),
+  window: zod.strictObject({ start: zod.string(), end: zod.string() }),
+  estimate_cents: zod.number().int(),
+  lines: zod.array(
+    zod.strictObject({
+      position: zod.number().int(),
+      name: zod.string(),
+      quantity: zod.string(),
+      estimate_cents: zod.number().int(),
+    }),
+  ),
+  payer: zod.string(),
+  delivery: zod.enum(deliveryLabels),
+  remaining_cents: zod.number().int().nullable(),
+  allowance_cents: zod.number().int(),
+  tip_percent: zod.number(),
+  cart: storedCart.nullable(),
+  last_failure: zod.string().nullable(),
+});
+
+export const planOrderDriverOperations = [
+  defineOperation({
+    name: "report_order_cart",
+    method: "POST",
+    path: "/api/plan/orders/cart",
+    modes: ["access", "fallback"],
+    callerClass: "browser_and_agent",
+    admin: false,
+    bodyLimit: 65_536,
+    description:
+      "Report the cart the driver built for an approved, awaiting_confirm or claimable order intent while its window is open. It stores the exact cart: items (1 to 60, each with name, quantity text and price_cents), subtotal, tip and total in cents, for a lunch the restaurant item (restaurant_item_id and restaurant_variant, the empty variant being the item itself) and an over_limit_reason. It never enters placing. An identical current cart changes nothing and returns reason null; any other cart replaces the current one. The reply gives the intent's state (claimable, or awaiting_confirm when the cart is over the limit, needs confirmation or differs from a cart stored before), the reason for it, and the cart's out-of-pocket amount. For any reason the person is asked, and the intent stays awaiting_confirm until they answer.",
+    input: cartInput,
+    output: zod.strictObject({
+      intent_id: zod.number().int(),
+      state: zod.enum(intentStates),
+      reason: zod.enum(cartReasons).nullable(),
+      out_of_pocket_cents: zod.number().int(),
+      changed: zod.boolean(),
+    }),
+    handler(input, context) {
+      const person = operationPerson(context);
+      const now = context.clock.now();
+      const body = writeTransaction(context.database, () => {
+        const intent = requireIntent(
+          context.database,
+          person.id,
+          input.intent_id,
+        );
+        assertTransition(intent.state, "report_cart", "awaiting_confirm");
+        if (
+          !windowOpenNow(
+            person,
+            intent.day,
+            intent.start_minute,
+            intent.end_minute,
+            now,
+          )
+        )
+          throw new OperationError(409, "order_window_closed");
+        const item = input.restaurant_item_id ?? null;
+        const variant = input.restaurant_variant ?? null;
+        assertRestaurantReference(
+          context.database,
+          person.id,
+          intent.purpose,
+          item,
+          variant,
+        );
+        const report = reportCart(
+          context.database,
+          intent,
+          {
+            ...input,
+            restaurant_item_id: item,
+            restaurant_variant: variant,
+            over_limit_reason: input.over_limit_reason ?? null,
+          },
+          now.toISOString(),
+        );
+        askForReason(
+          context.database,
+          intent,
+          report.reason,
+          now,
+          context.questionKinds,
+        );
+        return report;
+      });
+      return { status: 200, body: { intent_id: input.intent_id, ...body } };
+    },
+  }),
+  defineOperation({
+    name: "list_due_orders",
+    method: "GET",
+    path: "/api/plan/due-orders",
+    modes: ["access", "fallback"],
+    callerClass: "browser_and_agent",
+    admin: false,
+    description:
+      "List today's order intents the driver can act on: approved or claimable, window open now, and the payer still allowing the channel, weekday and window. Each is needs_cart (report a cart) or claimable (claim it), with its purpose, lines or lunch estimate, payer and delivery labels, window, the payer's remaining budget (null for an uncapped payer), the cart's allowance in cents, the tip percent, the current cart (claimable only) and the reason of the last failed attempt.",
+    input: zod.strictObject({}),
+    output: zod.strictObject({ orders: zod.array(dueOrder) }),
+    handler(_input, context) {
+      const orders = listDueOrders(
+        context.database,
+        operationPerson(context),
+        context.clock.now(),
+      );
+      return { status: 200, body: { orders } };
+    },
+  }),
+  defineOperation({
+    name: "claim_order",
+    method: "POST",
+    path: "/api/plan/orders/claim",
+    modes: ["access", "fallback"],
+    callerClass: "browser_and_agent",
+    admin: false,
+    bodyLimit: 1024,
+    description:
+      "Claim a claimable order intent for checkout with a UUID mutation_id. Within limits it moves to placing and the reply carries the claim: the cart, payer and delivery labels, tip percent and the window end, after which checkout is void (expired true). Over the limit it returns over_limit true with no claim and the intent awaits the person (out_of_pocket_cents says by how much) and the person is asked; list due orders again later. A retry with the same mutation_id returns the first claim with its current state, result and resolution. Another claim of a placing intent fails with 409 order_claimed. Errors: 404 not_found; 409 order_claimed, order_window_closed, order_transition_not_allowed, mutation_conflict.",
+    input: zod.strictObject({ intent_id: intentId, mutation_id: mutationId }),
+    output: zod.strictObject({
+      intent_id: zod.number().int(),
+      state: zod.enum(intentStates),
+      over_limit: zod.boolean(),
+      out_of_pocket_cents: zod.number().int().nullable(),
+      claim: claimSchema.nullable(),
+    }),
+    handler(input, context) {
+      const person = operationPerson(context);
+      const now = context.clock.now();
+      const body = writeTransaction(context.database, () => {
+        const claimed = claimOrder(context.database, person, input, now);
+        if (claimed.over_limit)
+          askForReason(
+            context.database,
+            requireIntent(context.database, person.id, input.intent_id),
+            "over_limit",
+            now,
+            context.questionKinds,
+          );
+        return claimed;
+      });
+      return { status: 200, body };
+    },
+  }),
+  defineOperation({
+    name: "report_order_result",
+    method: "POST",
+    path: "/api/plan/orders/result",
+    modes: ["access", "fallback"],
+    callerClass: "browser_and_agent",
+    admin: false,
+    bodyLimit: 65_536,
+    description:
+      "Report how a claimed checkout ended, keyed by the claim's mutation_id and its intent_id. result is one of: placed (total_cents, out_of_pocket_cents, external_order_id; Tare judges the out-of-pocket amount itself, so a total over the allowance leaves the intent uncertain and the claim's overage_cents says by how much), failed (reason; nothing was bought), or cart_changed (cart, the checkout cart as for report_order_cart; nothing was bought). The first result for a claim wins: a later report returns applied false with the stored result. It also reports applied false once the person resolved the claim. A cart_changed result that needs an answer asks the person, and so does a placed result that leaves the intent uncertain. A failed result inside the window returns the intent to approved; after the window, or on an uncertain intent, it is failed. Errors: 404 not_found, restaurant_item_not_found; 400 restaurant_item_on_groceries; 409 mutation_conflict, order_transition_not_allowed.",
+    input: zod.strictObject({
+      intent_id: intentId,
+      mutation_id: mutationId,
+      result: resultInput,
+    }),
+    output: zod.strictObject({
+      applied: zod.boolean(),
+      intent_id: zod.number().int(),
+      state: zod.enum(intentStates),
+      reason: zod.enum(cartReasons).nullable(),
+      claim: claimSchema,
+    }),
+    handler(input, context) {
+      const person = operationPerson(context);
+      const { result } = input;
+      const now = context.clock.now();
+      const body = writeTransaction(context.database, () => {
+        const outcome = reportResult(
+          context.database,
+          person,
+          {
+            intent_id: input.intent_id,
+            mutation_id: input.mutation_id,
+            result:
+              result.kind === "cart_changed"
+                ? {
+                    kind: "cart_changed",
+                    cart: {
+                      ...result.cart,
+                      restaurant_item_id:
+                        result.cart.restaurant_item_id ?? null,
+                      restaurant_variant:
+                        result.cart.restaurant_variant ?? null,
+                      over_limit_reason: result.cart.over_limit_reason ?? null,
+                    },
+                  }
+                : result,
+          },
+          now,
+        );
+        if (outcome.applied) {
+          const intent = requireIntent(
+            context.database,
+            person.id,
+            input.intent_id,
+          );
+          if (outcome.state === "uncertain")
+            askAboutUncertainOrder(
+              context.database,
+              intent,
+              now,
+              context.questionKinds,
+            );
+          else
+            askForReason(
+              context.database,
+              intent,
+              outcome.reason,
+              now,
+              context.questionKinds,
+            );
+        }
+        return outcome;
+      });
+      return { status: 200, body };
+    },
+  }),
+  defineOperation({
+    name: "resolve_order",
+    method: "POST",
+    path: "/api/plan/orders/resolve",
+    modes: ["access", "fallback"],
+    callerClass: "browser",
+    admin: false,
+    bodyLimit: 1024,
+    description:
+      "Resolve an uncertain order intent as placed (with total_cents), not_placed or abandoned, with a UUID mutation_id. Placed counts the total against the intent's own day; not_placed makes it failed; abandoned cancels it. A retry with the same mutation_id and outcome returns the stored resolution. The driver's result is never overwritten.",
+    input: zod
+      .strictObject({
+        intent_id: intentId,
+        mutation_id: mutationId,
+        outcome: zod.enum(resolutions),
+        total_cents: money.optional(),
+      })
+      .refine(
+        (
+          resolve,
+        ): resolve is typeof resolve &
+          (
+            | { outcome: "placed"; total_cents: number }
+            | {
+                outcome: Exclude<Resolution, "placed">;
+                total_cents?: undefined;
+              }
+          ) =>
+          (resolve.outcome === "placed") ===
+          (resolve.total_cents !== undefined),
+      ),
+    output: zod.strictObject({
+      intent_id: zod.number().int(),
+      state: zod.enum(intentStates),
+      claim: claimSchema,
+    }),
+    handler(input, context) {
+      const person = operationPerson(context);
+      const body = writeTransaction(context.database, () =>
+        resolveUncertain(
+          context.database,
+          person.id,
+          input.outcome === "placed"
+            ? { ...input, total_cents: input.total_cents }
+            : { ...input, total_cents: null },
+          context.clock.now(),
+        ),
+      );
+      return { status: 200, body };
+    },
+  }),
+];

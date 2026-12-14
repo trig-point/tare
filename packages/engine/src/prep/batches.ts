@@ -376,9 +376,14 @@ export const planBatchOperation = defineOperation({
           scaled.nutrition,
         ),
       );
-      // 3.3 must count plan_batch among the writes that return a submitted week to draft.
-      const revision = advanceWeekRevision(database, person.id, week.start_day);
-      if (revision === null) throw new Error("Week vanished during plan_batch");
+      const advanced = advanceWeekRevision(
+        database,
+        person.id,
+        week.start_day,
+        now,
+      );
+      if (advanced === null) throw new Error("Week vanished during plan_batch");
+      const revision = advanced.revision;
       const batch = insertPrepBatch(database, {
         user_id: person.id,
         week_id: week.id,

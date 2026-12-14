@@ -8,7 +8,7 @@ import {
   OperationError,
   operationPerson,
 } from "../operations/registry.ts";
-import { advancePlanWeekRevision } from "../queries/plan-weeks/advance-plan-week-revision.ts";
+import { supersedeLunchQuestions } from "../queries/plan-lunch/supersede-lunch-questions.ts";
 import { insertPlanWeek } from "../queries/plan-weeks/insert-plan-week.ts";
 import { insertPlanWeekDay } from "../queries/plan-weeks/insert-plan-week-day.ts";
 import { listPlanWeekDays } from "../queries/plan-weeks/list-plan-week-days.ts";
@@ -27,6 +27,7 @@ import {
   resolveDayLunch,
 } from "./payers.ts";
 import {
+  advanceWeekRevision,
   budgetUses,
   currentPlanSettings,
   defaultWeekStart,
@@ -399,7 +400,7 @@ export const planWeekOperations = [
     name: "set_plan_day",
     path: "/api/plan/weeks/day",
     description:
-      "Set a day's free flag or budget use (none, groceries, lunch, toss_up). A lunch or toss_up day also needs payer (a saved payer's name that allows the weekday and the lunch channel), window (local HH:MM start and end inside one of the payer's windows) and estimate_cents; omitted ones keep their stored value. A live lunch intent follows a change to the day's payer, window or estimate (an ended window, a payer rule or the payer's daily amount can refuse it, and a claimable, placing or uncertain intent cannot change: order_in_progress). A day with a live lunch intent cannot stop being a lunch day: cancel the intent first (lunch_intent_live). Needs the week's current revision and advances it.",
+      "Set a day's free flag or budget use (none, groceries, lunch, toss_up). A lunch or toss_up day also needs payer (a saved payer's name that allows the weekday and the lunch channel), window (local HH:MM start and end inside one of the payer's windows) and estimate_cents; omitted ones keep their stored value. A live lunch intent follows a change to the day's payer, window or estimate (an ended window, a payer rule or the payer's daily amount can refuse it, and a claimable, placing or uncertain intent cannot change: order_in_progress). A day with a live lunch intent cannot stop being a lunch day: cancel the intent first (lunch_intent_live). A changed day closes its open order_lunch_today question. Needs the week's current revision and advances it.",
     input: setDayInput,
     output: zod.strictObject({ week: weekSchema }),
     handler(input, context) {
@@ -456,27 +457,39 @@ export const planWeekOperations = [
           { use: current.budget_use, lunch: storedLunch },
           { use: input.budget_use ?? current.budget_use, lunch },
         );
-        setPlanWeekDay(
-          context.database,
-          {
-            free: free ? 1 : 0,
-            budget_use: input.budget_use ?? current.budget_use,
-            lunch_payer_id: lunch?.payer_id ?? null,
-            lunch_start_minute: lunch?.start_minute ?? null,
-            lunch_end_minute: lunch?.end_minute ?? null,
-            lunch_estimate_cents: lunch?.estimate_cents ?? null,
-          },
-          { user_id: person.id, week_id: found.id, day: input.day },
-        );
+        const stored = {
+          free: free ? 1 : 0,
+          budget_use: input.budget_use ?? current.budget_use,
+          lunch_payer_id: lunch?.payer_id ?? null,
+          lunch_start_minute: lunch?.start_minute ?? null,
+          lunch_end_minute: lunch?.end_minute ?? null,
+          lunch_estimate_cents: lunch?.estimate_cents ?? null,
+        };
+        setPlanWeekDay(context.database, stored, {
+          user_id: person.id,
+          week_id: found.id,
+          day: input.day,
+        });
+        // The open "Order lunch today?" question was raised for the old day.
         if (
-          advancePlanWeekRevision(context.database, {
-            user_id: person.id,
-            id: found.id,
-            revision: found.revision,
-          }).length !== 1
+          Object.entries(stored).some(
+            ([column, value]) =>
+              current[column as keyof typeof stored] !== value,
+          )
         )
-          throw new OperationError(409, "stale_revision");
-        return { ...found, revision: found.revision + 1 };
+          supersedeLunchQuestions(
+            context.database,
+            { now: now.toISOString() },
+            { user_id: person.id, subject_ref: input.day },
+          );
+        const advanced = advanceWeekRevision(
+          context.database,
+          person.id,
+          input.day,
+          now,
+        );
+        if (!advanced) throw new Error("Week vanished during set_plan_day");
+        return { ...found, ...advanced };
       });
       return {
         status: 200,

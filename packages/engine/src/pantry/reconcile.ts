@@ -14,6 +14,7 @@ import {
   type ReadRequestResult,
   readRequest,
 } from "../queries/pantry/read-request.ts";
+import { readRequestPrepBatch } from "../queries/pantry/read-request-prep-batch.ts";
 import { resolveRequest } from "../queries/pantry/resolve-request.ts";
 import { selectIntakeEntry } from "../queries/select-intake-entry.ts";
 
@@ -88,6 +89,14 @@ const pantryRequest = z.strictObject({
     id: number,
   }),
   intake: intakeSnapshot.nullable(),
+  prep_batch: z
+    .strictObject({
+      batch_id: number,
+      recipe_name: z.string(),
+      position: number,
+      food_name: z.string(),
+    })
+    .nullable(),
   edit_notice: z.strictObject({ servings: z.number() }).nullable(),
   error: z.strictObject({ reason: z.string() }).nullable(),
   retry: z.strictObject({
@@ -205,6 +214,15 @@ export function createReconciliation({
     return intakeSnapshot.nullable().parse(snapshot);
   }
 
+  // Scoped to the request's own owner, so a predecessor owner's request still names its batch.
+  function prepBatch(request: ReadRequestResult) {
+    const [batch] = readRequestPrepBatch(database, {
+      user_id: request.user_id,
+      request_id: request.id,
+    });
+    return batch ?? null;
+  }
+
   function view(request: ReadRequestResult, now: Date) {
     return {
       request_id: request.id,
@@ -223,6 +241,7 @@ export function createReconciliation({
       },
       reference: { kind: request.reference_kind, id: request.reference_id },
       intake: intake(request),
+      prep_batch: prepBatch(request),
       edit_notice:
         request.edited_servings === null
           ? null
