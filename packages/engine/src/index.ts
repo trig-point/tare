@@ -234,6 +234,7 @@ async function startEngine(scaleUsers: Map<string, number> | null) {
     createContainerSweepJob({
       database: connection.database,
       clock,
+      config,
       homeAssistant,
     }),
   );

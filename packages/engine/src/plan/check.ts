@@ -276,6 +276,22 @@ export function checkWeekAndOrders(
   };
 }
 
+/** One day's nutrition check against given limits; the order checks stay out of it. Opens no transaction. */
+export function checkDay(
+  database: Database,
+  person: Person,
+  now: Date,
+  limits: { protein_floor_g: number; kcal_ceiling: number },
+  row: { day: string; free: number; budget_use: string },
+) {
+  const today = personToday(person, now);
+  return checkWeek(
+    [gatherDay(database, person, now, today, row)],
+    limits,
+    today,
+  )[0];
+}
+
 /** The check_week body, shared with submit_week, which returns it on both outcomes. */
 export const checkWeekShape = {
   week_start: date,

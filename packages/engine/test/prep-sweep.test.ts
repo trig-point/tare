@@ -1,226 +1,16 @@
 import assert from "node:assert/strict";
-import { createContainerSweepJob } from "../src/prep/sweep.ts";
 import { clearIntakeSlots } from "../src/queries/clear-intake-slots.ts";
 import { detachPlannedItems } from "../src/queries/detach-planned-items.ts";
 import { test } from "./support/hang-ceiling.ts";
 import { planDay } from "./support/plan-day.ts";
+import { lunchAndDinner, setup } from "./support/prep-batch.ts";
 import {
-  lunchAndDinner,
-  seedBatch,
-  seedFridge,
-  setup,
-} from "./support/prep-batch.ts";
-
-const stamp = "2026-01-03T12:00:00.000Z";
-const wednesday = "2026-01-07";
-const afterLunch = "2026-01-07T13:00:00.000Z";
-const code = (released: number, eaten = 0) =>
-  `containers_swept:moved=0,released=${released},eaten=${eaten},unfit=0,deferred=0`;
-
-type Setup = Awaited<ReturnType<typeof setup>>;
-type Owner = Setup["admin"];
-interface Planted {
-  owner: Owner;
-  containerId: number;
-  item: number;
-  foodId: number;
-  template: number;
-  day: string;
-}
-
-function sweepSetup(users: Setup, now = afterLunch) {
-  const { database } = users;
-  let current = new Date(now);
-  let refreshes = 0;
-  let counter = 0;
-  const query = (sql: string) => database.prepare(sql);
-  const soup = Number(
-    query(
-      "INSERT INTO foods (user_id, name, kcal, provenance) VALUES (?, 'Example soup', 100, 'estimated')",
-    ).run(users.admin.user.id).lastInsertRowid,
-  );
-  const templateOf = (owner: Owner) =>
-    query("SELECT id FROM day_templates WHERE user_id = ? ORDER BY id")
-      .pluck()
-      .get(owner.user.id) as number;
-  /** A container linked to a planned item, seeded by SQL. */
-  const plant = (
-    owner: Owner,
-    options: {
-      day: string;
-      position?: number;
-      state?: "fridge" | "planned_prep";
-      spoilBy?: string;
-      template?: number;
-      twin?: Planted;
-    },
-  ): Planted => {
-    const { twin } = options;
-    const { foodId, containerIds } = twin
-      ? {
-          foodId: twin.foodId,
-          containerIds: [
-            Number(
-              query(
-                "INSERT INTO prep_containers (user_id, batch_id, number, state) SELECT user_id, batch_id, number + 1, 'planned_prep' FROM prep_containers WHERE id = ?",
-              ).run(twin.containerId).lastInsertRowid,
-            ),
-          ],
-        }
-      : seedBatch(database, owner.user.id, {
-          name: `Example batch ${++counter}`,
-        });
-    const containerId = containerIds[0] as number;
-    if (options.state !== "planned_prep")
-      seedFridge(database, containerId, options.spoilBy ?? "2026-01-10");
-    const template = options.template ?? templateOf(owner);
-    const item = Number(
-      query(
-        "INSERT INTO planned_items (user_id, day, template_id, position, food_id, servings, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
-      ).run(
-        owner.user.id,
-        options.day,
-        template,
-        options.position ?? 0,
-        foodId,
-        stamp,
-        stamp,
-      ).lastInsertRowid,
-    );
-    query("UPDATE prep_containers SET planned_item_id = ? WHERE id = ?").run(
-      item,
-      containerId,
-    );
-    return { owner, containerId, item, foodId, template, day: options.day };
-  };
-  /** An intake entry in the planted slot (template null: no stored slot); the default food is the batch's own. */
-  const log = (
-    planted: Planted,
-    options: {
-      foodId?: number | null;
-      position?: number;
-      template?: number | null;
-      hour?: number;
-    } = {},
-  ): { id: number; clientId: string } => {
-    const template =
-      options.template === undefined ? planted.template : options.template;
-    const clientId = crypto.randomUUID();
-    const id = Number(
-      query(
-        "INSERT INTO intake_entries (user_id, client_id, food_id, day, eaten_at, name, kcal, provenance, slot_template_id, slot_position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'Example entry', 100, 'estimated', ?, ?, ?, ?)",
-      ).run(
-        planted.owner.user.id,
-        clientId,
-        options.foodId === undefined ? planted.foodId : options.foodId,
-        planted.day,
-        `${planted.day}T${String(options.hour ?? 9).padStart(2, "0")}:00:00.000Z`,
-        template,
-        template === null ? null : (options.position ?? 0),
-        stamp,
-        stamp,
-      ).lastInsertRowid,
-    );
-    return { id, clientId };
-  };
-  const newTemplate = async (
-    owner: Owner,
-    slots: Parameters<typeof planDay>[3],
-  ) => {
-    await planDay(database, owner, "UTC", slots);
-    return query("SELECT max(id) FROM day_templates").pluck().get() as number;
-  };
-  /** An item with no container: a holder at someone's slot. */
-  const bare = (
-    owner: Owner,
-    options: { template: number; state: "planned" | "skipped"; foodId: number },
-  ) =>
-    query(
-      "INSERT INTO planned_items (user_id, day, template_id, position, food_id, servings, state, created_at, updated_at) VALUES (?, ?, ?, 0, ?, 1, ?, ?, ?)",
-    ).run(
-      owner.user.id,
-      wednesday,
-      options.template,
-      options.foodId,
-      options.state,
-      stamp,
-      stamp,
-    );
-  /** Swaps which item each container fills, so judging order opposes item order; returns them by item. */
-  const swap = (first: Planted, second: Planted): [Planted, Planted] => {
-    const relink = (containerId: number, item: number | null) =>
-      query("UPDATE prep_containers SET planned_item_id = ? WHERE id = ?").run(
-        item,
-        containerId,
-      );
-    relink(first.containerId, null);
-    relink(second.containerId, first.item);
-    relink(first.containerId, second.item);
-    return [
-      { ...second, item: first.item, template: first.template },
-      { ...first, item: second.item, template: second.template },
-    ];
-  };
-  /** The same time correction edit_intake makes: the entry loses its stored slot. */
-  const editTime = (entry: { id: number }, eatenAt: string) =>
-    query(
-      "UPDATE intake_entries SET eaten_at = ?, slot_template_id = NULL, slot_position = NULL WHERE id = ?",
-    ).run(eatenAt, entry.id);
-  const credited = (planted: Planted) =>
-    query("SELECT eaten_entry_client_id FROM prep_containers WHERE id = ?")
-      .pluck()
-      .get(planted.containerId);
-  const outcome = (planted: Planted) =>
-    query(
-      "SELECT container.state AS container, container.planned_item_id AS link, item.state AS item FROM prep_containers container, planned_items item WHERE container.id = ? AND item.id = ?",
-    ).get(planted.containerId, planted.item);
-  const kept = (planted: Planted) => ({
-    container: "fridge",
-    link: planted.item,
-    item: "planned",
-  });
-  const released = (container = "fridge") => ({
-    container,
-    link: null,
-    item: "skipped",
-  });
-  const eaten = (planted: Planted) => ({
-    container: "eaten",
-    link: planted.item,
-    item: "eaten",
-  });
-  const snapshot = () =>
-    [
-      "SELECT id, state, revision, planned_item_id, eaten_entry_client_id FROM prep_containers ORDER BY id",
-      "SELECT id, state, revision FROM planned_items ORDER BY id",
-      "SELECT id, state, revision FROM plan_weeks ORDER BY id",
-    ].map((sql) => query(sql).all());
-  const job = createContainerSweepJob({
-    database,
-    clock: { now: () => current },
-    homeAssistant: { refreshAll: () => void refreshes++ },
-  });
-  return {
-    soup,
-    plant,
-    log,
-    outcome,
-    kept,
-    released,
-    eaten,
-    snapshot,
-    newTemplate,
-    bare,
-    swap,
-    editTime,
-    credited,
-    run: (signal = new AbortController().signal) => job.run({ signal }),
-    at: (value: string) => {
-      current = new Date(value);
-    },
-    refreshes: () => refreshes,
-  };
-}
+  afterLunch,
+  code,
+  stamp,
+  sweepSetup,
+  wednesday,
+} from "./support/prep-sweep.ts";
 
 test("off-plan intake in an ended slot releases the container and leaves the week revision alone", async (context) => {
   const users = await setup(context);
@@ -310,8 +100,8 @@ test("a past day is judged under the item's own template when today's day type d
 
 test("after rollover with a later day start, a container eaten in the last slot of its spoil-by day is marked eaten", async (context) => {
   const users = await setup(context);
-  users.database.prepare("UPDATE users SET day_start_hour = 4").run();
-  const sweep = sweepSetup(users, "2026-01-08T03:30:00.000Z");
+  users.database.prepare("UPDATE users SET day_start_hour = 6").run();
+  const sweep = sweepSetup(users, "2026-01-08T05:30:00.000Z");
   const dinner = sweep.plant(users.admin, {
     day: wednesday,
     position: 1,
@@ -321,7 +111,7 @@ test("after rollover with a later day start, a container eaten in the last slot 
 
   assert.equal(await sweep.run(), code(0));
   assert.deepEqual(sweep.outcome(dinner), sweep.kept(dinner));
-  sweep.at("2026-01-08T04:00:00.000Z");
+  sweep.at("2026-01-08T06:00:00.000Z");
   assert.equal(await sweep.run(), code(0, 1));
   assert.deepEqual(sweep.outcome(dinner), sweep.eaten(dinner));
 });
@@ -380,8 +170,12 @@ test("a container that fails is not judged, the rest still run, and the job fail
   for (const planted of [broken, fine])
     sweep.log(planted, { foodId: sweep.soup });
   sweep.log(stuck);
+  const blocked = new Set([broken.containerId, stuck.containerId]);
+  users.database.function("blocks_release", (id) =>
+    blocked.has(Number(id)) ? 1 : 0,
+  );
   users.database.exec(
-    `CREATE TRIGGER block_release BEFORE UPDATE ON prep_containers WHEN OLD.id IN (${broken.containerId}, ${stuck.containerId}) BEGIN SELECT RAISE(ABORT, 'blocked'); END`,
+    "CREATE TRIGGER block_release BEFORE UPDATE ON prep_containers WHEN blocks_release(OLD.id) BEGIN SELECT RAISE(ABORT, 'blocked'); END",
   );
 
   await assert.rejects(sweep.run(), { message: "Container sweep failed" });
@@ -390,6 +184,12 @@ test("a container that fails is not judged, the rest still run, and the job fail
   assert.deepEqual(sweep.outcome(stuck), sweep.kept(stuck));
   assert.equal(sweep.credited(stuck), null);
 });
+
+const quiet = async (sweep: ReturnType<typeof sweepSetup>) => {
+  const settled = sweep.snapshot();
+  assert.equal(await sweep.run(), code(0));
+  assert.deepEqual(sweep.snapshot(), settled);
+};
 
 for (const reversed of [false, true]) {
   test(`one own-food entry marks only the container under the template it was logged in, judged ${reversed ? "last" : "first"}`, async (context) => {
@@ -414,14 +214,9 @@ for (const reversed of [false, true]) {
     assert.deepEqual(sweep.outcome(old), sweep.kept(old));
     assert.deepEqual(sweep.outcome(alone), sweep.eaten(alone));
     assert.equal(sweep.credited(current), entry.clientId);
+    await quiet(sweep);
   });
 }
-
-const quiet = async (sweep: ReturnType<typeof sweepSetup>) => {
-  const settled = sweep.snapshot();
-  assert.equal(await sweep.run(), code(0));
-  assert.deepEqual(sweep.snapshot(), settled);
-};
 
 for (const holder of ["container", "skipped", "plain"] as const) {
   test(`own food stored at a slot held by a ${holder} item still eats its container`, async (context) => {
@@ -448,17 +243,25 @@ for (const holder of ["container", "skipped", "plain"] as const) {
   });
 }
 
-for (const stored of ["none", "third"] as const) {
-  test(`one own-food entry with ${stored === "none" ? "no stored slot" : "a third template's slot"} marks the highest item only`, async (context) => {
+for (const [stored, reversed] of [
+  ["none", false],
+  ["none", true],
+  ["third", false],
+  ["third", true],
+] as const) {
+  test(`one own-food entry with ${stored === "none" ? "no stored slot" : "a third template's slot"} marks the highest item only, judged ${reversed ? "last" : "first"}`, async (context) => {
     const users = await setup(context);
     const sweep = sweepSetup(users);
-    const old = sweep.plant(users.admin, { day: wednesday });
+    const oldFirst = sweep.plant(users.admin, { day: wednesday });
     const replacement = await sweep.newTemplate(users.admin, lunchAndDinner);
-    const current = sweep.plant(users.admin, {
+    const currentFirst = sweep.plant(users.admin, {
       day: wednesday,
       template: replacement,
-      twin: old,
+      twin: oldFirst,
     });
+    const [old, current] = reversed
+      ? sweep.swap(oldFirst, currentFirst)
+      : [oldFirst, currentFirst];
     const third = await sweep.newTemplate(users.admin, [
       { name: "Only", start_minute: 0, end_minute: 1440, share: 100 },
     ]);

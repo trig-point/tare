@@ -3,25 +3,26 @@ import type { Database } from "better-sqlite3";
 import type { Person } from "../auth/middleware.ts";
 import { scopeDatabase, type WriteScope, writeTransaction } from "../db.ts";
 import { slotEnded } from "../plan/slots.ts";
+import type { readPlanLimits } from "../plan/weeks.ts";
 import { personToday } from "../plan/weeks.ts";
 import { listPeople } from "../queries/home-assistant/list-people.ts";
 import { markPlannedItem } from "../queries/mark-planned-item.ts";
-import { listOpenDayContainers } from "../queries/prep/list-open-day-containers.ts";
-import { listReservedEntries } from "../queries/prep/list-reserved-entries.ts";
 import { listSweepContainers } from "../queries/prep/list-sweep-containers.ts";
 import { markContainerEatenByEntry } from "../queries/prep/mark-container-eaten-by-entry.ts";
 import { selectContainer } from "../queries/prep/select-container.ts";
-import { selectEntryReceipt } from "../queries/prep/select-entry-receipt.ts";
-import { selectLedgerEntries } from "../queries/select-ledger-entries.ts";
 import { selectPlannedItem } from "../queries/select-planned-item.ts";
 import { selectTemplateSlots } from "../queries/select-template-slots.ts";
-import { attributeDay, type OpenItem } from "./attribution.ts";
+import { readDayAttribution } from "./attribution.ts";
 import { releaseContainer } from "./containers.ts";
+import { moveUnplaced } from "./moves.ts";
 
-type SweepPerson = Pick<Person, "id" | "timezone" | "day_start_hour">;
 type Row = ReturnType<typeof listSweepContainers>[number];
 
-/** Container ids by outcome; 4.3a fills released, eaten and notJudged, the move phase fills the rest. */
+/**
+ * Container ids by outcome. `unfit` holds only containers whose search for a slot finished in
+ * the last pass, so a notice built on it never names a deferred or unchecked container.
+ * `notJudged` holds the failed ones and those a missing limit kept from the move phase.
+ */
 export interface SweepResult {
   moved: number[];
   released: number[];
@@ -29,6 +30,7 @@ export interface SweepResult {
   unfit: number[];
   deferred: number[];
   notJudged: number[];
+  failed: number[];
 }
 
 function errorName(error: unknown) {
@@ -42,7 +44,7 @@ function errorName(error: unknown) {
  */
 function judgeContainer(
   scope: WriteScope,
-  person: SweepPerson,
+  person: Person,
   now: Date,
   today: string,
   row: Row,
@@ -59,6 +61,7 @@ function judgeContainer(
           user_id: person.id,
           id: row.planned_item_id,
         });
+  // A move, meal action or day-type change can land between the list read and this transaction.
   if (
     container?.planned_item_id !== row.planned_item_id ||
     (container.state !== "planned_prep" && container.state !== "fridge") ||
@@ -77,64 +80,7 @@ function judgeContainer(
     (slot !== undefined && slotEnded(slots, slot, item.day, stamp, person));
   if (!ended) return null;
 
-  const entries = selectLedgerEntries(database, {
-    user_id: person.id,
-    day: item.day,
-  });
-  const open: OpenItem[] = [];
-  for (const candidate of listOpenDayContainers(database, {
-    user_id: person.id,
-    day: item.day,
-  })) {
-    const { state, template_id, position } = candidate;
-    if (
-      (state === "planned_prep" || state === "fridge") &&
-      template_id !== null &&
-      position !== null
-    )
-      open.push({
-        containerId: candidate.id,
-        state,
-        foodId: candidate.batch_food_id,
-        itemId: candidate.item_id,
-        templateId: template_id,
-        position,
-      });
-  }
-  const templateSlots = new Map(
-    open.map(({ templateId }) => [
-      templateId,
-      selectTemplateSlots(database, {
-        user_id: person.id,
-        template_id: templateId,
-      }),
-    ]),
-  );
-  const attribution = attributeDay({
-    person,
-    entries,
-    receipted: new Set(
-      entries
-        .filter((entry) =>
-          selectEntryReceipt(database, {
-            user_id: person.id,
-            intake_entry_id: entry.id,
-            mutation_id: entry.client_id,
-          }),
-        )
-        .map((entry) => entry.id),
-    ),
-    open,
-    reserved: new Set(
-      listReservedEntries(database, {
-        user_id: person.id,
-        day: item.day,
-      }).flatMap((reservation) =>
-        reservation.client_id === null ? [] : [reservation.client_id],
-      ),
-    ),
-    slots: templateSlots,
-  });
+  const attribution = readDayAttribution(database, person, item.day);
   const verdict = attribution.containers.get(row.id);
   if (!verdict) return null;
 
@@ -167,18 +113,20 @@ function emptyResult(): SweepResult {
     unfit: [],
     deferred: [],
     notJudged: [],
+    failed: [],
   };
 }
 
-/** One person's sweep at one sampled instant; a caller passing `result` keeps what committed if an abort cuts the sweep short. A failed container is recorded and not retried. */
+/** One person's sweep at one sampled instant: judge ended slots, then move what is left unplaced. A caller passing `result` keeps what committed if an abort cuts the sweep short. A failed container is recorded and not retried. */
 export async function sweepContainers(
   database: Database,
-  person: SweepPerson,
+  person: Person,
   now: Date,
+  config: Parameters<typeof readPlanLimits>[3],
   signal: AbortSignal,
   result: SweepResult = emptyResult(),
 ): Promise<SweepResult> {
-  const today = personToday(person as Person, now);
+  const today = personToday(person, now);
   for (const row of listSweepContainers(database, { user_id: person.id })) {
     if (row.item_state !== "planned") continue;
     await setImmediate(undefined, { signal });
@@ -189,19 +137,23 @@ export async function sweepContainers(
       if (verdict) result[verdict].push(row.id);
     } catch (error) {
       result.notJudged.push(row.id);
+      result.failed.push(row.id);
       console.error("container_sweep_failed", person.id, errorName(error));
     }
   }
+  await moveUnplaced(database, person, now, today, config, signal, result);
   return result;
 }
 
 export function createContainerSweepJob({
   database,
   clock,
+  config,
   homeAssistant,
 }: {
   database: Database;
   clock: { now(): Date };
+  config: Parameters<typeof readPlanLimits>[3];
   homeAssistant?: { refreshAll(): void };
 }) {
   return {
@@ -220,6 +172,7 @@ export function createContainerSweepJob({
               database,
               person,
               clock.now(),
+              config,
               signal,
               result,
             );
@@ -234,7 +187,7 @@ export function createContainerSweepJob({
           } finally {
             for (const key of Object.keys(total) as (keyof typeof total)[])
               total[key] += result[key].length;
-            failed += result.notJudged.length;
+            failed += result.failed.length;
           }
         }
       } finally {
