@@ -91,26 +91,6 @@ test("a disabled pantry says so instead of showing empty stock", () => {
   assert.doesNotMatch(markup, /No stock|>Refresh</);
 });
 
-test("a batch request is named by its recipe and input, an unnamed one by its food", () => {
-  const batch = {
-    ...request(2),
-    intake: null,
-    prep_batch: {
-      batch_id: 5,
-      recipe_name: "Synthetic lunch",
-      position: 1,
-      food_name: "Synthetic rice",
-    },
-  };
-  const markup = render(ready, {
-    state: "ready",
-    unresolved: [batch, { ...request(3), intake: null }],
-    history: [],
-  });
-  assert.match(text(markup), /Synthetic lunch: Synthetic rice/);
-  assert.match(text(markup), /Food 1/);
-});
-
 test("a reset-required pantry offers a reset and no bindings", () => {
   const markup = render(
     { ...empty, state: "reset_required", generation: 1 },
@@ -169,7 +149,7 @@ test("a request frozen in another unit keeps its own unit", () => {
   );
 });
 
-test("the request parser keeps every field of a batch request's prep_batch", async (context) => {
+test("a batch request keeps its prep_batch through the parser and is named by recipe and input, an unnamed one by its food", async (context) => {
   const prepBatch = {
     batch_id: 5,
     recipe_name: "Synthetic lunch",
@@ -179,12 +159,19 @@ test("the request parser keeps every field of a batch request's prep_batch", asy
   context.mock.method(globalThis, "fetch", async () =>
     Response.json({
       state: "ready",
-      unresolved: [{ ...request(2), intake: null, prep_batch: prepBatch }],
+      unresolved: [
+        { ...request(2), intake: null, prep_batch: prepBatch },
+        { ...request(3), intake: null },
+      ],
       history: [],
     }),
   );
-  const { unresolved } = await readRequests();
-  assert.deepEqual(unresolved[0]?.prep_batch, prepBatch);
+  const requests = await readRequests();
+  assert.equal(requests.state, "ready");
+  assert.deepEqual(requests.unresolved[0]?.prep_batch, prepBatch);
+  const markup = text(render(ready, requests));
+  assert.match(markup, /Synthetic lunch: Synthetic rice/);
+  assert.match(markup, /Food 1/);
 });
 
 test("abandoning a pending request moves it to history and keeps its error code", async (context) => {

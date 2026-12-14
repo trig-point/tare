@@ -18,7 +18,6 @@ const config = {
   username: "example-owner",
 };
 const clock = { now: () => new Date("2026-01-01T00:00:00.000Z") };
-const created = clock.now().toISOString();
 
 function setup(context: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tare-batch-source-"));
@@ -32,7 +31,7 @@ function setup(context: TestContext) {
         .prepare(
           "INSERT INTO users (username, timezone, is_admin, created_at) VALUES (?, 'UTC', 0, ?)",
         )
-        .run(username, created).lastInsertRowid,
+        .run(username, clock.now().toISOString()).lastInsertRowid,
     );
     const food = (name: string) =>
       Number(
@@ -68,7 +67,7 @@ function setup(context: TestContext) {
   const record = (
     who: typeof owner,
     batch: ReturnType<typeof batchOf>,
-    createdNow = true,
+    created = true,
     effect = stock,
   ) =>
     writeTransaction(database, (scope) =>
@@ -77,15 +76,9 @@ function setup(context: TestContext) {
         who.id,
         { id: batch.id },
         batch.inputs,
-        createdNow,
+        created,
       ),
     );
-  const requests = () =>
-    database
-      .prepare(
-        "SELECT client_id, prep_batch_id, intake_id, state, quantity FROM pantry_requests ORDER BY client_id",
-      )
-      .all();
   const count = (table: string) =>
     database.prepare(`SELECT count(*) FROM ${table}`).pluck().get();
   return {
@@ -97,40 +90,43 @@ function setup(context: TestContext) {
     stock,
     batchOf,
     record,
-    requests,
     count,
   };
 }
 
-test("a batch with two bound inputs and one unbound makes two requests and one reason, once", (context) => {
-  const { owner, bind, batchOf, record, requests } = setup(context);
+test("a batch queues a request per bound input, records a reason for the unbound one, kicks once, and a replay adds nothing", (context) => {
+  const { database, owner, bind, kicks, batchOf, record } = setup(context);
   const soup = owner.food("Synthetic soup");
-  const rice = owner.food("Synthetic rice");
   const salt = owner.food("Synthetic salt");
   bind(soup);
-  bind(rice);
   const batch = batchOf(owner, [
     { food: soup, servings: 2 },
-    { food: rice, servings: 3 },
+    { food: soup, servings: 4 },
     { food: salt, servings: 1 },
   ]);
   const outcomes = record(owner, batch);
   assert.deepEqual(
-    outcomes.map(({ position, request_id, reason, state }) => ({
+    outcomes.map(({ position, request_id, reason, state }) => [
       position,
-      requested: request_id !== null,
+      request_id !== null,
       reason,
       state,
-    })),
+    ]),
     [
-      { position: 0, requested: true, reason: null, state: "pending" },
-      { position: 1, requested: true, reason: null, state: "pending" },
-      { position: 2, requested: false, reason: "no_binding", state: null },
+      [0, true, null, "pending"],
+      [1, true, null, "pending"],
+      [2, false, "no_binding", null],
     ],
   );
+  const requests = () =>
+    database
+      .prepare(
+        "SELECT client_id, prep_batch_id, intake_id, state, quantity FROM pantry_requests ORDER BY client_id",
+      )
+      .all();
   const expected = [
     { client_id: `prep-batch:${batch.id}:0`, quantity: 1 },
-    { client_id: `prep-batch:${batch.id}:1`, quantity: 1.5 },
+    { client_id: `prep-batch:${batch.id}:1`, quantity: 2 },
   ].map((row) => ({
     ...row,
     prep_batch_id: batch.id,
@@ -138,25 +134,9 @@ test("a batch with two bound inputs and one unbound makes two requests and one r
     state: "pending",
   }));
   assert.deepEqual(requests(), expected);
-  record(owner, batch, false);
-  assert.deepEqual(requests(), expected);
-});
-
-test("two inputs of one food make two requests and one dispatch kick", (context) => {
-  const { owner, bind, batchOf, record, requests, kicks } = setup(context);
-  const soup = owner.food("Synthetic soup");
-  bind(soup);
-  const batch = batchOf(owner, [
-    { food: soup, servings: 2 },
-    { food: soup, servings: 4 },
-  ]);
-  record(owner, batch);
-  assert.deepEqual(
-    requests().map((row) => (row as { quantity: number }).quantity),
-    [1, 2],
-  );
   assert.deepEqual(kicks, ["kick"]);
-  record(owner, batch, false);
+  assert.deepEqual(record(owner, batch, false), outcomes);
+  assert.deepEqual(requests(), expected);
   assert.deepEqual(kicks, ["kick"]);
 });
 
@@ -171,22 +151,19 @@ test("a disabled pantry and a person who is not the owner queue nothing and say 
     clock,
     report: assert.fail,
   });
-  const reasons = (batch: ReturnType<typeof batchOf>) =>
+  const reasons = () =>
     database
       .prepare(
-        "SELECT generation, reason FROM prep_input_outcomes WHERE batch_id = ?",
+        "SELECT generation, reason FROM prep_input_outcomes ORDER BY batch_id",
       )
-      .all(batch.id);
-  const disabled = batchOf(owner, [{ food: soup, servings: 1 }]);
-  record(owner, disabled, true, off);
-  assert.deepEqual(reasons(disabled), [
+      .all();
+  record(owner, batchOf(owner, [{ food: soup, servings: 1 }]), true, off);
+  const theirs = member.food("Synthetic beans");
+  record(member, batchOf(member, [{ food: theirs, servings: 1 }]));
+  assert.deepEqual(reasons(), [
     { generation: null, reason: "disabled" },
+    { generation: 1, reason: "not_owner" },
   ]);
-  const theirs = batchOf(member, [
-    { food: member.food("Synthetic beans"), servings: 1 },
-  ]);
-  record(member, theirs);
-  assert.deepEqual(reasons(theirs), [{ generation: 1, reason: "not_owner" }]);
   assert.equal(count("pantry_requests"), 0);
 });
 
@@ -221,25 +198,21 @@ test("the tables refuse a request on another person's batch, two sources, and an
     { food: member.food("Synthetic beans"), servings: 1 },
   ]);
   record(owner, mine);
-  const insert = (
-    userId: number,
-    batchId: number,
-    intakeId: number | null = null,
-  ) =>
+  const insert = (batchId: number, intakeId: number | null = null) =>
     database
       .prepare(
         "INSERT INTO pantry_requests (id, user_id, generation, client_id, intake_id, prep_batch_id, reference_kind, reference_id, product_id, stock_unit_id, quantity_per_serving, quantity, state, created_at) VALUES (?, ?, 1, ?, ?, ?, 'food', 1, 7, 2, 0.5, 1, 'pending', ?)",
       )
       .run(
         crypto.randomUUID(),
-        userId,
+        owner.id,
         crypto.randomUUID(),
         intakeId,
         batchId,
-        created,
+        clock.now().toISOString(),
       );
-  assert.throws(() => insert(owner.id, theirs.id), /prep batch owner mismatch/);
-  assert.throws(() => insert(owner.id, mine.id, 1), /CHECK constraint failed/);
+  assert.throws(() => insert(theirs.id), /prep batch owner mismatch/);
+  assert.throws(() => insert(mine.id, 1), /CHECK constraint failed/);
   assert.equal(count("pantry_requests"), 1);
   // A move to another owner is refused too, not only the first insert.
   assert.throws(
@@ -256,14 +229,14 @@ test("the tables refuse a request on another person's batch, two sources, and an
   );
 });
 
-test("the reconcile view names the batch for a batch request and its predecessor owner, and not for an intake", (context) => {
+test("the reconcile view pairs each request with its batch or intake, for the owner and a predecessor owner", (context) => {
   const { database, owner, member, bind, batchOf, record, stock } =
     setup(context);
   const soup = owner.food("Synthetic soup");
   bind(soup);
   const batch = batchOf(owner, [{ food: soup, servings: 1 }]);
-  record(owner, batch);
-  writeTransaction(database, (scope) =>
+  const batchRequest = record(owner, batch)[0]?.request_id;
+  const intakeRequest = writeTransaction(database, (scope) =>
     insertIntake(
       scope,
       {
@@ -282,41 +255,46 @@ test("the reconcile view names the batch for a batch request and its predecessor
       clock,
       stock,
     ),
-  );
-  const view = (ownerId: number) =>
-    createReconciliation({
+  ).stock?.request_id;
+  const view = (ownerId: number) => {
+    const { unresolved } = createReconciliation({
       database,
       ownerId,
       clock,
       stopping: () => false,
       refresh: () => {},
       report: assert.fail,
-    })
-      .list()
-      .unresolved.map(({ predecessor_owner, intake, prep_batch }) => ({
-        predecessor_owner,
-        intake: intake?.name ?? null,
-        prep_batch,
-      }))
-      // Both requests share a created_at, so the list order is by random id.
-      .sort(
-        (first, second) =>
-          Number(first.intake !== null) - Number(second.intake !== null),
-      );
+    }).list();
+    return (id: string | null | undefined) =>
+      unresolved.find(({ request_id }) => request_id === id);
+  };
   const label = {
     batch_id: batch.id,
     recipe_name: "Synthetic lunch 0",
     position: 0,
     food_name: "Input 0",
   };
-  assert.deepEqual(view(owner.id), [
-    { predecessor_owner: false, intake: null, prep_batch: label },
-    { predecessor_owner: false, intake: "Synthetic soup", prep_batch: null },
-  ]);
+  const current = view(owner.id);
   assert.deepEqual(
-    view(member.id).map((row) => row.predecessor_owner),
-    [true, true],
+    [current(batchRequest), current(intakeRequest)].map((row) => [
+      row?.predecessor_owner,
+      row?.intake?.name ?? null,
+      row?.prep_batch,
+    ]),
+    [
+      [false, null, label],
+      [false, "Synthetic soup", null],
+    ],
   );
-  assert.deepEqual(view(member.id)[0]?.prep_batch, label);
-  assert.equal(view(member.id)[1]?.prep_batch, null);
+  const predecessor = view(member.id);
+  assert.deepEqual(
+    [predecessor(batchRequest), predecessor(intakeRequest)].map((row) => [
+      row?.predecessor_owner,
+      row?.prep_batch,
+    ]),
+    [
+      [true, label],
+      [true, null],
+    ],
+  );
 });

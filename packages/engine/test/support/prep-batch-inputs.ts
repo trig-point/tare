@@ -17,10 +17,13 @@ export function seedBatchInputs(
       .pluck()
       .get(userId),
   );
+  const start = new Date(Date.UTC(2026, 0, 4 + count * 7))
+    .toISOString()
+    .slice(0, 10);
   const week = insert(
-    "INSERT INTO plan_weeks (user_id, start_day, created_at) VALUES (?, date('2026-01-04', ?), ?)",
+    "INSERT INTO plan_weeks (user_id, start_day, created_at) VALUES (?, ?, ?)",
     userId,
-    `+${count * 7} days`,
+    start,
     created,
   );
   const recipe = insert(
@@ -36,12 +39,13 @@ export function seedBatchInputs(
     `Synthetic container ${count}`,
   );
   const id = insert(
-    "INSERT INTO prep_batches (user_id, week_id, recipe_id, recipe_revision, recipe_name, slot, scale, containers, food_id, prep_day, week_revision, mutation_id, request_hash, created_at) VALUES (?, ?, ?, 1, ?, 'Lunch', 1, 1, ?, '2026-01-04', 1, ?, ?, ?)",
+    "INSERT INTO prep_batches (user_id, week_id, recipe_id, recipe_revision, recipe_name, slot, scale, containers, food_id, prep_day, week_revision, mutation_id, request_hash, created_at) VALUES (?, ?, ?, 1, ?, 'Lunch', 1, 1, ?, ?, 1, ?, ?, ?)",
     userId,
     week,
     recipe,
     `Synthetic lunch ${count}`,
     container,
+    start,
     crypto.randomUUID(),
     "0".repeat(64),
     created,
