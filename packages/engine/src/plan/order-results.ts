@@ -204,6 +204,11 @@ const resolutionMoves = {
   abandoned: { event: "resolve_abandoned", to: "cancelled" },
 } as const;
 
+/** `placed` needs the person's total; the other outcomes carry none. */
+export type ResolveChoice =
+  | { outcome: "placed"; total_cents: number }
+  | { outcome: Exclude<Resolution, "placed">; total_cents: null };
+
 export interface ResolveOutcome {
   intent_id: number;
   state: IntentState;
@@ -221,10 +226,8 @@ export function resolveUncertain(
   input: {
     intent_id: number;
     mutation_id: string | null;
-    outcome: Resolution;
-    total_cents: number | null;
     answeringQuestionId?: number | null;
-  },
+  } & ResolveChoice,
   now: Date,
 ): ResolveOutcome {
   const view = (claim: ClaimRow): ResolveOutcome => ({

@@ -230,7 +230,11 @@ async function startEngine(scaleUsers: Map<string, number> | null) {
     }),
   );
   runner.register(
-    createOrderWindowCloseJob({ database: connection.database, clock }),
+    createOrderWindowCloseJob({
+      database: connection.database,
+      clock,
+      questionKinds,
+    }),
   );
   runner.register(oura.job);
   runner.register(

@@ -52,9 +52,9 @@ If a Yes finds the cart over its allowance, or an Approve once finds the amount 
 
 ### Window close and resolve
 
-The window-close job runs every minute. Once an intent's window ends, the job cancels it if it is `unapproved`, `approved`, `awaiting_confirm` or `claimable`. A `placing` intent ends with its claim's `window_end`; if no result has arrived by then, it becomes `uncertain`. The job leaves `uncertain`, `placed`, `failed` and `cancelled` intents alone.
+The window-close job runs every minute. Once an intent's window ends, the job cancels it if it is `unapproved`, `approved`, `awaiting_confirm` or `claimable`. A `placing` intent ends with its claim's `window_end`; if no result has arrived by then, it becomes `uncertain` and the person is asked whether the order went through. The job leaves `uncertain`, `placed`, `failed` and `cancelled` intents alone.
 
-A result can still arrive after that. The first result for the claim is stored, unless the person has already resolved it (then the reply is `applied: false` and nothing is stored). A `placed` result moves an `uncertain` intent to `placed`, or leaves it `uncertain` when the total is over the allowance. `failed` and `cart_changed` move it to `failed`. An `uncertain` intent with a `placed` result counts at that result's total.
+A result can still arrive after that. The first result for the claim is stored, unless the person has already resolved it (then the reply is `applied: false` and nothing is stored). A `placed` result moves an `uncertain` intent to `placed`, or leaves it `uncertain` when the total is over the allowance. `failed` and `cart_changed` move it to `failed`. An `uncertain` intent with a `placed` result counts at that result's total. Each time a result leaves the intent `uncertain`, the open question is replaced with one that shows the result's total and overage.
 
 `resolve_order` is for the person, in the app only; the driver never calls it. It takes the intent id, a UUID `mutation_id` and an `outcome`:
 
@@ -63,6 +63,8 @@ A result can still arrive after that. The first result for the claim is stored, 
 - `abandoned`: the intent becomes `cancelled`.
 
 Repeating the same `mutation_id` with the same intent, outcome and `total_cents` returns the stored resolution; any other combination is a 409 `mutation_conflict`. The driver's own result is never overwritten.
+
+The question is a second way to resolve an `uncertain` intent. It is an open `order_uncertain` question with the same three outcomes: Placed (with a total, which may be 0), Not placed and Abandoned. Placed without a total is rejected with 400 `invalid_answer` and changes nothing. Only the person can answer; an agent token gets `person_only`. An answer resolves the intent exactly as `resolve_order` does, without a `mutation_id`, and closes the question, as does a `resolve_order` call.
 
 ### Example
 

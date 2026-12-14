@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import type { Database } from "better-sqlite3";
+import { createOrderQuestionKinds } from "../src/inbound/questions.ts";
 import { createOrderWindowCloseJob } from "../src/plan/order-window-close.ts";
 import { test } from "./support/hang-ceiling.ts";
 import {
@@ -33,6 +34,7 @@ function closeJob(setup: Awaited<ReturnType<typeof withIntents>>) {
   const job = createOrderWindowCloseJob({
     database: setup.database,
     clock: { now: () => current },
+    questionKinds: createOrderQuestionKinds({ clock: { now: () => current } }),
   });
   return async (when: string) => {
     current = new Date(when);
@@ -81,6 +83,20 @@ test("once the window closes the job cancels an approved lunch and supersedes it
   assert.equal(stateOf(database, groceryId), "placing");
   assert.equal(await run("2026-01-06T11:30:00.000Z"), "order_windows_closed:1");
   assert.equal(stateOf(database, groceryId), "uncertain");
+  const raised = database
+    .prepare(
+      "SELECT kind, answer_schema FROM questions WHERE subject_ref = ? AND status = 'open'",
+    )
+    .all(String(groceryId)) as { kind: string; answer_schema: string }[];
+  assert.deepEqual(
+    raised.map((question) => question.kind),
+    ["order_uncertain"],
+  );
+  const extras = JSON.parse(raised[0]?.answer_schema ?? "{}");
+  assert.deepEqual(
+    [extras.placed_total_cents, extras.overage_cents, extras.delivery],
+    [null, null, "work"],
+  );
 });
 
 test("one person's close never moves another's, each judged in their own timezone", async (context) => {
