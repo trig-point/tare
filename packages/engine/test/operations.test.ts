@@ -135,6 +135,7 @@ test("registry constrains public and administrator operations and inventories ev
       "change_order_intent",
       "cancel_order_intent",
       "read_order_intents",
+      "report_order_cart",
       "check_week",
       "submit_week",
       "read_week_context",

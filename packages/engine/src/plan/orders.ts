@@ -285,5 +285,5 @@ export function reconcileLunchIntent(
     { user_id: person.id, id: intent.id },
   );
   if (intent.state !== "unapproved")
-    returnToApproved(database, intent, "day_change");
+    returnToApproved(database, intent, "day_change", now.toISOString());
 }

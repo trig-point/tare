@@ -36,3 +36,19 @@ export function assertWindowOpen(
   if (now.getTime() >= end.getTime())
     throw new OperationError(409, "order_window_closed");
 }
+
+/** True from the window's start up to, not including, its end; a stored window that no longer maps to instants is not open. */
+export function windowOpenNow(
+  person: Pick<Person, "timezone" | "day_start_hour">,
+  day: string,
+  startMinute: number,
+  endMinute: number,
+  now: Date,
+): boolean {
+  try {
+    const { start, end } = windowInstants(person, day, startMinute, endMinute);
+    return start.getTime() <= now.getTime() && now.getTime() < end.getTime();
+  } catch {
+    return false;
+  }
+}

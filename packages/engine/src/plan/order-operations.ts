@@ -269,7 +269,12 @@ export const planOrderOperations = [
           storeLines(context.database, person.id, found.id, input.lines);
         }
         if (found.state !== "unapproved")
-          returnToApproved(context.database, found, "change_intent");
+          returnToApproved(
+            context.database,
+            found,
+            "change_intent",
+            now.toISOString(),
+          );
         return writtenBody(
           context.database,
           person.id,
