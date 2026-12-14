@@ -13,9 +13,7 @@
             "const": "approve_once"
           }
         },
-        "required": [
-          "action"
-        ],
+        "required": ["action"],
         "additionalProperties": false
       },
       {
@@ -26,9 +24,7 @@
             "const": "skip"
           }
         },
-        "required": [
-          "action"
-        ],
+        "required": ["action"],
         "additionalProperties": false
       }
     ],

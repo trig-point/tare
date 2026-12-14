@@ -113,17 +113,131 @@ export function lunchHint(question: Question) {
   const parsed = lunchExtras.safeParse(question.answer_schema);
   if (!parsed.success) return null;
   const { window_start, window_end, estimate_cents, payer } = parsed.data;
-  return `${window_start} to ${window_end}, about $${(estimate_cents / 100).toFixed(2)}, ${payer}`;
+  return `${window_start} to ${window_end}, about ${formatCents(estimate_cents)}, ${payer}`;
 }
 
-/** Shown on the screen after a lunch answer, because the question leaves the deck once it closes. */
-export function lunchNotice(question: Question, error: unknown) {
-  if (question.kind !== "order_lunch_today" || !(error instanceof ApiError))
+/** Whole cents as dollars text such as "12.50", built from integers so nothing rounds. */
+export const dollarsText = (amount: number) =>
+  `${Math.trunc(amount / 100)}.${String(amount % 100).padStart(2, "0")}`;
+export const formatCents = (amount: number) => `$${dollarsText(amount)}`;
+
+const maxPlacedCents = 1_000_000;
+
+/** Typed dollars ("12", "12.5", "12.50") to whole cents, or null for blank, signed, three-decimal or over-bound text. */
+export function dollarsToCents(text: string) {
+  const match = /^(\d{1,7})(?:\.(\d{1,2}))?$/.exec(text.trim());
+  if (!match) return null;
+  const amount =
+    Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0"));
+  return amount <= maxPlacedCents ? amount : null;
+}
+
+const cents = z.number().int().nonnegative();
+const orderBase = {
+  intent_id: z.number().int(),
+  purpose: z.enum(["lunch", "groceries"]),
+  delivery: z.string(),
+  cart: z.object({
+    items: z.array(
+      z.object({ name: z.string(), quantity: z.string(), price_cents: cents }),
+    ),
+    subtotal_cents: cents,
+    tip_cents: cents,
+    total_cents: cents,
+    over_limit_reason: z.string().nullable(),
+  }),
+};
+const orderExtras = {
+  confirm_order: z.object({ ...orderBase, cart_id: z.number().int() }),
+  order_over_limit: z.object({
+    ...orderBase,
+    cart_id: z.number().int(),
+    out_of_pocket_cents: cents,
+  }),
+  order_uncertain: z.object({
+    ...orderBase,
+    placed_total_cents: cents.nullable(),
+    overage_cents: cents.nullable(),
+  }),
+};
+type OrderExtras = z.infer<(typeof orderExtras)[keyof typeof orderExtras]>;
+const orderKind = (kind: string): kind is keyof typeof orderExtras =>
+  kind in orderExtras;
+
+/** What the card shows for an order question, or null when its extras are unusable and the cart cannot be shown. */
+export function orderView(question: Question) {
+  if (!orderKind(question.kind)) return null;
+  const schema: z.ZodType<OrderExtras> = orderExtras[question.kind];
+  const parsed = schema.safeParse(question.answer_schema);
+  if (!parsed.success) return null;
+  const extras = parsed.data;
+  const { cart } = extras;
+  const facts = [
+    `Total ${formatCents(cart.total_cents)}, tip ${formatCents(cart.tip_cents)}`,
+    `Deliver to ${extras.delivery}`,
+  ];
+  if ("out_of_pocket_cents" in extras) {
+    facts.push(`Your own money ${formatCents(extras.out_of_pocket_cents)}`);
+    if (cart.over_limit_reason) facts.push(cart.over_limit_reason);
+  }
+  if ("placed_total_cents" in extras) {
+    const { placed_total_cents, overage_cents } = extras;
+    facts.push(
+      placed_total_cents === null
+        ? "Placed total unknown"
+        : `Placed total ${formatCents(placed_total_cents)}`,
+    );
+    if (overage_cents !== null)
+      facts.push(`Over by ${formatCents(overage_cents)}`);
+  }
+  return {
+    lines: cart.items.map(
+      (item) =>
+        `${item.quantity} x ${item.name}, ${formatCents(item.price_cents)}`,
+    ),
+    facts,
+    totalCents: cart.total_cents,
+    placedCents:
+      "placed_total_cents" in extras ? extras.placed_total_cents : null,
+  };
+}
+
+/** The buttons for an order question. Yes and Approve once need the cart on screen; the others never do. */
+export function orderChoices(question: Question): [string, unknown][] {
+  const shown = orderView(question) !== null;
+  if (question.kind === "confirm_order")
+    return [
+      ...(shown ? [["Yes", { action: "yes" }] as [string, unknown]] : []),
+      ["No", { action: "no" }],
+    ];
+  if (question.kind === "order_over_limit")
+    return [
+      ...(shown
+        ? [["Approve once", { action: "approve_once" }] as [string, unknown]]
+        : []),
+      ["Skip", { action: "skip" }],
+    ];
+  return [
+    ["Not placed", { action: "not_placed" }],
+    ["Abandoned", { action: "abandoned" }],
+  ];
+}
+
+const noticeKinds = ["order_lunch_today", ...Object.keys(orderExtras)];
+
+/** Shown on the screen after an order answer, because the question leaves the deck once it closes. */
+export function answerNotice(question: Question, error: unknown) {
+  if (
+    !noticeKinds.includes(question.kind) ||
+    !(error instanceof ApiError) ||
+    error.status !== 409
+  )
     return null;
-  if (error.status === 409 && error.code === "order_superseded")
-    return "Plan kept";
-  if (error.status === 409 && error.code === "already_answered")
-    return "Question closed";
+  if (error.code === "order_superseded")
+    return question.kind === "order_lunch_today"
+      ? "Plan kept"
+      : "Order changed";
+  if (error.code === "already_answered") return "Question closed";
   return null;
 }
 

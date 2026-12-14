@@ -18,12 +18,14 @@ import { ApiError } from "../src/api.ts";
 import { findFood } from "../src/food-api.ts";
 import { dayName } from "../src/goals-api.ts";
 import {
+  answerNotice,
   answerQuestion,
   approveAnswer,
   blankLabel,
+  dollarsToCents,
   forgetApproval,
   labelAnswer,
-  lunchNotice,
+  orderChoices,
   readQuestions,
 } from "../src/questions-api.ts";
 import { test } from "./support.mts";
@@ -239,16 +241,16 @@ test("a lunch question shows its hint, Yes and No, and a notice for a closed ans
   assert.match(bare, />No</);
   assert.doesNotMatch(bare, /question-hint/);
   assert.equal(
-    lunchNotice(lunch, new ApiError(409, "order_superseded")),
+    answerNotice(lunch, new ApiError(409, "order_superseded")),
     "Plan kept",
   );
   assert.equal(
-    lunchNotice(lunch, new ApiError(409, "already_answered")),
+    answerNotice(lunch, new ApiError(409, "already_answered")),
     "Question closed",
   );
-  assert.equal(lunchNotice(lunch, new ApiError(500)), null);
+  assert.equal(answerNotice(lunch, new ApiError(500)), null);
   assert.equal(
-    lunchNotice(
+    answerNotice(
       question(3, "approve_week"),
       new ApiError(409, "order_superseded"),
     ),
@@ -290,9 +292,108 @@ const orderFixture = (kind: string, id: number) => ({
   created_at: "2026-01-01T00:00:00.000Z",
 });
 
-test("a confirm_order question from its fixture shows the cart total with Yes and No", () => {
-  const markup = deck([orderFixture("confirm_order", 1)], 1);
+const withoutCart = (fixture: ReturnType<typeof orderFixture>) => ({
+  ...fixture,
+  answer_schema: { ...fixture.answer_schema, cart: null },
+});
+const buttons = (markup: string) =>
+  markup.match(/>(Yes|No|Approve once|Skip|Placed|Not placed|Abandoned)</g);
+
+test("a confirm_order question from its fixture shows the cart total, and Yes sends yes", () => {
+  const confirm = orderFixture("confirm_order", 1);
+  const markup = deck([confirm], 1);
   assert.match(markup, />Confirm order</);
-  assert.match(markup, /Total \$26\.00/);
-  assert.deepEqual(markup.match(/>(Yes|No)</g), [">Yes<", ">No<"]);
+  assert.match(markup, />1 x Example bowl, \$19\.50</);
+  assert.match(markup, />Total \$26\.00, tip \$3\.00</);
+  assert.match(markup, />Deliver to work</);
+  assert.deepEqual(buttons(markup), [">Yes<", ">No<"]);
+  assert.deepEqual(orderChoices(confirm), [
+    ["Yes", { action: "yes" }],
+    ["No", { action: "no" }],
+  ]);
+});
+
+test("an order_over_limit question shows the amount and reason, with Approve once and Skip", () => {
+  const over = orderFixture("order_over_limit", 2);
+  const markup = deck([over], 2);
+  assert.match(markup, />Your own money \$11\.00</);
+  assert.match(markup, />Over the lunch budget</);
+  assert.deepEqual(buttons(markup), [">Approve once<", ">Skip<"]);
+  assert.deepEqual(orderChoices(over), [
+    ["Approve once", { action: "approve_once" }],
+    ["Skip", { action: "skip" }],
+  ]);
+});
+
+test("an order_uncertain question prefills only a reported total and sends no total for the others", () => {
+  const uncertain = orderFixture("order_uncertain", 3);
+  const markup = deck([uncertain], 3);
+  assert.match(markup, />Placed total \$36\.50</);
+  assert.match(markup, />Over by \$11\.50</);
+  assert.match(markup, /value="36\.50"/);
+  assert.deepEqual(buttons(markup), [
+    ">Placed<",
+    ">Not placed<",
+    ">Abandoned<",
+  ]);
+  assert.deepEqual(orderChoices(uncertain), [
+    ["Not placed", { action: "not_placed" }],
+    ["Abandoned", { action: "abandoned" }],
+  ]);
+  const unreported = deck(
+    [
+      {
+        ...uncertain,
+        answer_schema: {
+          ...uncertain.answer_schema,
+          placed_total_cents: null,
+          overage_cents: null,
+        },
+      },
+    ],
+    3,
+  );
+  assert.match(unreported, />Placed total unknown</);
+  assert.match(unreported, /placeholder="36\.00" value=""/);
+});
+
+test("spending controls are withheld when the cart cannot be shown", () => {
+  const markup = deck([withoutCart(orderFixture("confirm_order", 1))], 1);
+  assert.match(markup, />Reload to see the cart\.</);
+  assert.deepEqual(buttons(markup), [">No<"]);
+  assert.deepEqual(
+    buttons(deck([withoutCart(orderFixture("order_over_limit", 2))], 2)),
+    [">Skip<"],
+  );
+  assert.deepEqual(
+    buttons(deck([withoutCart(orderFixture("order_uncertain", 3))], 3)),
+    [">Placed<", ">Not placed<", ">Abandoned<"],
+  );
+});
+
+test("a superseded order answer shows one notice, and a closed one says so", () => {
+  const confirm = orderFixture("confirm_order", 1);
+  assert.equal(
+    answerNotice(confirm, new ApiError(409, "order_superseded")),
+    "Order changed",
+  );
+  assert.equal(
+    answerNotice(confirm, new ApiError(409, "already_answered")),
+    "Question closed",
+  );
+  assert.equal(
+    answerNotice(confirm, new ApiError(400, "invalid_answer")),
+    null,
+  );
+});
+
+test("dollars parse to cents from the text alone", () => {
+  assert.deepEqual(
+    ["12", "12.5", "12.50", " 0 ", "0.07", "10000", "10000.00", "19.99"].map(
+      dollarsToCents,
+    ),
+    [1200, 1250, 1250, 0, 7, 1_000_000, 1_000_000, 1999],
+  );
+  for (const bad of ["", " ", "-1", "1.234", "10000.01", "1,000", ".5", "$5"])
+    assert.equal(dollarsToCents(bad), null, bad);
 });
