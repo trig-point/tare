@@ -331,20 +331,27 @@ export function createShoppingService({
       );
       const onList = new Set(listed.map((item) => item.product_id));
       for (const product of products) {
-        const have = stock.get(product.id);
-        const missing =
-          Math.round((product.min_stock_amount - (have?.amount ?? 0)) * 1000) /
-          1000;
         // A deactivated product is not in the stock snapshot, so it would always read as missing.
-        if (product.active !== 1) continue;
-        if (product.min_stock_amount <= 0 || missing <= 0) continue;
+        if (product.active !== 1 || product.min_stock_amount <= 0) continue;
         if (onList.has(product.id)) continue;
+        const unit = unitById.get(product.qu_id_stock);
+        if (!unit)
+          throw new GrocyFailed({
+            status: "failed",
+            reason: "invalid_response",
+          });
+        // Stock counted in another unit than the product's current one is not comparable.
+        const snapshot = stock.get(product.id);
+        const have = snapshot?.stock_unit.id === unit.id ? snapshot.amount : 0;
+        const missing =
+          Math.round((product.min_stock_amount - have) * 1000) / 1000;
+        if (missing <= 0) continue;
         items.push({
           id: null,
           product_id: product.id,
           name: product.name,
           amount: missing,
-          unit: have ? plural(have.stock_unit, missing) : null,
+          unit: plural(unit, missing),
           done: false,
           store: storeById.get(product.shopping_location_id ?? 0) ?? null,
           below_minimum: true,

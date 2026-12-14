@@ -134,7 +134,7 @@ test("read_week_context returns a planned week with its change note", async (con
   );
 });
 
-/** Grocy lists the oats; broccoli (1 of 3 in stock) and soup (no stock row) are below minimum, rice is not, and the deactivated beans never are. */
+/** Grocy lists the oats; broccoli (1 of 3 in stock) and soup (no stock row) are below minimum, rice is not, and the deactivated beans never are; the flour's stock unit changed, so its stock does not count. */
 test("read_week_context lists below-minimum products without writing Grocy's list, and the egress guard covers it", async (context) => {
   const products = [
     ["Example broccoli", 3],
@@ -142,6 +142,7 @@ test("read_week_context lists below-minimum products without writing Grocy's lis
     ["Example rice", 1],
     ["Example oats", 2],
     ["Example beans", 2, 0],
+    ["Example flour", 1],
   ].map(([name, min, active = 1], index) => ({
     id: index + 1,
     name,
@@ -189,9 +190,11 @@ test("read_week_context lists below-minimum products without writing Grocy's lis
       "INSERT INTO pantry_connection (id, generation, url, username, user_id, last_success_at) VALUES (1, 1, ?, ?, ?, '2026-01-03T11:59:00.000Z')",
     )
     .run(grocy.url, grocy.username, ownerId);
-  for (const [id, name, amount] of [
-    [1, "Example broccoli", 1],
-    [3, "Example rice", 5],
+  // The flour's stock was last counted in a unit the product no longer uses.
+  for (const [id, name, amount, unit] of [
+    [1, "Example broccoli", 1, 4],
+    [3, "Example rice", 5, 4],
+    [6, "Example flour", 5, 9],
   ] as const)
     database
       .prepare(
@@ -204,7 +207,11 @@ test("read_week_context lists below-minimum products without writing Grocy's lis
           product_id: id,
           name,
           amount,
-          stock_unit: { id: 4, name: "Bag", name_plural: "Bags" },
+          stock_unit: {
+            id: unit,
+            name: unit === 4 ? "Bag" : "Box",
+            name_plural: null,
+          },
           best_before_date: null,
           grams: null,
         }),
@@ -224,16 +231,17 @@ test("read_week_context lists below-minimum products without writing Grocy's lis
   assert.equal(status, 200, JSON.stringify(body));
   assert.deepEqual(
     body.shopping.data.items.map(
-      (item: { name: string; amount: number; below_minimum: boolean }) => [
+      (item: { name: string; amount: number; unit: string }) => [
         item.name,
         item.amount,
-        item.below_minimum,
+        item.unit,
       ],
     ),
     [
-      ["Example broccoli", 2, true],
-      ["Example oats", 2, false],
-      ["Example soup", 2, true],
+      ["Example broccoli", 2, "Bags"],
+      ["Example flour", 1, "Bag"],
+      ["Example oats", 2, "Bags"],
+      ["Example soup", 2, "Bags"],
     ],
   );
   assert.equal(list.length, 1);

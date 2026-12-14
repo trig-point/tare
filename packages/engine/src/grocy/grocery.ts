@@ -491,7 +491,10 @@ export function createGroceryClient(dependencies: GrocyDependencies) {
               min_stock_amount: true,
               shopping_location_id: true,
             })
-            .extend(groceryProductSchema.pick({ active: true }).shape),
+            .extend(
+              groceryProductSchema.pick({ active: true, qu_id_stock: true })
+                .shape,
+            ),
         ),
       ),
     units: (userId: number) =>
