@@ -89,6 +89,7 @@ const stockOperations = [
   "eat_meal",
   "planned_item_action",
   "plan_slot",
+  "mark_batch_prepped",
 ];
 export const isGuardedOperation = (name: string) =>
   isPantryOperation(name) || stockOperations.includes(name);
@@ -102,6 +103,7 @@ const isGuardedPath = (path: string) =>
     "/api/meals/eat",
     "/api/plan/items/action",
     "/api/plan/slot",
+    "/api/plan/batch/prepped",
   ].includes(path);
 
 /** Text forms of the private Grocy address; a single-label host only counts inside URL syntax. */

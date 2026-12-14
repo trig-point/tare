@@ -95,8 +95,9 @@ export async function prepare(users: Setup, person: Person, chicken: number) {
 export async function setup(
   context: Parameters<typeof twoUsers>[0],
   mode: "access" | "fallback" = "fallback",
+  harness?: Setup,
 ) {
-  const users = await twoUsers(context, mode);
+  const users = harness ?? (await twoUsers(context, mode));
   if (mode === "fallback") users.setNow("2026-01-03T12:00:00.000Z");
   const chicken = insertSourceFood(users.database, {
     source: "usda",
