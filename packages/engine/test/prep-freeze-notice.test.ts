@@ -7,6 +7,7 @@ import { afterLunch, sweepSetup } from "./support/prep-sweep.ts";
 
 const [thursday, friday] = ["2026-01-08", "2026-01-09"];
 const frozen = { action: "frozen" };
+const afterSpoilBy = "2026-01-09T13:00:00.000Z";
 
 /** A Tuesday lunch container that spoils Thursday, with every later lunch through Thursday taken. */
 async function stuck(context: Parameters<typeof setup>[0]) {
@@ -14,8 +15,8 @@ async function stuck(context: Parameters<typeof setup>[0]) {
   const sweep = sweepSetup(users, afterLunch);
   const owner = users.admin;
   const lunch = sweep.plant(owner, { day: "2026-01-06", spoilBy: thursday });
-  sweep.occupy(owner, thursday, 0);
-  return { users, sweep, owner, lunch };
+  const holder = sweep.occupy(owner, thursday, 0);
+  return { users, sweep, owner, lunch, holder };
 }
 
 const containerRow = (
@@ -25,6 +26,21 @@ const containerRow = (
   users.database
     .prepare("SELECT state, spoil_by FROM prep_containers WHERE id = ?")
     .get(containerId) as { state: string; spoil_by: string | null };
+
+/** Where the container sits and what became of its item. */
+const placement = (
+  users: Awaited<ReturnType<typeof setup>>,
+  containerId: number,
+) =>
+  users.database
+    .prepare(
+      "SELECT container.state AS container, container.planned_item_id AS link, item.state AS item FROM prep_containers container LEFT JOIN planned_items item ON item.id = container.planned_item_id WHERE container.id = ?",
+    )
+    .get(containerId) as {
+    container: string;
+    link: number | null;
+    item: string | null;
+  };
 
 const answer = (
   person: Awaited<ReturnType<typeof setup>>["admin"],
@@ -41,7 +57,7 @@ test("a container with no slot before it spoils gets one notice that names it", 
   assert.equal(rest.length, 0);
   assert.equal(notice.status, "open");
   assert.equal(notice.subject_ref, String(lunch.containerId));
-  assert.match(notice.prompt, /^Freeze .+\? It spoils Thursday\.$/);
+  assert.equal(notice.prompt, "Freeze Example batch 1 1? It spoils Thursday.");
   assert.equal(containerRow(users, lunch.containerId).state, "fridge");
 });
 
@@ -136,5 +152,60 @@ test("two people get their own notices and cannot answer each other's", async (c
   assert.equal(containerRow(users, lunch.containerId).state, "fridge");
   assert.equal((await answer(users.member, other.id)).status, 200);
   assert.equal(containerRow(users, theirs.containerId).state, "frozen");
+  assert.equal(containerRow(users, lunch.containerId).state, "fridge");
+});
+
+test("Frozen on a container placed after the notice opened is superseded and leaves the placement", async (context) => {
+  const { users, sweep, owner, lunch, holder } = await stuck(context);
+  await sweep.run();
+  const [notice] = sweep.notices(owner);
+  assert.ok(notice);
+  users.setNow(afterLunch);
+  users.database.prepare("DELETE FROM planned_items WHERE id = ?").run(holder);
+  const revision = users.database
+    .prepare("SELECT revision FROM prep_containers WHERE id = ?")
+    .pluck()
+    .get(lunch.containerId);
+  const moved = await json(owner, "/api/prep/containers/move", {
+    mutation_id: crypto.randomUUID(),
+    container_id: lunch.containerId,
+    revision,
+    day: thursday,
+    position: 0,
+  });
+  assert.equal(moved.status, 200);
+  const placed = placement(users, lunch.containerId);
+
+  const result = await answer(owner, notice.id);
+  assert.deepEqual(
+    [result.status, result.body.error?.code],
+    [409, "order_superseded"],
+  );
+  assert.deepEqual(placement(users, lunch.containerId), placed);
+  assert.equal(placed.container, "fridge");
+  assert.equal(placed.item, "planned");
+});
+
+test("a sweep after the spoil-by day closes the notice", async (context) => {
+  const { users, sweep, owner } = await stuck(context);
+  await sweep.run();
+  sweep.at(afterSpoilBy);
+  users.setNow(afterSpoilBy);
+  await sweep.run();
+  assert.equal(sweep.notices(owner)[0]?.status, "answered");
+});
+
+test("Frozen on a container past its spoil-by day is superseded", async (context) => {
+  const { users, sweep, owner, lunch } = await stuck(context);
+  await sweep.run();
+  const [notice] = sweep.notices(owner);
+  assert.ok(notice);
+  users.setNow(afterSpoilBy);
+
+  const result = await answer(owner, notice.id);
+  assert.deepEqual(
+    [result.status, result.body.error?.code],
+    [409, "order_superseded"],
+  );
   assert.equal(containerRow(users, lunch.containerId).state, "fridge");
 });
