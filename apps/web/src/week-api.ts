@@ -16,6 +16,11 @@ const dayCheck = z.object({
   alternate_totals: totals.nullable(),
   reasons: z.array(z.string()),
 });
+const orderCheck = z.object({
+  day: z.string(),
+  name: z.string(),
+  reason: z.string(),
+});
 const intent = z.object({
   id: z.number(),
   day: z.string(),
@@ -64,6 +69,8 @@ const weekViewSchema = z.discriminatedUnion("status", [
             kcal_ceiling: z.number(),
           }),
           days: z.array(dayCheck),
+          orders: z.array(orderCheck),
+          pass: z.boolean(),
         }),
       }),
       z.object({ status: z.literal("unavailable") }),

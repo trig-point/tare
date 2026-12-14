@@ -20,6 +20,7 @@ const reasonText: Record<string, string> = {
   unknown_nutrition: "Some nutrition is unknown",
   empty_slot: "A slot is empty",
   lunch_order_missing: "No lunch order",
+  order_too_early: "Order too early",
 };
 const statusText = {
   pass: "Pass",
@@ -51,6 +52,10 @@ export function Week({ person, online }: { person: number; online: boolean }) {
   return (
     <section aria-label="Week" className="p-0">
       <h1>Week</h1>
+      <WeekSwitch
+        starts={weeks.data?.map((week) => week.start_day) ?? []}
+        selected={open?.week.start_day ?? start}
+      />
       {view.isError && <p role="alert">Couldn’t load the week</p>}
       {!view.data && !view.isError && (
         <p className="text-ink-2">
@@ -62,13 +67,10 @@ export function Week({ person, online }: { person: number; online: boolean }) {
       )}
       {open && (
         <>
-          <WeekSwitch
-            starts={weeks.data?.map((week) => week.start_day) ?? []}
-            selected={open.week.start_day}
-          />
           <p className="m-0 text-ink-2">
             {dayName(open.week.start_day)} to {dayName(open.week.end_day)}
           </p>
+          <WeekCheck view={open} />
           <Approval view={open} />
           {open.week.days.map((entry) => (
             <Day key={entry.day} view={open} entry={entry} />
@@ -84,9 +86,10 @@ function WeekSwitch({
   selected,
 }: {
   starts: string[];
-  selected: string;
+  selected: string | undefined;
 }) {
-  if (starts.length < 2) return null;
+  // Without another open week there is nowhere to switch to.
+  if (starts.every((start) => start === selected)) return null;
   return (
     <nav aria-label="Open weeks" className="mb-3 flex flex-wrap gap-2">
       {starts.map((start) => (
@@ -95,12 +98,25 @@ function WeekSwitch({
           to="/week"
           search={{ start }}
           replace
+          aria-current={start === selected ? "page" : undefined}
           className={cn("button", start === selected && "font-semibold")}
         >
           {dayName(start)}
         </Link>
       ))}
     </nav>
+  );
+}
+
+function WeekCheck({ view }: { view: OpenWeekView }) {
+  if (view.check.status === "unavailable")
+    return <p className="m-0 mt-1">Not checked: limits are not set</p>;
+  return (
+    <p className={cn("m-0 mt-1", !view.check.data.pass && "text-caution")}>
+      {view.check.data.pass
+        ? "Week passes its checks"
+        : "Week fails its checks"}
+    </p>
   );
 }
 
@@ -136,6 +152,10 @@ function Day({
       : undefined;
   const limits =
     view.check.status === "available" ? view.check.data.limits : undefined;
+  const orders =
+    view.check.status === "available"
+      ? view.check.data.orders.filter((order) => order.day === entry.day)
+      : [];
   const plan = view.day_plans.find((day) => day.day === entry.day)?.plan;
   const intents = view.order_intents.filter((item) => item.day === entry.day);
   const budget = budgetText[entry.budget_use];
@@ -143,7 +163,9 @@ function Day({
     <section className="mt-5 border-t border-border pt-5">
       <div className="flex items-center justify-between gap-3">
         <h2 className="m-0">{dayName(entry.day)}</h2>
-        {check && <Badge>{statusText[check.status]}</Badge>}
+        {(check || entry.free) && (
+          <Badge>{statusText[check?.status ?? "free"]}</Badge>
+        )}
       </div>
       {check?.totals && limits && (
         <p className="m-0 mt-2 text-step--1 text-ink-2">
@@ -158,6 +180,14 @@ function Day({
       {check?.reasons.map((reason) => (
         <p key={reason} className="m-0 mt-1 text-caution">
           {reasonText[reason] ?? words(reason)}
+        </p>
+      ))}
+      {orders.map((order) => (
+        <p
+          key={`${order.reason}:${order.name}`}
+          className="m-0 mt-1 text-caution"
+        >
+          {`${reasonText[order.reason] ?? words(order.reason)}: ${order.name}`}
         </p>
       ))}
       {budget && (
@@ -176,7 +206,7 @@ function Day({
             {items.map((item) => (
               <p
                 key={item.id}
-                className="m-0 flex justify-between gap-3 [overflow-wrap:anywhere]"
+                className="m-0 flex items-start justify-between gap-3 [overflow-wrap:anywhere]"
               >
                 {itemName(item)}
                 {item.state !== "planned" && <Badge>{words(item.state)}</Badge>}
@@ -195,7 +225,7 @@ function Day({
 function Intent({ intent }: { intent: OrderIntent }) {
   return (
     <p className="m-0 mt-3 text-step--1 text-ink-2 [overflow-wrap:anywhere]">
-      {`${words(intent.purpose)} order from ${intent.payer}, ${intent.window.start} to ${intent.window.end}, $${formatPrice(intent.estimate_cents)}, ${words(intent.state).toLowerCase()}`}
+      {`${words(intent.purpose)} order from ${intent.payer}, ${intent.window.start} to ${intent.window.end}, estimate ${formatPrice(intent.estimate_cents)}, ${words(intent.state).toLowerCase()}`}
     </p>
   );
 }

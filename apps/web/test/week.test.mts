@@ -126,3 +126,46 @@ test("the week switch lists each open week and marks the chosen one", async (con
   assert.match(links[1]?.[0] ?? "", /aria-current="page"/);
   assert.match(html, new RegExp(`${dayName("2026-01-11")} to`));
 });
+
+test("a week whose days pass but whose order fails shows the order's reason", async (context) => {
+  const { admin } = await passingWeek(context);
+  const payer = {
+    name: "Work",
+    daily_cents: 2500,
+    weekdays: ["monday"],
+    windows: [{ start: "10:00", end: "11:30" }],
+    delivery: "work",
+    channels: ["groceries"],
+  };
+  await call(admin, "POST", "/api/plan/settings", { payers: [payer] });
+  const added = await call(admin, "POST", "/api/plan/orders", {
+    day: "2026-01-05",
+    revision: await weekRevision(admin),
+    purpose: "groceries",
+    payer: "Work",
+    window: { start: "10:00", end: "11:30" },
+    lines: [
+      {
+        name: "Chicken",
+        quantity: "1",
+        estimate_cents: 900,
+        freshness: "fresh",
+        keep_days: 2,
+        freeze_on_arrival: false,
+      },
+    ],
+  });
+  assert.equal(added.status, 201, JSON.stringify(added.body));
+  context.mock.method(globalThis, "fetch", admin.request);
+  const view = await readWeekView(undefined, signal);
+  const html = await render(admin.user.id, "/week", [
+    [weekViewKey(admin.user.id, undefined), view],
+  ]);
+  const monday = html.slice(
+    html.indexOf(dayName("2026-01-05")),
+    html.indexOf(dayName("2026-01-06")),
+  );
+  assert.match(monday, /Pass/);
+  assert.match(monday, /Order too early: Chicken/);
+  assert.match(html, /Week fails its checks/);
+});
