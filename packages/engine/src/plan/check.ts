@@ -17,9 +17,19 @@ import {
 import { listPlannedItems } from "../queries/list-planned-items.ts";
 import { selectOrder } from "../queries/orders/select-order.ts";
 import { selectOrderMeal } from "../queries/orders/select-order-meal.ts";
+import { listOrderIntents } from "../queries/plan-orders/list-order-intents.ts";
+import { listOrderLines } from "../queries/plan-orders/list-order-lines.ts";
 import { listPlanWeekDays } from "../queries/plan-weeks/list-plan-week-days.ts";
 import { selectFood } from "../queries/select-food.ts";
 import { selectLedgerEntries } from "../queries/select-ledger-entries.ts";
+import {
+  checkOrders,
+  dayReasons,
+  type OrderCheckIntent,
+  type OrderCheckLine,
+  withLunchReasons,
+} from "./order-checks.ts";
+import { windowInstants } from "./order-window.ts";
 import { selectedTemplate } from "./reader.ts";
 import { entrySlot } from "./slots.ts";
 import {
@@ -27,8 +37,11 @@ import {
   currentPlanSettings,
   defaultWeekStart,
   findWeek,
+  nextPrepDay,
+  openWeeks,
   personToday,
   readPlanLimits,
+  storedPlanSettings,
   weekStates,
 } from "./weeks.ts";
 
@@ -116,6 +129,130 @@ function gatherDay(
   return { ...base, slots };
 }
 
+type CheckConfig = Parameters<typeof readPlanLimits>[3];
+
+/** Null when the stored window no longer maps to instants (for example, after the day start moved inside it); a check never throws on stored data. */
+function windowStartMs(
+  person: Person,
+  row: { day: string; start_minute: number; end_minute: number },
+): number | null {
+  try {
+    return windowInstants(
+      person,
+      row.day,
+      row.start_minute,
+      row.end_minute,
+    ).start.getTime();
+  } catch {
+    return null;
+  }
+}
+
+function orderCheckIntents(
+  database: Database,
+  person: Person,
+  weekId: number,
+  today: string,
+): OrderCheckIntent[] {
+  const lines = listOrderLines(database, {
+    user_id: person.id,
+    week_id: weekId,
+  });
+  return listOrderIntents(database, {
+    user_id: person.id,
+    week_id: weekId,
+  }).map((row) => ({
+    id: row.id,
+    day: row.day,
+    purpose: row.purpose as OrderCheckIntent["purpose"],
+    state: row.state,
+    cancelled_at_ms:
+      row.cancelled_at === null ? null : Date.parse(row.cancelled_at),
+    window_start_ms:
+      row.purpose === "lunch" && row.state === "cancelled" && row.day === today
+        ? windowStartMs(person, row)
+        : null,
+    lines: lines
+      .filter((line) => line.intent_id === row.id)
+      .map((line) => ({
+        position: line.position,
+        name: line.name,
+        freshness: line.freshness as OrderCheckLine["freshness"],
+        keep_days: line.keep_days,
+        freeze_on_arrival: line.freeze_on_arrival === 1,
+      })),
+  }));
+}
+
+/**
+ * Runs the week checker and the order checks over one week and returns the limits it
+ * used. It opens no transaction, so a caller already inside a write can call it.
+ */
+export function checkWeekAndOrders(
+  database: Database,
+  person: Person,
+  now: Date,
+  config: CheckConfig,
+  week: { id: number },
+) {
+  const today = personToday(person, now);
+  const limits = readPlanLimits(
+    database,
+    person,
+    now,
+    config,
+    currentPlanSettings(database, person.id, today),
+  );
+  if (limits.protein_floor_g === null || limits.kcal_ceiling === null)
+    throw new OperationError(409, "limits_unavailable");
+  const used = {
+    protein_floor_g: limits.protein_floor_g,
+    kcal_ceiling: limits.kcal_ceiling,
+  };
+  const rows = listPlanWeekDays(database, {
+    user_id: person.id,
+    week_id: week.id,
+  });
+  const nutrition = checkWeek(
+    rows.map((row) => gatherDay(database, person, now, today, row)),
+    used,
+    today,
+  );
+  const settings = storedPlanSettings(database, person.id);
+  const open = openWeeks(database, person.id, today);
+  const prepDayFor = (orderDay: string) => {
+    const prepDay =
+      open.find((candidate) => candidate.start_day > orderDay)?.start_day ??
+      nextPrepDay(settings, open, orderDay);
+    if (prepDay === null) throw new Error("No prep day follows the order day");
+    return prepDay;
+  };
+  const { lunch_missing, orders } = checkOrders({
+    today,
+    days: rows.map((row) => ({
+      day: row.day,
+      free: row.free === 1,
+      budget_use: row.budget_use as (typeof budgetUses)[number],
+    })),
+    intents: orderCheckIntents(database, person, week.id, today),
+    prepDayFor,
+  });
+  const days = withLunchReasons(nutrition, lunch_missing).map(
+    (result, index) => ({
+      ...result,
+      budget_use: (rows[index] as (typeof rows)[number])
+        .budget_use as (typeof budgetUses)[number],
+    }),
+  );
+  return {
+    today,
+    limits: used,
+    days,
+    orders,
+    pass: days.every((day) => day.status !== "fail") && orders.length === 0,
+  };
+}
+
 export const checkWeekOperation = defineOperation({
   modes: ["access", "fallback"],
   callerClass: "browser_and_agent",
@@ -124,7 +261,7 @@ export const checkWeekOperation = defineOperation({
   name: "check_week",
   path: "/api/plan/week-check/:week_start?",
   description:
-    "Check a plan week's planned nutrition per day against the limits. Days before today are not_judged and free days are skipped. A lunch day counts its lunch slot (the template slot named \"lunch\", any case) at the slot's share and reports lunch_estimated; a toss-up day must pass with its planned lunch and with the lunch at its share (alternate_totals). On today, a slot with logged intake counts only that intake. Totals count known nutrition only. Never changes the plan. Without week_start it checks next week when it exists, otherwise the week containing today.",
+    "Check a plan week's planned nutrition per day against the limits, and its order intents. Days before today are not_judged and free days are skipped. A lunch day counts its lunch slot (the template slot named \"lunch\", any case) at the slot's share and reports lunch_estimated; a toss-up day must pass with its planned lunch and with the lunch at its share (alternate_totals). On today, a slot with logged intake counts only that intake. Totals count known nutrition only. A lunch day that is not free and has no lunch intent that is not cancelled fails with lunch_order_missing. orders lists each fresh grocery line, on a day from today on, that would spoil before the prep day it feeds (order_too_early, line position from 1). pass is true when no day fails and orders is empty. Never changes the plan. Without week_start it checks next week when it exists, otherwise the week containing today.",
   input: zod.strictObject({ week_start: date.optional() }),
   output: zod.strictObject({
     week_start: date,
@@ -141,10 +278,21 @@ export const checkWeekOperation = defineOperation({
         budget_use: zod.enum(budgetUses),
         totals: totalsSchema.nullable(),
         alternate_totals: totalsSchema.nullable(),
-        reasons: zod.array(zod.enum(checkReasons)),
+        reasons: zod.array(zod.enum([...checkReasons, ...dayReasons])),
         lunch_estimated: zod.boolean(),
       }),
     ),
+    orders: zod.array(
+      zod.strictObject({
+        reason: zod.literal("order_too_early"),
+        intent_id: zod.number().int(),
+        day: date,
+        position: zod.number().int(),
+        name: zod.string(),
+        prep_day: date,
+      }),
+    ),
+    pass: zod.boolean(),
     week_state: zod.enum(weekStates),
   }),
   handler(input, context) {
@@ -156,26 +304,12 @@ export const checkWeekOperation = defineOperation({
       input.week_start ?? defaultWeekStart(database, person.id, today);
     const week = start === null ? null : findWeek(database, person.id, start);
     if (!week) throw new OperationError(404, "not_found");
-    const limits = readPlanLimits(
+    const result = checkWeekAndOrders(
       database,
       person,
       now,
       context.config,
-      currentPlanSettings(database, person.id, today),
-    );
-    if (limits.protein_floor_g === null || limits.kcal_ceiling === null)
-      throw new OperationError(409, "limits_unavailable");
-    const rows = listPlanWeekDays(database, {
-      user_id: person.id,
-      week_id: week.id,
-    });
-    const results = checkWeek(
-      rows.map((row) => gatherDay(database, person, now, today, row)),
-      {
-        protein_floor_g: limits.protein_floor_g,
-        kcal_ceiling: limits.kcal_ceiling,
-      },
-      today,
+      week,
     );
     return {
       status: 200,
@@ -183,16 +317,7 @@ export const checkWeekOperation = defineOperation({
         week_start: week.start_day,
         revision: week.revision,
         week_state: week.state as (typeof weekStates)[number],
-        today,
-        limits: {
-          protein_floor_g: limits.protein_floor_g,
-          kcal_ceiling: limits.kcal_ceiling,
-        },
-        days: results.map((result, index) => ({
-          ...result,
-          budget_use: (rows[index] as (typeof rows)[number])
-            .budget_use as (typeof budgetUses)[number],
-        })),
+        ...result,
       },
     };
   },
