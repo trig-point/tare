@@ -13,6 +13,7 @@ import { selectPrepContainerAction } from "../queries/prep/select-prep-container
 import {
   discardContainer,
   freezeContainer,
+  moveContainer,
   ownedContainer,
 } from "./containers.ts";
 
@@ -150,7 +151,41 @@ export const discardContainerOperation = defineOperation({
     ),
 });
 
+const moveInput = zod.strictObject({
+  ...containerInput,
+  day: zod.iso.date(),
+  position: zod.number().int().nonnegative(),
+});
+
+export const moveContainerOperation = defineOperation({
+  modes: ["access", "fallback"],
+  callerClass: "browser_and_agent",
+  admin: false,
+  name: "move_container",
+  method: "POST",
+  path: "/api/prep/containers/move",
+  bodyLimit: 1024,
+  description:
+    "Move a planned or fridge container to a later slot. Send a UUID mutation_id, the container_id and its current revision, and the target day and position (the slot, from read_plan). Later means the slot has not ended and sorts after the container's current placement by day and slot start; it may be a different slot name. A container with no live placement can go to any slot not yet ended, today or later. The food is placed with 1 serving, replacing an open ordinary or meal-kit item there (the meal stays on hand), and the slot it left is skipped. Returns the container's new state, revision and planned_item_id. The week revision does not change. Retrying the same mutation_id with the same request returns the stored result. Errors: 404 container_not_found (also for another person's container); 400 slot_not_found; 409 stale_revision, mutation_conflict, container_not_movable (frozen, eaten or discarded), day_in_past, day_outside_open_weeks, no_day_type, container_already_in_slot, slot_ended, slot_not_later, before_prep_day, container_spoils, slot_holds_container, slot_has_intake.",
+  input: moveInput,
+  output: containerResult,
+  handler: (input, context) =>
+    runContainerAction(
+      context,
+      input,
+      "move",
+      { day: input.day, position: input.position },
+      (scope, now) =>
+        moveContainer(scope, operationPerson(context), now, {
+          containerId: input.container_id,
+          day: input.day,
+          position: input.position,
+        }),
+    ),
+});
+
 export const containerOperations = [
+  moveContainerOperation,
   freezeContainerOperation,
   discardContainerOperation,
 ];
