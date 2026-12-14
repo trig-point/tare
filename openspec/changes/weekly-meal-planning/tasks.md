@@ -52,9 +52,24 @@
 ## 7. Private tooling
 
 - [ ] 7.1 Week-building agent skill (a PR in the owner's separate private tooling repository, not this one): each week, read `read_week_context`, draft new recipes as needed, pick rotation recipes, plan batches and slots, decide each weekday's payer use, write the week's order intents, run `check_week` until it passes, and call `submit_week`; on a missed slot or a moved container, replan without asking. Builds on the owner's existing private agent skills. (depends on: 2.3, 3.2a, 3.2b, 3.2c, 3.3b, 4.1a, 4.1b, 4.3b, 6.1) (complexity: standard) (gate: none)
-- [ ] 7.2a Private ordering driver, carts only: build lunch carts from the owner's regulars and report them through the driver contract inside the configured limits, with the journal, lock, scheduler, credentials, dry-run and a no-purchase smoke; checkout stays off. Split from 7.2 by its approach gate; a PR in the owner's separate private tooling repository, not this one. Builds on the owner's existing private delivery-ordering tool. (depends on: 5.2c, 5.2d, 5.3c) (complexity: judgment) (gate: none)
+- [x] 7.2p Due orders carry the window end as an instant: each `list_due_orders` row gains a top-level `window_end` ISO instant from the same `windowInstants` result that decides the open check, with the same name and format as `claim_order`'s `window_end`, so the driver never repeats the day-start rule; `window.start` and `window.end` stay as they are. Prerequisite for 7.2a, found by its seams approach gate; a PR in this repository. Builds on `windowInstants` in `plan/order-window.ts` and `claim_order`'s `window_end`. (complexity: standard) (gate: none) Done: #366, merged 8a61ee7. A due row's `window_end` equals the claim's, and a window that starts before the day-start hour ends on the next calendar date.
+- [ ] 7.2a Private ordering driver, carts only: build lunch carts from the owner's regulars and report them through the driver contract inside the configured limits, with the journal, lock, scheduler, credentials, dry-run and a no-purchase smoke; checkout stays off. Split from 7.2 by its approach gate; a PR in the owner's separate private tooling repository, not this one. Builds on the owner's existing private delivery-ordering tool. (depends on: 5.2c, 5.2d, 5.3c, 7.2p) (complexity: judgment) (gate: none)
 - [ ] 7.2b Private ordering driver, checkout: claim a confirmed lunch, submit it at most once, poll and reconcile its status, and report the result, including the changed-cart path; an unknown outcome is left to the uncertain question. Split from 7.2 by its approach gate; a PR in the owner's separate private tooling repository, not this one. (depends on: 7.2a) (complexity: judgment) (gate: none)
 - [ ] 7.2c Private ordering driver, groceries: build grocery carts from the shopping list and report them, then claim, submit and report the result for grocery intents through 7.2b's checkout path, inside the configured limits and the operator's spending ruling. Split from 7.2 by its approach gate; a PR in the owner's separate private tooling repository, not this one. (depends on: 7.2a, 7.2b) (complexity: judgment) (gate: none)
+
+## 8. Follow-ups from review
+
+- [ ] 8.1 Trim the lunch-day and payer edit tests that #329 (3.2b) added in `plan-orders.test.ts`, `plan-weeks.test.ts` and `plan-payers.test.ts` to at most 1:1 with source without dropping a guard; seed `approved` in the day change test titled as an approved intent, and scope the `markLunch` helper to one user. (depends on: 3.2b) (complexity: standard) (gate: none)
+- [ ] 8.2 Trim the `read_week_context` tests that #332 (6.1) added to at most half of source without dropping a guard; add a two-user case that goes red when the `user_id` filter in the week batch and container queries is removed, and cover the unavailable reasons, past-day branch and explicit week start that a guard depends on. (depends on: 6.1) (complexity: standard) (gate: none)
+- [ ] 8.3 Trim the container link tests that #334 (4.1a) added to at most 1:1 without dropping a guard; cover the selected-template condition of the live-link check, a `planned_prep` spoil bound at the prep day plus keep days, and assert that `issues` stays out of the Home Assistant payload. (depends on: 4.1a) (complexity: standard) (gate: none)
+- [ ] 8.4 Trim the week approval tests that #335 (3.3a) added to at most 1:1 without dropping a guard, keeping the supersede-scope test and the replay week check; assert the Approve test's approval id against the stored `plan_week_approvals` row. (depends on: 3.3a) (complexity: standard) (gate: none)
+- [ ] 8.5 Trim the pantry batch source tests that #337 (4.2a) added to at most 1:1 without dropping a guard, and seed `prep_day` in `test/support/prep-batch-inputs.ts` from the computed week start. (depends on: 4.2a) (complexity: standard) (gate: none)
+- [ ] 8.6 Week page follow-ups from #342 (6.3): the approval link opens the week's own approval question by id, a past day shows its plan or a past note, an ended week shows its stage, and order caution rows get keys that cannot collide. (depends on: 6.3) (complexity: standard) (gate: none)
+- [ ] 8.7 Trim the order-lunch-today tests that #344 (5.1) added to at most 1:1 without dropping a guard; assert the member's Yes creates a member-owned intent in the two-person test, and drive one lunch answer through a mocked 409 to cover the `onNotice` wiring. (depends on: 5.1) (complexity: standard) (gate: none)
+- [ ] 8.8 Window-close and resolve follow-ups from #348 (5.2c): trim its tests to at most 1:1 without dropping a guard, tighten the five tests the review named (failure isolation order, the `abandoned` question close, the stored window end, the unchanged placed total, a `placed` result without `total_cents`), and make `closingMove` return null for a state outside the closable set. (depends on: 5.2c) (complexity: standard) (gate: none)
+- [ ] 8.9 Container operation test gaps from #357 (4.1b): the meal kit replacement, the same-day `slot_not_later` branch, refusals for eaten, discarded and `no_day_type`, refusal snapshots, receipt replay by day and UUID case, an unchanged week revision after discard, move and freeze in the two-user test, and spoil-by and slot-end boundary days. (depends on: 4.1b) (complexity: standard) (gate: none)
+- [ ] 8.10 Tighten the mark-prepped tests from #359 (4.2b): a replay with a released container and a later clock, a clean MCP control beside the egress check, full input consumption on a partly discarded batch, and the stale `seedFridge` comment. (depends on: 4.2b) (complexity: standard) (gate: none)
+- [ ] 8.11 Prep view follow-ups from #360 (6.4): Move offers only slots the engine accepts, including next week's slots up to spoil-by, with options keyed on day and position; the operator decides whether Discard asks first. (depends on: 6.4) (complexity: standard) (gate: none)
 
 ## Keel
 
@@ -96,9 +111,21 @@
     { "task": "6.4", "ticket": "MHA-471", "noPr": null, "dependsOn": ["4.1b", "4.2b", "6.3"], "complexity": "standard", "gate": "none" },
     { "task": "6.5", "ticket": "MHA-468", "noPr": null, "dependsOn": ["2.3", "3.3b", "4.4", "5.1", "5.2d", "5.3c", "6.1"], "complexity": "standard", "gate": "none" },
     { "task": "7.1", "ticket": "MHA-469", "noPr": null, "dependsOn": ["2.3", "3.2a", "3.2b", "3.2c", "3.3b", "4.1a", "4.1b", "4.3b", "6.1"], "complexity": "standard", "gate": "none" },
-    { "task": "7.2a", "ticket": "MHA-495", "noPr": null, "dependsOn": ["5.2c", "5.2d", "5.3c"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.2p", "ticket": "MHA-502", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "7.2a", "ticket": "MHA-495", "noPr": null, "dependsOn": ["5.2c", "5.2d", "5.3c", "7.2p"], "complexity": "judgment", "gate": "none" },
     { "task": "7.2b", "ticket": "MHA-496", "noPr": null, "dependsOn": ["7.2a"], "complexity": "judgment", "gate": "none" },
-    { "task": "7.2c", "ticket": "MHA-497", "noPr": null, "dependsOn": ["7.2a", "7.2b"], "complexity": "judgment", "gate": "none" }
+    { "task": "7.2c", "ticket": "MHA-497", "noPr": null, "dependsOn": ["7.2a", "7.2b"], "complexity": "judgment", "gate": "none" },
+    { "task": "8.1", "ticket": "MHA-476", "noPr": null, "dependsOn": ["3.2b"], "complexity": "standard", "gate": "none" },
+    { "task": "8.2", "ticket": "MHA-479", "noPr": null, "dependsOn": ["6.1"], "complexity": "standard", "gate": "none" },
+    { "task": "8.3", "ticket": "MHA-481", "noPr": null, "dependsOn": ["4.1a"], "complexity": "standard", "gate": "none" },
+    { "task": "8.4", "ticket": "MHA-482", "noPr": null, "dependsOn": ["3.3a"], "complexity": "standard", "gate": "none" },
+    { "task": "8.5", "ticket": "MHA-483", "noPr": null, "dependsOn": ["4.2a"], "complexity": "standard", "gate": "none" },
+    { "task": "8.6", "ticket": "MHA-486", "noPr": null, "dependsOn": ["6.3"], "complexity": "standard", "gate": "none" },
+    { "task": "8.7", "ticket": "MHA-487", "noPr": null, "dependsOn": ["5.1"], "complexity": "standard", "gate": "none" },
+    { "task": "8.8", "ticket": "MHA-490", "noPr": null, "dependsOn": ["5.2c"], "complexity": "standard", "gate": "none" },
+    { "task": "8.9", "ticket": "MHA-494", "noPr": null, "dependsOn": ["4.1b"], "complexity": "standard", "gate": "none" },
+    { "task": "8.10", "ticket": "MHA-498", "noPr": null, "dependsOn": ["4.2b"], "complexity": "standard", "gate": "none" },
+    { "task": "8.11", "ticket": "MHA-499", "noPr": null, "dependsOn": ["6.4"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
