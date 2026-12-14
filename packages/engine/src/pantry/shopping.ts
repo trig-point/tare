@@ -335,6 +335,8 @@ export function createShoppingService({
         const missing =
           Math.round((product.min_stock_amount - (have?.amount ?? 0)) * 1000) /
           1000;
+        // A deactivated product is not in the stock snapshot, so it would always read as missing.
+        if (product.active !== 1) continue;
         if (product.min_stock_amount <= 0 || missing <= 0) continue;
         if (onList.has(product.id)) continue;
         items.push({

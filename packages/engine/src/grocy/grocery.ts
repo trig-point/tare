@@ -484,12 +484,14 @@ export function createGroceryClient(dependencies: GrocyDependencies) {
         userId,
         "/objects/products",
         z.array(
-          shoppingProductSchema.pick({
-            id: true,
-            name: true,
-            min_stock_amount: true,
-            shopping_location_id: true,
-          }),
+          shoppingProductSchema
+            .pick({
+              id: true,
+              name: true,
+              min_stock_amount: true,
+              shopping_location_id: true,
+            })
+            .extend(groceryProductSchema.pick({ active: true }).shape),
         ),
       ),
     units: (userId: number) =>

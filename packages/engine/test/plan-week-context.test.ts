@@ -134,17 +134,20 @@ test("read_week_context returns a planned week with its change note", async (con
   );
 });
 
-/** Grocy lists the oats; broccoli (1 of 3 in stock) and soup (no stock row) are below minimum, rice is not. */
+/** Grocy lists the oats; broccoli (1 of 3 in stock) and soup (no stock row) are below minimum, rice is not, and the deactivated beans never are. */
 test("read_week_context lists below-minimum products without writing Grocy's list, and the egress guard covers it", async (context) => {
   const products = [
     ["Example broccoli", 3],
     ["Example soup", 2],
     ["Example rice", 1],
     ["Example oats", 2],
-  ].map(([name, min], index) => ({
+    ["Example beans", 2, 0],
+  ].map(([name, min, active = 1], index) => ({
     id: index + 1,
     name,
     min_stock_amount: min,
+    active,
+    qu_id_stock: 4,
     shopping_location_id: null,
   }));
   const list = [
