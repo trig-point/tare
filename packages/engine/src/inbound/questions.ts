@@ -5,6 +5,7 @@ import { mealNutritionKinds } from "../meal-nutrition/index.ts";
 import { OperationError } from "../operations/registry.ts";
 import { weekQuestionKinds } from "../plan/approval.ts";
 import { lunchQuestionKinds } from "../plan/lunch-question.ts";
+import { planOrderQuestionKinds } from "../plan/order-questions.ts";
 import { releaseHeldEmail } from "../queries/release-held-email.ts";
 import { selectPerson } from "../queries/select-person.ts";
 import { selectReconcileEmail } from "../queries/select-reconcile-email.ts";
@@ -70,6 +71,7 @@ export function createOrderQuestionKinds({
     ...recipeQuestionKinds(clock),
     ...weekQuestionKinds(clock),
     ...lunchQuestionKinds(clock),
+    ...planOrderQuestionKinds(clock),
     ...kinds.map(([name, answer]): [string, QuestionKind] => [
       name,
       {

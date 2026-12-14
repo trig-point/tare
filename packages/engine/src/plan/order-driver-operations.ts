@@ -18,6 +18,7 @@ import {
   resolutions,
   resultKinds,
 } from "./order-lifecycle.ts";
+import { askForReason } from "./order-questions.ts";
 import { reportResult, resolveUncertain } from "./order-results.ts";
 import { windowOpenNow } from "./order-window.ts";
 import { deliveryLabels, payerChannels } from "./payers.ts";
@@ -141,7 +142,7 @@ export const planOrderDriverOperations = [
     admin: false,
     bodyLimit: 65_536,
     description:
-      "Report the cart the driver built for an approved, awaiting_confirm or claimable order intent while its window is open. It stores the exact cart: items (1 to 60, each with name, quantity text and price_cents), subtotal, tip and total in cents, for a lunch the restaurant item (restaurant_item_id and restaurant_variant, the empty variant being the item itself) and an over_limit_reason. It never enters placing. An identical current cart changes nothing and returns reason null; any other cart replaces the current one. The reply gives the intent's state (claimable, or awaiting_confirm when the cart is over the limit, needs confirmation or differs from a cart stored before), the reason for it, and the cart's out-of-pocket amount.",
+      "Report the cart the driver built for an approved, awaiting_confirm or claimable order intent while its window is open. It stores the exact cart: items (1 to 60, each with name, quantity text and price_cents), subtotal, tip and total in cents, for a lunch the restaurant item (restaurant_item_id and restaurant_variant, the empty variant being the item itself) and an over_limit_reason. It never enters placing. An identical current cart changes nothing and returns reason null; any other cart replaces the current one. The reply gives the intent's state (claimable, or awaiting_confirm when the cart is over the limit, needs confirmation or differs from a cart stored before), the reason for it, and the cart's out-of-pocket amount. For any reason the person is asked, and the intent stays awaiting_confirm until they answer.",
     input: cartInput,
     output: zod.strictObject({
       intent_id: zod.number().int(),
@@ -179,7 +180,7 @@ export const planOrderDriverOperations = [
           item,
           variant,
         );
-        return reportCart(
+        const report = reportCart(
           context.database,
           intent,
           {
@@ -190,6 +191,14 @@ export const planOrderDriverOperations = [
           },
           now.toISOString(),
         );
+        askForReason(
+          context.database,
+          intent,
+          report.reason,
+          now,
+          context.questionKinds,
+        );
+        return report;
       });
       return { status: 200, body: { intent_id: input.intent_id, ...body } };
     },
@@ -223,7 +232,7 @@ export const planOrderDriverOperations = [
     admin: false,
     bodyLimit: 1024,
     description:
-      "Claim a claimable order intent for checkout with a UUID mutation_id. Within limits it moves to placing and the reply carries the claim: the cart, payer and delivery labels, tip percent and the window end, after which checkout is void (expired true). Over the limit it returns over_limit true with no claim and the intent awaits the person (out_of_pocket_cents says by how much); list due orders again later. A retry with the same mutation_id returns the first claim with its current state, result and resolution. Another claim of a placing intent fails with 409 order_claimed. Errors: 404 not_found; 409 order_claimed, order_window_closed, order_transition_not_allowed, mutation_conflict.",
+      "Claim a claimable order intent for checkout with a UUID mutation_id. Within limits it moves to placing and the reply carries the claim: the cart, payer and delivery labels, tip percent and the window end, after which checkout is void (expired true). Over the limit it returns over_limit true with no claim and the intent awaits the person (out_of_pocket_cents says by how much) and the person is asked; list due orders again later. A retry with the same mutation_id returns the first claim with its current state, result and resolution. Another claim of a placing intent fails with 409 order_claimed. Errors: 404 not_found; 409 order_claimed, order_window_closed, order_transition_not_allowed, mutation_conflict.",
     input: zod.strictObject({ intent_id: intentId, mutation_id: mutationId }),
     output: zod.strictObject({
       intent_id: zod.number().int(),
@@ -234,9 +243,19 @@ export const planOrderDriverOperations = [
     }),
     handler(input, context) {
       const person = operationPerson(context);
-      const body = writeTransaction(context.database, () =>
-        claimOrder(context.database, person, input, context.clock.now()),
-      );
+      const now = context.clock.now();
+      const body = writeTransaction(context.database, () => {
+        const claimed = claimOrder(context.database, person, input, now);
+        if (claimed.over_limit)
+          askForReason(
+            context.database,
+            requireIntent(context.database, person.id, input.intent_id),
+            "over_limit",
+            now,
+            context.questionKinds,
+          );
+        return claimed;
+      });
       return { status: 200, body };
     },
   }),
@@ -249,7 +268,7 @@ export const planOrderDriverOperations = [
     admin: false,
     bodyLimit: 65_536,
     description:
-      "Report how a claimed checkout ended, keyed by the claim's mutation_id and its intent_id. result is one of: placed (total_cents, out_of_pocket_cents, external_order_id; Tare judges the out-of-pocket amount itself, so a total over the allowance leaves the intent uncertain and the claim's overage_cents says by how much), failed (reason; nothing was bought), or cart_changed (cart, the checkout cart as for report_order_cart; nothing was bought). The first result for a claim wins: a later report returns applied false with the stored result. It also reports applied false once the person resolved the claim. A failed result inside the window returns the intent to approved; after the window, or on an uncertain intent, it is failed. Errors: 404 not_found, restaurant_item_not_found; 400 restaurant_item_on_groceries; 409 mutation_conflict, order_transition_not_allowed.",
+      "Report how a claimed checkout ended, keyed by the claim's mutation_id and its intent_id. result is one of: placed (total_cents, out_of_pocket_cents, external_order_id; Tare judges the out-of-pocket amount itself, so a total over the allowance leaves the intent uncertain and the claim's overage_cents says by how much), failed (reason; nothing was bought), or cart_changed (cart, the checkout cart as for report_order_cart; nothing was bought). The first result for a claim wins: a later report returns applied false with the stored result. It also reports applied false once the person resolved the claim. A cart_changed result that needs an answer asks the person. A failed result inside the window returns the intent to approved; after the window, or on an uncertain intent, it is failed. Errors: 404 not_found, restaurant_item_not_found; 400 restaurant_item_on_groceries; 409 mutation_conflict, order_transition_not_allowed.",
     input: zod.strictObject({
       intent_id: intentId,
       mutation_id: mutationId,
@@ -265,8 +284,9 @@ export const planOrderDriverOperations = [
     handler(input, context) {
       const person = operationPerson(context);
       const { result } = input;
-      const body = writeTransaction(context.database, () =>
-        reportResult(
+      const now = context.clock.now();
+      const body = writeTransaction(context.database, () => {
+        const outcome = reportResult(
           context.database,
           person,
           {
@@ -287,9 +307,18 @@ export const planOrderDriverOperations = [
                   }
                 : result,
           },
-          context.clock.now(),
-        ),
-      );
+          now,
+        );
+        if (outcome.applied)
+          askForReason(
+            context.database,
+            requireIntent(context.database, person.id, input.intent_id),
+            outcome.reason,
+            now,
+            context.questionKinds,
+          );
+        return outcome;
+      });
       return { status: 200, body };
     },
   }),

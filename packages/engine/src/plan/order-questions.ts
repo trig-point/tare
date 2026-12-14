@@ -1,0 +1,251 @@
+import type { Database } from "better-sqlite3";
+import { z as zod } from "zod";
+import { scopeDatabase } from "../db.ts";
+import { selectOrderIntent } from "../queries/plan-orders/select-order-intent.ts";
+import { setCartAllowance } from "../queries/plan-orders/set-cart-allowance.ts";
+import { supersedeOrderQuestions } from "../queries/plan-orders/supersede-order-questions.ts";
+import {
+  type ApplyOutcome,
+  createQuestion,
+  type QuestionKind,
+} from "../questions/kinds.ts";
+import {
+  cartAllowance,
+  outOfPocket,
+  remainingOnDay,
+  withinLimits,
+} from "./order-budget.ts";
+import {
+  type CartReason,
+  intentPayer,
+  latestCart,
+  type StoredCart,
+} from "./order-carts.ts";
+import { cartView } from "./order-claims.ts";
+import {
+  type IntentEvent,
+  moveIntent,
+  type orderQuestionKinds,
+  orderQuestionSubject,
+} from "./order-lifecycle.ts";
+import { storedPlanSettings } from "./weeks.ts";
+
+export type OrderAsk = Exclude<
+  (typeof orderQuestionKinds)[number],
+  "order_uncertain"
+>;
+
+const answerSchemas = {
+  confirm_order: zod.discriminatedUnion("action", [
+    zod.strictObject({ action: zod.literal("yes") }),
+    zod.strictObject({ action: zod.literal("no") }),
+  ]),
+  order_over_limit: zod.discriminatedUnion("action", [
+    zod.strictObject({ action: zod.literal("approve_once") }),
+    zod.strictObject({ action: zod.literal("skip") }),
+  ]),
+};
+const cartExtras = zod.object({
+  intent_id: zod.number().int(),
+  cart_id: zod.number().int(),
+});
+const overLimitExtras = cartExtras.extend({
+  out_of_pocket_cents: zod.number().int().min(0),
+});
+
+interface AskedIntent {
+  readonly id: number;
+  readonly user_id: number;
+  readonly purpose: string;
+  readonly payer_id: number;
+  readonly day: string;
+}
+
+const reasonAsks: Record<CartReason, OrderAsk> = {
+  needs_confirmation: "confirm_order",
+  cart_changed: "confirm_order",
+  over_limit: "order_over_limit",
+};
+
+const dollars = (cents: number) =>
+  `$${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, "0")}`;
+
+/** What the intent's current cart costs the person now, and whether the limits allow it. */
+function currentAmount(
+  database: Database,
+  intent: AskedIntent,
+  cart: StoredCart,
+) {
+  const payer = intentPayer(database, intent.user_id, intent.payer_id);
+  const remaining = remainingOnDay(
+    database,
+    intent.user_id,
+    payer,
+    intent.day,
+    intent.id,
+  );
+  const allowance = cartAllowance(
+    storedPlanSettings(database, intent.user_id).overage_cap_cents,
+    cart.approved_out_of_pocket_cents,
+  );
+  return {
+    payer,
+    shortfall: outOfPocket(cart.total_cents, remaining),
+    within: withinLimits(cart.total_cents, remaining, allowance),
+  };
+}
+
+/**
+ * Asks the person about the intent's current cart, closing its other open order questions
+ * except the one being answered. The amount is read from the cart now, never passed in, so a
+ * question and its answer apply to the same amount. Callers hold the write transaction.
+ */
+export function askAboutOrder(
+  database: Database,
+  intent: AskedIntent,
+  ask: OrderAsk,
+  at: Date,
+  questionKinds: ReadonlyMap<string, QuestionKind>,
+  answeringQuestionId?: number,
+) {
+  supersedeOrderQuestions(
+    database,
+    { now: at.toISOString() },
+    {
+      user_id: intent.user_id,
+      subject_ref: orderQuestionSubject(intent.id),
+      except_id: answeringQuestionId ?? 0,
+    },
+  );
+  const cart = latestCart(database, intent.user_id, intent.id);
+  if (!cart || cart.cleared_at !== null)
+    throw new Error("Order intent has no current cart");
+  const { payer, shortfall } = currentAmount(database, intent, cart);
+  const overLimit = ask === "order_over_limit";
+  return createQuestion(
+    database,
+    {
+      userId: intent.user_id,
+      kind: ask,
+      subjectRef: orderQuestionSubject(intent.id),
+      prompt: overLimit
+        ? `This order needs ${dollars(shortfall)} of your own money.`
+        : `Place this order for ${dollars(cart.total_cents)}?`,
+      answerSchema: {
+        ...zod.toJSONSchema(answerSchemas[ask], {
+          target: "draft-7",
+          io: "input",
+        }),
+        intent_id: intent.id,
+        purpose: intent.purpose,
+        delivery: payer.delivery,
+        cart: cartView(database, intent.user_id, cart.id),
+        cart_id: cart.id,
+        ...(overLimit ? { out_of_pocket_cents: shortfall } : {}),
+      },
+    },
+    { now: () => at },
+    questionKinds,
+  );
+}
+
+/** The one reason-to-question mapping; a null reason asks nothing. */
+export function askForReason(
+  database: Database,
+  intent: AskedIntent,
+  reason: CartReason | null,
+  at: Date,
+  questionKinds: ReadonlyMap<string, QuestionKind> | undefined,
+) {
+  if (reason === null) return;
+  if (!questionKinds) throw new Error("Question kinds missing");
+  askAboutOrder(database, intent, reasonAsks[reason], at, questionKinds);
+}
+
+function orderQuestionKind(
+  name: OrderAsk,
+  clock: { now(): Date },
+): QuestionKind {
+  return {
+    name,
+    answer: answerSchemas[name],
+    personOnly: true,
+    apply(scope, question, value, questionKinds): ApplyOutcome {
+      const database = scopeDatabase(scope);
+      const userId = question.user_id;
+      if (userId === null) throw new Error("Order question has no owner");
+      const stored = JSON.parse(question.answer_schema);
+      const extras = cartExtras.parse(stored);
+      const [intent] = selectOrderIntent(database, {
+        user_id: userId,
+        id: Number(question.subject_ref),
+      });
+      if (!intent) throw new Error("Order question has no intent");
+      const cart = latestCart(database, userId, intent.id);
+      if (
+        intent.state !== "awaiting_confirm" ||
+        !cart ||
+        cart.cleared_at !== null ||
+        cart.id !== extras.cart_id
+      )
+        return { status: "superseded" };
+      const at = clock.now();
+      const move = (event: IntentEvent, to: "claimable" | "cancelled") =>
+        moveIntent(database, intent, {
+          event,
+          to,
+          at: at.toISOString(),
+          answeringQuestionId: question.id,
+        });
+      // The amount changed since the question was shown, so the person is asked again.
+      const askAgain = (event: IntentEvent): ApplyOutcome => {
+        moveIntent(database, intent, {
+          event,
+          to: "awaiting_confirm",
+          at: at.toISOString(),
+          answeringQuestionId: question.id,
+        });
+        askAboutOrder(
+          database,
+          intent,
+          "order_over_limit",
+          at,
+          questionKinds,
+          question.id,
+        );
+        return { status: "superseded" };
+      };
+      const { action } = answerSchemas[name].parse(value);
+      if (action === "no" || action === "skip") {
+        move("decline", "cancelled");
+        return { status: "applied" };
+      }
+      const now = currentAmount(database, intent, cart);
+      if (action === "yes") {
+        if (!now.within) return askAgain("confirm_yes");
+        move("confirm_yes", "claimable");
+        return { status: "applied" };
+      }
+      const shown = overLimitExtras.parse(stored).out_of_pocket_cents;
+      if (now.shortfall > shown) return askAgain("approve_once");
+      const written = setCartAllowance(
+        database,
+        { approved_out_of_pocket_cents: shown },
+        { user_id: userId, intent_id: intent.id, id: cart.id },
+      );
+      if (written.changes !== 1)
+        throw new Error("Cart allowance was not stored");
+      move("approve_once", "claimable");
+      return { status: "applied" };
+    },
+  };
+}
+
+export function planOrderQuestionKinds(clock: {
+  now(): Date;
+}): [string, QuestionKind][] {
+  return (["confirm_order", "order_over_limit"] as const).map((name) => [
+    name,
+    orderQuestionKind(name, clock),
+  ]);
+}

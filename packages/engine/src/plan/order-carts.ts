@@ -132,7 +132,7 @@ export function assertRestaurantReference(
 
 export interface CartReport {
   state: IntentState;
-  /** Null when nothing changed; 5.3 raises the matching question from it. */
+  /** Null when nothing changed; the caller asks the person the matching question. */
   reason: CartReason | null;
   out_of_pocket_cents: number;
   changed: boolean;
