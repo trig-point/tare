@@ -23,6 +23,7 @@ interface DueOrder {
 }
 interface ClaimReply {
   expired: boolean;
+  window_end: string;
   result: { overage_cents: number | null } | null;
   resolution: unknown;
 }
@@ -154,6 +155,34 @@ test("the due list holds only today's approved or claimable intents inside their
   setState(database, lunchId, "approved");
   setNow("2026-01-05T11:30:00.000Z");
   assert.deepEqual(await due(agent), []);
+});
+
+test("a due row's window_end equals the window_end its claim returns", async (context) => {
+  const setup = await withIntents(context);
+  const { agent, lunchId } = setup;
+  setup.setNow("2026-01-05T10:30:00.000Z");
+  await claimable(setup, lunchId, lunchCart());
+  const [order] = (await due(agent)) as (DueOrder & { window_end: string })[];
+  const reply = await agent("claim_order", {
+    intent_id: lunchId,
+    mutation_id: firstClaim,
+  });
+  assert.equal(order?.window_end, "2026-01-05T11:30:00.000Z");
+  assert.equal((reply.claim as ClaimReply).window_end, order?.window_end);
+});
+
+test("a window that starts before the day-start hour ends on the next calendar date", async (context) => {
+  const setup = await withIntents(context);
+  const { database, admin, agent } = setup;
+  database
+    .prepare("UPDATE users SET day_start_hour = 12 WHERE id = ?")
+    .run(admin.user.id);
+  setup.setNow("2026-01-06T10:30:00.000Z");
+  const [order] = (await due(agent)) as (DueOrder & { window_end: string })[];
+  assert.deepEqual(
+    [order?.day, order?.window_end],
+    ["2026-01-05", "2026-01-06T11:30:00.000Z"],
+  );
 });
 
 test("a claim is void once its window closes, and a retry then reports it expired", async (context) => {
