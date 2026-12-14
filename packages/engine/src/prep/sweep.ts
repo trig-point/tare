@@ -5,6 +5,7 @@ import { scopeDatabase, type WriteScope, writeTransaction } from "../db.ts";
 import { entrySlot, slotEnded } from "../plan/slots.ts";
 import { personToday } from "../plan/weeks.ts";
 import { listPeople } from "../queries/home-assistant/list-people.ts";
+import { listPlannedItems } from "../queries/list-planned-items.ts";
 import { markPlannedItem } from "../queries/mark-planned-item.ts";
 import { listSweepContainers } from "../queries/prep/list-sweep-containers.ts";
 import { selectContainer } from "../queries/prep/select-container.ts";
@@ -71,11 +72,26 @@ function judgeContainer(
     item.day < today ||
     (slot !== undefined && slotEnded(slots, slot, item.day, stamp, person));
   if (!ended) return null;
+  // An entry stored in another template's slot that holds an item belongs to that item,
+  // not to this one by eaten-at time (set_day_type keeps the old template's linked item).
+  const heldElsewhere = (entry: {
+    slot_template_id: number | null;
+    slot_position: number | null;
+  }) =>
+    entry.slot_template_id !== null &&
+    entry.slot_template_id !== item.template_id &&
+    listPlannedItems(database, {
+      user_id: person.id,
+      day: item.day,
+      template_id: entry.slot_template_id,
+    }).some((other) => other.position === entry.slot_position);
   const entries = selectLedgerEntries(database, {
     user_id: person.id,
     day: item.day,
   }).filter(
-    (entry) => entrySlot(slots, entry, person)?.position === item.position,
+    (entry) =>
+      entrySlot(slots, entry, person)?.position === item.position &&
+      !heldElsewhere(entry),
   );
   if (entries.length === 0) return null;
 
