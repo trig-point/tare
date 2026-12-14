@@ -49,15 +49,29 @@ function sweepSetup(users: Setup, now = afterLunch) {
       position?: number;
       state?: "fridge" | "planned_prep";
       spoilBy?: string;
+      template?: number;
+      twin?: Planted;
     },
   ): Planted => {
-    const { foodId, containerIds } = seedBatch(database, owner.user.id, {
-      name: `Example batch ${++counter}`,
-    });
+    const { twin } = options;
+    const { foodId, containerIds } = twin
+      ? {
+          foodId: twin.foodId,
+          containerIds: [
+            Number(
+              query(
+                "INSERT INTO prep_containers (user_id, batch_id, number, state) SELECT user_id, batch_id, number + 1, 'planned_prep' FROM prep_containers WHERE id = ?",
+              ).run(twin.containerId).lastInsertRowid,
+            ),
+          ],
+        }
+      : seedBatch(database, owner.user.id, {
+          name: `Example batch ${++counter}`,
+        });
     const containerId = containerIds[0] as number;
     if (options.state !== "planned_prep")
       seedFridge(database, containerId, options.spoilBy ?? "2026-01-10");
-    const template = templateOf(owner);
+    const template = options.template ?? templateOf(owner);
     const item = Number(
       query(
         "INSERT INTO planned_items (user_id, day, template_id, position, food_id, servings, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
@@ -80,7 +94,11 @@ function sweepSetup(users: Setup, now = afterLunch) {
   /** An intake entry in the planted slot; the default food is the batch's own. */
   const log = (
     planted: Planted,
-    options: { foodId?: number | null; position?: number } = {},
+    options: {
+      foodId?: number | null;
+      position?: number;
+      template?: number;
+    } = {},
   ): { id: number; clientId: string } => {
     const clientId = crypto.randomUUID();
     const id = Number(
@@ -92,7 +110,7 @@ function sweepSetup(users: Setup, now = afterLunch) {
         options.foodId === undefined ? planted.foodId : options.foodId,
         planted.day,
         `${planted.day}T09:00:00.000Z`,
-        planted.template,
+        options.template ?? planted.template,
         options.position ?? 0,
         stamp,
         stamp,
@@ -292,4 +310,28 @@ test("a container that fails is not judged, the rest still run, and the job fail
   await assert.rejects(sweep.run(), { message: "Container sweep failed" });
   assert.deepEqual(sweep.outcome(broken), sweep.kept(broken));
   assert.deepEqual(sweep.outcome(fine), sweep.released());
+});
+
+test("one own-food entry marks only the container under the template it was logged in", async (context) => {
+  const users = await setup(context);
+  const sweep = sweepSetup(users);
+  const old = sweep.plant(users.admin, { day: wednesday });
+  await planDay(users.database, users.admin, "UTC", lunchAndDinner);
+  const replacement = users.database
+    .prepare("SELECT max(id) FROM day_templates")
+    .pluck()
+    .get() as number;
+  const current = sweep.plant(users.admin, {
+    day: wednesday,
+    template: replacement,
+    twin: old,
+  });
+  sweep.log(current);
+  const alone = sweep.plant(users.admin, { day: "2026-01-06" });
+  sweep.log(alone, { template: replacement });
+
+  assert.equal(await sweep.run(), code(0, 2));
+  assert.deepEqual(sweep.outcome(current), sweep.eaten(current));
+  assert.deepEqual(sweep.outcome(old), sweep.kept(old));
+  assert.deepEqual(sweep.outcome(alone), sweep.eaten(alone));
 });
