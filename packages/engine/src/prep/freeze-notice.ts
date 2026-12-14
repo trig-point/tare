@@ -2,18 +2,19 @@ import type { Database } from "better-sqlite3";
 import { z as zod } from "zod";
 import type { Person } from "../auth/middleware.ts";
 import { scopeDatabase, writeTransaction } from "../db.ts";
-import { weekdayNames, weekdayOf } from "../plan/weeks.ts";
+import { personToday, weekdayNames, weekdayOf } from "../plan/weeks.ts";
 import { listOpenFreezeQuestions } from "../queries/prep/list-open-freeze-questions.ts";
 import { selectFreezeNoticeContainer } from "../queries/prep/select-freeze-notice-container.ts";
 import { selectOpenFreezeQuestion } from "../queries/prep/select-open-freeze-question.ts";
 import { supersedeFreezeQuestion } from "../queries/prep/supersede-freeze-question.ts";
+import { selectPerson } from "../queries/select-person.ts";
 import { createQuestion, type QuestionKind } from "../questions/kinds.ts";
 import { freezeContainer, linkIsLive } from "./containers.ts";
 
 export const freezeQuestionKind = "freeze_container";
 const freezeAnswer = zod.strictObject({ action: zod.literal("frozen") });
 
-/** The container if it is still a fridge container with no live slot; otherwise null. */
+/** The container if it is still a fridge container in date with no live slot; otherwise null. */
 function unplacedFridge(
   database: Database,
   person: Person,
@@ -26,6 +27,7 @@ function unplacedFridge(
     id: containerId,
   });
   if (container?.state !== "fridge") return null;
+  if (container.spoil_by !== null && container.spoil_by < today) return null;
   const placed =
     container.planned_item_id !== null &&
     linkIsLive(database, person, container.planned_item_id, today, now);
@@ -81,7 +83,7 @@ export function syncFreezeNotices(
   });
 }
 
-/** Frozen on a container that has left the fridge closes the notice as superseded. */
+/** Frozen on a container that is no longer unplaced in the fridge, or is past its spoil-by day, closes the notice as superseded. */
 export function freezeQuestionKinds(clock: {
   now(): Date;
 }): [string, QuestionKind][] {
@@ -89,19 +91,22 @@ export function freezeQuestionKinds(clock: {
     name: freezeQuestionKind,
     answer: freezeAnswer,
     apply(scope, question) {
-      if (question.user_id === null)
-        throw new Error("Freeze notice has no owner");
-      const [container] = selectFreezeNoticeContainer(scopeDatabase(scope), {
-        user_id: question.user_id,
-        id: Number(question.subject_ref),
-      });
-      if (container?.state !== "fridge") return { status: "superseded" };
-      freezeContainer(
-        scope,
-        question.user_id,
-        container.id,
-        clock.now().toISOString(),
+      const database = scopeDatabase(scope);
+      const person =
+        question.user_id === null
+          ? null
+          : selectPerson(database, { id: question.user_id });
+      if (!person) throw new Error("Freeze notice has no owner");
+      const now = clock.now();
+      const container = unplacedFridge(
+        database,
+        person as Person,
+        now,
+        personToday(person as Person, now),
+        Number(question.subject_ref),
       );
+      if (!container) return { status: "superseded" };
+      freezeContainer(scope, person.id, container.id, now.toISOString());
       return { status: "applied" };
     },
   };

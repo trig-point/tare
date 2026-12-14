@@ -247,7 +247,7 @@ export function answerNotice(question: Question, error: unknown) {
     return question.kind === "order_lunch_today"
       ? "Plan kept"
       : question.kind === "freeze_container"
-        ? "No longer in the fridge"
+        ? "No longer needed"
         : "Order changed";
   if (error.code === "already_answered") return "Question closed";
   return null;
