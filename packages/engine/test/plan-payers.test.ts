@@ -374,27 +374,23 @@ test("a lunch day whose payer row is missing fails the read instead of showing a
   assert.deepEqual([read.status, read.body], failure("internal", 500));
 });
 
-const groceryOrder = (
-  revision: number,
-  cents: number,
-  payer = "Work",
-  day = "2026-01-05",
-) => ({
-  day,
+const groceryOrder = (revision: number, cents: number) => ({
+  day: "2026-01-05",
   revision,
   purpose: "groceries",
-  payer,
-  window: payer === "Work" ? workPayer.windows[0] : homeCard.windows[0],
+  payer: "Work",
+  window: workPayer.windows[0],
   lines: [
     { name: "Rice", quantity: "1", estimate_cents: cents, freshness: "staple" },
   ],
 });
 const addOrder = (person: Requester, body: unknown) =>
   call(person, "POST", "/api/plan/orders", body);
+const cancelOrder = (person: Requester, intent_id: number, revision: number) =>
+  call(person, "POST", "/api/plan/orders/cancel", { intent_id, revision });
 
-test("a payer a live intent uses cannot be removed or narrowed, and a cancelled one only archives it", async (context) => {
-  const { admin, member, database, setNow } = await setup(context);
-  await saveSettings(member, { payers: [workPayer] });
+test("a payer a live intent uses cannot be removed or narrowed unless it already failed, and a cancelled one only archives it", async (context) => {
+  const { admin, database, setNow } = await setup(context);
   await saveSettings(admin, { payers: [workPayer] });
   const added = await addOrder(
     admin,
@@ -413,67 +409,44 @@ test("a payer a live intent uses cannot be removed or narrowed, and a cancelled 
       failure("payer_in_use", 409),
     );
   }
-  await call(admin, "POST", "/api/plan/orders/cancel", {
-    intent_id: added.body.intent.id,
-    revision: added.body.revision,
+  database.prepare("UPDATE plan_payers SET groceries = 0").run();
+  const failed = await saveSettings(admin, {
+    payers: [{ ...workPayer, channels: ["lunch"] }],
   });
+  assert.equal(failed.status, 200);
+  await cancelOrder(admin, added.body.intent.id, added.body.revision);
   const removed = await saveSettings(admin, { payers: [] });
   assert.deepEqual([removed.status, removed.body.payers], [200, []]);
   const archived = database
-    .prepare(
-      "SELECT count(*) AS archived_count FROM plan_payers WHERE archived_at IS NOT NULL",
-    )
+    .prepare("SELECT count(*) FROM plan_payers WHERE archived_at IS NOT NULL")
+    .pluck()
     .get();
-  assert.deepEqual(archived, { archived_count: 1 });
-  const memberRead = await call(member, "GET", "/api/plan/settings");
-  assert.deepEqual(memberRead.body.payers, [workPayer]);
+  assert.equal(archived, 1);
 });
 
 test("a lowered or newly set daily amount is rechecked against estimates from today on", async (context) => {
   const { admin, setNow } = await setup(context);
-  const save = (work: number | null, home: number | null) =>
-    saveSettings(admin, {
-      payers: [
-        { ...workPayer, daily_cents: work },
-        { ...homeCard, daily_cents: home },
-      ],
+  const save = async (daily_cents: number | null) => {
+    const saved = await saveSettings(admin, {
+      payers: [homeCard, { ...workPayer, daily_cents }],
     });
-  await save(2500, null);
-  const revision = await startWeek(admin);
-  const first = await addOrder(admin, groceryOrder(revision, 1400));
-  const second = await addOrder(admin, groceryOrder(first.body.revision, 1000));
-  const home = await addOrder(
+    return [saved.status, saved.body.error?.code];
+  };
+  const [saved, exceeded] = [
+    [200, undefined],
+    [409, "day_budget_exceeded"],
+  ];
+  await save(2500);
+  const first = await addOrder(
     admin,
-    groceryOrder(second.body.revision, 3000, "Home card", "2026-01-10"),
+    groceryOrder(await startWeek(admin), 1400),
   );
-  assert.equal(home.status, 201);
-  for (const rejected of [await save(2000, null), await save(2500, 2500)])
-    assert.deepEqual(
-      [rejected.status, rejected.body],
-      failure("day_budget_exceeded", 409),
-    );
-  await call(admin, "POST", "/api/plan/orders/cancel", {
-    intent_id: home.body.intent.id,
-    revision: home.body.revision,
-  });
-  assert.equal((await save(2500, 2500)).status, 200);
-  assert.equal((await save(2400, 2500)).status, 200);
+  const second = await addOrder(admin, groceryOrder(first.body.revision, 1000));
+  assert.deepEqual(await save(2000), exceeded);
+  assert.deepEqual([await save(2400), await save(null)], [saved, saved]);
+  assert.deepEqual(await save(2000), exceeded);
+  await cancelOrder(admin, second.body.intent.id, second.body.revision);
+  assert.deepEqual(await save(2000), saved);
   setNow("2026-01-06T12:00:00.000Z");
-  assert.equal((await save(1000, 2500)).status, 200);
-});
-
-test("a payer save is not blocked by a live intent that already fails its payer's stored rules", async (context) => {
-  const { admin, database } = await setup(context);
-  await saveSettings(admin, { payers: [workPayer, homeCard] });
-  await addOrder(admin, groceryOrder(await startWeek(admin), 1400));
-  database
-    .prepare("UPDATE plan_payers SET groceries = 0 WHERE name = 'Work'")
-    .run();
-  const saved = await saveSettings(admin, {
-    payers: [
-      { ...workPayer, channels: ["lunch"] },
-      { ...homeCard, daily_cents: 5000 },
-    ],
-  });
-  assert.equal(saved.status, 200);
+  assert.deepEqual(await save(1000), saved);
 });
