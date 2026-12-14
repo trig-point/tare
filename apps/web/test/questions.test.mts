@@ -254,3 +254,23 @@ test("a lunch question shows its hint, Yes and No, and a notice for a closed ans
     null,
   );
 });
+
+test("a lunch notice renders inside the open sheet, also after the card has left", () => {
+  const lunch = question(1, "order_lunch_today", {});
+  const sheet = (questions: ReturnType<typeof question>[]) =>
+    withClient(
+      createElement(QuestionDeck, {
+        person: 1,
+        questions,
+        online: true,
+        start: 1,
+        notice: "Plan kept",
+        onClose: () => {},
+      }),
+    );
+  assert.match(sheet([lunch]), />Plan kept</);
+  const gone = sheet([]);
+  assert.match(gone, />All caught up</);
+  assert.match(gone, />Plan kept</);
+  assert.doesNotMatch(deck([lunch], 1), /Plan kept/);
+});

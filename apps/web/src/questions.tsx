@@ -83,16 +83,19 @@ export function QuestionList({
 }) {
   // The deck stays mounted while closed so the sheet keeps its content as it slides out.
   const [sheet, setSheet] = useState({ open: false, start: 0, round: 0 });
-  const openSheet = (start: number) =>
-    setSheet((current) => ({ open: true, start, round: current.round + 1 }));
-  const closeSheet = () => setSheet((current) => ({ ...current, open: false }));
   // Kept here because a closed question leaves the deck before its notice can show.
   const [notice, setNotice] = useState<string | null>(null);
+  const openSheet = (start: number) => {
+    setNotice(null);
+    setSheet((current) => ({ open: true, start, round: current.round + 1 }));
+  };
+  const closeSheet = () => setSheet((current) => ({ ...current, open: false }));
   const autoOpened = useRef(false);
   const first = questions?.[0];
   useEffect(() => {
     if (first && !autoOpened.current) {
       autoOpened.current = true;
+      setNotice(null);
       setSheet((current) => ({
         open: true,
         start: first.id,
@@ -116,11 +119,7 @@ export function QuestionList({
         </p>
       </div>
       {failed && <p role="alert">Couldn’t load questions</p>}
-      {notice && (
-        <p className="questions-note" aria-live="polite">
-          {notice}
-        </p>
-      )}
+      {notice && !sheet.open && <Notice text={notice} />}
       {questions && questions.length > 0 && (
         <>
           <Button
@@ -184,6 +183,7 @@ export function QuestionList({
               questions={questions}
               online={online}
               start={sheet.start}
+              notice={notice}
               onNotice={setNotice}
               onClose={closeSheet}
             />
@@ -219,11 +219,21 @@ export function startRound(open: number[], start: number) {
   return [...open.slice(index), ...open.slice(0, index)];
 }
 
+/** Shown inside the sheet while it is open, since the page behind it is hidden from view and screen readers. */
+function Notice({ text }: { text: string }) {
+  return (
+    <p className="questions-note" aria-live="polite">
+      {text}
+    </p>
+  );
+}
+
 export function QuestionDeck({
   person,
   questions,
   online,
   start,
+  notice,
   onNotice,
   onClose,
 }: {
@@ -231,7 +241,8 @@ export function QuestionDeck({
   questions: Question[];
   online: boolean;
   start: number;
-  onNotice?: (notice: string) => void;
+  notice?: string | null;
+  onNotice?: (notice: string | null) => void;
   onClose: () => void;
 }) {
   const ids = questions.map(({ id }) => id);
@@ -253,6 +264,7 @@ export function QuestionDeck({
     const left = questions.length;
     return (
       <div className="question-done">
+        {notice && <Notice text={notice} />}
         <p>{left > 0 ? `${left} skipped` : "All caught up"}</p>
         <div className="question-done-actions">
           {left > 0 && (
@@ -277,6 +289,7 @@ export function QuestionDeck({
   }
   return (
     <div className="question-deck">
+      {notice && <Notice text={notice} />}
       <div className="question-progress">
         <span className="numeric" aria-live="polite">
           {position + 1} of {order.length}
@@ -315,11 +328,12 @@ function useAnswer(
   person: number,
   question: Question,
   onAnswered: () => void,
-  onNotice?: (notice: string) => void,
+  onNotice?: (notice: string | null) => void,
 ) {
   const client = useQueryClient();
   return useMutation({
     mutationFn: (answer: unknown) => answerQuestion(question.id, answer),
+    onMutate: () => onNotice?.(null),
     onSuccess: async ({ weight_logged }) => {
       // Drop it now so a failed refetch cannot leave it waiting.
       client.setQueryData<Question[]>(questionsKey(person), (list) =>
@@ -360,7 +374,7 @@ function QuestionForm({
   question: Question;
   online: boolean;
   onAnswered: () => void;
-  onNotice?: (notice: string) => void;
+  onNotice?: (notice: string | null) => void;
 }) {
   const answer = useAnswer(person, question, onAnswered, onNotice);
   const disabled = !online || answer.isPending;
