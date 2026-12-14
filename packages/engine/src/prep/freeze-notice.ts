@@ -14,7 +14,7 @@ import { freezeContainer, linkIsLive } from "./containers.ts";
 export const freezeQuestionKind = "freeze_container";
 const freezeAnswer = zod.strictObject({ action: zod.literal("frozen") });
 
-/** The container if it is still a fridge container in date with no live slot; otherwise null. */
+/** The container if it is still an in-date fridge container with no live slot; otherwise null. */
 function unplacedFridge(
   database: Database,
   person: Person,
@@ -83,7 +83,7 @@ export function syncFreezeNotices(
   });
 }
 
-/** Frozen on a container that is no longer unplaced in the fridge, or is past its spoil-by day, closes the notice as superseded. */
+/** If a container is no longer unplaced in the fridge or is past its spoil-by day, Frozen closes the notice as superseded. */
 export function freezeQuestionKinds(clock: {
   now(): Date;
 }): [string, QuestionKind][] {
