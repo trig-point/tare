@@ -15,11 +15,11 @@ Alex's prep weekday is Sunday. Alex's limits are at least 150 g protein and at m
 5. It calls `plan_batch` for 3 containers of Chicken and rice, then places one container in each of Tuesday, Wednesday and Thursday lunch with `plan_slot`. It fills the other slots the same way.
 6. It writes the orders with `add_order_intent`: a lunch intent for Monday and a grocery intent for Friday.
 7. It calls `check_week` and fixes what fails (for example `protein_short` on Thursday) until `pass` is true.
-8. It calls `submit_week` with the week's revision. Tare raises `approve_week`, "Approve this week?". Alex answers Approve, or Change with a note. Approve moves the week to `approved` and its intents to `approved`. Change moves it to `changes_requested`, and the agent reads the note from the week context, revises and submits again.
+8. It calls `submit_week` with the week's revision and checks `submitted`. A failing week returns `submitted: false` with the check result and raises no question. On a pass, Tare raises `approve_week`, "Approve this week?". Alex answers Approve, or Change with a note. Approve moves the week to `approved` and its intents to `approved`. Change moves it to `changes_requested`, and the agent reads the note from the week context, revises and submits again.
 9. **Sunday, Jan 4.** Alex cooks and taps Mark prepped. The three containers go to the fridge with a spoil-by of Thursday, Jan 8, and Tare asks Grocy to consume the ingredients that have a pantry binding.
 10. **During the week.** Meal actions mark containers eaten. When Alex eats something else, the container sweep moves the container or asks Alex to freeze it (see The off-plan rule). The ordering driver handles the orders (see The ordering driver).
 
-These writes take the week's revision and return the new one: `set_plan_day`, `add_order_intent`, `change_order_intent` and `cancel_order_intent` (as `revision`), and `plan_batch` and `plan_slot` with a `day` (as `week_revision`). A stale revision is rejected with `stale_revision`. `set_day_type` takes no revision but advances the revision of a week that holds the day; `plan_slot` without a `day` does the same for a week that contains today. A planning write that changes the week's revision sends a `submitted` week back to `draft` and closes its approval question without raising a new one, so the agent submits the week again. Once a week is `approved`, changes do not require a second approval. After replanning an approved week, the agent runs `check_week` itself. A new or changed order in an approved week gets its own confirmation question when the driver reports its cart.
+These writes take the week's revision: `set_plan_day`, `add_order_intent`, `change_order_intent` and `cancel_order_intent` as `revision`, and `plan_batch` and `plan_slot` (with a `day`) as `week_revision`. Each returns the new revision: `set_plan_day` as `week.revision`, `plan_batch` and `plan_slot` as `week_revision`, and the order writes as `revision`. A stale revision is rejected with `stale_revision`. `set_day_type` takes no revision but advances the revision of a week that holds the day; `plan_slot` without a `day` does the same for a week that contains today. A planning write that changes the week's revision sends a `submitted` week back to `draft` and closes its approval question without raising a new one, so the agent submits the week again. Once a week is `approved`, changes do not require a second approval. After replanning an approved week, the agent runs `check_week` itself. A new or changed order in an approved week gets its own confirmation question when the driver reports its cart.
 
 ## Plan settings
 
@@ -57,13 +57,13 @@ The last three fields are either `{ "status": "available", "data": ... }` or `{ 
 
 Build the week in this order:
 
-1. Call `start_week`, then read the context with the returned `start_day` as `week_start`. Pass that `start_day` as `start` on any later call.
+1. Call `start_week`, then read the context with the returned `start_day` as `week_start`. Later calls name the week with `start` for `start_week`; with `week_start` for `read_week_context`, `check_week`, `submit_week`, `read_order_intents` and `plan_batch`; and with a `day` inside the week for `plan_slot`, `set_plan_day`, `set_day_type` and `add_order_intent`.
 2. Save recipes that are missing and wait for the person to approve them.
 3. Set each day: `set_plan_day` for free days and budget use, `set_day_type` where the day needs a different template.
 4. Plan batches with `plan_batch`, then place their containers and fill every other slot with `plan_slot` and a `day`.
 5. Check which staples are low (see The Saturday low-staples check), then write order intents with `add_order_intent`.
 6. Call `check_week` and repeat steps 3 to 5 until it passes.
-7. Call `submit_week`.
+7. Call `submit_week` and check that `submitted` is true.
 
 `check_week` judges each non-free day from today on. It returns each day's totals and reasons: `protein_short`, `kcal_over`, `unknown_nutrition` and `empty_slot`. A lunch day with no lunch intent also fails with `lunch_order_missing`. The `orders` list names each fresh grocery line that would spoil before the prep day it feeds (`order_too_early`). `pass` is true when no day fails and `orders` is empty. Days before today read `not_judged`. A lunch day counts its lunch at the ordered item's known nutrition, or else at the slot's share with `lunch_estimated`. A toss-up day must pass with its planned lunch and with an ordered lunch at the slot's share. Approval does not run the checks again.
 
@@ -129,7 +129,7 @@ A payer is a named entry in the plan settings, saved with `save_plan_settings`:
 | Field | Meaning |
 | --- | --- |
 | `name` | For example `Work` or `Home card` |
-| `daily_cents` | The amount per day, or `null` for no cap. Unspent money does not carry over |
+| `daily_cents` | The amount per day in whole cents, 0 to 1,000,000 (anything else is `invalid_amount`), or `null` for no cap. Unspent money does not carry over |
 | `weekdays` | Days it can spend on, such as `monday` |
 | `windows` | One to four local spending windows, each `{ "start": "10:00", "end": "11:30" }` |
 | `delivery` | `work` or `home`. Tare stores labels, never addresses or card details |
