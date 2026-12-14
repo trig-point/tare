@@ -1,0 +1,72 @@
+# Meal planning
+
+## The ordering driver
+
+An order intent is a planned order (lunch or groceries) with a payer, a day and a window. A driver is a program with an agent token that does the checkout. Tare decides what is allowed; the driver builds the cart, checks out, and reports what happened. Tare never sends the driver an instruction to buy: it only answers the four operations below.
+
+Every call is scoped to the token's owner. Another person's intent reads as `not_found`.
+
+### Operations
+
+| Operation | Use |
+| --- | --- |
+| `list_due_orders` | Today's intents the driver can act on: approved or claimable, window open now, and the payer still allowing that channel, weekday and window. Each is `needs_cart` or `claimable`, with its lines or lunch estimate, payer and delivery labels, remaining budget, allowance, tip percent, the current cart and the reason the last attempt failed. |
+| `report_order_cart` | The cart the driver built, while the window is open. It never starts checkout. The reply gives the next state and the reason for it. |
+| `claim_order` | Starts checkout on a `claimable` intent, with a UUID `mutation_id`. |
+| `report_order_result` | How a claimed checkout ended: `placed`, `failed` or `cart_changed`, keyed by the claim's `mutation_id` and the intent id. |
+
+The driver never resolves an `uncertain` order. The person does that in the app (see Window close and resolve).
+
+### States the driver sees
+
+| State | Meaning | Driver does |
+| --- | --- | --- |
+| `approved` | Covered by the week's approval, no cart yet | Build a cart and report it |
+| `awaiting_confirm` | Tare needs the person's answer (lunch, over the limit, or a changed cart) | Nothing; list again later |
+| `claimable` | The cart is confirmed and within limits | Claim it |
+| `placing` | Claimed; checkout is under way | Check out and report the result |
+| `placed` | The order went through | Nothing |
+| `failed` | Nothing was bought and it cannot be retried (the window is over, or the person said it was not placed) | Nothing |
+| `uncertain` | The outcome is unknown or over the allowance | Nothing; the person decides |
+| `cancelled` | The window closed with no checkout, or the person cancelled | Nothing |
+
+An `unapproved` intent is never listed.
+
+### Retry rules
+
+- A claim over the limit returns `over_limit` and writes no claim. The intent waits for the person; list due orders again later.
+- The first result for a claim wins. A later report returns `applied: false` with the stored result.
+- A claim is void once its `window_end` passes (`expired: true`). Do not check out after `window_end`.
+- Use a new `mutation_id` for each new attempt: after `cart_changed`, after a `failed` result inside the window (and after reporting a new cart), and after the person approves again. Repeating an id replays the first claim.
+- `failed` and `cart_changed` mean nothing was bought. If the outcome is unknown, report nothing and let the window close move the intent to `uncertain`.
+- Tare checks a `placed` total against the payer's remaining budget and the cart's allowance. The driver's own out-of-pocket figure is kept for audit only.
+
+### Window close and resolve
+
+The window-close job runs every minute. Once an intent's window ends, the job cancels the intent unless it is `placing`. A `placing` intent ends with its claim's `window_end`; if no result has arrived by then, it becomes `uncertain`.
+
+A result can still arrive after that. The first result for the claim is stored. A `placed` result moves an `uncertain` intent to `placed`, or leaves it `uncertain` when the total is over the allowance. `failed` and `cart_changed` move it to `failed`. An `uncertain` intent with a `placed` result counts at that result's total.
+
+`resolve_order` is for the person, in the app only; the driver never calls it. It takes the intent id, a UUID `mutation_id` and an `outcome`:
+
+- `placed`, with `total_cents`: the total counts against the intent's own day.
+- `not_placed`: the intent becomes `failed`.
+- `abandoned`: the intent becomes `cancelled`.
+
+Repeating the same `mutation_id` and outcome returns the stored resolution. The driver's own result is never overwritten.
+
+### Example
+
+All names and amounts are made up. A person has a lunch intent (id 41) for Monday, 10:00 to 11:30, on payer "Work" with 2500 cents left and a 400 cent allowance.
+
+1. At 10:05 `list_due_orders` returns intent 41 as `needs_cart`.
+2. The driver builds a 2100 cent cart and calls `report_order_cart` with `intent_id: 41`, two items, `subtotal_cents: 1900`, `tip_cents: 200` and `total_cents: 2100`. A lunch always needs the person's answer, so the reply is `state: "awaiting_confirm"`, `reason: "needs_confirmation"`.
+3. The person says yes. At 10:20 `list_due_orders` returns intent 41 as `claimable`.
+4. The driver calls `claim_order` with `mutation_id: "0b1f6d1e-5c2a-4d7e-9a3b-2f4e8c1d7a90"`. The reply is `state: "placing"` with `window_end: "2026-01-05T11:30:00.000Z"`.
+5. Checkout succeeds. The driver calls `report_order_result` with the same `mutation_id`, `intent_id: 41` and `result: { kind: "placed", total_cents: 2100, out_of_pocket_cents: 0, external_order_id: "example-1001" }`. The reply is `applied: true`, `state: "placed"`.
+
+If step 5 never arrives, the intent becomes `uncertain` at 11:30 and the person decides what happened.
+
+## Restaurant items on a lunch
+
+When a lunch cart names a restaurant item, the week check counts the lunch by that item's known calories and protein in place of the lunch slot's share. If either value is unknown, the check uses the share and reports `lunch_estimated`. Logged intake still wins.
