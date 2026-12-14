@@ -34,12 +34,12 @@ An `unapproved` intent is never listed.
 
 ### Confirmation questions
 
-Whenever an intent is left `awaiting_confirm`, Tare asks the person in the same step, so the driver never raises a question itself:
+When a cart report, a claim or a checkout result sends an intent to `awaiting_confirm` for a reason, Tare asks the person in the same call, so the driver never raises a question itself:
 
 - `confirm_order`, for a lunch, a changed cart, auto-order turned off, or an order changed after approval. Yes makes the intent `claimable` while the cart is within limits; No cancels it.
 - `order_over_limit`, for a cart or a claim over the limit. Approve once allows the shown out-of-pocket amount for that cart only; Skip cancels the intent.
 
-If the amount has grown since the question was shown, the person is asked again with the new amount and the intent stays `awaiting_confirm`. A different cart or a new report replaces the open question. Only the person can answer; an agent token gets `person_only`. The driver does nothing while a question is open; list due orders again later.
+If a Yes finds the cart over its allowance, or an Approve once finds the amount higher than the one shown, the person gets an `order_over_limit` question with the current amount and the intent stays `awaiting_confirm`. A different cart closes the open question, and replaces it when the new cart needs an answer; an identical report leaves it open. Only the person can answer; an agent token gets `person_only`. The driver does nothing while a question is open; list due orders again later.
 
 ### Retry rules
 
