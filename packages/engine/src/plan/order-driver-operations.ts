@@ -5,6 +5,7 @@ import {
   OperationError,
   operationPerson,
 } from "../operations/registry.ts";
+import { insertEmptyRestaurantVariant } from "../queries/plan-orders/insert-empty-restaurant-variant.ts";
 import { selectOrderIntent } from "../queries/plan-orders/select-order-intent.ts";
 import { selectRestaurantVariant } from "../queries/plan-orders/select-restaurant-variant.ts";
 import { cartReasons, reportCart } from "./order-carts.ts";
@@ -78,6 +79,12 @@ export const planOrderDriverOperations = [
         if (item !== null && variant !== null) {
           if (intent.purpose !== "lunch")
             throw new OperationError(400, "restaurant_item_on_groceries");
+          // An import with no price or nutrition writes no variant row, yet the picks list offers "".
+          if (variant === "")
+            insertEmptyRestaurantVariant(context.database, {
+              user_id: person.id,
+              item_id: item,
+            });
           if (
             selectRestaurantVariant(context.database, {
               user_id: person.id,

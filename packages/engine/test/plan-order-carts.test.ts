@@ -103,10 +103,10 @@ const lunchCart = (overrides: Record<string, unknown> = {}) => ({
 
 const rowCount = (database: Database, table: string) =>
   (
-    database.prepare(`SELECT count(*) AS n FROM ${table}`).get() as {
-      n: number;
+    database.prepare(`SELECT count(*) AS total FROM ${table}`).get() as {
+      total: number;
     }
-  ).n;
+  ).total;
 
 const groceryDay = "2026-01-06";
 
@@ -471,7 +471,11 @@ test("a cart over what other intents left is over the limit, and a resolved tota
   );
 });
 
-function seedRestaurantItem(database: Database, userId: number) {
+function seedRestaurantItem(
+  database: Database,
+  userId: number,
+  variants = [""],
+) {
   const restaurant = database
     .prepare(
       "INSERT INTO restaurants (user_id, source, source_id, name) VALUES (?, 'example', ?, 'Example Grill') RETURNING id",
@@ -484,11 +488,12 @@ function seedRestaurantItem(database: Database, userId: number) {
     )
     .pluck()
     .get(userId, restaurant, at, at) as number;
-  database
-    .prepare(
-      "INSERT INTO restaurant_item_variants (user_id, item_id, variant) VALUES (?, ?, '')",
-    )
-    .run(userId, item);
+  for (const variant of variants)
+    database
+      .prepare(
+        "INSERT INTO restaurant_item_variants (user_id, item_id, variant) VALUES (?, ?, ?)",
+      )
+      .run(userId, item, variant);
   return item;
 }
 
@@ -607,4 +612,54 @@ test("one current cart per intent, a claim only on its own intent's cart, and on
   assert.throws(() => claim(groceryId, lunchCartId), /FOREIGN KEY/);
   claim(lunchId, lunchCartId, true);
   assert.throws(() => claim(lunchId, lunchCartId, true), /UNIQUE/);
+});
+
+test("a catalog item with no variant row takes its empty variant, and a named variant must exist", async (context) => {
+  const { database, admin, setNow, agent, lunchId } =
+    await withIntents(context);
+  const bare = seedRestaurantItem(database, admin.user.id, []);
+  setNow("2026-01-05T10:30:00.000Z");
+  const named = await agent("report_order_cart", {
+    intent_id: lunchId,
+    ...lunchCart({ restaurant_item_id: bare, restaurant_variant: "Large" }),
+  });
+  assert.deepEqual(named, { error: "restaurant_item_not_found" });
+  const reported = await agent("report_order_cart", {
+    intent_id: lunchId,
+    ...lunchCart({ restaurant_item_id: bare, restaurant_variant: "" }),
+  });
+  assert.equal(reported.state, "awaiting_confirm");
+  assert.deepEqual(
+    database
+      .prepare("SELECT variant FROM restaurant_item_variants WHERE item_id = ?")
+      .all(bare),
+    [{ variant: "" }],
+  );
+});
+
+test("a grocery cart needs confirmation when auto order is off or the intent changed after approval", async (context) => {
+  const { database, setNow, agent, groceryId } = await withIntents(context);
+  setNow("2026-01-06T10:30:00.000Z");
+  const cases = [
+    ["auto order off", "UPDATE plan_settings SET auto_order = 0"],
+    [
+      "changed after approval",
+      "UPDATE plan_order_intents SET changed_after_approval = 1",
+    ],
+  ];
+  for (const [label, change] of cases) {
+    database.exec(
+      "DELETE FROM plan_order_cart_items; DELETE FROM plan_order_carts; UPDATE plan_settings SET auto_order = 1; UPDATE plan_order_intents SET changed_after_approval = 0, state = 'approved'",
+    );
+    database.exec(change as string);
+    const reported = await agent("report_order_cart", {
+      intent_id: groceryId,
+      ...groceryCart(),
+    });
+    assert.deepEqual(
+      [reported.state, reported.reason],
+      ["awaiting_confirm", "needs_confirmation"],
+      label,
+    );
+  }
 });
