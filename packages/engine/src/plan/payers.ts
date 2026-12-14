@@ -9,10 +9,15 @@ import { deletePlanPayerWindows } from "../queries/plan-payers/delete-plan-payer
 import { insertPlanPayer } from "../queries/plan-payers/insert-plan-payer.ts";
 import { insertPlanPayerWindow } from "../queries/plan-payers/insert-plan-payer-window.ts";
 import { listPayerLunchDays } from "../queries/plan-payers/list-payer-lunch-days.ts";
+import {
+  type ListUpcomingIntentsResult,
+  listUpcomingIntents,
+} from "../queries/plan-payers/list-upcoming-intents.ts";
 import { listPlanPayerWindows } from "../queries/plan-payers/list-plan-payer-windows.ts";
 import { listPlanPayers } from "../queries/plan-payers/list-plan-payers.ts";
 import { updatePlanPayer } from "../queries/plan-payers/update-plan-payer.ts";
 import { cents, formatClock, parseWindow } from "./clock.ts";
+import { isLiveState } from "./order-lifecycle.ts";
 import { weekdayNames, weekdayOf } from "./weeks.ts";
 
 export const deliveryLabels = ["work", "home"] as const;
@@ -150,9 +155,53 @@ function parsePayer(input: PayerInput): Omit<StoredPayer, "id"> {
 }
 
 /**
+ * Rejects a save that a live intent from today on no longer fits (payer_in_use), or whose
+ * lowered or newly set daily amount is below a day's estimates (day_budget_exceeded).
+ */
+function assertIntentsFit(
+  stored: StoredPayer[],
+  parsed: Omit<StoredPayer, "id">[],
+  intents: ListUpcomingIntentsResult[],
+) {
+  for (const old of stored) {
+    const next = parsed.find(
+      (payer) => payer.name.toLowerCase() === old.name.toLowerCase(),
+    );
+    const own = intents.filter((intent) => intent.payer_id === old.id);
+    const live = own.filter((intent) => isLiveState(intent.state));
+    if (
+      live.length > 0 &&
+      (!next ||
+        live.some((intent) =>
+          payerRejection(
+            { ...next, id: old.id },
+            intent.purpose as (typeof payerChannels)[number],
+            weekdayOf(intent.day),
+            intent.start_minute,
+            intent.end_minute,
+          ),
+        ))
+    )
+      throw new OperationError(409, "payer_in_use");
+    const cap = next?.daily_cents ?? null;
+    if (cap === null || (old.daily_cents !== null && cap >= old.daily_cents))
+      continue;
+    const totals = new Map<string, number>();
+    for (const intent of own)
+      totals.set(
+        intent.day,
+        (totals.get(intent.day) ?? 0) + intent.estimate_cents,
+      );
+    if ([...totals.values()].some((total) => total > cap))
+      throw new OperationError(409, "day_budget_exceeded");
+  }
+}
+
+/**
  * Makes the stored payers match the list, matching by name. A payer a day from today on
- * uses cannot be removed or changed so that day no longer fits. A removed payer only past
- * days used is archived, and an unused one is deleted.
+ * uses, by a lunch day or a live intent, cannot be removed or changed so it no longer fits,
+ * and a lowered daily amount cannot sit below a day's estimates. A removed payer only past
+ * days or finished intents used is archived, and an unused one is deleted.
  */
 export function replacePayers(
   database: Database,
@@ -170,6 +219,11 @@ export function replacePayers(
     user_id: userId,
     first_day: today,
   });
+  assertIntentsFit(
+    stored,
+    parsed,
+    listUpcomingIntents(database, { user_id: userId, first_day: today }),
+  );
   const removed = stored.filter((old) => !names.has(old.name.toLowerCase()));
   if (
     removed.some((old) => upcoming.some((day) => day.lunch_payer_id === old.id))
