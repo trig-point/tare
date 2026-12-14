@@ -9,7 +9,7 @@ This page walks through an example week, then describes each part. The ordering 
 Alex's prep weekday is Sunday. Alex's limits are at least 150 g protein and at most 2,100 kcal a day, with one free day a week. Alex has two payers. "Work" has a $25 a day budget for lunch delivered to the office (see the open question under Payers and budget days). "Home card" has no daily cap and buys groceries.
 
 1. **Saturday, Jan 3.** The agent calls `start_week`. Without a `start` it begins on the next prep day, so this makes a draft week for Sunday, Jan 4 through Saturday, Jan 10, at revision 1. Calling it again returns the same week.
-2. The agent calls `read_week_context` and gets everything it needs in one response (see The build loop).
+2. The agent calls `read_week_context` with the new week's `start_day` as `week_start` and gets everything it needs in one response (see The build loop).
 3. It saves a draft recipe, "Chicken and rice", with `save_recipe`. Tare raises `recipe_draft`, "Approve Chicken and rice?". Alex answers Approve on the Questions screen.
 4. It sets each day with `set_plan_day`: Monday is a `lunch` day paid by Work, Friday is a `groceries` day, Saturday is free.
 5. It calls `plan_batch` for 3 containers of Chicken and rice, then places one container in each of Tuesday, Wednesday and Thursday lunch with `plan_slot`. It fills the other slots the same way.
@@ -17,13 +17,13 @@ Alex's prep weekday is Sunday. Alex's limits are at least 150 g protein and at m
 7. It calls `check_week` and fixes what fails (for example `protein_short` on Thursday) until `pass` is true.
 8. It calls `submit_week` with the week's revision. Tare raises `approve_week`, "Approve this week?". Alex answers Approve, or Change with a note. Approve moves the week to `approved` and its intents to `approved`. Change moves it to `changes_requested`, and the agent reads the note from the week context, revises and submits again.
 9. **Sunday, Jan 4.** Alex cooks and taps Mark prepped. The three containers go to the fridge with a spoil-by of Thursday, Jan 8, and Tare asks Grocy to consume the ingredients that have a pantry binding.
-10. **During the week.** Meal actions mark containers eaten. When Alex eats something else, the container sweep moves or freezes the container (see The off-plan rule). The ordering driver handles the orders (see The ordering driver).
+10. **During the week.** Meal actions mark containers eaten. When Alex eats something else, the container sweep moves the container or asks Alex to freeze it (see The off-plan rule). The ordering driver handles the orders (see The ordering driver).
 
-Planning writes carry the week's revision and return the new one. A stale revision is rejected with `stale_revision`. A planning write to a `submitted` week sends it back to `draft` and replaces its approval question, so a submitted week is always the one that was checked. Once a week is `approved`, changes do not require a second approval. After replanning an approved week, the agent runs `check_week` itself. A new or changed order in an approved week gets its own confirmation question instead.
+These writes take the week's revision and return the new one: `set_plan_day`, `plan_batch` and `plan_slot` with a `day` (as `week_revision`), and `add_order_intent`, `change_order_intent` and `cancel_order_intent`. A stale revision is rejected with `stale_revision`. `set_day_type` takes no revision but still advances the week's revision, and so does `plan_slot` without a `day` in a week that contains today. Any planning write to a `submitted` week sends it back to `draft` and closes its approval question without raising a new one, so the agent submits the week again. A submitted week is therefore always the one that was checked. Once a week is `approved`, changes do not require a second approval. After replanning an approved week, the agent runs `check_week` itself. A new or changed order in an approved week gets its own confirmation question when the driver reports its cart.
 
 ## Plan settings
 
-`read_plan_settings` returns the settings and the effective limits. `save_plan_settings` changes them; omitted fields keep their values, and `null` clears a limit. A value out of range is rejected with `setting_out_of_range`.
+`read_plan_settings` returns the settings and the effective limits. `save_plan_settings` changes them; omitted fields keep their values, and `null` clears a limit. A value out of range is rejected with `setting_out_of_range`, except `overage_cap_cents`, which gets `invalid_amount`.
 
 | Setting | Default | Range or note |
 | --- | --- | --- |
@@ -33,16 +33,16 @@ Planning writes carry the week's revision and return the new one. A stale revisi
 | `keep_days` | 4 | 1 to 7 days cooked food keeps |
 | `free_days_per_week` | 1 | 0 to 7; `set_plan_day` rejects an extra free day with `too_many_free_days` |
 | `graduation_count` | 5 | 1 to 20 |
-| `overage_cap_cents` | 0 | How far over a day's budget an order may go out of pocket |
+| `overage_cap_cents` | 0 | Whole cents, 0 to 1,000,000. How far over a day's budget an order may go out of pocket |
 | `tip_percent` | 0 | 0 to 100 |
 | `auto_order` | Off | Only the person's browser can change it, with `set_auto_order` |
 | `payers` | None | See Payers and budget days |
 
-A free day is not checked. A week is planned on the base kcal target, since next week's activity is not known yet.
+A free day's nutrition is not checked, but a fresh grocery line ordered on a free day can still fail `order_too_early`. A week is planned on the base kcal target, since next week's activity is not known yet.
 
 ## The build loop
 
-`read_week_context` takes an optional `week_start`. Without one it reads next week when that week exists, otherwise the week containing today. It writes nothing, not even to Grocy. It returns:
+`read_week_context` takes an optional `week_start`. Without one it reads next week when that week exists, otherwise the week containing today. It writes no plan data and nothing to Grocy. It returns:
 
 - `today`, `settings`, `limits` and `payers`.
 - `week`: the state, revision, change note and the seven days with their free flag, budget use and lunch details.
@@ -53,15 +53,15 @@ A free day is not checked. A week is planned on the base kcal target, since next
 - `meals_on_hand`.
 - `pantry`, `shopping` and `restaurant_picks`.
 
-The last three fields are either `{ "status": "available", "data": ... }` or `{ "status": "unavailable", "reason": ... }`. An install with no pantry connection reads `unavailable`, never empty. A day with no chosen day type has no plan; `set_day_type` chooses one.
+The last three fields are either `{ "status": "available", "data": ... }` or `{ "status": "unavailable", "reason": ... }`. An install with no pantry connection reads `unavailable`, never empty. A day's type is the one chosen with `set_day_type`, else a matching calendar answer, else the default day type. A day with none of these has no plan.
 
 Build the week in this order:
 
-1. Read the context. If `week` is null, call `start_week` and read again.
+1. Call `start_week`, which returns the week if it already exists, then read the context with its `start_day` as `week_start`.
 2. Save recipes that are missing and wait for the person to approve them.
 3. Set each day: `set_plan_day` for free days and budget use, `set_day_type` where the day needs a different template.
 4. Plan batches with `plan_batch`, then place their containers and fill every other slot with `plan_slot` and a `day`.
-5. Write order intents with `add_order_intent`.
+5. Check which staples are low (see The Saturday low-staples check), then write order intents with `add_order_intent`.
 6. Call `check_week` and repeat steps 3 to 5 until it passes.
 7. Call `submit_week`.
 
@@ -82,7 +82,7 @@ A new recipe starts as a draft, and a revision of an approved recipe returns it 
 
 `plan_batch` accepts only approved recipes (`recipe_not_approved`).
 
-Once the last five drafts (`graduation_count`) have each been approved unchanged on their first question, a new recipe skips the draft. It saves as `approved` and raises `recipe_joined`, "Chicken and rice joined your rotation. Keep it?". Keep leaves it approved. Drop marks it `dropped`; batches already made from it stay. Any Change answer resets the count. Revisions, recipes that joined and superseded questions never count. Restoring a dropped recipe raises a new Keep or Drop notice, unless its latest notice was answered Keep.
+Once the last five drafts (`graduation_count`) have each been approved unchanged on their first question, a new recipe skips the draft. It saves as `approved` and raises `recipe_joined`, "Chicken and rice joined your rotation. Keep it?". Keep leaves it approved. Drop marks it `dropped`; batches already made from it stay. Any Change answer resets the count. A recipe counts once, on its first answered question; a later revision, a recipe that joined and a superseded question do not count. Restoring a dropped draft raises a new Approve question. Restoring a recipe that joined the rotation and was dropped with Drop raises a new Keep or Drop notice. Any other restored recipe returns to `approved` with no notice.
 
 Only the person can answer these questions. An agent token gets `person_only`.
 
@@ -90,19 +90,19 @@ Only the person can answer these questions. An agent token gets `person_only`.
 
 `plan_batch` takes a recipe, a container count, a slot (`template_id` and `position`, from `day_plans`), a `mutation_id` and the week's `week_revision`. It scales the recipe so each container is as close to the slot's kcal share as it can get without exceeding it, and rounds every input to a step: 5 g for grams, and a quarter serving for servings (never finer than a quarter of the label unit). If no rounded scale fits, it writes nothing and returns `batch_does_not_fit`. For example, with a recipe totaling 1,650 kcal at base (550 kcal per container), a batch of 3 containers and a 600 kcal lunch share, the inputs scale to about 1.09 times base and each container stays at or under 600.
 
-The batch saves one food per container, named "Chicken and rice (2026-01-04 batch)", with one serving per container. It keeps its rounded inputs, so a later recipe revision does not change it, and lists them as a cooking list in household measures, such as "1 1/4 cup dry rice" and "900 g raw chicken thighs".
+The batch saves one per-container food, named "Chicken and rice (2026-01-04 batch)", with one serving per container. It keeps its rounded inputs, so a later recipe revision does not change it, and lists them as a cooking list in household measures, such as "1 1/4 cup dry rice" and "900 g raw chicken thighs".
 
 Place a container with `plan_slot`, sending that food's `food_id` and `servings: 1`. Placement is rejected with `batch_fully_placed` when no container is free, `container_spoils` when the day is after its spoil-by, and `before_prep_day` when the container is still `planned_prep` and the day is before the batch's prep day.
 
 `mark_batch_prepped` takes the `batch_id` and a `mutation_id`. It moves the batch's containers to `fridge` with a spoil-by of today plus `keep_days`, and sends a pantry consumption request for each ingredient that has a pantry binding. It lists the rest as `not_consumed`. A container placed before today or after its spoil-by is released, and the sweep places it again.
 
-A container is `planned_prep`, `fridge`, `frozen`, `eaten` or `discarded`. `move_container`, `freeze_container` and `discard_container` take a `mutation_id`, the `container_id` and its current revision. None of them changes the week's revision. Marking a container's planned item eaten with `planned_item_action` marks the container `eaten`, and skipping the item unlinks it.
+A container is `planned_prep`, `fridge`, `frozen`, `eaten` or `discarded`. `move_container`, `freeze_container` and `discard_container` take a `mutation_id`, the `container_id` and its current revision, and `move_container` also takes the target `day` and `position`. None of them changes the week's revision. Marking a container's planned item eaten with `planned_item_action` marks the container `eaten`, and skipping the item unlinks it.
 
 ## The off-plan rule
 
 When Alex eats something other than the planned container, Tare moves the container to the next slot it fits before it spoils, or asks Alex to freeze it. The container sweep job does this every 15 minutes. It judges first, then moves.
 
-**Judging ended slots.** A slot has ended when its window is over.
+**Judging ended slots.** A slot has ended when its window is over, except the day's last slot, which ends only when the day does.
 
 - Other food was logged in the slot: the planned item is skipped and its container is unlinked, so it sits in the fridge unplaced.
 - The container's own food was logged in the slot without the meal action: the item and the container are marked `eaten`. One logged entry credits at most one container.
@@ -112,9 +112,9 @@ When Alex eats something other than the planned container, Tare moves the contai
 
 - has not ended and is on or before the container's spoil-by day;
 - is not on a free day and holds no logged food;
-- was not skipped by the person and would still pass `check_week` after the move.
+- was not skipped by the person and the day would still pass its nutrition check after the move.
 
-It may bump a meal-kit meal, which stays on hand. It may take a lunch-order day's lunch: the day's budget use becomes `none` and the lunch order is cancelled. It will not do that when a lunch order that day is placed, placing or uncertain, or when Alex answered Yes to that day's lunch question. It never bumps ordinary food or another container. After each move it starts again from the container that spoils first, and it stops when a pass moves nothing. A move never changes the week's revision and never needs approval. While today has no chosen day type and the calendar answer is pending or unavailable, the sweep leaves that person's containers alone.
+It may bump a meal-kit meal, which stays on hand. It may take a lunch-order day's lunch: the day's budget use becomes `none` and the lunch order is cancelled. It will not do that when a lunch order that day is placed, placing or uncertain, or when Alex answered Yes to that day's lunch question. It never bumps ordinary food or another container. After each move it starts again from the container that spoils first, and it stops when a pass moves nothing. A move never changes the week's revision and never needs approval. While today has no chosen day type and the calendar answer is pending or unavailable, the sweep moves none of that person's containers in that run, though it still judges ended slots.
 
 **The freeze notice.** Suppose Alex logs a restaurant lunch on Tuesday, Jan 6. The sweep skips Tuesday's item and frees container 1. Wednesday and Thursday hold containers 2 and 3. Friday is after the spoil-by of Thursday, Jan 8. Nothing fits, so on the first sweep pass that finds this, whatever the hour, Tare raises one `freeze_container` notice: "Freeze Chicken and rice 1? It spoils Thursday." A job retry returns the same open notice. Alex answers Frozen on the Questions screen, and the container becomes `frozen` with no spoil-by. The notice closes by itself if the container leaves the fridge, gets a live slot or passes its spoil-by day.
 
@@ -135,20 +135,20 @@ A payer is a named entry in the plan settings, saved with `save_plan_settings`:
 | `delivery` | `work` or `home`. Tare stores labels, never addresses or card details |
 | `channels` | `groceries`, `lunch` or both |
 
-The `payers` list replaces the saved list. A save is refused with `payer_in_use` when it would break a live order intent.
+The `payers` list replaces the saved list. A save is refused with `payer_in_use` when it removes a payer that an upcoming lunch day uses, or narrows a payer below a live order intent. Lowering `daily_cents` below a day's estimates is refused with `day_budget_exceeded`.
 
 Each weekday records a budget use with `set_plan_day`:
 
 - `none`: no order.
-- `groceries`: the day carries a grocery order.
+- `groceries`: a label for the plan. `add_order_intent` does not check it for a grocery intent, which only needs a payer that allows the weekday, channel and window.
 - `lunch`: the day carries a lunch order. It needs a payer whose channels include `lunch` and allow that weekday, a window and an estimate in cents. The check fails with `lunch_order_missing` until a lunch intent exists.
 - `toss_up`: the day holds a prepped or pantry lunch, and Alex may order instead. When the day's lunch window opens in an approved week and the estimate fits the budget, Tare raises `order_lunch_today`, "Order lunch today? It fits the plan." Yes turns the day into a lunch day with an approved lunch order and leaves the prepped container unplaced for the sweep. No keeps the plan.
 
 An order intent has a day, a purpose, a payer, a window and an estimated total. A grocery intent also has 1 to 60 lines. Each line has a name, quantity text, `estimate_cents` and a freshness: `staple`, `frozen`, or `fresh` with `keep_days` and an optional `freeze_on_arrival`. A grocery intent belongs to the week that contains its order day, and every line feeds the first prep day after that day. A `fresh` line whose order day plus `keep_days` falls before that prep day fails with `order_too_early`, unless it freezes on arrival. Raw chicken with a 2-day keep ordered on Tuesday for the next Sunday prep fails. Dry rice ordered on Monday passes. A capped payer's intents for one day, not counting cancelled or failed ones, cannot total more than `daily_cents` (`day_budget_exceeded`). `add_order_intent`, `change_order_intent`, `cancel_order_intent` and `read_order_intents` write and read them. Delivered groceries still enter the pantry through `record_grocery_order`.
 
-An intent starts `unapproved` and becomes `approved` when the week is approved. An intent added or changed after approval needs its own `confirm_order` question before the driver can claim it. `auto_order` is off until Alex turns it on in the browser.
+An intent starts `unapproved` and becomes `approved` when the week is approved. An intent added or changed after approval starts `approved`, flagged as changed after approval. When the driver reports its cart, Tare raises `confirm_order`, or `order_over_limit` when the cart is over the limit, and the driver cannot claim the intent until it is answered. `auto_order` is off until Alex turns it on in the browser.
 
-**The open question: can the work budget pay at a grocery store?** It is about 95 percent likely, and it will be tested on a weekday. Until then, give the work payer only the `lunch` channel and give grocery orders to a payer such as "Home card", whose channels include `groceries`. When the test passes, add `groceries` to the work payer's channels. This is a settings change, not a code change.
+**The open question: can the work budget pay at a grocery store?** Until it is answered, give the work payer only the `lunch` channel and give grocery orders to a payer such as "Home card", whose channels include `groceries`. If it can, add `groceries` to the work payer's channels. This is a settings change, not a code change.
 
 ## The Saturday low-staples check
 
@@ -159,7 +159,7 @@ With a Sunday prep day, the agent builds and submits next week on Saturday, and 
 3. **Order the staples.** The agent adds the low staples as `staple` lines to a grocery intent. A staple passes the timing check on any weekday.
 4. **Update Grocy's list, if needed.** `refresh_shopping_list` is a separate operation. It adds products below their minimum to Grocy's shopping list and then reads the list grouped by store.
 
-The check is only as good as the stock. Grocy supplies the barcode scanner and product lookup (see [deploy.md](deploy.md)). Scanning items in and out keeps Grocy's stock right, and while the pantry is connected Tare reads that stock into its snapshot every 5 minutes. A wrong count in Grocy shows up as a wrong "low" or "not low" here. Tare runs no Saturday job for this; it is a step in the agent's build loop.
+The check is only as good as the stock. Grocy supplies the barcode scanner and product lookup (see [deploy.md](deploy.md)). Scanning items in and out keeps Grocy's stock right, and while the pantry is connected Tare reads that stock into its snapshot every 5 minutes. A wrong count in Grocy shows up as a wrong "low" or "not low" here. Tare runs no Saturday job for this; it is part of step 5 of the build loop.
 
 ## The ordering driver
 
