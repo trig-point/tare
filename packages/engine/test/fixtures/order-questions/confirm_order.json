@@ -1,7 +1,7 @@
 {
   "kind": "confirm_order",
   "prompt": "Place this order for $26.00?",
-  "subject_ref": "order-intent:12",
+  "subject_ref": "12",
   "answer_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "oneOf": [
