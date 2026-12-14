@@ -122,3 +122,55 @@ test("check_week on today counts logged intake once and skipped items never", as
     [{ kcal: 750, protein_g: 60 }, ["protein_short", "empty_slot"]],
   );
 });
+
+test("check_week fails the whole check when only an order line is early", async (context) => {
+  const { admin, plate, plan, setNow } = await setup(context);
+  for (const day of ["2026-01-09", "2026-01-10"])
+    for (const position of [0, 1])
+      assert.equal((await plan(day, position, plate)).status, 201);
+  const saved = await call(admin, "POST", "/api/plan/settings", {
+    payers: [
+      {
+        name: "Home",
+        daily_cents: null,
+        weekdays: ["friday"],
+        windows: [{ start: "08:00", end: "20:00" }],
+        delivery: "home",
+        channels: ["groceries"],
+      },
+    ],
+  });
+  assert.equal(saved.status, 200);
+  setNow("2026-01-09T08:00:00.000Z");
+  const read = async () =>
+    (await call(admin, "GET", "/api/plan/week-check/2026-01-04")).body;
+  const before = await read();
+  const statuses = (body: { days: { status: string }[] }) =>
+    body.days.map((day) => day.status);
+  const judged = [...Array(5).fill("not_judged"), "pass", "pass"];
+  assert.deepEqual([statuses(before), before.orders], [judged, []]);
+  assert.equal(before.pass, true);
+  const week = (await call(admin, "GET", "/api/plan/weeks/2026-01-04")).body
+    .week;
+  // Friday plus one day is Saturday, a day before the Sunday prep.
+  const added = await call(admin, "POST", "/api/plan/orders", {
+    day: "2026-01-09",
+    revision: week.revision,
+    purpose: "groceries",
+    payer: "Home",
+    window: { start: "08:00", end: "20:00" },
+    lines: [
+      {
+        name: "Fish",
+        quantity: "1",
+        estimate_cents: 900,
+        freshness: "fresh",
+        keep_days: 1,
+      },
+    ],
+  });
+  assert.equal(added.status, 201);
+  const after = await read();
+  assert.deepEqual([statuses(after), after.orders.length], [judged, 1]);
+  assert.equal(after.pass, false);
+});
