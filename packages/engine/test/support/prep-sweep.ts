@@ -1,4 +1,9 @@
-import { createContainerSweepJob } from "../../src/prep/sweep.ts";
+import { loadConfig } from "../../src/config.ts";
+import {
+  createContainerSweepJob,
+  sweepContainers,
+} from "../../src/prep/sweep.ts";
+import { selectPerson } from "../../src/queries/select-person.ts";
 import { planDay } from "./plan-day.ts";
 import { seedBatch, seedFridge, type setup } from "./prep-batch.ts";
 
@@ -48,6 +53,9 @@ export function sweepSetup(users: Setup, now = afterLunch) {
       spoilBy?: string;
       template?: number;
       twin?: Planted;
+      slot?: "Lunch" | "Dinner";
+      kcal?: number;
+      protein?: number;
     },
   ): Planted => {
     const { twin } = options;
@@ -65,9 +73,20 @@ export function sweepSetup(users: Setup, now = afterLunch) {
       : seedBatch(database, owner.user.id, {
           name: `Example batch ${++counter}`,
         });
+    if (!twin) {
+      query("UPDATE foods SET kcal = ?, protein_g = ? WHERE id = ?").run(
+        options.kcal ?? 600,
+        options.protein ?? 60,
+        foodId,
+      );
+      query("UPDATE prep_batches SET slot = ? WHERE food_id = ?").run(
+        options.slot ?? "Lunch",
+        foodId,
+      );
+    }
     const containerId = containerIds[0] as number;
     if (options.state !== "planned_prep")
-      seedFridge(database, containerId, options.spoilBy ?? "2026-01-10");
+      seedFridge(database, containerId, options.spoilBy ?? "2026-01-06");
     const template = options.template ?? templateOf(owner);
     const item = Number(
       query(
@@ -76,7 +95,7 @@ export function sweepSetup(users: Setup, now = afterLunch) {
         owner.user.id,
         options.day,
         template,
-        options.position ?? 0,
+        options.position ?? (options.slot === "Dinner" ? 1 : 0),
         foodId,
         stamp,
         stamp,
@@ -87,6 +106,76 @@ export function sweepSetup(users: Setup, now = afterLunch) {
       containerId,
     );
     return { owner, containerId, item, foodId, template, day: options.day };
+  };
+  /** A dinner on each day, so a lunch container brings the day to 2000 kcal limits and 120 g protein only when `kcal` leaves room. */
+  const dinners = (owner: Owner, days: string[], kcal = 900, protein = 70) => {
+    const food = Number(
+      query(
+        "INSERT INTO foods (user_id, name, kcal, protein_g, provenance) VALUES (?, 'Example dinner', ?, ?, 'estimated')",
+      ).run(owner.user.id, kcal, protein).lastInsertRowid,
+    );
+    for (const day of days)
+      query(
+        "INSERT INTO planned_items (user_id, day, template_id, position, food_id, servings, created_at, updated_at) VALUES (?, ?, ?, 1, ?, 1, ?, ?)",
+      ).run(owner.user.id, day, templateOf(owner), food, stamp, stamp);
+  };
+  /** Plain food, a meal-kit meal or a skipped row at a slot; `receipt` records the person's own skip. */
+  const occupy = (
+    owner: Owner,
+    day: string,
+    position: number,
+    options: { meal?: number; skipped?: "person" | "system" } = {},
+  ) => {
+    const id = Number(
+      query(
+        "INSERT INTO planned_items (user_id, day, template_id, position, order_meal_id, food_id, servings, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      ).run(
+        owner.user.id,
+        day,
+        templateOf(owner),
+        position,
+        options.meal ?? null,
+        options.meal === undefined ? soup : null,
+        options.meal === undefined ? 1 : null,
+        options.skipped ? "skipped" : "planned",
+        stamp,
+        stamp,
+      ).lastInsertRowid,
+    );
+    if (options.skipped === "person")
+      query(
+        "INSERT INTO meal_actions (user_id, mutation_id, planned_item_id, action, result, created_at) VALUES (?, ?, ?, 'skip', '{}', ?)",
+      ).run(owner.user.id, crypto.randomUUID(), id, stamp);
+    return id;
+  };
+  const freeDay = (owner: Owner, day: string) =>
+    query(
+      "UPDATE plan_week_days SET free = 1 WHERE user_id = ? AND day = ?",
+    ).run(owner.user.id, day);
+  /** A lunch day with a work payer and one lunch order per listed state, oldest first. */
+  const lunchDay = (
+    owner: Owner,
+    day: string,
+    states: string[],
+    use: "lunch" | "toss_up" = "lunch",
+  ) => {
+    const payer = Number(
+      query(
+        "INSERT INTO plan_payers (user_id, name, daily_cents, weekday_mask, delivery, groceries, lunch) VALUES (?, 'Work', 2500, 127, 'work', 1, 1)",
+      ).run(owner.user.id).lastInsertRowid,
+    );
+    query(
+      "UPDATE plan_week_days SET budget_use = ?, lunch_payer_id = ?, lunch_start_minute = 600, lunch_end_minute = 690, lunch_estimate_cents = 2000 WHERE user_id = ? AND day = ?",
+    ).run(use, payer, owner.user.id, day);
+    const weekId = query(
+      "SELECT week_id FROM plan_week_days WHERE user_id = ? AND day = ?",
+    )
+      .pluck()
+      .get(owner.user.id, day);
+    for (const state of states)
+      query(
+        "INSERT INTO plan_order_intents (user_id, week_id, day, purpose, payer_id, start_minute, end_minute, estimate_cents, state, created_at) VALUES (?, ?, ?, 'lunch', ?, 600, 690, 2000, ?, ?)",
+      ).run(owner.user.id, weekId, day, payer, state, stamp);
   };
   /** An intake entry in the planted slot (template null: no stored slot); the default food is the batch's own. */
   const log = (
@@ -188,21 +277,53 @@ export function sweepSetup(users: Setup, now = afterLunch) {
   const placement = (planted: Planted) =>
     query(
       "SELECT now.day, now.position, now.state, old.state AS old FROM prep_containers container JOIN planned_items now ON now.id = container.planned_item_id, planned_items old WHERE container.id = ? AND old.id = ?",
-    ).get(planted.containerId, planted.item);
+    ).get(planted.containerId, planted.item) as {
+      day: string;
+      position: number;
+      state: string;
+      old: string;
+    };
+  /** What the move phase may change besides containers and items. */
+  const orders = () =>
+    [
+      "SELECT day, state, cancelled_at FROM plan_order_intents ORDER BY id",
+      "SELECT day, free, budget_use, lunch_payer_id, lunch_estimate_cents FROM plan_week_days ORDER BY day",
+      "SELECT kind, status, answer FROM questions ORDER BY id",
+    ].map((sql) => query(sql).all());
   const snapshot = () =>
     [
       "SELECT id, state, revision, planned_item_id, eaten_entry_client_id FROM prep_containers ORDER BY id",
       "SELECT id, state, revision FROM planned_items ORDER BY id",
       "SELECT id, state, revision FROM plan_weeks ORDER BY id",
     ].map((sql) => query(sql).all());
+  /** One person's structured result, for the container ids the job's code string hides. */
+  const outcomeOf = (owner: Owner) => {
+    const person = selectPerson(database, { id: owner.user.id });
+    if (!person) throw new Error("Example person is missing");
+    return sweepContainers(
+      database,
+      person,
+      current,
+      loadConfig({ DATABASE_URL: ":memory:" }),
+      new AbortController().signal,
+    );
+  };
   const job = createContainerSweepJob({
     database,
     clock: { now: () => current },
+    config: loadConfig({ DATABASE_URL: ":memory:" }),
     homeAssistant: { refreshAll: () => void refreshes++ },
   });
   return {
     soup,
     plant,
+    templateOf,
+    dinners,
+    occupy,
+    freeDay,
+    lunchDay,
+    orders,
+    outcomeOf,
     log,
     outcome,
     kept,

@@ -1,3 +1,4 @@
+import type { Database } from "better-sqlite3";
 import type { Person } from "../auth/middleware.ts";
 import { scopeDatabase, type WriteScope } from "../db.ts";
 import { shiftDay } from "../logging/day.ts";
@@ -55,14 +56,13 @@ function dayRefusal(
 }
 
 /** A link is live while its item is open, attached, not past and still under its day's template. */
-function linkIsLive(
-  scope: WriteScope,
+export function linkIsLive(
+  database: Database,
   person: Person,
   itemId: number,
   today: string,
   instant: Date,
 ): boolean {
-  const database = scopeDatabase(scope);
   const item = selectPlannedItem(database, { user_id: person.id, id: itemId });
   return (
     item !== null &&
@@ -104,7 +104,7 @@ export function linkContainerToItem(
       if (container.planned_item_id === null)
         return [{ container, deadItem: null }];
       return linkIsLive(
-        scope,
+        database,
         person,
         container.planned_item_id,
         today,
@@ -312,7 +312,7 @@ export function moveContainer(
 
   const sourceItem =
     container.planned_item_id !== null &&
-    linkIsLive(scope, person, container.planned_item_id, today, instant)
+    linkIsLive(database, person, container.planned_item_id, today, instant)
       ? selectPlannedItem(database, {
           user_id: person.id,
           id: container.planned_item_id,
