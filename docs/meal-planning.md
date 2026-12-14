@@ -10,7 +10,7 @@ Every call is scoped to the token's owner. Another person's intent reads as `not
 
 | Operation | Use |
 | --- | --- |
-| `list_due_orders` | Today's intents the driver can act on: approved or claimable, window open now, and the payer still allowing that channel, weekday and window. Each is `needs_cart` or `claimable`, with its lines or lunch estimate, payer and delivery labels, remaining budget, allowance, tip percent, the current cart and the reason the last attempt failed. |
+| `list_due_orders` | Today's intents the driver can act on: approved or claimable, window open now, and the payer still allowing that channel, weekday and window. Each is `needs_cart` or `claimable`, with its lines or lunch estimate, payer and delivery labels, the window and its end as an ISO instant (`window_end`), remaining budget, allowance, tip percent, the current cart and the reason the last attempt failed. |
 | `report_order_cart` | The cart the driver built, while the window is open. It never starts checkout. The reply gives the next state and the reason for it. |
 | `claim_order` | Starts checkout on a `claimable` intent, with the `intent_id` and a UUID `mutation_id`. The reply's `claim` holds the cart, labels, `window_end` and `expired`. |
 | `report_order_result` | How a claimed checkout ended: `placed`, `failed` or `cart_changed`, keyed by the claim's `mutation_id` and the intent id. |
