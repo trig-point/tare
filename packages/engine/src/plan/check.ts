@@ -131,7 +131,7 @@ function gatherDay(
 
 type CheckConfig = Parameters<typeof readPlanLimits>[3];
 
-/** Null when the stored window no longer maps to instants, for example after the day start moved inside it; a check never throws on stored data. */
+/** Null when the stored window no longer maps to instants (for example, after the day start moved inside it); a check never throws on stored data. */
 function windowStartMs(
   person: Person,
   row: { day: string; start_minute: number; end_minute: number },
