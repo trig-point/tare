@@ -17,6 +17,7 @@ import { savePlanSettings } from "../queries/plan-weeks/save-plan-settings.ts";
 import { setAutoOrder } from "../queries/plan-weeks/set-auto-order.ts";
 import { setPlanWeekDay } from "../queries/plan-weeks/set-plan-week-day.ts";
 import { cents } from "./clock.ts";
+import { reconcileLunchIntent } from "./orders.ts";
 import {
   payerInput,
   payerSchema,
@@ -214,7 +215,7 @@ export const planWeekOperations = [
     name: "save_plan_settings",
     path: "/api/plan/settings",
     description:
-      "Save plan settings; omitted fields keep their value and null clears a limit. A new prep weekday applies after every open week has ended. Money is in integer cents. payers, when given, is the full list: payers match by name, a missing name is removed, and a payer a day from today on uses cannot be removed or narrowed, and one only past days used is archived. Weekdays are names, windows are local HH:MM. auto_order is not saved here.",
+      "Save plan settings; omitted fields keep their value and null clears a limit. A new prep weekday applies after every open week has ended. Money is in integer cents. payers, when given, is the full list: payers match by name, a missing name is removed, and a payer a day from today on uses (a lunch day or a live order intent) cannot be removed or narrowed (payer_in_use), a lowered or newly set daily amount cannot sit below a day's intent estimates (day_budget_exceeded), and one only past days or finished intents used is archived. Weekdays are names, windows are local HH:MM. auto_order is not saved here.",
     input: saveSettingsInput,
     output: settingsOutput,
     handler(input, context) {
@@ -414,12 +415,13 @@ export const planWeekOperations = [
     name: "set_plan_day",
     path: "/api/plan/weeks/day",
     description:
-      "Set a day's free flag or budget use (none, groceries, lunch, toss_up). A lunch or toss_up day also needs payer (a saved payer's name that allows the weekday and the lunch channel), window (local HH:MM start and end inside one of the payer's windows) and estimate_cents; omitted ones keep their stored value. Needs the week's current revision and advances it.",
+      "Set a day's free flag or budget use (none, groceries, lunch, toss_up). A lunch or toss_up day also needs payer (a saved payer's name that allows the weekday and the lunch channel), window (local HH:MM start and end inside one of the payer's windows) and estimate_cents; omitted ones keep their stored value. A live lunch intent follows a change to the day's payer, window or estimate (an ended window, a payer rule or the payer's daily amount can refuse it, and a claimable, placing or uncertain intent cannot change: order_in_progress). A day with a live lunch intent cannot stop being a lunch day: cancel the intent first (lunch_intent_live). Needs the week's current revision and advances it.",
     input: setDayInput,
     output: zod.strictObject({ week: weekSchema }),
     handler(input, context) {
       const person = operationPerson(context);
-      const today = personToday(person, context.clock.now());
+      const now = context.clock.now();
+      const today = personToday(person, now);
       const week = writeTransaction(context.database, () => {
         const found = findWeekByDay(context.database, person.id, input.day);
         if (!found) throw new OperationError(404, "not_found");
@@ -446,23 +448,29 @@ export const planWeekOperations = [
           )
             throw new OperationError(409, "too_many_free_days");
         }
+        const storedLunch =
+          current.lunch_payer_id === null
+            ? null
+            : {
+                payer_id: current.lunch_payer_id,
+                start_minute: current.lunch_start_minute as number,
+                end_minute: current.lunch_end_minute as number,
+                estimate_cents: current.lunch_estimate_cents as number,
+              };
         const lunch = resolveDayLunch(
           context.database,
           person.id,
           input.day,
-          {
-            budget_use: current.budget_use,
-            lunch:
-              current.lunch_payer_id === null
-                ? null
-                : {
-                    payer_id: current.lunch_payer_id,
-                    start_minute: current.lunch_start_minute as number,
-                    end_minute: current.lunch_end_minute as number,
-                    estimate_cents: current.lunch_estimate_cents as number,
-                  },
-          },
+          { budget_use: current.budget_use, lunch: storedLunch },
           input,
+        );
+        reconcileLunchIntent(
+          context.database,
+          person,
+          now,
+          input.day,
+          { use: current.budget_use, lunch: storedLunch },
+          { use: input.budget_use ?? current.budget_use, lunch },
         );
         setPlanWeekDay(
           context.database,

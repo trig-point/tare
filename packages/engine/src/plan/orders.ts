@@ -5,15 +5,25 @@ import { OperationError } from "../operations/registry.ts";
 import { insertOrderLine } from "../queries/plan-orders/insert-order-line.ts";
 import { listOrderIntents } from "../queries/plan-orders/list-order-intents.ts";
 import { listOrderLines } from "../queries/plan-orders/list-order-lines.ts";
+import { selectLiveLunchIntent } from "../queries/plan-orders/select-live-lunch-intent.ts";
+import { selectOrderIntent } from "../queries/plan-orders/select-order-intent.ts";
 import { sumDayEstimates } from "../queries/plan-orders/sum-day-estimates.ts";
+import { updateOrderIntent } from "../queries/plan-orders/update-order-intent.ts";
 import { listPayerNames } from "../queries/plan-payers/list-payer-names.ts";
 import { cents, formatClock } from "./clock.ts";
-import { intentStates } from "./order-lifecycle.ts";
+import {
+  assertDayChangeAllowed,
+  intentStates,
+  refuseLeavingLunch,
+  returnToApproved,
+} from "./order-lifecycle.ts";
 import { assertWindowOpen } from "./order-window.ts";
 import {
+  type DayLunch,
   deliveryLabels,
   payerChannels,
   payerRejection,
+  readPayers,
   type StoredPayer,
 } from "./payers.ts";
 import {
@@ -217,4 +227,63 @@ export function assertPlacement(
   if (!used) throw new Error("Day estimate sum returned no row");
   if (used.total + placement.estimateCents > payer.daily_cents)
     throw new OperationError(409, "day_budget_exceeded");
+}
+
+interface DayLunchState {
+  use: string;
+  lunch: DayLunch | null;
+}
+
+const sameLunch = (before: DayLunch | null, after: DayLunch | null) =>
+  before === after ||
+  (before !== null &&
+    after !== null &&
+    before.payer_id === after.payer_id &&
+    before.start_minute === after.start_minute &&
+    before.end_minute === after.end_minute &&
+    before.estimate_cents === after.estimate_cents);
+
+/**
+ * Applies the lifecycle's day change rows when a day's budget use or lunch details change.
+ * An unchanged day never touches an intent. Callers hold the write transaction.
+ */
+export function reconcileLunchIntent(
+  database: Database,
+  person: Pick<Person, "id" | "timezone" | "day_start_hour">,
+  now: Date,
+  day: string,
+  before: DayLunchState,
+  after: DayLunchState,
+) {
+  if (before.use === after.use && sameLunch(before.lunch, after.lunch)) return;
+  const [live] = selectLiveLunchIntent(database, { user_id: person.id, day });
+  if (!live) return;
+  const [intent] = selectOrderIntent(database, {
+    user_id: person.id,
+    id: live.id,
+  });
+  if (!intent) throw new Error("Live lunch intent is missing");
+  if (after.use !== "lunch" || !after.lunch) refuseLeavingLunch(intent.state);
+  assertDayChangeAllowed(intent.state);
+  assertPlacement(database, person, now, {
+    day,
+    purpose: "lunch",
+    payer: payerWithId(readPayers(database, person.id), after.lunch.payer_id),
+    startMinute: after.lunch.start_minute,
+    endMinute: after.lunch.end_minute,
+    estimateCents: after.lunch.estimate_cents,
+    exceptId: intent.id,
+  });
+  updateOrderIntent(
+    database,
+    {
+      payer_id: after.lunch.payer_id,
+      start_minute: after.lunch.start_minute,
+      end_minute: after.lunch.end_minute,
+      estimate_cents: after.lunch.estimate_cents,
+    },
+    { user_id: person.id, id: intent.id },
+  );
+  if (intent.state !== "unapproved")
+    returnToApproved(database, intent, "day_change");
 }
