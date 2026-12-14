@@ -393,13 +393,14 @@ const addOrder = (person: Requester, body: unknown) =>
   call(person, "POST", "/api/plan/orders", body);
 
 test("a payer a live intent uses cannot be removed or narrowed, and a cancelled one only archives it", async (context) => {
-  const { admin, member, database } = await setup(context);
+  const { admin, member, database, setNow } = await setup(context);
   await saveSettings(member, { payers: [workPayer] });
   await saveSettings(admin, { payers: [workPayer] });
   const added = await addOrder(
     admin,
     groceryOrder(await startWeek(admin), 1400),
   );
+  setNow("2026-01-05T09:00:00.000Z");
   for (const payers of [
     [],
     [{ ...workPayer, channels: ["lunch"] }],
