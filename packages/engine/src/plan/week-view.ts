@@ -26,6 +26,7 @@ import {
 import {
   currentPlanSettings,
   findWeek,
+  openWeeks,
   personToday,
   weekStates,
 } from "./weeks.ts";
@@ -172,6 +173,39 @@ export const readWeekView = defineOperation({
               subject_ref: String(stored.id),
             }) ?? null,
         },
+      },
+    };
+  },
+});
+
+export const listOpenWeeks = defineOperation({
+  name: "list_open_weeks",
+  description:
+    "The start day and state of each of the person's plan weeks whose last day has not ended, earliest first. The Week page's week switch.",
+  method: "GET",
+  path: "/api/plan/open-weeks",
+  modes: ["access", "fallback"],
+  callerClass: "browser",
+  admin: false,
+  input: zod.strictObject({}),
+  output: zod.strictObject({
+    weeks: zod.array(
+      zod.strictObject({
+        start_day: zod.iso.date(),
+        state: zod.enum(weekStates),
+      }),
+    ),
+  }),
+  handler(_input, context) {
+    const person = operationPerson(context);
+    const today = personToday(person, context.clock.now());
+    return {
+      status: 200,
+      body: {
+        weeks: openWeeks(context.database, person.id, today).map((week) => ({
+          start_day: week.start_day,
+          state: week.state as (typeof weekStates)[number],
+        })),
       },
     };
   },

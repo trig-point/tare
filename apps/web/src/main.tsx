@@ -12,6 +12,7 @@ import {
   useRouterState,
 } from "@tanstack/react-router";
 import {
+  CalendarDays,
   ChevronLeft,
   CloudCheck,
   MessageCircle,
@@ -63,6 +64,7 @@ import {
 } from "./shared/ui/index.ts";
 import { Today, useSettledRefresh } from "./today.tsx";
 import { UpdateNotice } from "./update-notice.tsx";
+import { Week } from "./week.tsx";
 import "./style.css";
 
 const client = new QueryClient();
@@ -348,6 +350,10 @@ function RestaurantsScreen() {
   const { session, online } = useApp();
   return <Restaurants person={session.user.id} online={online} />;
 }
+function WeekScreen() {
+  const { session, online } = useApp();
+  return <Week person={session.user.id} online={online} />;
+}
 function YouScreen() {
   const { runtime, session, online, units } = useApp();
   return (
@@ -358,6 +364,10 @@ function YouScreen() {
           <Link to="/restaurants" className="button">
             <Utensils aria-hidden="true" size={16} />
             Restaurants
+          </Link>
+          <Link to="/week" className="button">
+            <CalendarDays aria-hidden="true" size={16} />
+            Week
           </Link>
           <Link to="/settings" className="button">
             <Settings aria-hidden="true" size={16} />
@@ -499,6 +509,7 @@ const router = createAppRouter(App, {
   "/you": YouScreen,
   "/settings": SettingsScreen,
   "/restaurants": RestaurantsScreen,
+  "/week": WeekScreen,
 });
 const container = document.getElementById("root");
 if (!container) throw new Error("App root missing");

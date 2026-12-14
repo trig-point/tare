@@ -33,6 +33,7 @@ async function open(path: string, questions?: number) {
     "/you": screen("/you"),
     "/settings": screen("/settings"),
     "/restaurants": screen("/restaurants"),
+    "/week": screen("/week"),
   };
   const layout = () =>
     createElement(

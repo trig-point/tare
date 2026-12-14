@@ -118,3 +118,14 @@ test("batches read in household measures, containers carry spoil-by and intents 
   assert.equal((await view(member)).body.status, "no_open_week");
   assert.equal((await view(member, "2026-01-04")).status, 404);
 });
+
+test("the open weeks list is the person's own", async (context) => {
+  const { admin, member } = await passingWeek(context);
+  const own = await call(admin, "GET", "/api/plan/open-weeks");
+  assert.deepEqual(own.body, {
+    weeks: [{ start_day: weekStart, state: "draft" }],
+  });
+  assert.deepEqual((await call(member, "GET", "/api/plan/open-weeks")).body, {
+    weeks: [],
+  });
+});
