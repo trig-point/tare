@@ -63,6 +63,8 @@ const weekViewSchema = z.discriminatedUnion("status", [
     week: z.object({
       start_day: z.string(),
       end_day: z.string(),
+      state: weekState,
+      closed: z.boolean(),
       change_note: z.string().nullable(),
       days: z.array(
         z.object({
