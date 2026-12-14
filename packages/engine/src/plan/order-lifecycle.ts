@@ -16,6 +16,9 @@ export const intentStates = [
   "cancelled",
 ] as const;
 export type IntentState = (typeof intentStates)[number];
+export const resultKinds = ["placed", "failed", "cart_changed"] as const;
+export const resolutions = ["placed", "not_placed", "abandoned"] as const;
+export type Resolution = (typeof resolutions)[number];
 type StateOrNone = IntentState | "none";
 
 const beforeCart: IntentState[] = [
