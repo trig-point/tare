@@ -122,7 +122,11 @@ test("a lunch day credits its ordered item instead of the share, unless intake o
       ["05", meals([]), { budget_use: "lunch", lunch_order }],
       [
         "06",
-        [slot([item(600, 50)]), logged([item(400, 30)], []), slot([])],
+        [
+          slot([item(600, 50)]),
+          slot([], { is_lunch: true, logged: [item(400, 30)] }),
+          slot([]),
+        ],
         { budget_use: "lunch", lunch_order },
       ],
       [
