@@ -138,6 +138,8 @@ test("registry constrains public and administrator operations and inventories ev
       "check_week",
       "read_week_context",
       "plan_batch",
+      "freeze_container",
+      "discard_container",
       "list_pantry",
       "refresh_pantry",
       "reset_pantry_connection",

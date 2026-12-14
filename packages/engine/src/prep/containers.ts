@@ -4,6 +4,8 @@ import { shiftDay } from "../logging/day.ts";
 import { OperationError } from "../operations/registry.ts";
 import { selectedTemplate } from "../plan/reader.ts";
 import { currentPlanSettings, personToday } from "../plan/weeks.ts";
+import { discardOpenContainer } from "../queries/prep/discard-open-container.ts";
+import { freezeFridgeContainer } from "../queries/prep/freeze-fridge-container.ts";
 import { linkContainer } from "../queries/prep/link-container.ts";
 import { listBatchContainers } from "../queries/prep/list-batch-containers.ts";
 import { markContainerEaten } from "../queries/prep/mark-container-eaten.ts";
@@ -172,6 +174,76 @@ export function releaseContainer(
     { user_id: userId, id: container.planned_item_id },
   );
   unlinkItemContainer(scope, userId, container.planned_item_id);
+}
+
+/** The person's own container; another person's id reads as missing. */
+export function ownedContainer(
+  scope: WriteScope,
+  userId: number,
+  containerId: number,
+) {
+  const [container] = selectContainer(scopeDatabase(scope), {
+    user_id: userId,
+    id: containerId,
+  });
+  if (!container) throw new OperationError(404, "container_not_found");
+  return container;
+}
+
+/** Skips the item a container still fills; the caller then clears the link in its own single update. */
+function skipLinkedItem(
+  scope: WriteScope,
+  userId: number,
+  container: Pick<Container, "planned_item_id">,
+  now: string,
+) {
+  if (container.planned_item_id === null) return;
+  skipPlannedItem(
+    scopeDatabase(scope),
+    { updated_at: now },
+    { user_id: userId, id: container.planned_item_id },
+  );
+}
+
+/** Fridge to freezer: releases the item and clears spoil-by. Bumps the container revision once. */
+export function freezeContainer(
+  scope: WriteScope,
+  userId: number,
+  containerId: number,
+  now: string,
+): void {
+  const container = ownedContainer(scope, userId, containerId);
+  if (container.state !== "fridge")
+    throw new OperationError(409, "container_not_in_fridge");
+  skipLinkedItem(scope, userId, container, now);
+  const changed = freezeFridgeContainer(scopeDatabase(scope), {
+    user_id: userId,
+    id: containerId,
+  });
+  if (changed.length !== 1) throw new Error("Container freeze returned no row");
+}
+
+/** Drops an uncooked, fridge or frozen container and releases its item. Bumps the revision once. */
+export function discardContainer(
+  scope: WriteScope,
+  userId: number,
+  containerId: number,
+  now: string,
+): void {
+  const container = ownedContainer(scope, userId, containerId);
+  if (
+    container.state !== "planned_prep" &&
+    container.state !== "fridge" &&
+    container.state !== "frozen"
+  )
+    throw new OperationError(409, "container_not_discardable");
+  skipLinkedItem(scope, userId, container, now);
+  const changed = discardOpenContainer(scopeDatabase(scope), {
+    user_id: userId,
+    id: containerId,
+  });
+  if (changed.length !== 1)
+    throw new Error("Container discard returned no row");
 }
 
 /** Eating a fridge container keeps its link as history. */

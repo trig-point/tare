@@ -24,6 +24,7 @@ import { planOrderOperations } from "../plan/order-operations.ts";
 import { readWeekContext } from "../plan/week-context.ts";
 import { planWeekOperations } from "../plan/week-operations.ts";
 import { planBatchOperation } from "../prep/batches.ts";
+import { containerOperations } from "../prep/container-operations.ts";
 import { profileOperations } from "../profile/operations.ts";
 import { questionOperations } from "../questions/operations.ts";
 import { recipeOperations } from "../recipes/operations.ts";
@@ -66,6 +67,7 @@ export const operations: Operation[] = [
   checkWeekOperation,
   readWeekContext,
   planBatchOperation,
+  ...containerOperations,
   ...pantryOperations,
   ...groceryOperations,
   ...groceryOrderOperations,
