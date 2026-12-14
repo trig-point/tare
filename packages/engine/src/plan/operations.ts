@@ -385,11 +385,9 @@ export const planOperations = [
             day,
             day_type_id: row.id,
           });
-          const revision = advanceWeekRevision(
-            context.database,
-            person.id,
-            day,
-          );
+          const revision =
+            advanceWeekRevision(context.database, person.id, day, now)
+              ?.revision ?? null;
           // The agent replans a changed day, so items left under the old template would only hide.
           if (revision !== null && day > personToday(person, now))
             skipPlannedItemsOffTemplate(

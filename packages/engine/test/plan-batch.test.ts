@@ -6,6 +6,12 @@ import { test } from "./support/hang-ceiling.ts";
 import { json } from "./support/pantry-fake.ts";
 import { planDay } from "./support/plan-day.ts";
 import { twoUsers } from "./support/two-users.ts";
+import {
+  assertReturnedToDraft,
+  questionRow,
+  seedSubmitted,
+  weekRow,
+} from "./support/week-approval.ts";
 
 type Setup = Awaited<ReturnType<typeof twoUsers>>;
 type Person = Setup["admin"];
@@ -427,4 +433,16 @@ test("an unset ceiling reads the target when it is ready and refuses when it is 
     await batch({ week_revision: 2 }),
     refused(409, "plan_limits_unavailable"),
   );
+});
+
+test("a batch returns a submitted week to draft, and a replay leaves it submitted", async (context) => {
+  const { admin, database, batch } = await setup(context);
+  const mutation_id = crypto.randomUUID();
+  const first = seedSubmitted(database, admin.user.id, "2026-01-04");
+  assert.equal((await batch({ mutation_id, week_revision: 1 })).status, 201);
+  await assertReturnedToDraft(database, admin, first);
+  const second = seedSubmitted(database, admin.user.id, "2026-01-04");
+  assert.equal((await batch({ mutation_id, week_revision: 1 })).status, 200);
+  assert.equal(weekRow(database, second.weekId).state, "submitted");
+  assert.equal(questionRow(database, second.questionId).status, "open");
 });

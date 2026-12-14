@@ -207,7 +207,8 @@ export function planSlot(
       if (current) throw new OperationError(409, "stale_revision");
       throw new Error("Planned item insert returned no row");
     }
-    const revision = advanceWeekRevision(database, person.id, day);
+    const revision =
+      advanceWeekRevision(database, person.id, day, instant)?.revision ?? null;
     return {
       status: current ? 200 : 201,
       body: { item: itemView(database, row), ...caveat(revision) },

@@ -96,10 +96,11 @@ function nextRevision(
   database: Parameters<typeof advanceWeekRevision>[0],
   userId: number,
   day: string,
+  now: Date,
 ) {
-  const next = advanceWeekRevision(database, userId, day);
+  const next = advanceWeekRevision(database, userId, day, now);
   if (next === null) throw new Error("Week is missing");
-  return next;
+  return next.revision;
 }
 
 export const planOrderOperations = [
@@ -193,7 +194,7 @@ export const planOrderOperations = [
           person.id,
           week.id,
           row.id,
-          nextRevision(context.database, person.id, input.day),
+          nextRevision(context.database, person.id, input.day, now),
         );
       });
       return { status: 201, body };
@@ -274,7 +275,7 @@ export const planOrderOperations = [
           person.id,
           week.id,
           found.id,
-          nextRevision(context.database, person.id, found.day),
+          nextRevision(context.database, person.id, found.day, now),
         );
       });
       return { status: 200, body };
@@ -311,7 +312,7 @@ export const planOrderOperations = [
           person.id,
           week.id,
           found.id,
-          nextRevision(context.database, person.id, found.day),
+          nextRevision(context.database, person.id, found.day, now),
         );
       });
       return { status: 200, body };

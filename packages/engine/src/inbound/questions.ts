@@ -3,6 +3,7 @@ import type { Config } from "../config.ts";
 import { scopeDatabase } from "../db.ts";
 import { mealNutritionKinds } from "../meal-nutrition/index.ts";
 import { OperationError } from "../operations/registry.ts";
+import { weekQuestionKinds } from "../plan/approval.ts";
 import { releaseHeldEmail } from "../queries/release-held-email.ts";
 import { selectPerson } from "../queries/select-person.ts";
 import { selectReconcileEmail } from "../queries/select-reconcile-email.ts";
@@ -66,6 +67,7 @@ export function createOrderQuestionKinds({
     ["entry_nutrition", entryNutritionKind(clock)],
     ...scaleQuestionKinds(clock),
     ...recipeQuestionKinds(clock),
+    ...weekQuestionKinds(clock),
     ...kinds.map(([name, answer]): [string, QuestionKind] => [
       name,
       {
