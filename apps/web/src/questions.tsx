@@ -11,6 +11,8 @@ import {
   type LabelValues,
   labelAnswer,
   lateTargetIsNew,
+  lunchHint,
+  lunchNotice,
   type Question,
   questionDetails,
   questionsKey,
@@ -63,6 +65,7 @@ const kindLabels: Record<string, string> = {
   recipe_draft: "Recipe draft",
   approve_week: "Week plan",
   recipe_joined: "New recipe",
+  order_lunch_today: "Lunch order",
 };
 const kindLabel = (question: Question) =>
   kindLabels[question.kind] ?? "Question";
@@ -83,6 +86,8 @@ export function QuestionList({
   const openSheet = (start: number) =>
     setSheet((current) => ({ open: true, start, round: current.round + 1 }));
   const closeSheet = () => setSheet((current) => ({ ...current, open: false }));
+  // Kept here because a closed question leaves the deck before its notice can show.
+  const [notice, setNotice] = useState<string | null>(null);
   const autoOpened = useRef(false);
   const first = questions?.[0];
   useEffect(() => {
@@ -111,6 +116,11 @@ export function QuestionList({
         </p>
       </div>
       {failed && <p role="alert">Couldn’t load questions</p>}
+      {notice && (
+        <p className="questions-note" aria-live="polite">
+          {notice}
+        </p>
+      )}
       {questions && questions.length > 0 && (
         <>
           <Button
@@ -174,6 +184,7 @@ export function QuestionList({
               questions={questions}
               online={online}
               start={sheet.start}
+              onNotice={setNotice}
               onClose={closeSheet}
             />
           )}
@@ -213,12 +224,14 @@ export function QuestionDeck({
   questions,
   online,
   start,
+  onNotice,
   onClose,
 }: {
   person: number;
   questions: Question[];
   online: boolean;
   start: number;
+  onNotice?: (notice: string) => void;
   onClose: () => void;
 }) {
   const ids = questions.map(({ id }) => id);
@@ -282,6 +295,7 @@ export function QuestionDeck({
           question={question}
           online={online}
           onAnswered={answeredIn(pass.current, position)}
+          onNotice={onNotice}
         />
       </article>
       <div className="question-footer">
@@ -297,7 +311,12 @@ export function QuestionDeck({
   );
 }
 
-function useAnswer(person: number, question: Question, onAnswered: () => void) {
+function useAnswer(
+  person: number,
+  question: Question,
+  onAnswered: () => void,
+  onNotice?: (notice: string) => void,
+) {
   const client = useQueryClient();
   return useMutation({
     mutationFn: (answer: unknown) => answerQuestion(question.id, answer),
@@ -316,6 +335,8 @@ function useAnswer(person: number, question: Question, onAnswered: () => void) {
     },
     // Someone else may have answered, or the save landed and its reply was lost.
     onError: (error) => {
+      const notice = lunchNotice(question, error);
+      if (notice) onNotice?.(notice);
       if (!(error instanceof ApiError && error.status === 400))
         void refreshAnswered(
           client,
@@ -333,13 +354,15 @@ function QuestionForm({
   question,
   online,
   onAnswered,
+  onNotice,
 }: {
   person: number;
   question: Question;
   online: boolean;
   onAnswered: () => void;
+  onNotice?: (notice: string) => void;
 }) {
-  const answer = useAnswer(person, question, onAnswered);
+  const answer = useAnswer(person, question, onAnswered, onNotice);
   const disabled = !online || answer.isPending;
   return (
     <>
@@ -398,6 +421,20 @@ function QuestionForm({
             answer={answer}
           />
         </>
+      ) : question.kind === "order_lunch_today" ? (
+        <>
+          {lunchHint(question) && (
+            <p className="question-hint">{lunchHint(question)}</p>
+          )}
+          <Choices
+            disabled={disabled}
+            choices={[
+              ["Yes", { action: "yes" }],
+              ["No", { action: "no" }],
+            ]}
+            answer={answer}
+          />
+        </>
       ) : advisory(question) ? (
         <Choices
           disabled={disabled}
@@ -408,7 +445,7 @@ function QuestionForm({
         <p className="question-hint">Answer this one with your agent.</p>
       )}
       {!online && <p className="question-hint">Answers need a connection.</p>}
-      {answer.isError && (
+      {answer.isError && !lunchNotice(question, answer.error) && (
         <p role="alert">
           {answer.error instanceof ApiError &&
           answer.error.code === "scale_day_unknown"
