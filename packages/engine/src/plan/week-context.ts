@@ -1,0 +1,252 @@
+import type { Database } from "better-sqlite3";
+import { z as zod } from "zod";
+import {
+  defineOperation,
+  type Operation,
+  type OperationContext,
+  OperationError,
+  operationPerson,
+} from "../operations/registry.ts";
+import { orderOperations } from "../orders/operations.ts";
+import { shoppingContext } from "../pantry/shopping.ts";
+import { pantrySuggestionContext } from "../pantry/suggestions.ts";
+import { listWeekBatches } from "../queries/prep/list-week-batches.ts";
+import { listWeekContainers } from "../queries/prep/list-week-containers.ts";
+import { recipeOperations } from "../recipes/operations.ts";
+import { listRestaurantPicks } from "../restaurant-items/picks.ts";
+import { readDayPlan } from "./operations.ts";
+import { planOrderOperations } from "./order-operations.ts";
+import { planSchema } from "./schema.ts";
+import { planWeekOperations } from "./week-operations.ts";
+import { personToday } from "./weeks.ts";
+
+const pickCount = 10;
+
+function named(operations: Operation[], name: string) {
+  const found = operations.find((operation) => operation.name === name);
+  if (!found) throw new Error(`Operation ${name} is missing`);
+  return found;
+}
+const readSettings = named(planWeekOperations, "read_plan_settings");
+const readWeek = named(planWeekOperations, "read_plan_week");
+const readIntents = named(planOrderOperations, "read_order_intents");
+const listRecipes = named(recipeOperations, "list_recipes");
+const listMeals = named(orderOperations, "list_meals_on_hand");
+
+/** One field of an operation's output object, so the context reuses the schema each read already answers with. */
+function field(operation: Operation, key: string): zod.ZodType {
+  const shape = (operation.output as zod.ZodObject).shape as Record<
+    string,
+    zod.ZodType | undefined
+  >;
+  const found = shape[key];
+  if (!found) throw new Error(`${operation.name} has no ${key}`);
+  return found;
+}
+async function run<Body>(
+  operation: Operation,
+  input: object,
+  context: OperationContext,
+) {
+  const result = await operation.handler(operation.input.parse(input), context);
+  return result.body as Body;
+}
+
+const available = <Data extends zod.ZodType>(data: Data) =>
+  zod.union([
+    zod.strictObject({ status: zod.literal("available"), data }),
+    zod.strictObject({
+      status: zod.literal("unavailable"),
+      reason: zod.string(),
+    }),
+  ]);
+const ready = <Data>(data: Data) => ({ status: "available" as const, data });
+const unavailable = (reason: string) => ({
+  status: "unavailable" as const,
+  reason,
+});
+/** A part that cannot be read for this person says why; any other failure is a real error. */
+function unavailableFrom(caught: unknown) {
+  if (
+    caught instanceof OperationError &&
+    (caught.code === "forbidden" || caught.code.startsWith("pantry_"))
+  )
+    return unavailable(caught.code);
+  throw caught;
+}
+
+const identifier = zod.number().int().positive();
+const batchSchema = zod.strictObject({
+  id: identifier,
+  recipe_id: identifier,
+  recipe_name: zod.string(),
+  slot: zod.string(),
+  prep_day: zod.iso.date(),
+  scale: zod.number().positive(),
+  food_id: identifier,
+  per_container: zod.strictObject({
+    kcal: zod.number().nullable(),
+    protein_g: zod.number().nullable(),
+    carbs_g: zod.number().nullable(),
+    fat_g: zod.number().nullable(),
+    fiber_g: zod.number().nullable(),
+  }),
+  containers: zod.array(
+    zod.strictObject({
+      id: identifier,
+      number: identifier,
+      state: zod.enum([
+        "planned_prep",
+        "fridge",
+        "frozen",
+        "eaten",
+        "discarded",
+      ]),
+      revision: identifier,
+    }),
+  ),
+});
+
+function weekBatches(database: Database, userId: number, weekStart: string) {
+  const key = { user_id: userId, week_start: weekStart };
+  const containers = listWeekContainers(database, key);
+  return listWeekBatches(database, key).map((batch) => ({
+    id: batch.id,
+    recipe_id: batch.recipe_id,
+    recipe_name: batch.recipe_name,
+    slot: batch.slot,
+    prep_day: batch.prep_day,
+    scale: batch.scale,
+    food_id: batch.food_id,
+    per_container: {
+      kcal: batch.kcal,
+      protein_g: batch.protein_g,
+      carbs_g: batch.carbs_g,
+      fat_g: batch.fat_g,
+      fiber_g: batch.fiber_g,
+    },
+    containers: containers
+      .filter((container) => container.batch_id === batch.id)
+      .map(({ batch_id: _batch, ...container }) => container),
+  }));
+}
+
+async function pantryPart(context: OperationContext) {
+  try {
+    const body = await run<{ state: string }>(
+      pantrySuggestionContext,
+      {},
+      context,
+    );
+    return body.state === "ready" ? ready(body) : unavailable(body.state);
+  } catch (caught) {
+    return unavailableFrom(caught);
+  }
+}
+
+async function shoppingPart(context: OperationContext, userId: number) {
+  try {
+    if (!context.shopping)
+      throw new OperationError(
+        503,
+        context.config.grocy ? "pantry_unavailable" : "pantry_disabled",
+      );
+    const result = await context.shopping.readContext(userId);
+    return result.state === "ready"
+      ? ready({ stock_as_of: result.stock_as_of, items: result.items })
+      : unavailable(result.reason);
+  } catch (caught) {
+    return unavailableFrom(caught);
+  }
+}
+
+async function restaurantPart(context: OperationContext) {
+  const body = await run<{ catalog_empty: boolean; picks: unknown[] }>(
+    listRestaurantPicks,
+    { limit: pickCount },
+    context,
+  );
+  return body.catalog_empty
+    ? unavailable("no_restaurant_items")
+    : ready(body.picks);
+}
+
+export const readWeekContext = defineOperation({
+  name: "read_week_context",
+  description:
+    "Everything needed to build or repair a plan week in one read: plan settings, limits and payers; the week with its state, revision and change note; each day's day type, slots with shares and budgets (days before today read null); rotation recipes with per-container nutrition; the week's batches and containers; order intents; meals on hand; the pantry suggestion context; Grocy's shopping list with products below their minimum (item id is null for those; nothing is added to Grocy); and a short restaurant picks list. Pantry, shopping and restaurant parts say unavailable with a reason instead of reading empty. Without a week start it reads next week when it exists, otherwise the week containing today.",
+  method: "GET",
+  path: "/api/plan/week-context/:week_start?",
+  modes: ["access", "fallback"],
+  callerClass: "browser_and_agent",
+  admin: false,
+  input: zod.strictObject({ week_start: zod.iso.date().optional() }),
+  output: zod.strictObject({
+    today: zod.iso.date(),
+    settings: field(readSettings, "settings"),
+    limits: field(readSettings, "limits"),
+    payers: field(readSettings, "payers"),
+    week: field(readWeek, "week"),
+    day_plans: zod.array(
+      zod.strictObject({
+        day: zod.iso.date(),
+        plan: planSchema.nullable(),
+      }),
+    ),
+    recipes: field(listRecipes, "recipes"),
+    batches: zod.array(batchSchema),
+    order_intents: field(readIntents, "intents"),
+    meals_on_hand: field(listMeals, "meals"),
+    pantry: available(pantrySuggestionContext.output),
+    shopping: available(shoppingContext),
+    restaurant_picks: available(field(listRestaurantPicks, "picks")),
+  }),
+  async handler(input, context) {
+    const person = operationPerson(context);
+    const now = context.clock.now();
+    const today = personToday(person, now);
+    const settings = await run<Record<string, unknown>>(
+      readSettings,
+      {},
+      context,
+    );
+    const { week } = await run<{
+      week: { start_day: string; days: { day: string }[] } | null;
+    }>(readWeek, { week_start: input.week_start }, context);
+    const intents = week
+      ? await run<{ intents: unknown[] }>(
+          readIntents,
+          { week_start: week.start_day },
+          context,
+        )
+      : { intents: [] };
+    return {
+      status: 200,
+      body: {
+        today,
+        settings: settings.settings,
+        limits: settings.limits,
+        payers: settings.payers,
+        week,
+        day_plans: (week?.days ?? []).map(({ day }) => ({
+          day,
+          plan:
+            day < today
+              ? null
+              : readDayPlan(context.database, person, now, context.config, day),
+        })),
+        recipes: (await run<{ recipes: unknown[] }>(listRecipes, {}, context))
+          .recipes,
+        batches: week
+          ? weekBatches(context.database, person.id, week.start_day)
+          : [],
+        order_intents: intents.intents,
+        meals_on_hand: (await run<{ meals: unknown[] }>(listMeals, {}, context))
+          .meals,
+        pantry: await pantryPart(context),
+        shopping: await shoppingPart(context, person.id),
+        restaurant_picks: await restaurantPart(context),
+      },
+    };
+  },
+});

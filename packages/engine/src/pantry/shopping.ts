@@ -8,7 +8,9 @@ import {
   OperationError,
   operationPerson,
 } from "../operations/registry.ts";
+import { listProducts } from "../queries/pantry/list-products.ts";
 import { readConnection } from "../queries/pantry/read-connection.ts";
+import { pantryProduct } from "./service.ts";
 
 const identifier = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const store = z.strictObject({ id: identifier, name: z.string() });
@@ -55,11 +57,30 @@ export const shoppingList = z
     ),
   })
   .refine((result) => (result.state === "unavailable") === !!result.error);
+export const shoppingContext = z.strictObject({
+  stock_as_of: z.string(),
+  items: z.array(
+    z.strictObject({
+      id: identifier.nullable(),
+      product_id: identifier.nullable(),
+      name: z.string(),
+      amount: z.number(),
+      unit: z.string().nullable(),
+      done: z.boolean(),
+      store: store.nullable(),
+      below_minimum: z.boolean(),
+    }),
+  ),
+});
+export type ShoppingContextRead =
+  | ({ state: "ready" } & z.infer<typeof shoppingContext>)
+  | { state: "unavailable"; reason: string };
 type Client = Pick<
   ReturnType<typeof createGroceryClient>,
   | "requireSupportedVersion"
   | "shoppingProduct"
   | "shoppingProducts"
+  | "shoppingStockProducts"
   | "units"
   | "shoppingLocations"
   | "shoppingLocationNamed"
@@ -112,7 +133,7 @@ export function createShoppingService({
     if (!config || ownerId === null)
       throw new OperationError(503, "pantry_disabled");
     if (userId !== ownerId) throw new OperationError(403, "forbidden");
-    // Both operations write to Grocy, which may be a replacement awaiting reset.
+    // Every operation here talks to Grocy, which may be a replacement awaiting reset.
     const row = readConnection(database);
     if (!row || row.reset_required || row.user_id !== ownerId)
       throw new OperationError(503, "pantry_reset_required");
@@ -254,7 +275,102 @@ export function createShoppingService({
       });
     }
   }
-  return { save, refresh };
+
+  /** Grocy's list plus products below their minimum by the last stock snapshot; never writes Grocy. */
+  async function readContext(userId: number): Promise<ShoppingContextRead> {
+    authorize(userId);
+    const connection = readConnection(database);
+    if (!connection?.last_success_at)
+      return { state: "unavailable", reason: "never_refreshed" };
+    try {
+      await value(client.requireSupportedVersion(owner));
+      const [listed, products, units, stores] = await Promise.all([
+        value(client.shoppingList(owner)),
+        value(client.shoppingStockProducts(owner)),
+        value(client.units(owner)),
+        value(client.shoppingLocations(owner)),
+      ]);
+      const stock = new Map(
+        listProducts(database, {
+          user_id: userId,
+          generation: connection.generation,
+        }).map((row) => {
+          const product = pantryProduct.parse(JSON.parse(row.product));
+          return [product.product_id, product] as const;
+        }),
+      );
+      const productById = new Map(products.map((row) => [row.id, row]));
+      const unitById = new Map(units.map((row) => [row.id, row]));
+      const storeById = new Map(stores.map((row) => [row.id, row]));
+      const plural = (
+        unit: { name: string; name_plural: string | null },
+        amount: number,
+      ) => (amount === 1 || !unit.name_plural ? unit.name : unit.name_plural);
+      const items: z.infer<typeof shoppingContext>["items"] = listed.map(
+        (item) => {
+          const product =
+            item.product_id === null ? null : productById.get(item.product_id);
+          if (product === undefined)
+            throw new GrocyFailed({
+              status: "failed",
+              reason: "invalid_response",
+            });
+          const unit =
+            item.qu_id === null ? undefined : unitById.get(item.qu_id);
+          return {
+            id: item.id,
+            product_id: item.product_id,
+            name: product?.name ?? item.note ?? "",
+            amount: item.amount,
+            unit: unit ? plural(unit, item.amount) : null,
+            done: item.done === 1,
+            store: storeById.get(product?.shopping_location_id ?? 0) ?? null,
+            below_minimum: false,
+          };
+        },
+      );
+      const onList = new Set(listed.map((item) => item.product_id));
+      for (const product of products) {
+        // A deactivated product is not in the stock snapshot, so it would always read as missing.
+        if (product.active !== 1 || product.min_stock_amount <= 0) continue;
+        if (onList.has(product.id)) continue;
+        const unit = unitById.get(product.qu_id_stock);
+        if (!unit)
+          throw new GrocyFailed({
+            status: "failed",
+            reason: "invalid_response",
+          });
+        // Stock counted in another unit than the product's current one is not comparable.
+        const snapshot = stock.get(product.id);
+        const have = snapshot?.stock_unit.id === unit.id ? snapshot.amount : 0;
+        const missing =
+          Math.round((product.min_stock_amount - have) * 1000) / 1000;
+        if (missing <= 0) continue;
+        items.push({
+          id: null,
+          product_id: product.id,
+          name: product.name,
+          amount: missing,
+          unit: plural(unit, missing),
+          done: false,
+          store: storeById.get(product.shopping_location_id ?? 0) ?? null,
+          below_minimum: true,
+        });
+      }
+      items.sort((left, right) => left.name.localeCompare(right.name));
+      return {
+        state: "ready",
+        ...shoppingContext.parse({
+          stock_as_of: connection.last_success_at,
+          items,
+        }),
+      };
+    } catch (caught) {
+      if (!(caught instanceof GrocyFailed)) throw caught;
+      return { state: "unavailable", reason: caught.detail.reason };
+    }
+  }
+  return { save, refresh, readContext };
 }
 
 const service = (context: {
