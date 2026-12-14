@@ -112,7 +112,9 @@ export function mountMcp(app: Hono<AuthEnv>, deps: OperationDependencies) {
                 operation.name,
               );
             const issues =
-              error instanceof OperationError && code === "food_is_regular_meal"
+              error instanceof OperationError &&
+              (code === "food_is_regular_meal" ||
+                code === "container_not_prepped")
                 ? error.issues
                 : undefined;
             const part =

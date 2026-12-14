@@ -103,6 +103,7 @@ const batchSchema = zod.strictObject({
         "discarded",
       ]),
       revision: identifier,
+      planned_item_id: identifier.nullable(),
     }),
   ),
 });

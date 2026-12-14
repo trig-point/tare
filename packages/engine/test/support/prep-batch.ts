@@ -135,3 +135,78 @@ export async function setup(
     revision,
   };
 }
+
+/** Puts a container in the fridge by SQL. Pre-4.2: mark_batch_prepped replaces this. */
+export function seedFridge(
+  database: Setup["database"],
+  containerId: number,
+  spoilBy: string,
+) {
+  database
+    .prepare(
+      "UPDATE prep_containers SET state = 'fridge', spoil_by = ? WHERE id = ?",
+    )
+    .run(spoilBy, containerId);
+}
+
+/** A batch with one food and plain containers, seeded by SQL where the plan flow cannot reach. */
+export function seedBatch(
+  database: Setup["database"],
+  userId: number,
+  options: { name?: string; containers?: number; state?: string } = {},
+) {
+  const {
+    name = "Example seeded",
+    containers = 1,
+    state = "planned_prep",
+  } = options;
+  const stamp = "2026-01-01T00:00:00.000Z";
+  const id = (sql: string, ...values: unknown[]) =>
+    Number(database.prepare(sql).run(...values).lastInsertRowid);
+  const foodId = id(
+    "INSERT INTO foods (user_id, name, kcal, provenance) VALUES (?, ?, 600, 'estimated')",
+    userId,
+    `${name} batch`,
+  );
+  database
+    .prepare(
+      "INSERT OR IGNORE INTO plan_weeks (user_id, start_day, created_at) VALUES (?, '2026-01-04', ?)",
+    )
+    .run(userId, stamp);
+  const weekId = database
+    .prepare(
+      "SELECT id FROM plan_weeks WHERE user_id = ? AND start_day = '2026-01-04'",
+    )
+    .pluck()
+    .get(userId);
+  const recipeId = id(
+    "INSERT INTO recipes (user_id, name, slot, containers, created_at, updated_at) VALUES (?, ?, 'Lunch', ?, ?, ?)",
+    userId,
+    name,
+    containers,
+    stamp,
+    stamp,
+  );
+  const batchId = id(
+    "INSERT INTO prep_batches (user_id, week_id, recipe_id, recipe_revision, recipe_name, slot, scale, containers, food_id, prep_day, week_revision, mutation_id, request_hash, created_at) VALUES (?, ?, ?, 1, ?, 'Lunch', 1, ?, ?, '2026-01-04', 1, ?, ?, ?)",
+    userId,
+    weekId,
+    recipeId,
+    name,
+    containers,
+    foodId,
+    crypto.randomUUID(),
+    "d".repeat(64),
+    stamp,
+  );
+  const containerIds = Array.from({ length: containers }, (_, index) =>
+    id(
+      "INSERT INTO prep_containers (user_id, batch_id, number, state) VALUES (?, ?, ?, ?)",
+      userId,
+      batchId,
+      index + 1,
+      state,
+    ),
+  );
+  return { foodId, batchId, containerIds };
+}
