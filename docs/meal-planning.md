@@ -82,7 +82,7 @@ A new recipe starts as a draft, and a revision of an approved recipe returns it 
 
 `plan_batch` accepts only approved recipes (`recipe_not_approved`).
 
-Once the last five drafts (`graduation_count`) have each been approved unchanged on their first question, a new recipe skips the draft. It saves as `approved` and raises `recipe_joined`, "Chicken and rice joined your rotation. Keep it?". Keep leaves it approved. Drop marks it `dropped`; batches already made from it stay. Any Change answer resets the count. An Approve counts only on a recipe's first answered question; a later revision, a recipe that joined, and a superseded question do not count. Restoring a dropped draft raises a new Approve question. Restoring a recipe that joined the rotation raises a new Keep or Drop notice unless the person had kept it.
+Once the last five drafts (`graduation_count`) have each been approved unchanged on their first question, a new recipe skips the draft. It saves as `approved` and raises `recipe_joined`, "Chicken and rice joined your rotation. Keep it?". Keep leaves it approved. Drop marks it `dropped`; batches already made from it stay. Any Change answer resets the count. An Approve counts only on a recipe's first answered question; a recipe that joined and a superseded question do not count. Restoring a dropped draft raises a new Approve question.
 
 Only the person can answer these questions. An agent token gets `person_only`.
 
@@ -135,7 +135,7 @@ A payer is a named entry in the plan settings, saved with `save_plan_settings`:
 | `delivery` | `work` or `home`. Tare stores labels, never addresses or card details |
 | `channels` | `groceries`, `lunch` or both |
 
-The `payers` list replaces the saved list. A payer used by a lunch day or a live order intent from today onward cannot be removed or changed so it no longer fits (`payer_in_use`). A daily amount cannot sit below the estimates of a day's order intents (`day_budget_exceeded`).
+The `payers` list replaces the saved list. A payer used by a lunch day or a live order intent from today onward cannot be removed or changed so it no longer fits (`payer_in_use`).
 
 Each weekday records a budget use with `set_plan_day`:
 
