@@ -95,7 +95,7 @@ test("Frozen on a container that left the fridge is superseded", async (context)
   assert.ok(notice);
   users.database
     .prepare(
-      "UPDATE prep_containers SET state = 'frozen', spoil_by = NULL WHERE id = ?",
+      "UPDATE prep_containers SET state = 'frozen', spoil_by = NULL, planned_item_id = NULL WHERE id = ?",
     )
     .run(lunch.containerId);
 

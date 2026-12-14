@@ -235,6 +235,7 @@ async function startEngine(scaleUsers: Map<string, number> | null) {
       database: connection.database,
       clock,
       config,
+      questionKinds,
       homeAssistant,
     }),
   );
