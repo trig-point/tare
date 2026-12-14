@@ -214,7 +214,7 @@ function sweepSetup(users: Setup, now = afterLunch) {
     swap,
     editTime,
     credited,
-    run: () => job.run({ signal: new AbortController().signal }),
+    run: (signal = new AbortController().signal) => job.run({ signal }),
     at: (value: string) => {
       current = new Date(value);
     },
@@ -351,6 +351,24 @@ test("a person's intake never releases another person's container", async (conte
   assert.equal(await sweep.run(), code(1));
   assert.deepEqual(sweep.outcome(own), sweep.released());
   assert.deepEqual(sweep.outcome(theirs), sweep.kept(theirs));
+});
+
+test("an abort after one container changed still refreshes Home Assistant once", async (context) => {
+  const users = await setup(context);
+  const sweep = sweepSetup(users);
+  for (const day of ["2026-01-05", "2026-01-06"])
+    sweep.log(sweep.plant(users.admin, { day }), { foodId: sweep.soup });
+  const controller = new AbortController();
+  users.database.function("abort_run", () => {
+    controller.abort();
+    return 1;
+  });
+  users.database.exec(
+    "CREATE TRIGGER abort_after_change AFTER UPDATE ON prep_containers BEGIN SELECT abort_run(); END",
+  );
+
+  await assert.rejects(sweep.run(controller.signal), { name: "AbortError" });
+  assert.equal(sweep.refreshes(), 1);
 });
 
 test("a container that fails is not judged, the rest still run, and the job fails after the loop", async (context) => {
