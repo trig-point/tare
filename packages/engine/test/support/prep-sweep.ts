@@ -1,4 +1,5 @@
 import { loadConfig } from "../../src/config.ts";
+import { createOrderQuestionKinds } from "../../src/inbound/questions.ts";
 import {
   createContainerSweepJob,
   sweepContainers,
@@ -33,12 +34,23 @@ export function sweepSetup(users: Setup, now = afterLunch) {
   let current = new Date(now);
   let refreshes = 0;
   let counter = 0;
+  const clock = { now: () => current };
+  const questionKinds = createOrderQuestionKinds({ clock });
   const query = (sql: string) => database.prepare(sql);
-  const soup = Number(
-    query(
-      "INSERT INTO foods (user_id, name, kcal, protein_g, provenance) VALUES (?, 'Example soup', 100, 0, 'estimated')",
-    ).run(users.admin.user.id).lastInsertRowid,
-  );
+  const soups = new Map<number, number>();
+  /** Plain food owned by the given person, made on first use. */
+  const soupOf = (owner: Owner) => {
+    const existing = soups.get(owner.user.id);
+    if (existing !== undefined) return existing;
+    const created = Number(
+      query(
+        "INSERT INTO foods (user_id, name, kcal, protein_g, provenance) VALUES (?, 'Example soup', 100, 0, 'estimated')",
+      ).run(owner.user.id).lastInsertRowid,
+    );
+    soups.set(owner.user.id, created);
+    return created;
+  };
+  const soup = soupOf(users.admin);
   const templateOf = (owner: Owner) =>
     query("SELECT id FROM day_templates WHERE user_id = ? ORDER BY id")
       .pluck()
@@ -135,7 +147,7 @@ export function sweepSetup(users: Setup, now = afterLunch) {
         templateOf(owner),
         position,
         options.meal ?? null,
-        options.meal === undefined ? soup : null,
+        options.meal === undefined ? soupOf(owner) : null,
         options.meal === undefined ? 1 : null,
         options.skipped ? "skipped" : "planned",
         stamp,
@@ -305,17 +317,31 @@ export function sweepSetup(users: Setup, now = afterLunch) {
       person,
       current,
       loadConfig({ DATABASE_URL: ":memory:" }),
+      questionKinds,
       new AbortController().signal,
     );
   };
+  /** The person's freeze notices, oldest first. */
+  const notices = (owner: Owner) =>
+    query(
+      "SELECT id, status, subject_ref, prompt FROM questions WHERE user_id = ? AND kind = 'freeze_container' ORDER BY id",
+    ).all(owner.user.id) as {
+      id: number;
+      status: string;
+      subject_ref: string;
+      prompt: string;
+    }[];
   const job = createContainerSweepJob({
     database,
-    clock: { now: () => current },
+    clock,
+    questionKinds,
     config: loadConfig({ DATABASE_URL: ":memory:" }),
     homeAssistant: { refreshAll: () => void refreshes++ },
   });
   return {
     soup,
+    soupOf,
+    notices,
     plant,
     templateOf,
     dinners,
