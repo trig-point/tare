@@ -106,15 +106,16 @@ test("a batch queues a request per bound input, records a reason for the unbound
   ]);
   const outcomes = record(owner, batch);
   assert.deepEqual(
-    outcomes.map(({ request_id, reason, state }) => [
+    outcomes.map(({ position, request_id, reason, state }) => [
+      position,
       request_id !== null,
       reason,
       state,
     ]),
     [
-      [true, null, "pending"],
-      [true, null, "pending"],
-      [false, "no_binding", null],
+      [0, true, null, "pending"],
+      [1, true, null, "pending"],
+      [2, false, "no_binding", null],
     ],
   );
   const requests = () =>
@@ -133,6 +134,7 @@ test("a batch queues a request per bound input, records a reason for the unbound
     state: "pending",
   }));
   assert.deepEqual(requests(), expected);
+  assert.deepEqual(kicks, ["kick"]);
   assert.deepEqual(record(owner, batch, false), outcomes);
   assert.deepEqual(requests(), expected);
   assert.deepEqual(kicks, ["kick"]);
@@ -227,14 +229,14 @@ test("the tables refuse a request on another person's batch, two sources, and an
   );
 });
 
-test("a predecessor owner's view names the batch for a batch request and none for an intake request", (context) => {
+test("the reconcile view pairs each request with its batch or intake, for the owner and a predecessor owner", (context) => {
   const { database, owner, member, bind, batchOf, record, stock } =
     setup(context);
   const soup = owner.food("Synthetic soup");
   bind(soup);
   const batch = batchOf(owner, [{ food: soup, servings: 1 }]);
-  record(owner, batch);
-  writeTransaction(database, (scope) =>
+  const batchRequest = record(owner, batch)[0]?.request_id;
+  const intakeRequest = writeTransaction(database, (scope) =>
     insertIntake(
       scope,
       {
@@ -253,29 +255,46 @@ test("a predecessor owner's view names the batch for a batch request and none fo
       clock,
       stock,
     ),
-  );
-  const { unresolved } = createReconciliation({
-    database,
-    ownerId: member.id,
-    clock,
-    stopping: () => false,
-    refresh: () => {},
-    report: assert.fail,
-  }).list();
+  ).stock?.request_id;
+  const view = (ownerId: number) => {
+    const { unresolved } = createReconciliation({
+      database,
+      ownerId,
+      clock,
+      stopping: () => false,
+      refresh: () => {},
+      report: assert.fail,
+    }).list();
+    return (id: string | null | undefined) =>
+      unresolved.find(({ request_id }) => request_id === id);
+  };
+  const label = {
+    batch_id: batch.id,
+    recipe_name: "Synthetic lunch 0",
+    position: 0,
+    food_name: "Input 0",
+  };
+  const current = view(owner.id);
   assert.deepEqual(
-    unresolved.map(({ predecessor_owner }) => predecessor_owner),
-    [true, true],
-  );
-  const named = unresolved.filter(({ prep_batch }) => prep_batch !== null);
-  assert.deepEqual(
-    named.map(({ prep_batch }) => prep_batch),
+    [current(batchRequest), current(intakeRequest)].map((row) => [
+      row?.predecessor_owner,
+      row?.intake?.name ?? null,
+      row?.prep_batch,
+    ]),
     [
-      {
-        batch_id: batch.id,
-        recipe_name: "Synthetic lunch 0",
-        position: 0,
-        food_name: "Input 0",
-      },
+      [false, null, label],
+      [false, "Synthetic soup", null],
+    ],
+  );
+  const predecessor = view(member.id);
+  assert.deepEqual(
+    [predecessor(batchRequest), predecessor(intakeRequest)].map((row) => [
+      row?.predecessor_owner,
+      row?.prep_batch,
+    ]),
+    [
+      [true, label],
+      [true, null],
     ],
   );
 });
