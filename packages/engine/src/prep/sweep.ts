@@ -7,16 +7,12 @@ import type { readPlanLimits } from "../plan/weeks.ts";
 import { personToday } from "../plan/weeks.ts";
 import { listPeople } from "../queries/home-assistant/list-people.ts";
 import { markPlannedItem } from "../queries/mark-planned-item.ts";
-import { listOpenDayContainers } from "../queries/prep/list-open-day-containers.ts";
-import { listReservedEntries } from "../queries/prep/list-reserved-entries.ts";
 import { listSweepContainers } from "../queries/prep/list-sweep-containers.ts";
 import { markContainerEatenByEntry } from "../queries/prep/mark-container-eaten-by-entry.ts";
 import { selectContainer } from "../queries/prep/select-container.ts";
-import { selectEntryReceipt } from "../queries/prep/select-entry-receipt.ts";
-import { selectLedgerEntries } from "../queries/select-ledger-entries.ts";
 import { selectPlannedItem } from "../queries/select-planned-item.ts";
 import { selectTemplateSlots } from "../queries/select-template-slots.ts";
-import { attributeDay, type OpenItem } from "./attribution.ts";
+import { readDayAttribution } from "./attribution.ts";
 import { releaseContainer } from "./containers.ts";
 import { moveUnplaced } from "./moves.ts";
 
@@ -84,64 +80,7 @@ function judgeContainer(
     (slot !== undefined && slotEnded(slots, slot, item.day, stamp, person));
   if (!ended) return null;
 
-  const entries = selectLedgerEntries(database, {
-    user_id: person.id,
-    day: item.day,
-  });
-  const open: OpenItem[] = [];
-  for (const candidate of listOpenDayContainers(database, {
-    user_id: person.id,
-    day: item.day,
-  })) {
-    const { state, template_id, position } = candidate;
-    if (
-      (state === "planned_prep" || state === "fridge") &&
-      template_id !== null &&
-      position !== null
-    )
-      open.push({
-        containerId: candidate.id,
-        state,
-        foodId: candidate.batch_food_id,
-        itemId: candidate.item_id,
-        templateId: template_id,
-        position,
-      });
-  }
-  const templateSlots = new Map(
-    open.map(({ templateId }) => [
-      templateId,
-      selectTemplateSlots(database, {
-        user_id: person.id,
-        template_id: templateId,
-      }),
-    ]),
-  );
-  const attribution = attributeDay({
-    person,
-    entries,
-    receipted: new Set(
-      entries
-        .filter((entry) =>
-          selectEntryReceipt(database, {
-            user_id: person.id,
-            intake_entry_id: entry.id,
-            mutation_id: entry.client_id,
-          }),
-        )
-        .map((entry) => entry.id),
-    ),
-    open,
-    reserved: new Set(
-      listReservedEntries(database, {
-        user_id: person.id,
-        day: item.day,
-      }).flatMap((reservation) =>
-        reservation.client_id === null ? [] : [reservation.client_id],
-      ),
-    ),
-    slots: templateSlots,
-  });
+  const attribution = readDayAttribution(database, person, item.day);
   const verdict = attribution.containers.get(row.id);
   if (!verdict) return null;
 

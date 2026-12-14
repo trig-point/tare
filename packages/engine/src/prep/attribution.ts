@@ -1,7 +1,17 @@
+import type { Database } from "better-sqlite3";
 import type { Person } from "../auth/middleware.ts";
 import { entryRank } from "../plan/slots.ts";
-import type { SelectLedgerEntriesResult } from "../queries/select-ledger-entries.ts";
-import type { SelectTemplateSlotsResult } from "../queries/select-template-slots.ts";
+import { listOpenDayContainers } from "../queries/prep/list-open-day-containers.ts";
+import { listReservedEntries } from "../queries/prep/list-reserved-entries.ts";
+import { selectEntryReceipt } from "../queries/prep/select-entry-receipt.ts";
+import {
+  type SelectLedgerEntriesResult,
+  selectLedgerEntries,
+} from "../queries/select-ledger-entries.ts";
+import {
+  type SelectTemplateSlotsResult,
+  selectTemplateSlots,
+} from "../queries/select-template-slots.ts";
 
 type DayEntry = Pick<
   SelectLedgerEntriesResult,
@@ -109,4 +119,70 @@ export function attributeDay({
     });
   }
   return { containers };
+}
+
+/** Reads one day's entries, receipts, open containers and reserved entries, then attributes them. */
+export function readDayAttribution(
+  database: Database,
+  person: Pick<Person, "id" | "timezone" | "day_start_hour">,
+  day: string,
+): DayAttribution {
+  const entries = selectLedgerEntries(database, {
+    user_id: person.id,
+    day: day,
+  });
+  const open: OpenItem[] = [];
+  for (const candidate of listOpenDayContainers(database, {
+    user_id: person.id,
+    day: day,
+  })) {
+    const { state, template_id, position } = candidate;
+    if (
+      (state === "planned_prep" || state === "fridge") &&
+      template_id !== null &&
+      position !== null
+    )
+      open.push({
+        containerId: candidate.id,
+        state,
+        foodId: candidate.batch_food_id,
+        itemId: candidate.item_id,
+        templateId: template_id,
+        position,
+      });
+  }
+  const templateSlots = new Map(
+    open.map(({ templateId }) => [
+      templateId,
+      selectTemplateSlots(database, {
+        user_id: person.id,
+        template_id: templateId,
+      }),
+    ]),
+  );
+  return attributeDay({
+    person,
+    entries,
+    receipted: new Set(
+      entries
+        .filter((entry) =>
+          selectEntryReceipt(database, {
+            user_id: person.id,
+            intake_entry_id: entry.id,
+            mutation_id: entry.client_id,
+          }),
+        )
+        .map((entry) => entry.id),
+    ),
+    open,
+    reserved: new Set(
+      listReservedEntries(database, {
+        user_id: person.id,
+        day,
+      }).flatMap((reservation) =>
+        reservation.client_id === null ? [] : [reservation.client_id],
+      ),
+    ),
+    slots: templateSlots,
+  });
 }

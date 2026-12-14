@@ -8,7 +8,7 @@ import { OperationError } from "../operations/registry.ts";
 import { checkDay } from "../plan/check.ts";
 import { cancelIntent, isLiveState } from "../plan/order-lifecycle.ts";
 import { selectedTemplate } from "../plan/reader.ts";
-import { entryRank } from "../plan/slots.ts";
+import { slotEnded } from "../plan/slots.ts";
 import { currentPlanSettings, readPlanLimits } from "../plan/weeks.ts";
 import { selectLunchAnswer } from "../queries/plan-lunch/select-lunch-answer.ts";
 import { listDayLunchIntents } from "../queries/plan-orders/list-day-lunch-intents.ts";
@@ -18,8 +18,8 @@ import { listSweepContainers } from "../queries/prep/list-sweep-containers.ts";
 import { selectContainer } from "../queries/prep/select-container.ts";
 import { selectDayTypeChoice } from "../queries/prep/select-day-type-choice.ts";
 import { selectSlotLatestItem } from "../queries/prep/select-slot-latest-item.ts";
-import { selectLedgerEntries } from "../queries/select-ledger-entries.ts";
 import { selectTemplateSlots } from "../queries/select-template-slots.ts";
+import { readDayAttribution } from "./attribution.ts";
 import { linkIsLive, moveContainer } from "./containers.ts";
 import type { SweepResult } from "./sweep.ts";
 
@@ -51,13 +51,12 @@ const sameName = (left: string, right: string) =>
   left.trim().toLowerCase() === right.trim().toLowerCase();
 
 /**
- * A dead link whose own slot holds intake waits for the sweep's verdict, so a calendar refresh
- * that flips today's template after lunch was logged cannot take the credit from the old item.
+ * A dead link waits while its old slot is open and an own-food entry would credit it, so a
+ * calendar refresh that flips today's template after lunch was logged cannot take the credit.
  */
 function awaitsVerdict(
   database: Database,
-  person: Person,
-  today: string,
+  { person, now, today }: Base,
   row: Row,
 ): boolean {
   if (
@@ -75,9 +74,9 @@ function awaitsVerdict(
   );
   return (
     slot !== undefined &&
-    selectLedgerEntries(database, { user_id: person.id, day: today }).some(
-      (entry) => entryRank(slots, slot, entry, person) !== null,
-    )
+    !slotEnded(slots, slot, today, now.toISOString(), person) &&
+    readDayAttribution(database, person, today).containers.get(row.id)
+      ?.credit != null
   );
 }
 
@@ -96,7 +95,7 @@ function unplaced(
         row.spoil_by >= today &&
         (row.planned_item_id === null ||
           !linkIsLive(database, person, row.planned_item_id, today, now)) &&
-        !awaitsVerdict(database, person, today, row),
+        !awaitsVerdict(database, { person, now, today }, row),
     )
     .toSorted(
       (left, right) =>
@@ -268,7 +267,8 @@ export async function moveUnplaced(
   result: SweepResult,
 ): Promise<void> {
   const base = { person, now, today };
-  const waiting = unplaced(database, base, new Set());
+  const settled = new Set(result.failed);
+  const waiting = unplaced(database, base, settled);
   if (waiting.length === 0) return;
   if (calendarPending(database, base)) {
     result.deferred.push(...waiting.map(({ id }) => id));
@@ -292,7 +292,6 @@ export async function moveUnplaced(
       kcal_ceiling: limits.kcal_ceiling,
     },
   };
-  const settled = new Set<number>();
   for (let moved = true; moved; ) {
     moved = false;
     result.unfit.length = 0;
