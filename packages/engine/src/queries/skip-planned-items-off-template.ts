@@ -11,26 +11,34 @@ export type SkipPlannedItemsOffTemplateParams = {
 };
 
 export type SkipPlannedItemsOffTemplateResult = {
-  changes: number;
+  id: number;
+  state: string;
 };
 
 export function skipPlannedItemsOffTemplate(
   db: Database,
   data: SkipPlannedItemsOffTemplateData,
   params: SkipPlannedItemsOffTemplateParams,
-): SkipPlannedItemsOffTemplateResult {
+): SkipPlannedItemsOffTemplateResult[] {
   const sql = `
 	UPDATE planned_items SET state = 'skipped', revision = revision + 1, updated_at = ?
 	WHERE user_id = ? AND day = ? AND state = 'planned'
-	AND template_id IS NOT NULL AND template_id != ?;
+	AND template_id IS NOT NULL AND template_id != ?
+	RETURNING id, state;
 	
 	`;
-  return db
+  const rows = db
     .prepare(sql)
-    .run([
-      data.updated_at,
-      params.user_id,
-      params.day,
-      params.template_id,
-    ]) as SkipPlannedItemsOffTemplateResult;
+    .raw(true)
+    .all([data.updated_at, params.user_id, params.day, params.template_id]);
+
+  return rows.map((data) => mapArrayToSkipPlannedItemsOffTemplateResult(data));
+}
+
+function mapArrayToSkipPlannedItemsOffTemplateResult(data: any) {
+  const result: SkipPlannedItemsOffTemplateResult = {
+    id: data[0],
+    state: data[1],
+  };
+  return result;
 }

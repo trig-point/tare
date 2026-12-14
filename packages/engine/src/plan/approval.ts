@@ -35,12 +35,14 @@ function receipt(
   database: Database,
   userId: number,
   mutationId: string,
+  weekRef: string,
 ): WeekApproval | null {
   const approval = selectWeekApprovalByMutation(database, {
     user_id: userId,
     mutation_id: mutationId,
   })[0];
-  if (!approval) return null;
+  // A receipt belongs to the question's own week, never to another week that reused the id.
+  if (!approval || String(approval.week_id) !== weekRef) return null;
   return {
     id: approval.id,
     revision: approval.revision,
@@ -121,7 +123,12 @@ export function weekQuestionKinds(clock: {
       }
       if (approvePlanWeek(database, key).length !== 1)
         throw new Error("Week approval returned no row");
-      const stored = receipt(database, userId, answer.mutation_id);
+      const stored = receipt(
+        database,
+        userId,
+        answer.mutation_id,
+        String(week.id),
+      );
       if (!stored) throw new Error("Approval receipt is missing");
       return { status: "applied", approval: stored };
     },
@@ -145,6 +152,7 @@ export function weekQuestionKinds(clock: {
         scopeDatabase(scope),
         question.user_id,
         parsed.data.mutation_id,
+        question.subject_ref,
       );
       return approval ? { status: "applied", approval } : null;
     },

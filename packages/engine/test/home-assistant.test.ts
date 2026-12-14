@@ -40,6 +40,7 @@ import { brokerPresses } from "./support/broker-presses.ts";
 import { test } from "./support/hang-ceiling.ts";
 import { orderMeal } from "./support/order-meals.ts";
 import { planDay } from "./support/plan-day.ts";
+import { seedBatch } from "./support/prep-batch.ts";
 import { disabledStock } from "./support/stock.ts";
 import { twoUsers } from "./support/two-users.ts";
 import { exampleSchedule } from "./support/workout-schedule.ts";
@@ -761,4 +762,46 @@ test("medication sensor follows the dose clock, replays and removes retained mes
     active: false,
   });
   await settle((messages) => !messages.has(topic) && !messages.has(discovery));
+});
+
+test("a planned container button press reports only the container_not_prepped code while the container is planned_prep", async (context) => {
+  const harness = await setup(context);
+  const { admin, database, install, clock, publisher } = harness;
+  await planDay(database, admin, "UTC");
+  const { foodId, containerIds } = seedBatch(database, admin.user.id);
+  const item = Number(
+    database
+      .prepare(
+        "INSERT INTO planned_items (user_id, day, template_id, position, food_id, servings, created_at, updated_at) SELECT user_id, '2026-01-01', id, 0, ?, 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z' FROM day_templates WHERE user_id = ?",
+      )
+      .run(foodId, admin.user.id).lastInsertRowid,
+  );
+  database
+    .prepare("UPDATE prep_containers SET planned_item_id = ? WHERE id = ?")
+    .run(item, containerIds[0]);
+  publisher.addProvider(
+    createMealButtons({ database, clock, publisher, stock: disabledStock })
+      .provider,
+  );
+  await harness.settle((now) => now.get(harness.status) === "online");
+  const { flushed, press } = await brokerPresses(
+    context,
+    harness,
+    planPressTopic(install, admin.user.id),
+    pressResultTopic(install, admin.user.id),
+  );
+  await flushed();
+  const config = JSON.parse(
+    (await harness.retained()).get(
+      `homeassistant/button/tare_${install}_${admin.user.id}/plan_${item}_ate/config`,
+    ) ?? "null",
+  );
+  await press(config.payload_press, "container_not_prepped");
+  assert.equal(
+    database
+      .prepare("SELECT state FROM planned_items WHERE id = ?")
+      .pluck()
+      .get(item),
+    "planned",
+  );
 });

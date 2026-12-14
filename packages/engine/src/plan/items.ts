@@ -10,6 +10,12 @@ import {
   type OperationResult,
   operationPerson,
 } from "../operations/registry.ts";
+import { isContainerFood } from "../prep/container-food.ts";
+import {
+  itemContainer,
+  linkContainerToItem,
+  unlinkItemContainer,
+} from "../prep/containers.ts";
 import {
   type InsertPlannedItemResult,
   insertPlannedItem,
@@ -91,7 +97,7 @@ export function planSlot(
   input: zod.infer<typeof planSlotInput>,
   context: OperationContext,
 ): OperationResult {
-  return writeTransaction(context.database, () => {
+  return writeTransaction(context.database, (scope) => {
     const { database } = context;
     const person = operationPerson(context);
     const instant = context.clock.now();
@@ -169,12 +175,19 @@ export function planSlot(
         : current?.id !== input.item_id || current.revision !== input.revision
     )
       throw new OperationError(409, "stale_revision");
+    const containerFood =
+      values.food_id !== null &&
+      isContainerFood(database, person.id, values.food_id);
+    if (containerFood && values.servings !== 1)
+      throw new OperationError(400, "container_servings");
     if (
       current &&
       current.order_meal_id === values.order_meal_id &&
       current.food_id === values.food_id &&
       current.servings === values.servings
-    )
+    ) {
+      if (containerFood && !itemContainer(scope, person.id, current.id))
+        throw new Error("Planned container item has no container");
       return {
         status: 200,
         body: {
@@ -182,6 +195,7 @@ export function planSlot(
           ...caveat(week?.revision ?? null),
         },
       };
+    }
     // Rows that can no longer be acted on do not count: past days, detached rows, and rows under a template their day no longer selects.
     if (
       values.order_meal_id !== null &&
@@ -196,6 +210,7 @@ export function planSlot(
       ).length >= mealQuantity
     )
       throw new OperationError(409, "meal_fully_planned");
+    if (current) unlinkItemContainer(scope, person.id, current.id);
     const row = current
       ? updatePlannedItem(database, values, {
           ...key,
@@ -207,6 +222,12 @@ export function planSlot(
       if (current) throw new OperationError(409, "stale_revision");
       throw new Error("Planned item insert returned no row");
     }
+    if (containerFood)
+      linkContainerToItem(scope, person, instant, {
+        foodId: values.food_id as number,
+        itemId: row.id,
+        day,
+      });
     const revision =
       advanceWeekRevision(database, person.id, day, instant)?.revision ?? null;
     return {

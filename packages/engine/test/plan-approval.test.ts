@@ -97,11 +97,16 @@ const intentState = (database: Database, id: number) =>
       "SELECT state, changed_after_approval AS changed FROM plan_order_intents WHERE id = ?",
     )
     .get(id) as { state: string; changed: number };
-const count = (database: Database, table: string, where = "1") =>
+const count = (
+  database: Database,
+  table: string,
+  where = "1",
+  ...params: number[]
+) =>
   database
     .prepare(`SELECT COUNT(*) FROM ${table} WHERE ${where}`)
     .pluck()
-    .get();
+    .get(...params);
 
 const writers: Record<
   string,
@@ -190,6 +195,31 @@ for (const [name, write] of Object.entries(writers))
     await assertReturnedToDraft(users.database, users.admin, seeded);
   });
 
+test("a write supersedes only its own week's approval question", async (context) => {
+  const { admin, member, database, soup } = await setup(context);
+  const target = seedSubmitted(database, admin.user.id, "2026-01-04");
+  const otherWeek = seedSubmitted(database, admin.user.id, "2025-12-28");
+  const insertQuestion = database.prepare(
+    "INSERT INTO questions (user_id, kind, subject_ref, prompt, answer_schema, status, created_at) VALUES (?, ?, ?, 'Example', '{}', 'open', '2026-01-03T12:00:00.000Z') RETURNING id",
+  );
+  const sameRefOtherPerson = insertQuestion
+    .pluck()
+    .get(member.user.id, "approve_week", String(target.weekId)) as number;
+  const sameRefOtherKind = insertQuestion
+    .pluck()
+    .get(admin.user.id, "recipe_draft", String(target.weekId)) as number;
+  const planned = await call(admin, "POST", "/api/plan/slot", {
+    position: 1,
+    food_id: soup,
+    day: "2026-01-07",
+    week_revision: target.revision,
+  });
+  assert.equal(planned.status, 201);
+  assert.equal(questionRow(database, target.questionId).status, "answered");
+  for (const id of [otherWeek.questionId, sameRefOtherPerson, sameRefOtherKind])
+    assert.equal(questionRow(database, id).status, "open");
+});
+
 test("changes_requested and approved weeks keep their state and note through a write", async (context) => {
   const { admin, database, soup, revisionOf } = await setup(context);
   const weekId = database
@@ -275,7 +305,7 @@ test("Approve covers every unapproved intent, copies the submit limits and repla
   const expected = {
     id: body.approval.id,
     revision: seeded.revision,
-    covered_intent_ids: [monday, thursday].sort((a, b) => a - b),
+    covered_intent_ids: [monday, thursday].sort((left, right) => left - right),
   };
   assert.deepEqual(body.approval, expected);
   assert.deepEqual(
@@ -346,6 +376,26 @@ test("Approve covers every unapproved intent, copies the submit limits and repla
   assert.equal(count(database, "questions", "status = 'open'"), 0);
   const again = await answer(admin, seeded.questionId, approveAnswer(mutation));
   assert.deepEqual((await again.json()).approval, expected);
+  // A stored Approve whose receipt belongs to another week does not replay.
+  const otherWeek = database
+    .prepare("SELECT id FROM plan_weeks WHERE user_id = ? AND start_day = ?")
+    .pluck()
+    .get(admin.user.id, "2025-12-28");
+  const foreign = database
+    .prepare(
+      "INSERT INTO questions (user_id, kind, subject_ref, prompt, answer_schema, status, answer, created_at, answered_at) VALUES (?, 'approve_week', ?, 'Approve this week?', '{}', 'answered', ?, '2026-01-03T12:00:00.000Z', '2026-01-03T12:00:00.000Z') RETURNING id",
+    )
+    .pluck()
+    .get(
+      admin.user.id,
+      String(otherWeek),
+      JSON.stringify({ action: "approve", mutation_id: mutation }),
+    ) as number;
+  const crossed = await answer(admin, foreign, approveAnswer(mutation));
+  assert.deepEqual(
+    [crossed.status, await crossed.json()],
+    failure(409, "already_answered"),
+  );
 });
 
 test("a mutation id used on another week conflicts and leaves the question open", async (context) => {
@@ -532,11 +582,12 @@ test("each person's questions, approvals and intents stay separate", async (cont
   assert.deepEqual((await own.json()).approval.covered_intent_ids, []);
   assert.deepEqual(
     [admin, member].map((person) => [
-      count(database, "plan_week_approvals", `user_id = ${person.user.id}`),
+      count(database, "plan_week_approvals", "user_id = ?", person.user.id),
       count(
         database,
         "plan_week_approval_intents",
-        `user_id = ${person.user.id}`,
+        "user_id = ?",
+        person.user.id,
       ),
     ]),
     [

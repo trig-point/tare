@@ -15,6 +15,7 @@ import {
   plannedItemActionOutput,
 } from "../orders/eat.ts";
 import { availabilitySchema } from "../pantry/availability.ts";
+import { unlinkItemContainer } from "../prep/containers.ts";
 import { clearIntakeSlots } from "../queries/clear-intake-slots.ts";
 import { countSignedOffDays } from "../queries/count-signed-off-days.ts";
 import { deleteDayTemplate } from "../queries/delete-day-template.ts";
@@ -183,18 +184,21 @@ export const planOperations = [
       const name = input.name as string;
       const slots = input.slots as NonNullable<typeof input.slots>;
       const body = restricted("template_in_use", () =>
-        writeTransaction(context.database, () => {
+        writeTransaction(context.database, (scope) => {
           const user_id = operationPerson(context).id;
           if (input.action !== "create") {
             owned(selectDayTemplate(context.database, { user_id, id }));
             // Saves reuse positions and a deleted id can return, so stored
             // links would name another window; reads reassign these by time.
             clearIntakeSlots(context.database, { user_id, template_id: id });
-            detachPlannedItems(
+            const detached = detachPlannedItems(
               context.database,
               { updated_at: context.clock.now().toISOString() },
               { user_id, template_id: id },
             );
+            for (const row of detached)
+              if (row.state === "planned")
+                unlinkItemContainer(scope, user_id, row.id);
           }
           if (input.action !== "delete") validateSlots(slots);
           if (input.action === "delete") {
@@ -373,7 +377,7 @@ export const planOperations = [
       const day = input.day ?? personToday(person, now);
       const { day_type, week_revision } = writeTransaction(
         context.database,
-        () => {
+        (scope) => {
           const row = owned(
             selectDayType(context.database, {
               user_id: person.id,
@@ -390,11 +394,12 @@ export const planOperations = [
               ?.revision ?? null;
           // The agent replans a changed day, so items left under the old template would only hide.
           if (revision !== null && day > personToday(person, now))
-            skipPlannedItemsOffTemplate(
+            for (const skipped of skipPlannedItemsOffTemplate(
               context.database,
               { updated_at: now.toISOString() },
               { user_id: person.id, day, template_id: row.template_id },
-            );
+            ))
+              unlinkItemContainer(scope, person.id, skipped.id);
           return { day_type: row, week_revision: revision };
         },
       );
@@ -426,6 +431,8 @@ export const planOperations = [
     ...write,
     name: "plan_slot",
     path: "/api/plan/slot",
+    description:
+      "Plan a food or meal in a slot, replacing the slot's open item when its id and revision are sent. A prep batch's food takes one free container of that batch and needs servings 1. Errors: 400 container_servings; 409 batch_fully_placed (no free container), container_spoils (past its spoil-by day), before_prep_day.",
     input: planSlotInput,
     output: zod.strictObject({
       item: plannedItemSchema,
@@ -438,7 +445,7 @@ export const planOperations = [
     ...write,
     name: "planned_item_action",
     description:
-      "Eat or skip a planned item. Eligible restaurant items default to eating out. Use eating_out only when eating.",
+      'Eat or skip a planned item. Eligible restaurant items default to eating out. Use eating_out only when eating. A prep container\'s item cannot be eaten while the container is still planned_prep: 409 container_not_prepped with issues ["batch:<id>"]. Eating it from the fridge marks the container eaten; skipping unlinks it.',
     path: "/api/plan/items/action",
     bodyLimit: 8192,
     input: plannedItemActionInput,

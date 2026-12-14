@@ -9,6 +9,11 @@ import { mealNutritionState } from "../meal-nutrition/index.ts";
 import { OperationError } from "../operations/registry.ts";
 import type { PantryStock, StockOutcome } from "../pantry/requests.ts";
 import { retainedStock, stockResult, stockView } from "../pantry/stock-view.ts";
+import {
+  itemContainer,
+  markContainerAte,
+  unlinkItemContainer,
+} from "../prep/containers.ts";
 import { markPlannedItem } from "../queries/mark-planned-item.ts";
 import { consumeOrderMeal } from "../queries/orders/consume-order-meal.ts";
 import { insertMealAction } from "../queries/orders/insert-meal-action.ts";
@@ -143,6 +148,7 @@ function applyMealAction(
   let consumed: zod.infer<typeof mealResult> | null = null;
   let mealId: number | null = null;
   let outcome: StockOutcome | null = null;
+  const container = item ? itemContainer(scope, person.id, item.id) : null;
   if (input.action !== "skip") {
     mealId = planned ? (item?.order_meal_id ?? null) : input.meal_id;
     const meal =
@@ -183,6 +189,10 @@ function applyMealAction(
       throw new OperationError(409, "mutation_conflict");
     if (item && (item.template_id === null || item.position === null))
       throw new OperationError(400, "slot_not_found");
+    if (container?.state === "planned_prep")
+      throw new OperationError(409, "container_not_prepped", {}, [
+        `batch:${container.batch_id}`,
+      ]);
     if (foodId === null) throw new Error("Meal action has no food");
     const intake: IntakeInput = {
       client_id: input.mutation_id,
@@ -204,7 +214,7 @@ function applyMealAction(
     };
     const clock = { now: () => new Date(now) };
     // Order meals draw on Tare's own order stock, never the pantry.
-    if (meal || !stock)
+    if (meal || container || !stock)
       entry = insertIntake(scope, person, intake, clock, "suppress").entry;
     else {
       const written = insertIntake(scope, person, intake, clock, stock);
@@ -237,6 +247,10 @@ function applyMealAction(
     : null;
   if (marked && marked.length !== 1)
     throw new Error("Planned item update returned no row");
+  if (item && container) {
+    if (input.action === "skip") unlinkItemContainer(scope, person.id, item.id);
+    else markContainerAte(scope, person.id, container.id);
+  }
   const result = item
     ? plannedItemActionReceipt.parse({
         item: marked?.[0],
