@@ -13,6 +13,7 @@ const afterSpoilBy = "2026-01-09T13:00:00.000Z";
 async function stuck(context: Parameters<typeof setup>[0]) {
   const users = await setup(context);
   const sweep = sweepSetup(users, afterLunch);
+  users.setNow(afterLunch);
   const owner = users.admin;
   const lunch = sweep.plant(owner, { day: "2026-01-06", spoilBy: thursday });
   const holder = sweep.occupy(owner, thursday, 0);
@@ -160,7 +161,6 @@ test("Frozen on a container placed after the notice opened is superseded and lea
   await sweep.run();
   const [notice] = sweep.notices(owner);
   assert.ok(notice);
-  users.setNow(afterLunch);
   users.database.prepare("DELETE FROM planned_items WHERE id = ?").run(holder);
   const revision = users.database
     .prepare("SELECT revision FROM prep_containers WHERE id = ?")
