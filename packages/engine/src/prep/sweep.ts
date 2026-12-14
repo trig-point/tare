@@ -12,8 +12,10 @@ import { markContainerEatenByEntry } from "../queries/prep/mark-container-eaten-
 import { selectContainer } from "../queries/prep/select-container.ts";
 import { selectPlannedItem } from "../queries/select-planned-item.ts";
 import { selectTemplateSlots } from "../queries/select-template-slots.ts";
+import type { QuestionKind } from "../questions/kinds.ts";
 import { readDayAttribution } from "./attribution.ts";
 import { releaseContainer } from "./containers.ts";
+import { syncFreezeNotices } from "./freeze-notice.ts";
 import { moveUnplaced } from "./moves.ts";
 
 type Row = ReturnType<typeof listSweepContainers>[number];
@@ -117,12 +119,13 @@ function emptyResult(): SweepResult {
   };
 }
 
-/** One person's sweep at one sampled instant: judge ended slots, then move what is left unplaced. A caller passing `result` keeps what committed if an abort cuts the sweep short. A failed container is recorded and not retried. */
+/** One person's sweep at one sampled instant: judge ended slots, move what is left unplaced, then raise freeze notices for what fits nowhere. A caller passing `result` keeps what committed if an abort cuts the sweep short. A failed container is recorded and not retried. */
 export async function sweepContainers(
   database: Database,
   person: Person,
   now: Date,
   config: Parameters<typeof readPlanLimits>[3],
+  questionKinds: ReadonlyMap<string, QuestionKind>,
   signal: AbortSignal,
   result: SweepResult = emptyResult(),
 ): Promise<SweepResult> {
@@ -142,6 +145,7 @@ export async function sweepContainers(
     }
   }
   await moveUnplaced(database, person, now, today, config, signal, result);
+  syncFreezeNotices(database, person, now, today, result.unfit, questionKinds);
   return result;
 }
 
@@ -149,11 +153,13 @@ export function createContainerSweepJob({
   database,
   clock,
   config,
+  questionKinds,
   homeAssistant,
 }: {
   database: Database;
   clock: { now(): Date };
   config: Parameters<typeof readPlanLimits>[3];
+  questionKinds: ReadonlyMap<string, QuestionKind>;
   homeAssistant?: { refreshAll(): void };
 }) {
   return {
@@ -173,6 +179,7 @@ export function createContainerSweepJob({
               person,
               clock.now(),
               config,
+              questionKinds,
               signal,
               result,
             );

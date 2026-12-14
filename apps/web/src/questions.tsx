@@ -71,6 +71,7 @@ const kindLabels: Record<string, string> = {
   approve_week: "Week plan",
   recipe_joined: "New recipe",
   order_lunch_today: "Lunch order",
+  freeze_container: "Freeze",
   confirm_order: "Confirm order",
   order_over_limit: "Over limit",
   order_uncertain: "Order check",
@@ -462,6 +463,12 @@ function QuestionForm({
             answer={answer}
           />
         </>
+      ) : question.kind === "freeze_container" ? (
+        <Choices
+          disabled={disabled}
+          choices={[["Frozen", { action: "frozen" }]]}
+          answer={answer}
+        />
       ) : question.kind === "confirm_order" ||
         question.kind === "order_over_limit" ||
         question.kind === "order_uncertain" ? (
