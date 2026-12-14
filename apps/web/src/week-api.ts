@@ -1,0 +1,110 @@
+import { z } from "zod";
+import { api, liveRefresh } from "./api.ts";
+import { plannedItemSchema } from "./plan-api.ts";
+
+const weekState = z.enum([
+  "draft",
+  "submitted",
+  "approved",
+  "changes_requested",
+]);
+const totals = z.object({ kcal: z.number(), protein_g: z.number() });
+const dayCheck = z.object({
+  day: z.string(),
+  status: z.enum(["not_judged", "free", "pass", "fail"]),
+  totals: totals.nullable(),
+  alternate_totals: totals.nullable(),
+  reasons: z.array(z.string()),
+});
+const intent = z.object({
+  id: z.number(),
+  day: z.string(),
+  purpose: z.string(),
+  payer: z.string(),
+  window: z.object({ start: z.string(), end: z.string() }),
+  estimate_cents: z.number(),
+  state: z.string(),
+});
+
+const weekViewSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("no_open_week") }),
+  z.object({
+    status: z.literal("open_week"),
+    week: z.object({
+      start_day: z.string(),
+      end_day: z.string(),
+      change_note: z.string().nullable(),
+      days: z.array(
+        z.object({
+          day: z.string(),
+          free: z.boolean(),
+          budget_use: z.string(),
+        }),
+      ),
+    }),
+    day_plans: z.array(
+      z.object({
+        day: z.string(),
+        plan: z
+          .object({
+            slots: z.array(
+              z.object({ position: z.number(), name: z.string() }),
+            ),
+            planned_items: z.array(plannedItemSchema),
+          })
+          .nullable(),
+      }),
+    ),
+    check: z.discriminatedUnion("status", [
+      z.object({
+        status: z.literal("available"),
+        data: z.object({
+          limits: z.object({
+            protein_floor_g: z.number(),
+            kcal_ceiling: z.number(),
+          }),
+          days: z.array(dayCheck),
+        }),
+      }),
+      z.object({ status: z.literal("unavailable") }),
+    ]),
+    order_intents: z.array(intent),
+    approval: z.object({
+      state: weekState,
+      question: z.object({ id: z.number(), prompt: z.string() }).nullable(),
+    }),
+  }),
+]);
+export type WeekView = z.infer<typeof weekViewSchema>;
+export type OpenWeekView = Extract<WeekView, { status: "open_week" }>;
+export type OrderIntent = z.infer<typeof intent>;
+
+/** An undefined start reads the week the engine picks by default. */
+export const weekViewKey = (person: number, start: string | undefined) =>
+  ["week-view", person, start ?? null] as const;
+export const openWeeksKey = (person: number) => ["open-weeks", person] as const;
+
+export async function readWeekView(
+  start: string | undefined,
+  signal: AbortSignal,
+) {
+  return weekViewSchema.parse(
+    await api(`/api/plan/week-view${start ? `/${start}` : ""}`, { signal }),
+  );
+}
+export const weekViewQuery = (person: number, start: string | undefined) => ({
+  queryKey: weekViewKey(person, start),
+  queryFn: ({ signal }: { signal: AbortSignal }) => readWeekView(start, signal),
+  ...liveRefresh,
+});
+
+export async function readOpenWeeks(signal: AbortSignal) {
+  return z
+    .object({ weeks: z.array(z.object({ start_day: z.string() })) })
+    .parse(await api("/api/plan/open-weeks", { signal })).weeks;
+}
+export const openWeeksQuery = (person: number) => ({
+  queryKey: openWeeksKey(person),
+  queryFn: ({ signal }: { signal: AbortSignal }) => readOpenWeeks(signal),
+  ...liveRefresh,
+});

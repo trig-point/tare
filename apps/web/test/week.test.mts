@@ -5,10 +5,17 @@ import { renderToStaticMarkup } from "react-dom/server";
 import {
   call,
   passingWeek,
+  submit,
   weekRevision,
+  weekStart,
 } from "../../../packages/engine/test/support/submit-week.ts";
 import { dayName } from "../src/goals-api.ts";
-import { readWeekView, weekViewKey } from "../src/week-api.ts";
+import {
+  openWeeksKey,
+  readOpenWeeks,
+  readWeekView,
+  weekViewKey,
+} from "../src/week-api.ts";
 import { test } from "./support.mts";
 import "./tsx.mts";
 
@@ -69,4 +76,53 @@ test("a person with no open week is told no week is planned", async (context) =>
     [weekViewKey(member.user.id, undefined), view],
   ]);
   assert.match(html, /No week is planned/);
+});
+
+test("a planned week shows its days, items and draft state", async (context) => {
+  const { admin } = await passingWeek(context);
+  context.mock.method(globalThis, "fetch", admin.request);
+  const view = await readWeekView(undefined, signal);
+  const html = await render(admin.user.id, "/week", [
+    [weekViewKey(admin.user.id, undefined), view],
+  ]);
+  const monday = html.slice(html.indexOf(dayName("2026-01-05")));
+  assert.match(monday, /Example plate × 2/);
+  assert.match(monday, /Pass/);
+  assert.match(html, /Draft/);
+  assert.doesNotMatch(html, /Open approval question/);
+});
+
+test("a submitted week links to its open approval question", async (context) => {
+  const { admin } = await passingWeek(context);
+  await submit(admin, await weekRevision(admin), weekStart);
+  context.mock.method(globalThis, "fetch", admin.request);
+  const view = await readWeekView(undefined, signal);
+  const html = await render(admin.user.id, "/week", [
+    [weekViewKey(admin.user.id, undefined), view],
+  ]);
+  assert.match(html, /Waiting for your approval/);
+  assert.match(html, /<a[^>]*href="\/questions"[^>]*>Open approval question/);
+});
+
+test("the week switch lists each open week and marks the chosen one", async (context) => {
+  const { admin, setNow } = await passingWeek(context);
+  setNow("2026-01-06T12:00:00.000Z");
+  await call(admin, "POST", "/api/plan/weeks", { start: "2026-01-11" });
+  context.mock.method(globalThis, "fetch", admin.request);
+  const person = admin.user.id;
+  const html = await render(person, "/week?start=2026-01-11", [
+    [openWeeksKey(person), await readOpenWeeks(signal)],
+    [
+      weekViewKey(person, "2026-01-11"),
+      await readWeekView("2026-01-11", signal),
+    ],
+  ]);
+  const links = [...html.matchAll(/<a[^>]*href="(\/week[^"]*)"[^>]*>/g)];
+  assert.deepEqual(
+    links.map((link) => link[1]),
+    ["/week?start=2026-01-04", "/week?start=2026-01-11"],
+  );
+  assert.doesNotMatch(links[0]?.[0] ?? "", /aria-current/);
+  assert.match(links[1]?.[0] ?? "", /aria-current="page"/);
+  assert.match(html, new RegExp(`${dayName("2026-01-11")} to`));
 });
