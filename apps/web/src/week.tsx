@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useRouterState } from "@tanstack/react-router";
 import { z } from "zod";
 import { dayName } from "./goals-api.ts";
+import { Prep } from "./prep.tsx";
 import { formatPrice } from "./restaurant-browse.ts";
 import { cn } from "./shared/ui/index.ts";
 import { Badge, itemName } from "./slots.tsx";
@@ -75,6 +76,7 @@ export function Week({ person, online }: { person: number; online: boolean }) {
           {open.week.days.map((entry) => (
             <Day key={entry.day} view={open} entry={entry} />
           ))}
+          <Prep view={open} person={person} online={online} />
         </>
       )}
     </section>

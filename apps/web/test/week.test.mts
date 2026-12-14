@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import type { TestContext } from "node:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { setup } from "../../../packages/engine/test/support/prep-batch.ts";
 import {
   call,
   passingWeek,
@@ -10,6 +12,7 @@ import {
   weekStart,
 } from "../../../packages/engine/test/support/submit-week.ts";
 import { dayName } from "../src/goals-api.ts";
+import { prepActions, prepFailureText } from "../src/prep-api.ts";
 import {
   openWeeksKey,
   readOpenWeeks,
@@ -168,4 +171,117 @@ test("a week whose days pass but whose order fails shows the order's reason", as
   assert.match(monday, /Pass/);
   assert.match(monday, /Order too early: Chicken/);
   assert.match(html, /Week fails its checks/);
+});
+
+/** A prepared week where each write is recorded; the client holds the week page's cached read. */
+async function prepWeek(context: TestContext) {
+  const { admin, batch } = await setup(context);
+  const planned = await batch();
+  assert.equal(planned.status, 201);
+  const sent: { path: string; body: { mutation_id: string } }[] = [];
+  context.mock.method(
+    globalThis,
+    "fetch",
+    (path: string, init: RequestInit = {}) => {
+      if (init.body) sent.push({ path, body: JSON.parse(String(init.body)) });
+      return admin.request(path, init);
+    },
+  );
+  const person = admin.user.id;
+  const client = new QueryClient();
+  const key = weekViewKey(person, undefined);
+  const read = async () => {
+    const view = await readWeekView(undefined, signal);
+    assert.equal(view.status, "open_week");
+    return view;
+  };
+  client.setQueryData(key, await read());
+  return {
+    sent,
+    client,
+    key,
+    batchId: planned.body.batch.id as number,
+    actions: prepActions(client, person),
+    containers: async () => (await read()).batches[0]?.containers ?? [],
+    page: async () => render(person, "/week", [[key, await read()]]),
+  };
+}
+
+test("a batch shows its inputs as a cooking list in household measures", async (context) => {
+  const { page } = await prepWeek(context);
+  const html = await page();
+  assert.match(html, /900 g Example chicken/);
+  assert.match(html, /1 1\/4 cup dry Example rice/);
+});
+
+test("Mark prepped sends a fresh mutation id, fills the fridge and refreshes the week", async (context) => {
+  const { sent, client, key, batchId, actions, page } = await prepWeek(context);
+  assert.match(await page(), /Mark prepped/);
+  // Without a pantry connected there is nothing to tell the person.
+  assert.deepEqual(await actions.markPrepped(batchId), []);
+  assert.equal(client.getQueryState(key)?.isInvalidated, true);
+  assert.equal(sent[0]?.path, "/api/plan/batch/prepped");
+  assert.match(sent[0]?.body.mutation_id ?? "", /^[0-9a-f-]{36}$/);
+  const html = await page();
+  assert.doesNotMatch(html, /Mark prepped/);
+  assert.equal(html.match(/Fridge, spoil by/g)?.length, 4);
+  await assert.rejects(
+    actions.markPrepped(batchId),
+    (error) => prepFailureText(error) === "Already prepped",
+  );
+  assert.notEqual(sent[1]?.body.mutation_id, sent[0]?.body.mutation_id);
+});
+
+test("Move, Freeze and Discard call their operations and the week follows", async (context) => {
+  const { sent, batchId, actions, containers, page } = await prepWeek(context);
+  await actions.markPrepped(batchId);
+  const [first, second, third] = await containers();
+  assert.ok(first && second && third);
+  await actions.freeze(first);
+  await actions.discard(second);
+  // The page passes its whole slot choice, label included.
+  const slot = { day: "2026-01-06", position: 0, label: "Tue, Jan 6 Lunch" };
+  await actions.move(third, slot);
+  assert.deepEqual(Object.keys(sent[3]?.body ?? {}).sort(), [
+    "container_id",
+    "day",
+    "mutation_id",
+    "position",
+    "revision",
+  ]);
+  assert.deepEqual(
+    sent.map((write) => write.path),
+    [
+      "/api/plan/batch/prepped",
+      "/api/prep/containers/freeze",
+      "/api/prep/containers/discard",
+      "/api/prep/containers/move",
+    ],
+  );
+  assert.deepEqual(
+    (await containers()).map((container) => container.state),
+    ["frozen", "discarded", "fridge", "fridge"],
+  );
+  const html = await page();
+  const tuesday = html.slice(html.indexOf(dayName("2026-01-06")));
+  assert.match(tuesday, /Example chicken and rice/);
+  await assert.rejects(
+    actions.freeze(first),
+    (error) => prepFailureText(error) === "Changed elsewhere, try again",
+  );
+});
+
+test("only fridge containers show a spoil-by date and actions", async (context) => {
+  const { batchId, actions, containers, page } = await prepWeek(context);
+  const planned = await page();
+  assert.doesNotMatch(planned, /spoil by|>Freeze</);
+  await actions.markPrepped(batchId);
+  const [first, second] = await containers();
+  assert.ok(first && second);
+  await actions.freeze(first);
+  await actions.discard(second);
+  const html = await page();
+  assert.equal(html.match(/spoil by/g)?.length, 2);
+  for (const label of ["Move", "Freeze", "Discard"])
+    assert.equal(html.match(new RegExp(`>${label}<`, "g"))?.length, 2, label);
 });

@@ -31,10 +31,34 @@ const intent = z.object({
   state: z.string(),
 });
 
+const container = z.object({
+  id: z.number(),
+  number: z.number(),
+  state: z.enum(["planned_prep", "fridge", "frozen", "eaten", "discarded"]),
+  revision: z.number(),
+  spoil_by: z.string().nullable(),
+});
+const batch = z.object({
+  id: z.number(),
+  recipe_name: z.string(),
+  slot: z.string(),
+  prep_day: z.string(),
+  containers: z.array(container),
+  inputs: z.array(
+    z.object({
+      position: z.number(),
+      food_name: z.string(),
+      amount: z.string(),
+      note: z.string().nullable(),
+    }),
+  ),
+});
+
 const weekViewSchema = z.discriminatedUnion("status", [
   z.object({ status: z.literal("no_open_week") }),
   z.object({
     status: z.literal("open_week"),
+    today: z.string(),
     week: z.object({
       start_day: z.string(),
       end_day: z.string(),
@@ -75,6 +99,7 @@ const weekViewSchema = z.discriminatedUnion("status", [
       }),
       z.object({ status: z.literal("unavailable") }),
     ]),
+    batches: z.array(batch),
     order_intents: z.array(intent),
     approval: z.object({
       state: weekState,
@@ -85,10 +110,13 @@ const weekViewSchema = z.discriminatedUnion("status", [
 export type WeekView = z.infer<typeof weekViewSchema>;
 export type OpenWeekView = Extract<WeekView, { status: "open_week" }>;
 export type OrderIntent = z.infer<typeof intent>;
+export type Batch = z.infer<typeof batch>;
+export type Container = z.infer<typeof container>;
 
 /** An undefined start reads the week the engine picks by default. */
+export const weekViewsKey = (person: number) => ["week-view", person] as const;
 export const weekViewKey = (person: number, start: string | undefined) =>
-  ["week-view", person, start ?? null] as const;
+  [...weekViewsKey(person), start ?? null] as const;
 export const openWeeksKey = (person: number) => ["open-weeks", person] as const;
 
 export async function readWeekView(
