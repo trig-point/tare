@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { insertAgentToken } from "../src/queries/insert-agent-token.ts";
+import * as auth from "./auth-support.ts";
 import { test } from "./support/hang-ceiling.ts";
 import { json } from "./support/pantry-fake.ts";
 import { planDay } from "./support/plan-day.ts";
@@ -208,4 +210,39 @@ test("Frozen on a container past its spoil-by day is superseded", async (context
     [409, "order_superseded"],
   );
   assert.equal(containerRow(users, lunch.containerId).state, "fridge");
+});
+
+test("an agent credential cannot answer Frozen and the container stays in the fridge", async (context) => {
+  const users = await setup(context, "access");
+  const sweep = sweepSetup(users, afterLunch);
+  const owner = users.admin;
+  const lunch = sweep.plant(owner, { day: "2026-01-06", spoilBy: thursday });
+  sweep.occupy(owner, thursday, 0);
+  await sweep.run();
+  const [notice] = sweep.notices(owner);
+  assert.ok(notice);
+  insertAgentToken(users.database, {
+    client_id: "example-freeze-agent",
+    user_id: owner.user.id,
+    name: "Example",
+    created_at: auth.issuedAt.toISOString(),
+  });
+  const headers = auth.assertionHeader(
+    await auth.signAccessToken({
+      sub: "",
+      common_name: "example-freeze-agent",
+    }),
+  );
+
+  await auth.rejection(
+    await users.app.request("/api/questions/answer", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ id: notice.id, answer: frozen }),
+    }),
+    403,
+    "person_only",
+  );
+  assert.equal(containerRow(users, lunch.containerId).state, "fridge");
+  assert.equal(sweep.notices(owner)[0]?.status, "open");
 });
