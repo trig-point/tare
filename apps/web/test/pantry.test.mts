@@ -164,6 +164,24 @@ test("a request frozen in another unit keeps its own unit", () => {
   );
 });
 
+test("the request parser keeps every field of a batch request's prep_batch", async (context) => {
+  const prepBatch = {
+    batch_id: 5,
+    recipe_name: "Synthetic lunch",
+    position: 1,
+    food_name: "Synthetic rice",
+  };
+  context.mock.method(globalThis, "fetch", async () =>
+    Response.json({
+      state: "ready",
+      unresolved: [{ ...request(2), intake: null, prep_batch: prepBatch }],
+      history: [],
+    }),
+  );
+  const { unresolved } = await readRequests();
+  assert.deepEqual(unresolved[0]?.prep_batch, prepBatch);
+});
+
 test("abandoning a pending request moves it to history and keeps its error code", async (context) => {
   const harness = await pantryHarness(context);
   context.mock.method(globalThis, "fetch", harness.admin.request);
