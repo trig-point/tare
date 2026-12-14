@@ -154,9 +154,18 @@ function parsePayer(input: PayerInput): Omit<StoredPayer, "id"> {
   };
 }
 
+const intentFits = (payer: StoredPayer, intent: ListUpcomingIntentsResult) =>
+  !payerRejection(
+    payer,
+    intent.purpose as (typeof payerChannels)[number],
+    weekdayOf(intent.day),
+    intent.start_minute,
+    intent.end_minute,
+  );
+
 /**
- * Rejects a save that a live intent from today on no longer fits (payer_in_use), or whose
- * lowered or newly set daily amount is below a day's estimates (day_budget_exceeded).
+ * Refuses a save that narrows a payer below a live intent that fit it (payer_in_use) or lowers
+ * its daily amount below a day's estimates (day_budget_exceeded).
  */
 function assertIntentsFit(
   stored: StoredPayer[],
@@ -172,14 +181,10 @@ function assertIntentsFit(
     if (
       live.length > 0 &&
       (!next ||
-        live.some((intent) =>
-          payerRejection(
-            { ...next, id: old.id },
-            intent.purpose as (typeof payerChannels)[number],
-            weekdayOf(intent.day),
-            intent.start_minute,
-            intent.end_minute,
-          ),
+        live.some(
+          (intent) =>
+            intentFits(old, intent) &&
+            !intentFits({ ...next, id: old.id }, intent),
         ))
     )
       throw new OperationError(409, "payer_in_use");

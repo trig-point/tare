@@ -460,3 +460,19 @@ test("a lowered or newly set daily amount is rechecked against estimates from to
   setNow("2026-01-06T12:00:00.000Z");
   assert.equal((await save(1000, 2500)).status, 200);
 });
+
+test("a payer save is not blocked by a live intent that already fails its payer's stored rules", async (context) => {
+  const { admin, database } = await setup(context);
+  await saveSettings(admin, { payers: [workPayer, homeCard] });
+  await addOrder(admin, groceryOrder(await startWeek(admin), 1400));
+  database
+    .prepare("UPDATE plan_payers SET groceries = 0 WHERE name = 'Work'")
+    .run();
+  const saved = await saveSettings(admin, {
+    payers: [
+      { ...workPayer, channels: ["lunch"] },
+      { ...homeCard, daily_cents: 5000 },
+    ],
+  });
+  assert.equal(saved.status, 200);
+});
