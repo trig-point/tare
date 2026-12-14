@@ -13,7 +13,7 @@ import { selectWeekApprovalByMutation } from "../queries/plan-weeks/select-week-
 import type { QuestionKind } from "../questions/kinds.ts";
 import { approveIntent } from "./order-lifecycle.ts";
 
-const approveWeekAnswer = zod.discriminatedUnion("action", [
+export const approveWeekAnswer = zod.discriminatedUnion("action", [
   zod.strictObject({
     action: zod.literal("approve"),
     mutation_id: zod.uuid().transform((value) => value.toLowerCase()),

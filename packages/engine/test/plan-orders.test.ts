@@ -278,20 +278,16 @@ test("a change keeps the day, rechecks the budget without the intent itself, and
     window: { start: "14:00", end: "16:00" },
   });
   assert.equal(moved.status, 200);
-  database.prepare("UPDATE plan_weeks SET state = 'approved'").run();
-  const afterApproval = await change(
-    other.body.intent.id,
-    moved.body.revision,
-    {
-      lines: [line("Pasta", 900)],
-    },
-  );
+  const approvedRevision = await approveWeek(admin);
+  const afterApproval = await change(other.body.intent.id, approvedRevision, {
+    lines: [line("Pasta", 900)],
+  });
   assert.deepEqual(
     [
       afterApproval.body.intent.state,
       afterApproval.body.intent.changed_after_approval,
     ],
-    ["unapproved", false],
+    ["approved", true],
   );
   database
     .prepare(
@@ -583,6 +579,36 @@ const setDay = (person: Requester, body: object) =>
 const readIntent = async (person: Requester) =>
   (await call(person, "GET", "/api/plan/orders")).body;
 
+/** Frees every day so the week honestly passes, submits it and approves it; returns the new revision. */
+async function approveWeek(person: Requester) {
+  await call(person, "POST", "/api/plan/settings", { free_days_per_week: 7 });
+  const week = () => call(person, "GET", "/api/plan/weeks/2026-01-04");
+  const { start_day } = (await week()).body.week;
+  const days = [4, 5, 6, 7, 8, 9, 10].map(
+    (day) => `2026-01-${String(day).padStart(2, "0")}`,
+  );
+  for (const day of days) {
+    const freed = await setDay(person, {
+      day,
+      revision: (await week()).body.week.revision,
+      free: true,
+    });
+    assert.equal(freed.status, 200);
+  }
+  const revision = (await week()).body.week.revision as number;
+  const submitted = await call(person, "POST", "/api/plan/weeks/submit", {
+    week_start: start_day,
+    revision,
+  });
+  assert.equal(submitted.body.submitted, true);
+  const approved = await call(person, "POST", "/api/questions/answer", {
+    id: submitted.body.question_id,
+    answer: { action: "approve", mutation_id: crypto.randomUUID() },
+  });
+  assert.equal(approved.status, 200);
+  return revision;
+}
+
 async function withLunchIntent(context: Parameters<typeof twoUsers>[0]) {
   const users = await setup(context);
   const set = await setDay(users.admin, lunchDay(users.revision));
@@ -657,9 +683,8 @@ test("an approved week's lunch returns to approved with the new values and the b
   const { admin, database, setNow, revision } = await withLunchIntent(context);
   const other = await add(admin, groceries(revision, 500));
   assert.equal(other.status, 201);
-  database.prepare("UPDATE plan_weeks SET state = 'approved'").run();
+  const next = await approveWeek(admin);
   markLunch(database, "awaiting_confirm");
-  const next = other.body.revision;
   const over = await setDay(admin, { ...lunchDay(next), estimate_cents: 2100 });
   assert.deepEqual([over.status, over.body], failure("day_budget_exceeded"));
   const fits = await setDay(admin, { ...lunchDay(next), estimate_cents: 1500 });

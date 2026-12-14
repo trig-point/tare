@@ -24,12 +24,16 @@ export const weekRevision = async (person: Person) =>
   (await call(person, "GET", `/api/plan/weeks/${weekStart}`)).body.week
     .revision as number;
 
-/** Saturday noon; the week starts Sunday, one day holds two planned plates and the other six are free. */
-export async function passingWeek(context: TestContext) {
-  const users = await twoUsers(context, "fallback");
+/** Thursday just after midnight; the week starts Sunday, one day holds two planned plates and the other six are free. */
+export async function passingWeek(
+  context: TestContext,
+  mode: "access" | "fallback" = "fallback",
+) {
+  const users = await twoUsers(context, mode);
   const { admin, database } = users;
   await planDay(database, admin, "UTC");
-  users.setNow("2026-01-03T12:00:00.000Z");
+  // Access tokens in the fixture expire a minute after midnight on Jan 1.
+  users.setNow("2026-01-01T00:00:10.000Z");
   const { lastInsertRowid } = database
     .prepare(
       "INSERT INTO foods (user_id, name, kcal, protein_g, provenance) VALUES (?, 'Example plate', 500, 40, 'label')",
