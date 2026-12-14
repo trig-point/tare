@@ -100,8 +100,8 @@ test("a past day is judged under the item's own template when today's day type d
 
 test("after rollover with a later day start, a container eaten in the last slot of its spoil-by day is marked eaten", async (context) => {
   const users = await setup(context);
-  users.database.prepare("UPDATE users SET day_start_hour = 4").run();
-  const sweep = sweepSetup(users, "2026-01-08T03:30:00.000Z");
+  users.database.prepare("UPDATE users SET day_start_hour = 6").run();
+  const sweep = sweepSetup(users, "2026-01-08T05:30:00.000Z");
   const dinner = sweep.plant(users.admin, {
     day: wednesday,
     position: 1,
@@ -111,7 +111,7 @@ test("after rollover with a later day start, a container eaten in the last slot 
 
   assert.equal(await sweep.run(), code(0));
   assert.deepEqual(sweep.outcome(dinner), sweep.kept(dinner));
-  sweep.at("2026-01-08T04:00:00.000Z");
+  sweep.at("2026-01-08T06:00:00.000Z");
   assert.equal(await sweep.run(), code(0, 1));
   assert.deepEqual(sweep.outcome(dinner), sweep.eaten(dinner));
 });
@@ -170,8 +170,12 @@ test("a container that fails is not judged, the rest still run, and the job fail
   for (const planted of [broken, fine])
     sweep.log(planted, { foodId: sweep.soup });
   sweep.log(stuck);
+  const blocked = new Set([broken.containerId, stuck.containerId]);
+  users.database.function("blocks_release", (id) =>
+    blocked.has(Number(id)) ? 1 : 0,
+  );
   users.database.exec(
-    `CREATE TRIGGER block_release BEFORE UPDATE ON prep_containers WHEN OLD.id IN (${broken.containerId}, ${stuck.containerId}) BEGIN SELECT RAISE(ABORT, 'blocked'); END`,
+    "CREATE TRIGGER block_release BEFORE UPDATE ON prep_containers WHEN blocks_release(OLD.id) BEGIN SELECT RAISE(ABORT, 'blocked'); END",
   );
 
   await assert.rejects(sweep.run(), { message: "Container sweep failed" });
@@ -180,6 +184,12 @@ test("a container that fails is not judged, the rest still run, and the job fail
   assert.deepEqual(sweep.outcome(stuck), sweep.kept(stuck));
   assert.equal(sweep.credited(stuck), null);
 });
+
+const quiet = async (sweep: ReturnType<typeof sweepSetup>) => {
+  const settled = sweep.snapshot();
+  assert.equal(await sweep.run(), code(0));
+  assert.deepEqual(sweep.snapshot(), settled);
+};
 
 for (const reversed of [false, true]) {
   test(`one own-food entry marks only the container under the template it was logged in, judged ${reversed ? "last" : "first"}`, async (context) => {
@@ -204,14 +214,9 @@ for (const reversed of [false, true]) {
     assert.deepEqual(sweep.outcome(old), sweep.kept(old));
     assert.deepEqual(sweep.outcome(alone), sweep.eaten(alone));
     assert.equal(sweep.credited(current), entry.clientId);
+    await quiet(sweep);
   });
 }
-
-const quiet = async (sweep: ReturnType<typeof sweepSetup>) => {
-  const settled = sweep.snapshot();
-  assert.equal(await sweep.run(), code(0));
-  assert.deepEqual(sweep.snapshot(), settled);
-};
 
 for (const holder of ["container", "skipped", "plain"] as const) {
   test(`own food stored at a slot held by a ${holder} item still eats its container`, async (context) => {
@@ -238,17 +243,25 @@ for (const holder of ["container", "skipped", "plain"] as const) {
   });
 }
 
-for (const stored of ["none", "third"] as const) {
-  test(`one own-food entry with ${stored === "none" ? "no stored slot" : "a third template's slot"} marks the highest item only`, async (context) => {
+for (const [stored, reversed] of [
+  ["none", false],
+  ["none", true],
+  ["third", false],
+  ["third", true],
+] as const) {
+  test(`one own-food entry with ${stored === "none" ? "no stored slot" : "a third template's slot"} marks the highest item only, judged ${reversed ? "last" : "first"}`, async (context) => {
     const users = await setup(context);
     const sweep = sweepSetup(users);
-    const old = sweep.plant(users.admin, { day: wednesday });
+    const oldFirst = sweep.plant(users.admin, { day: wednesday });
     const replacement = await sweep.newTemplate(users.admin, lunchAndDinner);
-    const current = sweep.plant(users.admin, {
+    const currentFirst = sweep.plant(users.admin, {
       day: wednesday,
       template: replacement,
-      twin: old,
+      twin: oldFirst,
     });
+    const [old, current] = reversed
+      ? sweep.swap(oldFirst, currentFirst)
+      : [oldFirst, currentFirst];
     const third = await sweep.newTemplate(users.admin, [
       { name: "Only", start_minute: 0, end_minute: 1440, share: 100 },
     ]);

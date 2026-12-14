@@ -218,3 +218,272 @@ test("a container that fits only after a later one moves is retried in the same 
   assert.deepEqual(result.unfit, []);
   assert.equal(sweep.placement(lunch).day, thursday);
 });
+
+test("a meal-kit dinner gives way to a container and the meal stays on hand", async (context) => {
+  const users = await setup(context);
+  const sweep = sweepSetup(users);
+  const owner = users.admin;
+  const kit = await orderMeal(
+    users.database,
+    owner,
+    thursday,
+    2,
+    "2026-01-03T12:00:00.000Z",
+  );
+  sweep.occupy(owner, thursday, 0);
+  sweep.occupy(owner, thursday, 1, { meal: kit });
+  const dinner = sweep.plant(owner, {
+    day: "2026-01-06",
+    spoilBy: saturday,
+    slot: "Dinner",
+    protein: 120,
+  });
+  const onHand = () =>
+    users.database
+      .prepare("SELECT quantity FROM order_meals WHERE id = ?")
+      .pluck()
+      .get(kit);
+
+  assert.equal(await sweep.run(), moved(1));
+  assert.deepEqual(
+    [sweep.placement(dinner).day, sweep.placement(dinner).position],
+    [thursday, 1],
+  );
+  assert.equal(onHand(), 2);
+});
+
+const lunchRows = [
+  {
+    name: "an order that can still be cancelled is cancelled and the day's budget use becomes none",
+    states: ["approved"],
+    lands: thursday,
+    state: "cancelled",
+    use: "none",
+  },
+  {
+    name: "a lunch day with no live order is bumped with nothing to cancel",
+    states: [],
+    lands: thursday,
+    state: undefined,
+    use: "none",
+  },
+  {
+    name: "a live order beside a placed one blocks the bump",
+    states: ["approved", "placed"],
+    lands: friday,
+    state: "approved",
+    use: "lunch",
+  },
+] as const;
+
+for (const row of lunchRows)
+  test(`on a lunch day ${row.name}`, async (context) => {
+    const { sweep, owner, lunch } = await arrange(context);
+    sweep.dinners(owner, [thursday]);
+    sweep.lunchDay(owner, thursday, [...row.states]);
+    const before = sweep.orders();
+
+    assert.equal(await sweep.run(), moved(1));
+    assert.equal(sweep.placement(lunch).day, row.lands);
+    const [intents, days] = sweep.orders() as {
+      state: string;
+      budget_use: string;
+      lunch_payer_id: number | null;
+    }[][];
+    assert.equal(intents?.[0]?.state, row.state);
+    assert.equal(
+      days?.find((day) => day.budget_use === row.use)?.lunch_payer_id !== null,
+      row.use === "lunch",
+    );
+    if (row.lands === friday) assert.deepEqual(sweep.orders(), before);
+  });
+
+test("an answered Yes keeps the day's order and budget use on every run", async (context) => {
+  const { users, sweep, owner, lunch } = await arrange(context);
+  sweep.dinners(owner, [thursday]);
+  sweep.lunchDay(owner, thursday, ["approved"], "lunch");
+  users.database
+    .prepare(
+      "INSERT INTO questions (user_id, kind, subject_ref, prompt, answer_schema, status, answer, created_at, answered_at) VALUES (?, 'order_lunch_today', ?, 'Order lunch today?', '{}', 'answered', '{\"action\":\"yes\"}', ?, ?)",
+    )
+    .run(
+      owner.user.id,
+      thursday,
+      "2026-01-03T12:00:00.000Z",
+      "2026-01-03T12:00:00.000Z",
+    );
+  const before = sweep.orders();
+
+  assert.equal(await sweep.run(), moved(1));
+  assert.equal(sweep.placement(lunch).day, friday);
+  assert.equal(await sweep.run(), code(0));
+  assert.deepEqual(sweep.orders(), before);
+});
+
+test("a dinner moves onto a placed-lunch day without touching the order", async (context) => {
+  const { users, sweep, owner } = await arrange(context);
+  const dinner = sweep.plant(owner, {
+    day: "2026-01-05",
+    spoilBy: saturday,
+    slot: "Dinner",
+    protein: 90,
+  });
+  sweep.lunchDay(owner, thursday, ["placed"]);
+  const before = sweep.orders();
+
+  assert.equal(await sweep.run(), moved(2));
+  assert.deepEqual(
+    [sweep.placement(dinner).day, sweep.placement(dinner).position],
+    [thursday, 1],
+  );
+  assert.deepEqual(sweep.orders(), before);
+  assert.ok(users);
+});
+
+test("a failed check rolls back the cancelled order, its open question, the payer fields and every revision", async (context) => {
+  const users = await setup(context);
+  const sweep = sweepSetup(users);
+  const owner = users.admin;
+  sweep.dinners(owner, [thursday], 1800);
+  sweep.lunchDay(owner, thursday, ["awaiting_confirm"]);
+  const lunch = sweep.plant(owner, { day: "2026-01-06", spoilBy: thursday });
+  users.database
+    .prepare(
+      "INSERT INTO questions (user_id, kind, subject_ref, prompt, answer_schema, status, created_at) VALUES (?, 'confirm_order', ?, 'Confirm?', '{}', 'open', ?)",
+    )
+    .run(
+      owner.user.id,
+      String(
+        users.database
+          .prepare("SELECT id FROM plan_order_intents")
+          .pluck()
+          .get(),
+      ),
+      "2026-01-03T12:00:00.000Z",
+    );
+  const before = [sweep.snapshot(), sweep.orders()];
+
+  const result = await sweep.outcomeOf(owner);
+  assert.deepEqual(result.unfit, [lunch.containerId]);
+  assert.deepEqual([sweep.snapshot(), sweep.orders()], before);
+});
+
+test("a slot named Lunch matches a batch slot named lunch", async (context) => {
+  const { users, sweep, owner } = await arrange(context);
+  sweep.dinners(owner, [thursday]);
+  users.database.prepare("UPDATE prep_batches SET slot = ' lunch '").run();
+
+  assert.equal(await sweep.run(), moved(1));
+});
+
+test("limits unavailable moves nothing and fails nothing", async (context) => {
+  const { users, sweep, owner, lunch } = await arrange(context);
+  sweep.dinners(owner, [thursday]);
+  users.database.exec(
+    "DELETE FROM target_results; DELETE FROM profiles; DELETE FROM weights; UPDATE plan_settings SET kcal_ceiling = NULL",
+  );
+
+  const result = await sweep.outcomeOf(owner);
+  assert.deepEqual([result.moved, result.unfit, result.failed], [[], [], []]);
+  assert.deepEqual(result.notJudged, [lunch.containerId]);
+  assert.equal(await sweep.run(), code(0));
+});
+
+test("a dead link in a closed prior week moves and its stale item is skipped", async (context) => {
+  const users = await setup(context);
+  const sweep = sweepSetup(users);
+  const owner = users.admin;
+  sweep.dinners(owner, [thursday]);
+  const old = sweep.plant(owner, { day: "2026-01-02", spoilBy: saturday });
+
+  assert.equal(await sweep.run(), moved(1));
+  assert.deepEqual(
+    [sweep.placement(old).day, sweep.placement(old).old],
+    [thursday, "skipped"],
+  );
+});
+
+for (const logged of [false, true])
+  test(`after a template change today, a linked dinner ${logged ? "with its slot's intake waits for its verdict" : "moves under the new template"}`, async (context) => {
+    const users = await setup(context);
+    const sweep = sweepSetup(users);
+    const owner = users.admin;
+    const dinner = sweep.plant(owner, {
+      day: wednesday,
+      spoilBy: saturday,
+      slot: "Dinner",
+      protein: 200,
+    });
+    if (logged) sweep.log(dinner, { position: 1 });
+    await sweep.newTemplate(owner, [
+      { name: "Dinner", start_minute: 0, end_minute: 1440, share: 100 },
+    ]);
+
+    assert.equal(await sweep.run(), logged ? code(0) : moved(1));
+    if (!logged)
+      assert.deepEqual(
+        [sweep.placement(dinner).day, sweep.placement(dinner).old],
+        [wednesday, "skipped"],
+      );
+  });
+
+const calendarRows = [
+  {
+    name: "a cache fetched exactly one hour before the tick",
+    fetched: "2026-01-07T12:00:00.000Z",
+    status: "no_match",
+    deferred: 1,
+  },
+  {
+    name: "an unavailable refresh",
+    fetched: "2026-01-07T12:01:00.000Z",
+    status: "unavailable",
+    deferred: 1,
+  },
+  {
+    name: "a fresh match with no day type",
+    fetched: "2026-01-07T12:01:00.000Z",
+    status: "no_match",
+    deferred: 0,
+  },
+] as const;
+
+for (const row of calendarRows)
+  test(`the move phase is ${row.deferred ? "deferred after" : "not deferred after"} ${row.name}`, async (context) => {
+    const { users, sweep, owner, lunch } = await arrange(context);
+    sweep.dinners(owner, [thursday]);
+    const live = sweep.plant(owner, {
+      day: wednesday,
+      position: 1,
+      spoilBy: saturday,
+    });
+    users.database
+      .prepare(
+        "INSERT INTO calendar_settings (user_id, feed_url, enabled, revision, created_at, updated_at) VALUES (?, 'https://example.com/feed.ics', 1, 1, ?, ?)",
+      )
+      .run(owner.user.id, row.fetched, row.fetched);
+    users.database
+      .prepare(
+        "INSERT INTO calendar_cache (user_id, day, timezone, day_start_hour, revision, status, fetched_at) VALUES (?, ?, 'UTC', 0, 1, ?, ?)",
+      )
+      .run(owner.user.id, wednesday, row.status, row.fetched);
+
+    const result = await sweep.outcomeOf(owner);
+    assert.deepEqual(result.deferred, row.deferred ? [lunch.containerId] : []);
+    assert.deepEqual(result.moved, row.deferred ? [] : [lunch.containerId]);
+    assert.equal(sweep.placement(live).old, "planned");
+  });
+
+test("two people's containers move on their own plans", async (context) => {
+  const { users, sweep, owner, lunch } = await arrange(context);
+  sweep.dinners(owner, [thursday]);
+  await planDay(users.database, users.member, "UTC", lunchAndDinner);
+  const theirs = sweep.plant(users.member, {
+    day: "2026-01-06",
+    spoilBy: saturday,
+  });
+
+  assert.equal(await sweep.run(), moved(1, { unfit: 1 }));
+  assert.equal(sweep.placement(lunch).day, thursday);
+  assert.equal(sweep.placement(theirs).old, "planned");
+});

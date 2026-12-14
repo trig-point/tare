@@ -29,7 +29,7 @@ type Context = Base & {
   limits: { protein_floor_g: number; kcal_ceiling: number };
 };
 
-/** The refusals of moveContainer that only mean this slot is not a fit. */
+/** Refusals of moveContainer that only mean this slot does not fit. */
 const notFitCodes = new Set([
   "slot_ended",
   "slot_has_intake",
@@ -51,9 +51,8 @@ const sameName = (left: string, right: string) =>
   left.trim().toLowerCase() === right.trim().toLowerCase();
 
 /**
- * A dead link whose own slot already holds intake waits for the sweep's verdict instead of
- * moving, so a calendar refresh that flips today's template after lunch was logged cannot
- * take the credit away from the old item.
+ * A dead link whose own slot holds intake waits for the sweep's verdict, so a calendar refresh
+ * that flips today's template after lunch was logged cannot take the credit from the old item.
  */
 function awaitsVerdict(
   database: Database,
@@ -216,7 +215,7 @@ function trySlot(
     throw new NotFit();
 }
 
-/** Tries each later slot of the container's kind, soonest first; true once one commits. */
+/** Tries each later slot of the container's kind, soonest first; returns true once one commits. */
 function moveOne(database: Database, context: Context, row: Row): boolean {
   const { person, now, today } = context;
   const days = listMoveDays(database, {

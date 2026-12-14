@@ -36,7 +36,7 @@ export function sweepSetup(users: Setup, now = afterLunch) {
   const query = (sql: string) => database.prepare(sql);
   const soup = Number(
     query(
-      "INSERT INTO foods (user_id, name, kcal, provenance) VALUES (?, 'Example soup', 100, 'estimated')",
+      "INSERT INTO foods (user_id, name, kcal, protein_g, provenance) VALUES (?, 'Example soup', 100, 0, 'estimated')",
     ).run(users.admin.user.id).lastInsertRowid,
   );
   const templateOf = (owner: Owner) =>
