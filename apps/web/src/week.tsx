@@ -128,17 +128,26 @@ function WeekCheck({ view }: { view: OpenWeekView }) {
 }
 
 function Approval({ view }: { view: OpenWeekView }) {
-  const { question, state } = view.approval;
+  const { question } = view.approval;
+  const { state, closed } = view.week;
   return (
     <div className="mt-3">
-      <p className="m-0">{approvalText[state]}</p>
+      <p className="m-0">
+        {closed
+          ? `Week ended, ${approvalText[state].toLowerCase()}`
+          : approvalText[state]}
+      </p>
       {view.week.change_note && (
         <p className="m-0 mt-1 text-ink-2 [overflow-wrap:anywhere]">
           {view.week.change_note}
         </p>
       )}
       {question && (
-        <Link to="/questions" className="button mt-2">
+        <Link
+          to="/questions"
+          search={{ question: question.id }}
+          className="button mt-2"
+        >
           Open approval question
         </Link>
       )}
@@ -189,9 +198,10 @@ function Day({
           {reasonText[reason] ?? words(reason)}
         </p>
       ))}
-      {orders.map((order) => (
+      {orders.map((order, position) => (
         <p
-          key={`${order.reason}:${order.name}`}
+          // Two order lines can share a reason and name on one day.
+          key={`${position}:${order.reason}:${order.name}`}
           className="m-0 mt-1 text-caution"
         >
           {`${reasonText[order.reason] ?? words(order.reason)}: ${order.name}`}
@@ -199,6 +209,9 @@ function Day({
       ))}
       {budget && (
         <p className="m-0 mt-1 text-step--1 text-ink-2">Budget: {budget}</p>
+      )}
+      {!plan && entry.day < view.today && (
+        <p className="m-0 mt-2 text-ink-2">Past day</p>
       )}
       {(plan?.slots ?? []).map((slot) => {
         const items = (plan?.planned_items ?? []).filter(

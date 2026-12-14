@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useRouterState } from "@tanstack/react-router";
 import { ChevronRight, XIcon } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
+import { z } from "zod";
 import { ApiError } from "./api.ts";
 import {
   advisory,
@@ -35,6 +37,20 @@ import {
 } from "./shared/ui/index.ts";
 import "./questions.css";
 
+const search = z.object({
+  question: z.number().int().optional().catch(undefined),
+});
+
+/** The requested question when it is still open, otherwise the first one. */
+export function openingQuestion(
+  questions: { id: number }[],
+  requested: number | undefined,
+) {
+  return (
+    questions.find(({ id }) => id === requested)?.id ?? questions[0]?.id ?? 0
+  );
+}
+
 export function Questions({
   person,
   online,
@@ -42,6 +58,9 @@ export function Questions({
   person: number;
   online: boolean;
 }) {
+  const { question } = search.parse(
+    useRouterState({ select: (state) => state.location.search }),
+  );
   const questions = useQuery({
     queryKey: questionsKey(person),
     queryFn: ({ signal }) => readQuestions(signal),
@@ -49,6 +68,8 @@ export function Questions({
   });
   return (
     <QuestionList
+      requested={question}
+      refreshing={questions.isFetching}
       person={person}
       questions={questions.data}
       failed={questions.isError}
@@ -84,34 +105,45 @@ export function QuestionList({
   questions,
   failed,
   online,
+  requested,
+  refreshing = false,
 }: {
   person: number;
   questions: Question[] | undefined;
   failed: boolean;
   online: boolean;
+  requested?: number;
+  refreshing?: boolean;
 }) {
   // The deck stays mounted while closed so the sheet keeps its content as it slides out.
   const [sheet, setSheet] = useState({ open: false, start: 0, round: 0 });
   // Kept here because a closed question leaves the deck before its notice can show.
   const [notice, setNotice] = useState<string | null>(null);
+  const autoOpened = useRef(false);
   const openSheet = (start: number) => {
+    // A person's own tap wins over the automatic open still waiting on a refetch.
+    autoOpened.current = true;
     setNotice(null);
     setSheet((current) => ({ open: true, start, round: current.round + 1 }));
   };
   const closeSheet = () => setSheet((current) => ({ ...current, open: false }));
-  const autoOpened = useRef(false);
   const first = questions?.[0];
   useEffect(() => {
-    if (first && !autoOpened.current) {
+    // A cached list can predate the requested question, so wait for the refetch.
+    const pending =
+      refreshing &&
+      requested !== undefined &&
+      !questions?.some(({ id }) => id === requested);
+    if (first && questions && !autoOpened.current && !pending) {
       autoOpened.current = true;
       setNotice(null);
       setSheet((current) => ({
         open: true,
-        start: first.id,
+        start: openingQuestion(questions, requested),
         round: current.round + 1,
       }));
     }
-  }, [first]);
+  }, [first, questions, requested, refreshing]);
   const count = questions?.length ?? 0;
   return (
     <section aria-label="Questions" className="questions-page">

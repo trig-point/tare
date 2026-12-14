@@ -32,8 +32,14 @@ import {
 import { test } from "./support.mts";
 import "./tsx.mts";
 
-const { QuestionList, QuestionDeck, deckPosition, extendRound, startRound } =
-  await import("../src/questions.tsx");
+const {
+  QuestionList,
+  QuestionDeck,
+  deckPosition,
+  extendRound,
+  openingQuestion,
+  startRound,
+} = await import("../src/questions.tsx");
 const signal = new AbortController().signal;
 
 async function withMeals(context: TestContext) {
@@ -94,6 +100,13 @@ const deck = (questions: ReturnType<typeof question>[], start: number) =>
       onClose: () => {},
     }),
   );
+
+test("a requested question opens first even when another is ahead of it, and a missing one falls back", () => {
+  const open = [question(4, "meal_nutrition"), question(9, "approve_week")];
+  assert.equal(openingQuestion(open, 9), 9);
+  assert.equal(openingQuestion(open, 5), 4);
+  assert.equal(openingQuestion(open, undefined), 4);
+});
 
 test("the questions page shows the waiting count or an empty state", async (context) => {
   const person = await withMeals(context);

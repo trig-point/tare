@@ -110,7 +110,47 @@ test("a submitted week links to its open approval question", async (context) => 
     [weekViewKey(admin.user.id, undefined), view],
   ]);
   assert.match(html, /Waiting for your approval/);
-  assert.match(html, /<a[^>]*href="\/questions"[^>]*>Open approval question/);
+  assert.ok(view.status === "open_week" && view.approval.question);
+  assert.match(
+    html,
+    new RegExp(
+      `<a[^>]*href="/questions\\?question=${view.approval.question.id}"[^>]*>Open approval question`,
+    ),
+  );
+});
+
+test("a past day with no plan says so, while today and later keep their slots", async (context) => {
+  const { admin } = await passingWeek(context);
+  context.mock.method(globalThis, "fetch", admin.request);
+  const view = await readWeekView(undefined, signal);
+  assert.equal(view.status, "open_week");
+  if (view.status !== "open_week") return;
+  const today = "2026-01-07";
+  const midWeek = {
+    ...view,
+    today,
+    day_plans: view.day_plans.map((entry) =>
+      entry.day < today ? { ...entry, plan: null } : entry,
+    ),
+  };
+  const html = await render(admin.user.id, "/week", [
+    [weekViewKey(admin.user.id, undefined), midWeek],
+  ]);
+  assert.equal(html.match(/Past day/g)?.length, 3);
+  assert.match(html.slice(html.indexOf(dayName(today))), /Breakfast/);
+});
+
+test("an ended week shows its stage", async (context) => {
+  const { admin } = await passingWeek(context);
+  context.mock.method(globalThis, "fetch", admin.request);
+  const view = await readWeekView(undefined, signal);
+  assert.equal(view.status, "open_week");
+  if (view.status !== "open_week") return;
+  const ended = { ...view, week: { ...view.week, closed: true } };
+  const html = await render(admin.user.id, "/week", [
+    [weekViewKey(admin.user.id, undefined), ended],
+  ]);
+  assert.match(html, /Week ended, draft/);
 });
 
 test("the week switch lists each open week and marks the chosen one", async (context) => {
