@@ -77,13 +77,13 @@ async function answer(
   setup: Setup,
   driverTime: string,
   id: number,
-  action: string,
+  action: string | Record<string, unknown>,
   person = setup.admin,
 ) {
   setup.setNow(browserTime);
   const reply = await call(person, "POST", "/api/questions/answer", {
     id,
-    answer: { action },
+    answer: typeof action === "string" ? { action } : action,
   });
   setup.setNow(driverTime);
   return reply;
@@ -437,4 +437,48 @@ test("the questions the engine raises match the shared contract fixtures", async
       keys(expected.answer_schema.cart.items[0]),
     );
   }
+});
+
+const keysOf = (value: object) => Object.keys(value).sort();
+
+/** A grocery claim whose placed total is over the allowance, which leaves the intent uncertain. */
+async function placedOverAllowance(setup: Setup) {
+  setup.setNow(groceryTime);
+  await reportGrocery(setup);
+  await claim(setup, setup.groceryId);
+  return setup.agent("report_order_result", {
+    intent_id: setup.groceryId,
+    mutation_id: firstClaim,
+    result: {
+      kind: "placed",
+      total_cents: 3650,
+      out_of_pocket_cents: 1150,
+      external_order_id: "example-1002",
+    },
+  });
+}
+
+test("a placed result over the allowance raises one order_uncertain question, and Placed with a zero total resolves it", async (context) => {
+  const setup = await withIntents(context);
+  const { database, groceryId } = setup;
+  const reported = await placedOverAllowance(setup);
+  assert.deepEqual([reported.applied, reported.state], [true, "uncertain"]);
+  const asked = firstQuestion(database, groceryId);
+  assert.equal(asked.kind, "order_uncertain");
+  assert.equal(questionsFor(database, groceryId).length, 1);
+  assert.deepEqual(
+    keysOf(asked.schema),
+    keysOf(fixture("order_uncertain").answer_schema),
+  );
+  assert.deepEqual(
+    [asked.schema.placed_total_cents, asked.schema.overage_cents],
+    [3650, 750],
+  );
+
+  const answered = await answer(setup, groceryTime, asked.id, {
+    action: "placed",
+    total_cents: 0,
+  });
+  assert.equal(answered.status, 200);
+  assert.equal(stateOf(database, groceryId), "placed");
 });
