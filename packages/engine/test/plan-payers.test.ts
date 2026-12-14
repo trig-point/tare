@@ -428,7 +428,7 @@ test("a lowered or newly set daily amount is rechecked against estimates from to
   const { admin, setNow } = await setup(context);
   const save = async (daily_cents: number | null) => {
     const saved = await saveSettings(admin, {
-      payers: [{ ...workPayer, daily_cents }],
+      payers: [homeCard, { ...workPayer, daily_cents }],
     });
     return [saved.status, saved.body.error?.code];
   };

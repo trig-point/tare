@@ -686,7 +686,11 @@ test("an approved lunch returns to approved with the new values, and the budget 
     ...lunchDay(next + 1),
     window: { start: "14:00", end: "16:00" },
   });
-  assert.equal(reopened.status, 200);
+  const [intent] = (await readIntent(admin)).intents;
+  assert.deepEqual(
+    [reopened.status, intent.state, intent.changed_after_approval],
+    [200, "approved", true],
+  );
   markLunch("claimable");
   const claimable = await setDay(admin, lunchDay(next + 2));
   assert.deepEqual(
