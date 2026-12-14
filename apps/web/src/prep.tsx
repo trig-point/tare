@@ -41,7 +41,7 @@ export function Prep(props: PrepProps) {
 }
 
 function PrepSection({ view, starts, person, online }: PrepProps) {
-  // A container can move into any open week, not only the one on screen.
+  // A container can move into any open week, not just the one on screen.
   const others = useQueries({
     queries: starts
       .filter((start) => start !== view.week.start_day)

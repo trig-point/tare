@@ -342,7 +342,7 @@ test("Move offers the open weeks' slots the engine accepts, keyed by day and pos
   const expected = ["05", "06", "07", "08", "09", "10", "11", "12"].flatMap(
     (day) => [0, 1].map((position) => `2026-01-${day}:${position}`),
   );
-  // Four fridge containers, each offered today through its spoil-by day across both weeks.
+  // Each of the four fridge containers is offered today through its spoil-by day across both weeks.
   assert.deepEqual(
     offered.slice(0, 16).map((match) => match[1]),
     expected,
