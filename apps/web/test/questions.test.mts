@@ -6,11 +6,20 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { writeTransaction } from "../../../packages/engine/src/db.ts";
 import { mealNutritionKinds } from "../../../packages/engine/src/meal-nutrition/index.ts";
 import { createOrder } from "../../../packages/engine/src/orders/index.ts";
+import {
+  passingWeek,
+  submit,
+  weekRevision,
+  weekStart,
+} from "../../../packages/engine/test/support/submit-week.ts";
 import { twoUsers } from "../../../packages/engine/test/support/two-users.ts";
 import { findFood } from "../src/food-api.ts";
+import { dayName } from "../src/goals-api.ts";
 import {
   answerQuestion,
+  approveAnswer,
   blankLabel,
+  forgetApproval,
   labelAnswer,
   readQuestions,
 } from "../src/questions-api.ts";
@@ -176,4 +185,35 @@ test("a round starts at the chosen question and keeps answered ones in place", (
   assert.equal(deckPosition(round, new Set([12]), 2), 2);
   assert.equal(deckPosition(round, new Set([10, 11]), 2), 3);
   assert.match(deck([], 0), />All caught up</);
+});
+
+test("a week approval shows its dates, keeps one id until answered, and answers a real submit", async (context) => {
+  const week = question(11, "approve_week", { week_start: weekStart });
+  const markup = deck([week], 11);
+  assert.ok(
+    markup.includes(`>${dayName("2026-01-04")} to ${dayName("2026-01-10")}<`),
+  );
+  assert.deepEqual(markup.match(/>(Approve|Change)</g), [
+    ">Approve<",
+    ">Change<",
+  ]);
+  const first = approveAnswer(week);
+  assert.deepEqual(approveAnswer(week), first);
+  forgetApproval(week.id);
+  assert.notEqual(approveAnswer(week).mutation_id, first.mutation_id);
+  // A recipe draft keeps its payload without an id.
+  assert.deepEqual(approveAnswer(question(12, "recipe_draft")), {
+    action: "approve",
+  });
+  const setup = await passingWeek(context);
+  context.mock.method(globalThis, "fetch", setup.admin.request);
+  await submit(setup.admin, await weekRevision(setup.admin), weekStart);
+  const [raised] = await readQuestions(signal);
+  assert.equal(raised?.kind, "approve_week");
+  await answerQuestion(raised?.id as number, approveAnswer(raised as never));
+  assert.deepEqual(await readQuestions(signal), []);
+  assert.equal(
+    setup.database.prepare("SELECT state FROM plan_weeks").pluck().get(),
+    "approved",
+  );
 });

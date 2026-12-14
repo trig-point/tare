@@ -5,7 +5,9 @@ import { ApiError } from "./api.ts";
 import {
   advisory,
   answerQuestion,
+  approveAnswer,
   blankLabel,
+  forgetApproval,
   type LabelValues,
   labelAnswer,
   lateTargetIsNew,
@@ -14,6 +16,7 @@ import {
   questionsKey,
   readQuestions,
   refreshAnswered,
+  weekRange,
 } from "./questions-api.ts";
 import {
   Button,
@@ -58,6 +61,7 @@ const kindLabels: Record<string, string> = {
   scale_implausible: "Scale reading",
   scale_unmapped: "Scale user",
   recipe_draft: "Recipe draft",
+  approve_week: "Week plan",
   recipe_joined: "New recipe",
 };
 const kindLabel = (question: Question) =>
@@ -302,6 +306,7 @@ function useAnswer(person: number, question: Question, onAnswered: () => void) {
       client.setQueryData<Question[]>(questionsKey(person), (list) =>
         list?.filter(({ id }) => id !== question.id),
       );
+      forgetApproval(question.id);
       onAnswered();
       await refreshAnswered(
         client,
@@ -378,12 +383,9 @@ function QuestionForm({
           choices={[["Got it", { acknowledged: true }]]}
           answer={answer}
         />
-      ) : question.kind === "recipe_draft" ? (
-        <RecipeDraftForm
-          question={question}
-          answer={answer}
-          disabled={disabled}
-        />
+      ) : question.kind === "recipe_draft" ||
+        question.kind === "approve_week" ? (
+        <ApprovalForm question={question} answer={answer} disabled={disabled} />
       ) : question.kind === "recipe_joined" ? (
         <>
           <RecipeDetails question={question} />
@@ -431,7 +433,7 @@ function RecipeDetails({ question }: { question: Question }) {
   );
 }
 
-function RecipeDraftForm({
+function ApprovalForm({
   question,
   answer,
   disabled,
@@ -442,12 +444,17 @@ function RecipeDraftForm({
 }) {
   const [note, setNote] = useState("");
   const id = `question-${question.id}-note`;
+  const range = weekRange(question);
   return (
     <>
-      <RecipeDetails question={question} />
+      {question.kind === "approve_week" ? (
+        range && <p className="question-hint">{range}</p>
+      ) : (
+        <RecipeDetails question={question} />
+      )}
       <Choices
         disabled={disabled}
-        choices={[["Approve", { action: "approve" }]]}
+        choices={[["Approve", () => approveAnswer(question)]]}
         answer={answer}
       />
       <form
@@ -489,7 +496,7 @@ function Choices({
   answer,
   disabled,
 }: {
-  choices: [string, unknown][];
+  choices: [string, unknown | (() => unknown)][];
   answer: Answer;
   disabled: boolean;
 }) {
@@ -502,7 +509,9 @@ function Choices({
           variant={index === 0 ? "default" : "outline"}
           className="w-full active:scale-[0.98]"
           disabled={disabled}
-          onClick={() => answer.mutate(value)}
+          onClick={() =>
+            answer.mutate(typeof value === "function" ? value() : value)
+          }
         >
           {label}
         </Button>

@@ -253,6 +253,40 @@ export function checkWeekAndOrders(
   };
 }
 
+/** The check_week body, shared with submit_week, which returns it on both outcomes. */
+export const checkWeekShape = {
+  week_start: date,
+  revision: zod.number().int(),
+  today: date,
+  limits: zod.strictObject({
+    protein_floor_g: zod.number(),
+    kcal_ceiling: zod.number(),
+  }),
+  days: zod.array(
+    zod.strictObject({
+      day: date,
+      status: zod.enum(["not_judged", "free", "pass", "fail"]),
+      budget_use: zod.enum(budgetUses),
+      totals: totalsSchema.nullable(),
+      alternate_totals: totalsSchema.nullable(),
+      reasons: zod.array(zod.enum([...checkReasons, ...dayReasons])),
+      lunch_estimated: zod.boolean(),
+    }),
+  ),
+  orders: zod.array(
+    zod.strictObject({
+      reason: zod.literal("order_too_early"),
+      intent_id: zod.number().int(),
+      day: date,
+      position: zod.number().int(),
+      name: zod.string(),
+      prep_day: date,
+    }),
+  ),
+  pass: zod.boolean(),
+  week_state: zod.enum(weekStates),
+};
+
 export const checkWeekOperation = defineOperation({
   modes: ["access", "fallback"],
   callerClass: "browser_and_agent",
@@ -263,38 +297,7 @@ export const checkWeekOperation = defineOperation({
   description:
     "Check a plan week's planned nutrition per day against the limits, and its order intents. Days before today are not_judged and free days are skipped. A lunch day counts its lunch slot (the template slot named \"lunch\", any case) at the slot's share and reports lunch_estimated; a toss-up day must pass with its planned lunch and with the lunch at its share (alternate_totals). On today, a slot with logged intake counts only that intake. Totals count known nutrition only. A lunch day that is not free and has no lunch intent that is not cancelled fails with lunch_order_missing. orders lists each fresh grocery line, on a day from today on, that would spoil before the prep day it feeds (order_too_early, line position from 1). pass is true when no day fails and orders is empty. Never changes the plan. Without week_start it checks next week when it exists, otherwise the week containing today.",
   input: zod.strictObject({ week_start: date.optional() }),
-  output: zod.strictObject({
-    week_start: date,
-    revision: zod.number().int(),
-    today: date,
-    limits: zod.strictObject({
-      protein_floor_g: zod.number(),
-      kcal_ceiling: zod.number(),
-    }),
-    days: zod.array(
-      zod.strictObject({
-        day: date,
-        status: zod.enum(["not_judged", "free", "pass", "fail"]),
-        budget_use: zod.enum(budgetUses),
-        totals: totalsSchema.nullable(),
-        alternate_totals: totalsSchema.nullable(),
-        reasons: zod.array(zod.enum([...checkReasons, ...dayReasons])),
-        lunch_estimated: zod.boolean(),
-      }),
-    ),
-    orders: zod.array(
-      zod.strictObject({
-        reason: zod.literal("order_too_early"),
-        intent_id: zod.number().int(),
-        day: date,
-        position: zod.number().int(),
-        name: zod.string(),
-        prep_day: date,
-      }),
-    ),
-    pass: zod.boolean(),
-    week_state: zod.enum(weekStates),
-  }),
+  output: zod.strictObject(checkWeekShape),
   handler(input, context) {
     const { database } = context;
     const person = operationPerson(context);

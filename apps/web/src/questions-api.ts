@@ -1,6 +1,8 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import { api } from "./api.ts";
+import { dayName } from "./goals-api.ts";
+import { clientId } from "./outbox-store.ts";
 import { planKey } from "./plan-api.ts";
 import { historyKey } from "./profile-api.ts";
 import { todayKey } from "./today-api.ts";
@@ -71,6 +73,32 @@ export function labelAnswer(values: LabelValues) {
 // An advisory review accepts a bare confirmation; a blocking one needs corrections.
 export function advisory(question: Question) {
   return question.answer_schema.mode === "advisory";
+}
+
+const approvalIds = new Map<number, string>();
+
+/** Approve for a question; a week approval keeps one id until it is answered, so a retry after a lost reply replays. */
+export function approveAnswer(question: Question): {
+  action: "approve";
+  mutation_id?: string;
+} {
+  if (question.kind !== "approve_week") return { action: "approve" as const };
+  const mutation_id =
+    approvalIds.get(question.id) ?? clientId(globalThis.crypto);
+  approvalIds.set(question.id, mutation_id);
+  return { action: "approve" as const, mutation_id };
+}
+
+export const forgetApproval = (id: number) => approvalIds.delete(id);
+
+/** The week an approve_week question is about, as "Sun, Jan 4 to Sat, Jan 10". */
+export function weekRange(question: Question) {
+  const parsed = z.iso.date().safeParse(question.answer_schema.week_start);
+  if (!parsed.success) return null;
+  const last = new Date(
+    Date.parse(`${parsed.data}T12:00:00Z`) + 6 * 86_400_000,
+  );
+  return `${dayName(parsed.data)} to ${dayName(last.toISOString().slice(0, 10))}`;
 }
 
 // The engine puts a recipe's slot, inputs and per-container nutrition here.
