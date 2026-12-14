@@ -421,10 +421,10 @@ test("a payer a live intent uses cannot be removed or narrowed, and a cancelled 
   assert.deepEqual([removed.status, removed.body.payers], [200, []]);
   const archived = database
     .prepare(
-      "SELECT count(*) AS n FROM plan_payers WHERE archived_at IS NOT NULL",
+      "SELECT count(*) AS archived_count FROM plan_payers WHERE archived_at IS NOT NULL",
     )
     .get();
-  assert.deepEqual(archived, { n: 1 });
+  assert.deepEqual(archived, { archived_count: 1 });
   const memberRead = await call(member, "GET", "/api/plan/settings");
   assert.deepEqual(memberRead.body.payers, [workPayer]);
 });
