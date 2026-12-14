@@ -146,7 +146,7 @@ function sweepSetup(users: Setup, now = afterLunch) {
       stamp,
       stamp,
     );
-  /** Swaps which item each container fills, so judging order opposes item order. */
+  /** Swaps which item each container fills, so judging order opposes item order; returns them by item. */
   const swap = (first: Planted, second: Planted): [Planted, Planted] => {
     const relink = (containerId: number, item: number | null) =>
       query("UPDATE prep_containers SET planned_item_id = ? WHERE id = ?").run(
@@ -157,8 +157,8 @@ function sweepSetup(users: Setup, now = afterLunch) {
     relink(second.containerId, first.item);
     relink(first.containerId, second.item);
     return [
-      { ...first, item: second.item, template: second.template },
       { ...second, item: first.item, template: first.template },
+      { ...first, item: second.item, template: second.template },
     ];
   };
   /** The same time correction edit_intake makes: the entry loses its stored slot. */
@@ -465,13 +465,9 @@ for (const reversed of [false, true]) {
       template: second,
       twin: underA,
     });
-    const [first, other] = reversed
-      ? sweep.swap(underA, underB)
-      : [underA, underB];
-    const early = sweep.log(first, { template: underA.template, hour: 8 });
-    const late = sweep.log(first, { template: null });
-    const [onA, onB] =
-      first.template === underA.template ? [first, other] : [other, first];
+    const [onA, onB] = reversed ? sweep.swap(underA, underB) : [underA, underB];
+    const early = sweep.log(onA, { template: underA.template, hour: 8 });
+    const late = sweep.log(onA, { template: null });
 
     assert.equal(await sweep.run(), code(0, 2));
     assert.equal(sweep.credited(onA), early.clientId);
@@ -489,13 +485,9 @@ for (const reversed of [false, true]) {
       template: second,
       twin: underA,
     });
-    const [first, other] = reversed
-      ? sweep.swap(underA, underB)
-      : [underA, underB];
-    const early = sweep.log(first, { template: second, hour: 8 });
-    const late = sweep.log(first, { template: second });
-    const [onA, onB] =
-      first.template === underA.template ? [first, other] : [other, first];
+    const [onA, onB] = reversed ? sweep.swap(underA, underB) : [underA, underB];
+    const late = sweep.log(onA, { template: second });
+    const early = sweep.log(onA, { template: second, hour: 8 });
 
     assert.equal(await sweep.run(), code(0, 2));
     assert.equal(sweep.credited(onB), early.clientId);

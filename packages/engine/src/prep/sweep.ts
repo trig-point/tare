@@ -2,18 +2,21 @@ import { setImmediate } from "node:timers/promises";
 import type { Database } from "better-sqlite3";
 import type { Person } from "../auth/middleware.ts";
 import { scopeDatabase, type WriteScope, writeTransaction } from "../db.ts";
-import { entrySlot, slotEnded } from "../plan/slots.ts";
+import { slotEnded } from "../plan/slots.ts";
 import { personToday } from "../plan/weeks.ts";
 import { listPeople } from "../queries/home-assistant/list-people.ts";
-import { listPlannedItems } from "../queries/list-planned-items.ts";
 import { markPlannedItem } from "../queries/mark-planned-item.ts";
+import { listOpenDayContainers } from "../queries/prep/list-open-day-containers.ts";
+import { listReservedEntries } from "../queries/prep/list-reserved-entries.ts";
 import { listSweepContainers } from "../queries/prep/list-sweep-containers.ts";
+import { markContainerEatenByEntry } from "../queries/prep/mark-container-eaten-by-entry.ts";
 import { selectContainer } from "../queries/prep/select-container.ts";
 import { selectEntryReceipt } from "../queries/prep/select-entry-receipt.ts";
 import { selectLedgerEntries } from "../queries/select-ledger-entries.ts";
 import { selectPlannedItem } from "../queries/select-planned-item.ts";
 import { selectTemplateSlots } from "../queries/select-template-slots.ts";
-import { markContainerAte, releaseContainer } from "./containers.ts";
+import { attributeDay, type OpenItem } from "./attribution.ts";
+import { releaseContainer } from "./containers.ts";
 
 type SweepPerson = Pick<Person, "id" | "timezone" | "day_start_hour">;
 type Row = ReturnType<typeof listSweepContainers>[number];
@@ -34,7 +37,8 @@ function errorName(error: unknown) {
 
 /**
  * Judges one linked container whose slot has ended, reading the item's own template so a
- * changed day type never moves the slot. Returns null when nothing changed.
+ * changed day type never moves the slot. The day's attribution is rebuilt inside the
+ * transaction, and only this container's verdict is applied. Returns null when nothing changed.
  */
 function judgeContainer(
   scope: WriteScope,
@@ -72,54 +76,87 @@ function judgeContainer(
     item.day < today ||
     (slot !== undefined && slotEnded(slots, slot, item.day, stamp, person));
   if (!ended) return null;
-  // An entry stored in another template's slot that holds an item belongs to that item,
-  // not to this one by eaten-at time (set_day_type keeps the old template's linked item).
-  const heldElsewhere = (entry: {
-    slot_template_id: number | null;
-    slot_position: number | null;
-  }) =>
-    entry.slot_template_id !== null &&
-    entry.slot_template_id !== item.template_id &&
-    listPlannedItems(database, {
-      user_id: person.id,
-      day: item.day,
-      template_id: entry.slot_template_id,
-    }).some((other) => other.position === entry.slot_position);
+
   const entries = selectLedgerEntries(database, {
     user_id: person.id,
     day: item.day,
-  }).filter(
-    (entry) =>
-      entrySlot(slots, entry, person)?.position === item.position &&
-      !heldElsewhere(entry),
-  );
-  if (entries.length === 0) return null;
-
-  // markContainerEaten only matches fridge containers, so a planned_prep container is released.
-  const ownFood =
-    container.state === "fridge" &&
-    entries.some(
-      (entry) =>
-        entry.food_id === row.batch_food_id &&
-        !selectEntryReceipt(database, {
-          user_id: person.id,
-          intake_entry_id: entry.id,
-          mutation_id: entry.client_id,
-        }),
-    );
-  if (!ownFood) {
-    releaseContainer(scope, person.id, row.id, stamp);
-    return "released";
+  });
+  const open: OpenItem[] = [];
+  for (const candidate of listOpenDayContainers(database, {
+    user_id: person.id,
+    day: item.day,
+  })) {
+    const { state, template_id, position } = candidate;
+    if (
+      (state === "planned_prep" || state === "fridge") &&
+      template_id !== null &&
+      position !== null
+    )
+      open.push({
+        containerId: candidate.id,
+        state,
+        foodId: candidate.batch_food_id,
+        itemId: candidate.item_id,
+        templateId: template_id,
+        position,
+      });
   }
-  const marked = markPlannedItem(
-    database,
-    { state: "eaten", updated_at: stamp },
-    { user_id: person.id, id: item.id, revision: item.revision },
+  const templateSlots = new Map(
+    open.map(({ templateId }) => [
+      templateId,
+      selectTemplateSlots(database, {
+        user_id: person.id,
+        template_id: templateId,
+      }),
+    ]),
   );
-  if (marked.length !== 1)
-    throw new Error("Planned item update returned no row");
-  markContainerAte(scope, person.id, row.id);
-  return "eaten";
+  const attribution = attributeDay({
+    person,
+    entries,
+    receipted: new Set(
+      entries
+        .filter((entry) =>
+          selectEntryReceipt(database, {
+            user_id: person.id,
+            intake_entry_id: entry.id,
+            mutation_id: entry.client_id,
+          }),
+        )
+        .map((entry) => entry.id),
+    ),
+    open,
+    reserved: new Set(
+      listReservedEntries(database, {
+        user_id: person.id,
+        day: item.day,
+      }).flatMap((reservation) =>
+        reservation.client_id === null ? [] : [reservation.client_id],
+      ),
+    ),
+    slots: templateSlots,
+  });
+  const verdict = attribution.containers.get(row.id);
+  if (!verdict) return null;
+
+  if (verdict.credit !== null) {
+    const marked = markPlannedItem(
+      database,
+      { state: "eaten", updated_at: stamp },
+      { user_id: person.id, id: item.id, revision: item.revision },
+    );
+    if (marked.length !== 1)
+      throw new Error("Planned item update returned no row");
+    const credited = markContainerEatenByEntry(
+      database,
+      { client_id: verdict.credit },
+      { user_id: person.id, id: row.id },
+    );
+    if (credited.length !== 1) throw new Error("Container eat returned no row");
+    return "eaten";
+  }
+  if (!verdict.evidence) return null;
+  releaseContainer(scope, person.id, row.id, stamp);
+  return "released";
 }
 
 /** One person's sweep at one sampled instant. A failed container is recorded and not retried. */

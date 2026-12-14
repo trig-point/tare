@@ -27,32 +27,54 @@ export function minuteOfDay(instant: string, person: DayPerson) {
   return (hour * 60 + minute - person.day_start_hour * 60 + 1440) % 1440;
 }
 
+function inWindow(slot: Slot, minute: number) {
+  return slot.start_minute <= minute && minute < slot.end_minute;
+}
+
 export function assignSlot(slots: Slot[], minute: number): Slot | null {
   const ordered = slots.toSorted(
     (left, right) => left.start_minute - right.start_minute,
   );
   return (
-    ordered.find(
-      (slot) => slot.start_minute <= minute && minute < slot.end_minute,
-    ) ??
+    ordered.find((slot) => inWindow(slot, minute)) ??
     ordered.find((slot) => slot.start_minute > minute) ??
     ordered.at(-1) ??
     null
   );
 }
 
-export function entrySlot(
-  slots: Slot[],
-  entry: Pick<Entry, "eaten_at" | "slot_template_id" | "slot_position">,
-  person: DayPerson,
-) {
-  return (
-    slots.find(
-      (slot) =>
-        slot.template_id === entry.slot_template_id &&
-        slot.position === entry.slot_position,
-    ) ?? assignSlot(slots, minuteOfDay(entry.eaten_at, person))
+type SlotEntry = Pick<Entry, "eaten_at" | "slot_template_id" | "slot_position">;
+
+function storedSlot(slots: Slot[], entry: SlotEntry) {
+  return slots.find(
+    (slot) =>
+      slot.template_id === entry.slot_template_id &&
+      slot.position === entry.slot_position,
   );
+}
+
+export function entrySlot(slots: Slot[], entry: SlotEntry, person: DayPerson) {
+  return (
+    storedSlot(slots, entry) ??
+    assignSlot(slots, minuteOfDay(entry.eaten_at, person))
+  );
+}
+
+/**
+ * How firmly an entry belongs to a slot of its template: 1 stored there, 2 eaten inside its
+ * window, 3 placed there by assignSlot for lack of a window. Null when it lands elsewhere.
+ */
+export function entryRank(
+  slots: Slot[],
+  slot: Slot,
+  entry: SlotEntry,
+  person: DayPerson,
+): 1 | 2 | 3 | null {
+  const stored = storedSlot(slots, entry);
+  if (stored) return stored === slot ? 1 : null;
+  const minute = minuteOfDay(entry.eaten_at, person);
+  if (assignSlot(slots, minute) !== slot) return null;
+  return inWindow(slot, minute) ? 2 : 3;
 }
 
 export const suggestionMinimumDays = 14;
