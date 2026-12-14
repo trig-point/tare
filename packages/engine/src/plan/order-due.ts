@@ -7,9 +7,30 @@ import { formatClock } from "./clock.ts";
 import { cartAllowance, remainingOnDay } from "./order-budget.ts";
 import { latestCart } from "./order-carts.ts";
 import { cartView } from "./order-claims.ts";
-import { windowOpenNow } from "./order-window.ts";
+import { windowInstants } from "./order-window.ts";
 import { type payerChannels, payerRejection, readPayers } from "./payers.ts";
 import { personToday, storedPlanSettings, weekdayOf } from "./weeks.ts";
+
+/** The window's end instant while it is open now; null when closed or when it maps to no instants. */
+function openWindowEnd(
+  person: Person,
+  intent: { day: string; start_minute: number; end_minute: number },
+  now: Date,
+): Date | null {
+  try {
+    const { start, end } = windowInstants(
+      person,
+      intent.day,
+      intent.start_minute,
+      intent.end_minute,
+    );
+    const open =
+      start.getTime() <= now.getTime() && now.getTime() < end.getTime();
+    return open ? end : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Today's intents the driver can act on: approved or claimable, window open now, and the payer
@@ -29,15 +50,10 @@ export function listDueOrders(database: Database, person: Person, now: Date) {
     day: today,
   })) {
     const payer = payers.get(intent.payer_id);
+    const windowEnd = openWindowEnd(person, intent, now);
     if (
       !payer ||
-      !windowOpenNow(
-        person,
-        intent.day,
-        intent.start_minute,
-        intent.end_minute,
-        now,
-      ) ||
+      !windowEnd ||
       payerRejection(
         payer,
         intent.purpose as (typeof payerChannels)[number],
@@ -63,6 +79,7 @@ export function listDueOrders(database: Database, person: Person, now: Date) {
         start: formatClock(intent.start_minute),
         end: formatClock(intent.end_minute),
       },
+      window_end: windowEnd.toISOString(),
       estimate_cents: intent.estimate_cents,
       lines: (linesByWeek.get(intent.week_id) ?? [])
         .filter((line) => line.intent_id === intent.id)

@@ -115,6 +115,7 @@ const dueOrder = zod.strictObject({
   day: zod.iso.date(),
   purpose: zod.enum(payerChannels),
   window: zod.strictObject({ start: zod.string(), end: zod.string() }),
+  window_end: zod.iso.datetime(),
   estimate_cents: zod.number().int(),
   lines: zod.array(
     zod.strictObject({
@@ -212,7 +213,7 @@ export const planOrderDriverOperations = [
     callerClass: "browser_and_agent",
     admin: false,
     description:
-      "List today's order intents the driver can act on: approved or claimable, window open now, and the payer still allowing the channel, weekday and window. Each is needs_cart (report a cart) or claimable (claim it), with its purpose, lines or lunch estimate, payer and delivery labels, window, the payer's remaining budget (null for an uncapped payer), the cart's allowance in cents, the tip percent, the current cart (claimable only) and the reason of the last failed attempt.",
+      "List today's order intents the driver can act on: approved or claimable, window open now, and the payer still allowing the channel, weekday and window. Each is needs_cart (report a cart) or claimable (claim it), with its purpose, lines or lunch estimate, payer and delivery labels, window and window_end (its end as an ISO instant), the payer's remaining budget (null for an uncapped payer), the cart's allowance in cents, the tip percent, the current cart (claimable only) and the reason of the last failed attempt.",
     input: zod.strictObject({}),
     output: zod.strictObject({ orders: zod.array(dueOrder) }),
     handler(_input, context) {
