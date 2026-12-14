@@ -114,7 +114,7 @@ export function weekQuestionKinds(clock: {
         user_id: userId,
         week_id: week.id,
       })) {
-        approveIntent(database, intent);
+        approveIntent(database, intent, clock.now().toISOString());
         insertWeekApprovalIntent(database, {
           user_id: userId,
           approval_id: approval.id,

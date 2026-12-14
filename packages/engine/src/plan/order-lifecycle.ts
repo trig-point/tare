@@ -1,6 +1,8 @@
 import type { Database } from "better-sqlite3";
 import { OperationError } from "../operations/registry.ts";
+import { clearOrderCart } from "../queries/plan-orders/clear-order-cart.ts";
 import { setOrderIntentState } from "../queries/plan-orders/set-order-intent-state.ts";
+import { supersedeOrderQuestions } from "../queries/plan-orders/supersede-order-questions.ts";
 
 export const intentStates = [
   "unapproved",
@@ -104,52 +106,90 @@ interface StoredIntentState {
   changed_after_approval: number;
 }
 
-/** Callers hold the write transaction and advance the week revision. */
-export function cancelIntent(
-  database: Database,
-  intent: StoredIntentState,
-  cancelledAt: string,
-) {
-  assertTransition(intent.state, "cancel", "cancelled");
-  setOrderIntentState(
-    database,
-    {
-      state: "cancelled",
-      changed_after_approval: intent.changed_after_approval,
-      cancelled_at: cancelledAt,
-    },
-    { user_id: intent.user_id, id: intent.id },
-  );
+export const orderQuestionKinds = [
+  "confirm_order",
+  "order_over_limit",
+  "order_uncertain",
+] as const;
+/** The `subject_ref` every order question for an intent carries. */
+export const orderQuestionSubject = (intentId: number) => String(intentId);
+
+export interface IntentMove {
+  readonly event: IntentEvent;
+  readonly to: IntentState;
+  /** ISO instant of the move. */
+  readonly at: string;
+  /** The question this move answers; it stays open for the answer to close. */
+  readonly answeringQuestionId?: number | null;
 }
 
 /**
- * Callers hold the write transaction and advance the week revision. A change after approval
- * marks the intent so its next cart needs confirmation; a failed report keeps the mark it had.
+ * The one writer of intent state. It asserts the table row, stamps `cancelled_at`, sets the
+ * changed-after-approval mark only when a change lands in `approved` and clears it only on week
+ * approval, clears the cart when the intent returns to `approved`, and supersedes the order
+ * questions a non-answer exit or in-place change leaves open. Callers hold the write
+ * transaction. The week revision stays with the caller.
  */
-export function returnToApproved(
+export function moveIntent(
   database: Database,
   intent: StoredIntentState,
-  event: "change_intent" | "day_change" | "report_failed",
+  move: IntentMove,
 ) {
-  assertTransition(intent.state, event, "approved");
+  assertTransition(intent.state, move.event, move.to);
+  const marked =
+    move.to === "approved" &&
+    (move.event === "change_intent" || move.event === "day_change");
   setOrderIntentState(
     database,
     {
-      state: "approved",
-      changed_after_approval:
-        event === "report_failed" ? intent.changed_after_approval : 1,
-      cancelled_at: null,
+      state: move.to,
+      changed_after_approval: marked
+        ? 1
+        : move.event === "week_approval"
+          ? 0
+          : intent.changed_after_approval,
+      cancelled_at: move.to === "cancelled" ? move.at : null,
     },
     { user_id: intent.user_id, id: intent.id },
   );
+  const where = { user_id: intent.user_id, intent_id: intent.id };
+  if (move.to === "approved")
+    clearOrderCart(database, { cleared_at: move.at }, where);
+  if (
+    intent.state === "awaiting_confirm" ||
+    intent.state === "uncertain" ||
+    move.to === "cancelled"
+  )
+    supersedeOrderQuestions(
+      database,
+      { now: move.at },
+      {
+        user_id: intent.user_id,
+        subject_ref: orderQuestionSubject(intent.id),
+        // Question ids start at 1, so 0 matches none.
+        except_id: move.answeringQuestionId ?? 0,
+      },
+    );
 }
 
-/** Callers hold the write transaction and record the intent as covered by the week's approval. */
-export function approveIntent(database: Database, intent: StoredIntentState) {
-  assertTransition(intent.state, "week_approval", "approved");
-  setOrderIntentState(
-    database,
-    { state: "approved", changed_after_approval: 0, cancelled_at: null },
-    { user_id: intent.user_id, id: intent.id },
-  );
-}
+export const cancelIntent = (
+  database: Database,
+  intent: StoredIntentState,
+  at: string,
+) => moveIntent(database, intent, { event: "cancel", to: "cancelled", at });
+
+/** A change after approval marks the intent so its next cart needs confirmation; a failed report keeps the mark it had. */
+export const returnToApproved = (
+  database: Database,
+  intent: StoredIntentState,
+  event: "change_intent" | "day_change" | "report_failed",
+  at: string,
+) => moveIntent(database, intent, { event, to: "approved", at });
+
+/** Records the intent as covered by the week's approval. */
+export const approveIntent = (
+  database: Database,
+  intent: StoredIntentState,
+  at: string,
+) =>
+  moveIntent(database, intent, { event: "week_approval", to: "approved", at });

@@ -7,10 +7,11 @@ import {
   remainingBudget,
   withinLimits,
 } from "../src/plan/order-budget.ts";
+import type { IntentState } from "../src/plan/order-lifecycle.ts";
 
 const cart = (
   intent_id: number,
-  state: string,
+  state: IntentState,
   amount_cents: number,
 ): BudgetCart => ({ intent_id, state, amount_cents });
 const verdict = (
@@ -39,7 +40,8 @@ test("an uncertain checkout holds its budget and other states hold none", () => 
     600,
     false,
   ]);
-  const idle = [
+  const idle: IntentState[] = [
+    "unapproved",
     "approved",
     "awaiting_confirm",
     "claimable",
@@ -75,6 +77,8 @@ test("the remaining budget never drops below zero and leaves out the intent itse
 test("an approved out-of-pocket amount raises the allowance and an uncapped payer is always within limits", () => {
   assert.equal(cartAllowance(400, 2100), 2100);
   assert.equal(cartAllowance(400, 100), 400);
+  assert.equal(withinLimits(3600, 300, cartAllowance(400, null)), false);
+  assert.equal(withinLimits(3600, 300, cartAllowance(400, 3300)), true);
   assert.equal(
     withinLimits(9_999_999, remainingBudget(null, [], null), 0),
     true,

@@ -20,6 +20,7 @@ import { ouraOperations } from "../oura/operations.ts";
 import { pantryOperations } from "../pantry/operations.ts";
 import { checkWeekOperation } from "../plan/check.ts";
 import { planOperations } from "../plan/operations.ts";
+import { planOrderDriverOperations } from "../plan/order-driver-operations.ts";
 import { planOrderOperations } from "../plan/order-operations.ts";
 import { submitWeekOperation } from "../plan/submit-week.ts";
 import { readWeekContext } from "../plan/week-context.ts";
@@ -65,6 +66,7 @@ export const operations: Operation[] = [
   ...planOperations,
   ...planWeekOperations,
   ...planOrderOperations,
+  ...planOrderDriverOperations,
   checkWeekOperation,
   submitWeekOperation,
   readWeekContext,
