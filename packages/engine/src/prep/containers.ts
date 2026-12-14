@@ -9,6 +9,7 @@ import { currentPlanSettings, personToday } from "../plan/weeks.ts";
 import { insertPlannedItem } from "../queries/insert-planned-item.ts";
 import { discardOpenContainer } from "../queries/prep/discard-open-container.ts";
 import { freezeFridgeContainer } from "../queries/prep/freeze-fridge-container.ts";
+import { fridgePlannedContainer } from "../queries/prep/fridge-planned-container.ts";
 import { linkContainer } from "../queries/prep/link-container.ts";
 import { listBatchContainers } from "../queries/prep/list-batch-containers.ts";
 import { markContainerEaten } from "../queries/prep/mark-container-eaten.ts";
@@ -263,6 +264,27 @@ export function discardContainer(
   });
   if (changed.length !== 1)
     throw new Error("Container discard returned no row");
+}
+
+/** Planned to fridge in one update with its revision bumped once; a released container also skips its item and drops the link. */
+export function fridgeContainer(
+  scope: WriteScope,
+  userId: number,
+  container: Pick<Container, "id" | "planned_item_id">,
+  spoilBy: string,
+  release: boolean,
+  now: string,
+): void {
+  if (release) skipLinkedItem(scope, userId, container, now);
+  const changed = fridgePlannedContainer(
+    scopeDatabase(scope),
+    {
+      spoil_by: spoilBy,
+      planned_item_id: release ? null : container.planned_item_id,
+    },
+    { user_id: userId, id: container.id },
+  );
+  if (changed.length !== 1) throw new Error("Container fridge returned no row");
 }
 
 /**
