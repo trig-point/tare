@@ -9,10 +9,11 @@ import { selectOpenWeekApprovalQuestion } from "../queries/plan-weeks/select-ope
 import { listBatchContainers } from "../queries/prep/list-batch-containers.ts";
 import { listPrepBatchInputs } from "../queries/prep/list-prep-batch-inputs.ts";
 import { checkWeekAndOrders, checkWeekShape } from "./check.ts";
+import { readPlannedItems } from "./items.ts";
+import { plannedItemSchema, planSchema } from "./schema.ts";
 import {
   available,
   batchSchema,
-  dayPlansSchema,
   field,
   readIntents,
   readWeek,
@@ -29,6 +30,14 @@ import {
   weekStates,
 } from "./weeks.ts";
 
+const dayPlansSchema = zod.array(
+  zod.strictObject({
+    day: zod.iso.date(),
+    plan: planSchema
+      .safeExtend({ planned_items: zod.array(plannedItemSchema) })
+      .nullable(),
+  }),
+);
 const checkSchema = available(
   zod.strictObject({
     limits: checkWeekShape.limits,
@@ -149,7 +158,7 @@ export const readWeekView = defineOperation({
         status: "open_week" as const,
         today,
         week,
-        day_plans: weekDayPlans(context, week.days, today),
+        day_plans: dayPlans(context, week.days, today),
         check: checkPart(context, stored),
         batches: weekBatches(context.database, person.id, week.start_day).map(
           (batch) => viewBatch(context, person.id, keepDays, batch),
@@ -167,6 +176,24 @@ export const readWeekView = defineOperation({
     };
   },
 });
+
+/** The day plans of read_week_context, each with the planned items read_plan returns for it. */
+function dayPlans(
+  context: Parameters<typeof run>[2],
+  days: { day: string }[],
+  today: string,
+) {
+  const userId = operationPerson(context).id;
+  return weekDayPlans(context, days, today).map(({ day, plan }) => ({
+    day,
+    plan: plan && {
+      ...plan,
+      planned_items: plan.template
+        ? readPlannedItems(context.database, userId, day, plan.template.id)
+        : [],
+    },
+  }));
+}
 
 /** Without limits the check cannot run; the page needs to see that, not a pass. */
 function checkPart(

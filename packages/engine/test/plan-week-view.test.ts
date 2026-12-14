@@ -31,6 +31,21 @@ test("a failing Thursday returns its totals and reason, and a person with no wee
     ["fail", { kcal: 0, protein_g: 0 }, ["protein_short", "empty_slot"]],
   );
   assert.equal(body.check.data.pass, false);
+  const monday = body.day_plans.find(
+    (entry: { day: string }) => entry.day === "2026-01-05",
+  );
+  assert.deepEqual(
+    monday.plan.planned_items.map(
+      (item: { position: number; servings: number }) => [
+        item.position,
+        item.servings,
+      ],
+    ),
+    [
+      [0, 2],
+      [1, 2],
+    ],
+  );
   assert.equal(body.approval.question, null);
   assert.equal((await view(member)).body.status, "no_open_week");
 });
