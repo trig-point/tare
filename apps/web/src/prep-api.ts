@@ -1,7 +1,9 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import { ApiError, api } from "./api.ts";
+import { refreshDays } from "./days-api.ts";
 import { clientId } from "./outbox-store.ts";
+import { refreshToday } from "./today-api.ts";
 import { type Container, weekViewsKey } from "./week-api.ts";
 
 const markPreppedResult = z.object({
@@ -49,6 +51,39 @@ const refusalText: Record<string, string> = {
 
 type Slot = { day: string; position: number };
 
+export const slotKey = ({ day, position }: Slot) => `${day}:${position}`;
+
+type Placement = { day: string; start: number };
+type Offer = Slot & { start: number; ended: boolean };
+
+/** The slots the engine can accept: open, not past, within spoil-by and after the container's own slot. */
+export function movableSlots<Option extends Offer>(
+  slots: Option[],
+  { spoil_by }: Pick<Container, "spoil_by">,
+  today: string,
+  current?: Placement,
+) {
+  return slots.filter(
+    ({ day, start, ended }) =>
+      !ended &&
+      day >= today &&
+      (spoil_by === null || day <= spoil_by) &&
+      (!current ||
+        day > current.day ||
+        (day === current.day && start > current.start)),
+  );
+}
+
+export type DiscardStep = "idle" | "asking";
+
+/** The first Discard press only asks; the second writes. Keep backs out. */
+export function discardStep(step: DiscardStep, press: "discard" | "keep") {
+  if (press === "keep") return { step: "idle" as const, write: false };
+  return step === "idle"
+    ? { step: "asking" as const, write: false }
+    : { step: "idle" as const, write: true };
+}
+
 /** One short notice for a refused or failed write. */
 export function prepFailureText(error: unknown) {
   return (
@@ -57,7 +92,7 @@ export function prepFailureText(error: unknown) {
   );
 }
 
-/** Every write carries a fresh mutation id and rereads the week afterward, refused or not. */
+/** Every write carries a fresh mutation id and rereads the week, plan and days afterward, refused or not. */
 export function prepActions(client: QueryClient, person: number) {
   const write = async (path: string, body: object) => {
     try {
@@ -66,7 +101,11 @@ export function prepActions(client: QueryClient, person: number) {
         body: JSON.stringify({ mutation_id: clientId(crypto), ...body }),
       });
     } finally {
-      await client.invalidateQueries({ queryKey: weekViewsKey(person) });
+      await Promise.all([
+        client.invalidateQueries({ queryKey: weekViewsKey(person) }),
+        refreshToday(client, person),
+        refreshDays(client, person),
+      ]);
     }
   };
   const onContainer = (

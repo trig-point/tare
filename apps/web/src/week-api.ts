@@ -37,6 +37,7 @@ const container = z.object({
   state: z.enum(["planned_prep", "fridge", "frozen", "eaten", "discarded"]),
   revision: z.number(),
   spoil_by: z.string().nullable(),
+  planned_item_id: z.number().nullable(),
 });
 const batch = z.object({
   id: z.number(),
@@ -77,8 +78,17 @@ const weekViewSchema = z.discriminatedUnion("status", [
         plan: z
           .object({
             slots: z.array(
-              z.object({ position: z.number(), name: z.string() }),
+              z.object({
+                position: z.number(),
+                name: z.string(),
+                start_minute: z.number(),
+              }),
             ),
+            budgets: z.object({
+              slots: z.array(
+                z.object({ position: z.number(), ended: z.boolean() }),
+              ),
+            }),
             planned_items: z.array(plannedItemSchema),
           })
           .nullable(),
@@ -113,8 +123,9 @@ export type OrderIntent = z.infer<typeof intent>;
 export type Batch = z.infer<typeof batch>;
 export type Container = z.infer<typeof container>;
 
-/** An undefined start reads the week the engine picks by default. */
+/** Every cached week view for the person. */
 export const weekViewsKey = (person: number) => ["week-view", person] as const;
+/** An undefined start reads the week the engine picks by default. */
 export const weekViewKey = (person: number, start: string | undefined) =>
   [...weekViewsKey(person), start ?? null] as const;
 export const openWeeksKey = (person: number) => ["open-weeks", person] as const;
