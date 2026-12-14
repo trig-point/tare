@@ -133,7 +133,7 @@ export function createShoppingService({
     if (!config || ownerId === null)
       throw new OperationError(503, "pantry_disabled");
     if (userId !== ownerId) throw new OperationError(403, "forbidden");
-    // Both operations write to Grocy, which may be a replacement awaiting reset.
+    // Every operation here talks to Grocy, which may be a replacement awaiting reset.
     const row = readConnection(database);
     if (!row || row.reset_required || row.user_id !== ownerId)
       throw new OperationError(503, "pantry_reset_required");
