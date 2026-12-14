@@ -32,6 +32,7 @@ import { createPantryDispatcher } from "./pantry/dispatch.ts";
 import { createPantryStock, recoverRequests } from "./pantry/requests.ts";
 import { createPantryService } from "./pantry/service.ts";
 import { createShoppingService } from "./pantry/shopping.ts";
+import { createLunchQuestionJob } from "./plan/lunch-question.ts";
 import { deleteExpiredSessions } from "./queries/delete-expired-sessions.ts";
 import { createScaleSubscriber, resolveScaleUsers } from "./scale/ingest.ts";
 import { createTargetRecomputeJob } from "./target/job.ts";
@@ -218,6 +219,13 @@ async function startEngine(scaleUsers: Map<string, number> | null) {
       model: config.orderModel,
       questionKinds,
       services: config.orderEmailServices,
+    }),
+  );
+  runner.register(
+    createLunchQuestionJob({
+      database: connection.database,
+      clock,
+      questionKinds,
     }),
   );
   runner.register(oura.job);

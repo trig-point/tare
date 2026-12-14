@@ -25,6 +25,7 @@ import { detachPlannedItems } from "../queries/detach-planned-items.ts";
 import { insertDayTemplate } from "../queries/insert-day-template.ts";
 import { insertDayType } from "../queries/insert-day-type.ts";
 import { insertTemplateSlot } from "../queries/insert-template-slot.ts";
+import { supersedeLunchQuestions } from "../queries/plan-lunch/supersede-lunch-questions.ts";
 import { selectDayTemplate } from "../queries/select-day-template.ts";
 import { selectDayType } from "../queries/select-day-type.ts";
 import { selectLedgerEntries } from "../queries/select-ledger-entries.ts";
@@ -361,7 +362,7 @@ export const planOperations = [
     name: "set_day_type",
     path: "/api/plan/day-type",
     description:
-      "Choose a day's type. On a later day inside a plan week, open planned items under the previous template are skipped and the week's revision advances.",
+      "Choose a day's type. On a later day inside a plan week, open planned items under the previous template are skipped and the week's revision advances. A change of template closes the day's open order_lunch_today question.",
     input: zod.strictObject({
       day_type_id: identifier,
       day: zod.iso.date().optional(),
@@ -384,11 +385,27 @@ export const planOperations = [
               id: input.day_type_id,
             }),
           );
+          const templateBefore = selectedTemplate(
+            context.database,
+            person,
+            day,
+            now,
+          ).template?.id;
           setDayType(context.database, {
             user_id: person.id,
             day,
             day_type_id: row.id,
           });
+          // A different template changes which lunch a Yes would release.
+          if (
+            selectedTemplate(context.database, person, day, now).template
+              ?.id !== templateBefore
+          )
+            supersedeLunchQuestions(
+              context.database,
+              { now: now.toISOString() },
+              { user_id: person.id, subject_ref: day },
+            );
           const revision =
             advanceWeekRevision(context.database, person.id, day, now)
               ?.revision ?? null;
