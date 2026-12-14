@@ -20,6 +20,7 @@ import { dayName } from "../src/goals-api.ts";
 import {
   answerNotice,
   answerQuestion,
+  answerSuperseded,
   approveAnswer,
   blankLabel,
   dollarsToCents,
@@ -384,6 +385,17 @@ test("a superseded order answer shows one notice, and a closed one says so", () 
   assert.equal(
     answerNotice(confirm, new ApiError(400, "invalid_answer")),
     null,
+  );
+});
+
+test("a superseded answer on a kind that stays open keeps its card and error alert", () => {
+  const superseded = new ApiError(409, "order_superseded");
+  const late = question(4, "order_late_list", { target: { type: "new" } });
+  assert.equal(answerNotice(late, superseded), null);
+  assert.equal(answerSuperseded(late, superseded), false);
+  assert.equal(
+    answerSuperseded(orderFixture("confirm_order", 1), superseded),
+    true,
   );
 });
 

@@ -223,6 +223,12 @@ export function orderChoices(question: Question): [string, unknown][] {
   ];
 }
 
+/** True when the answer closed an order or lunch question. Other kinds throw the same code and stay open. */
+export const answerSuperseded = (question: Question, error: unknown) =>
+  answerNotice(question, error) !== null &&
+  error instanceof ApiError &&
+  error.code === "order_superseded";
+
 const noticeKinds = ["order_lunch_today", ...Object.keys(orderExtras)];
 
 /** Shown on the screen after an order answer, because the question leaves the deck once it closes. */

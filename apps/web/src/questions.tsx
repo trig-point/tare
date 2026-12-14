@@ -6,6 +6,7 @@ import {
   advisory,
   answerNotice,
   answerQuestion,
+  answerSuperseded,
   approveAnswer,
   blankLabel,
   dollarsText,
@@ -359,7 +360,7 @@ function useAnswer(
       const notice = answerNotice(question, error);
       if (notice) onNotice?.(notice);
       // The answer closed this question, so its buttons must not stay live while the refetch runs.
-      if (error instanceof ApiError && error.code === "order_superseded")
+      if (answerSuperseded(question, error))
         client.setQueryData<Question[]>(questionsKey(person), (list) =>
           list?.filter(({ id }) => id !== question.id),
         );
