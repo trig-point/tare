@@ -90,6 +90,7 @@ export function freezeQuestionKinds(clock: {
   const kind: QuestionKind = {
     name: freezeQuestionKind,
     answer: freezeAnswer,
+    personOnly: true,
     apply(scope, question) {
       const database = scopeDatabase(scope);
       const person =
