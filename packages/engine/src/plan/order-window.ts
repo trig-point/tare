@@ -37,7 +37,25 @@ export function assertWindowOpen(
     throw new OperationError(409, "order_window_closed");
 }
 
-/** True from the window's start up to, not including, its end; a stored window that no longer maps to instants is not open. */
+/** The window's end instant while it is open (start inclusive, end exclusive); null when closed or when it maps to no instants. */
+export function openWindowEnd(
+  person: Pick<Person, "timezone" | "day_start_hour">,
+  day: string,
+  startMinute: number,
+  endMinute: number,
+  now: Date,
+): Date | null {
+  try {
+    const { start, end } = windowInstants(person, day, startMinute, endMinute);
+    return start.getTime() <= now.getTime() && now.getTime() < end.getTime()
+      ? end
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** True while the window is open; a stored window that no longer maps to instants is not open. */
 export function windowOpenNow(
   person: Pick<Person, "timezone" | "day_start_hour">,
   day: string,
@@ -45,10 +63,5 @@ export function windowOpenNow(
   endMinute: number,
   now: Date,
 ): boolean {
-  try {
-    const { start, end } = windowInstants(person, day, startMinute, endMinute);
-    return start.getTime() <= now.getTime() && now.getTime() < end.getTime();
-  } catch {
-    return false;
-  }
+  return openWindowEnd(person, day, startMinute, endMinute, now) !== null;
 }
