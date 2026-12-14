@@ -16,7 +16,7 @@ export function insertEmptyRestaurantVariant(
 ): InsertEmptyRestaurantVariantResult {
   const sql = `
 	INSERT INTO restaurant_item_variants (user_id, item_id, variant)
-	SELECT user_id, id, '' FROM restaurant_items WHERE user_id = ? AND id = ?
+	SELECT user_id, id, '' FROM restaurant_items WHERE user_id = ? AND id = ? AND gone_at IS NULL
 	ON CONFLICT DO NOTHING
 	
 	`;

@@ -1,10 +1,13 @@
 import type { Database } from "better-sqlite3";
+import { OperationError } from "../operations/registry.ts";
 import { clearOrderCart } from "../queries/plan-orders/clear-order-cart.ts";
+import { insertEmptyRestaurantVariant } from "../queries/plan-orders/insert-empty-restaurant-variant.ts";
 import { insertOrderCart } from "../queries/plan-orders/insert-order-cart.ts";
 import { insertOrderCartItem } from "../queries/plan-orders/insert-order-cart-item.ts";
 import { listOrderCartItems } from "../queries/plan-orders/list-order-cart-items.ts";
 import { selectLatestOrderCart } from "../queries/plan-orders/select-latest-order-cart.ts";
 import type { SelectOrderIntentResult } from "../queries/plan-orders/select-order-intent.ts";
+import { selectRestaurantVariant } from "../queries/plan-orders/select-restaurant-variant.ts";
 import { listPayerNames } from "../queries/plan-payers/list-payer-names.ts";
 import {
   cartAllowance,
@@ -87,6 +90,46 @@ export function decideCart(facts: {
   return { state: "claimable", reason: null };
 }
 
+/** The intent's payer by id, archived payers included, so a late result still finds it. */
+export function intentPayer(
+  database: Database,
+  userId: number,
+  payerId: number,
+) {
+  const payer = listPayerNames(database, { user_id: userId }).find(
+    (candidate) => candidate.id === payerId,
+  );
+  if (!payer) throw new Error("Intent payer is missing");
+  return payer;
+}
+
+/** A restaurant item and variant go together, only on lunch, and must be the owner's and not gone. */
+export function assertRestaurantReference(
+  database: Database,
+  userId: number,
+  purpose: string,
+  itemId: number | null,
+  variant: string | null,
+) {
+  if (itemId === null || variant === null) return;
+  if (purpose !== "lunch")
+    throw new OperationError(400, "restaurant_item_on_groceries");
+  // An import with no price or nutrition writes no variant row, yet the picks list offers "".
+  if (variant === "")
+    insertEmptyRestaurantVariant(database, {
+      user_id: userId,
+      item_id: itemId,
+    });
+  if (
+    selectRestaurantVariant(database, {
+      user_id: userId,
+      item_id: itemId,
+      variant,
+    }).length === 0
+  )
+    throw new OperationError(404, "restaurant_item_not_found");
+}
+
 export interface CartReport {
   state: IntentState;
   /** Null when nothing changed; 5.3 raises the matching question from it. */
@@ -96,20 +139,21 @@ export interface CartReport {
 }
 
 /**
- * Stores a reported cart and moves the intent as the report cart rows say. An identical current
- * cart writes nothing. Callers hold the write transaction and have checked the window.
+ * Stores a reported cart and moves the intent as the report cart rows say; a checkout cart from
+ * a `placing` intent uses the `report_cart_changed` rows. Precondition for a plain report: the
+ * intent is approved, awaiting confirmation or claimable and its window is open. An identical
+ * current cart writes nothing, except that a checkout cart returns the intent to claimable
+ * when it is still within limits. Callers hold the write transaction and have checked the window.
  */
 export function reportCart(
   database: Database,
   intent: SelectOrderIntentResult,
   cart: CartContent & { over_limit_reason: string | null },
   now: string,
+  event: "report_cart" | "report_cart_changed" = "report_cart",
 ): CartReport {
   const userId = intent.user_id;
-  const payer = listPayerNames(database, { user_id: userId }).find(
-    (candidate) => candidate.id === intent.payer_id,
-  );
-  if (!payer) throw new Error("Intent payer is missing");
+  const payer = intentPayer(database, userId, intent.payer_id);
   const settings = storedPlanSettings(database, userId);
   const remaining = remainingOnDay(
     database,
@@ -121,13 +165,31 @@ export function reportCart(
   const shortfall = outOfPocket(cart.total_cents, remaining);
   const latest = latestCart(database, userId, intent.id);
   const current = latest?.cleared_at === null ? latest : null;
-  if (current && sameCart(current, cart))
+  if (current && sameCart(current, cart)) {
+    if (event === "report_cart")
+      return {
+        state: intent.state as IntentState,
+        reason: null,
+        out_of_pocket_cents: shortfall,
+        changed: false,
+      };
+    const within = withinLimits(
+      cart.total_cents,
+      remaining,
+      cartAllowance(
+        settings.overage_cap_cents,
+        current.approved_out_of_pocket_cents,
+      ),
+    );
+    const state = within ? "claimable" : "awaiting_confirm";
+    moveIntent(database, intent, { event, to: state, at: now });
     return {
-      state: intent.state as IntentState,
-      reason: null,
+      state,
+      reason: within ? null : "over_limit",
       out_of_pocket_cents: shortfall,
       changed: false,
     };
+  }
   const decision = decideCart({
     withinLimits: withinLimits(
       cart.total_cents,
@@ -161,11 +223,7 @@ export function reportCart(
       ...item,
     }),
   );
-  moveIntent(database, intent, {
-    event: "report_cart",
-    to: decision.state,
-    at: now,
-  });
+  moveIntent(database, intent, { event, to: decision.state, at: now });
   return {
     state: decision.state,
     reason: decision.reason,
