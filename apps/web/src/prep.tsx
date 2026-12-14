@@ -1,12 +1,24 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueries, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { dayName } from "./goals-api.ts";
-import { prepActions, prepFailureText } from "./prep-api.ts";
+import {
+  type DiscardStep,
+  discardStep,
+  movableSlots,
+  prepActions,
+  prepFailureText,
+  slotKey,
+} from "./prep-api.ts";
 import { Button } from "./shared/ui/index.ts";
-import type { Batch, Container, OpenWeekView } from "./week-api.ts";
+import {
+  type Batch,
+  type Container,
+  type OpenWeekView,
+  weekViewQuery,
+} from "./week-api.ts";
 
 type Slot = { day: string; position: number; label: string };
-type Shared = { slots: Slot[]; person: number; online: boolean };
+type Shared = { slots: Slot[]; today: string; person: number; online: boolean };
 
 const stateText = {
   planned_prep: "Planned",
@@ -16,18 +28,35 @@ const stateText = {
   discarded: "Discarded",
 };
 
-export function Prep({
-  view,
-  person,
-  online,
-}: {
+type PrepProps = {
   view: OpenWeekView;
+  starts: string[];
   person: number;
   online: boolean;
-}) {
-  if (view.batches.length === 0) return null;
-  const slots = view.day_plans
-    .filter(({ day }) => day >= view.today)
+};
+
+export function Prep(props: PrepProps) {
+  if (props.view.batches.length === 0) return null;
+  return <PrepSection {...props} />;
+}
+
+function PrepSection({ view, starts, person, online }: PrepProps) {
+  // A container can move into any open week, not only the one on screen.
+  const others = useQueries({
+    queries: starts
+      .filter((start) => start !== view.week.start_day)
+      .map((start) => ({ ...weekViewQuery(person, start), enabled: online })),
+  });
+  const slots = [
+    view,
+    ...others.flatMap(({ data }) =>
+      data?.status === "open_week" ? [data] : [],
+    ),
+  ]
+    .sort((left, right) =>
+      left.week.start_day.localeCompare(right.week.start_day),
+    )
+    .flatMap(({ day_plans }) => day_plans)
     .flatMap(({ day, plan }) =>
       (plan?.slots ?? []).map((slot) => ({
         day,
@@ -43,6 +72,7 @@ export function Prep({
           key={batch.id}
           batch={batch}
           slots={slots}
+          today={view.today}
           person={person}
           online={online}
         />
@@ -99,16 +129,24 @@ function BatchPrep({ batch, ...shared }: { batch: Batch } & Shared) {
 function ContainerRow({
   container,
   slots,
+  today,
   person,
   online,
 }: { container: Container } & Shared) {
   const actions = prepActions(useQueryClient(), person);
   const [target, setTarget] = useState("");
+  const [step, setStep] = useState<DiscardStep>("idle");
   const act = useMutation({
     mutationFn: (run: () => Promise<unknown>) => run(),
   });
-  const chosen = target === "" ? undefined : slots[Number(target)];
+  const offered = movableSlots(slots, container, today);
+  const chosen = offered.find((slot) => slotKey(slot) === target);
   const busy = !online || act.isPending;
+  const press = (event: "discard" | "keep") => {
+    const next = discardStep(step, event);
+    setStep(next.step);
+    if (next.write) act.mutate(() => actions.discard(container));
+  };
   // Freezing clears the spoil-by and discarding keeps it, so only the fridge shows one.
   const fridge = container.state === "fridge";
   return (
@@ -119,17 +157,37 @@ function ContainerRow({
           container.spoil_by &&
           `, spoil by ${dayName(container.spoil_by)}`}
       </p>
-      {fridge && (
+      {fridge && step === "asking" && (
+        <div className="mt-1 flex flex-wrap items-center gap-2">
+          <span>Discard this container?</span>
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => press("keep")}
+          >
+            Keep
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={busy}
+            onClick={() => press("discard")}
+          >
+            Discard
+          </Button>
+        </div>
+      )}
+      {fridge && step === "idle" && (
         <div className="mt-1 flex flex-wrap items-center gap-2">
           <select
             aria-label={`Move container ${container.number} to`}
             className="h-9 rounded-md border border-input bg-transparent px-2 text-sm"
-            value={target}
+            value={chosen ? target : ""}
             onChange={(event) => setTarget(event.target.value)}
           >
             <option value="">Move to</option>
-            {slots.map((slot, index) => (
-              <option key={slot.label} value={index}>
+            {offered.map((slot) => (
+              <option key={slotKey(slot)} value={slotKey(slot)}>
                 {slot.label}
               </option>
             ))}
@@ -156,7 +214,7 @@ function ContainerRow({
             type="button"
             variant="secondary"
             disabled={busy}
-            onClick={() => act.mutate(() => actions.discard(container))}
+            onClick={() => press("discard")}
           >
             Discard
           </Button>

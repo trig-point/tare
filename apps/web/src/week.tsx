@@ -76,7 +76,12 @@ export function Week({ person, online }: { person: number; online: boolean }) {
           {open.week.days.map((entry) => (
             <Day key={entry.day} view={open} entry={entry} />
           ))}
-          <Prep view={open} person={person} online={online} />
+          <Prep
+            view={open}
+            starts={weeks.data?.map((week) => week.start_day) ?? []}
+            person={person}
+            online={online}
+          />
         </>
       )}
     </section>

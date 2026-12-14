@@ -113,8 +113,9 @@ export type OrderIntent = z.infer<typeof intent>;
 export type Batch = z.infer<typeof batch>;
 export type Container = z.infer<typeof container>;
 
-/** An undefined start reads the week the engine picks by default. */
+/** Every cached week view for the person. */
 export const weekViewsKey = (person: number) => ["week-view", person] as const;
+/** An undefined start reads the week the engine picks by default. */
 export const weekViewKey = (person: number, start: string | undefined) =>
   [...weekViewsKey(person), start ?? null] as const;
 export const openWeeksKey = (person: number) => ["open-weeks", person] as const;
