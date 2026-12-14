@@ -107,7 +107,7 @@ A private driver outside the repository places orders. Tare exposes four agent-c
 
 ## Migration Plan
 
-All migrations are additive except adding the batch source to consumption requests and the container link on planned items, which may need a `-- tare:rebuild` migration if a CHECK changes. Regenerate TypeSQL output and test every query against a migrated database. With no plan settings saved, every existing operation behaves as today: `plan_slot` without `day` plans today, and no job raises a question. Rolling back the engine leaves the new tables unused.
+All migrations are additive except adding the batch source to consumption requests and the planned item link on prep containers, which may need a `-- tare:rebuild` migration if a CHECK changes. Regenerate TypeSQL output and test every query against a migrated database. With no plan settings saved, every existing operation behaves as today: `plan_slot` without `day` plans today, and no job raises a question. Rolling back the engine leaves the new tables unused.
 
 ## Open Questions
 

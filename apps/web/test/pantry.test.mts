@@ -79,6 +79,7 @@ const request = (unit: number) => ({
   frozen: { product_id: 7, stock_unit_id: unit, quantity: 2 },
   reference: { kind: "food", id: 1 },
   intake: { name: `Example meal ${unit}` },
+  prep_batch: null,
   edit_notice: null,
   retry: { eligible: false, not_before: null },
 });
@@ -88,6 +89,21 @@ test("a disabled pantry says so instead of showing empty stock", () => {
   assert.match(markup, /Pantry not set up/);
   assert.doesNotMatch(markup, /Stock from Grocy/);
   assert.doesNotMatch(markup, /No stock|>Refresh</);
+});
+
+test("a batch request is named by its recipe and input, an unnamed one by its food", () => {
+  const batch = {
+    ...request(2),
+    intake: null,
+    prep_batch: { recipe_name: "Synthetic lunch", food_name: "Synthetic rice" },
+  };
+  const markup = render(ready, {
+    state: "ready",
+    unresolved: [batch, { ...request(3), intake: null }],
+    history: [],
+  });
+  assert.match(text(markup), /Synthetic lunch: Synthetic rice/);
+  assert.match(text(markup), /Food 1/);
 });
 
 test("a reset-required pantry offers a reset and no bindings", () => {

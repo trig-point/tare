@@ -908,7 +908,10 @@ function Requests({
     );
   if (requests.state === "disabled") return null;
   const name = (request: StockRequest) =>
-    request.intake?.name ?? `Food ${request.reference.id}`;
+    request.intake?.name ??
+    (request.prep_batch &&
+      `${request.prep_batch.recipe_name}: ${request.prep_batch.food_name}`) ??
+    `Food ${request.reference.id}`;
   const amount = (request: StockRequest) =>
     `${request.frozen.quantity} ${unitName(products, request.frozen)}`;
   return (

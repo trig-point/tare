@@ -96,6 +96,9 @@ const stockRequest = z.object({
   }),
   reference: z.object({ kind: z.string(), id: z.number() }),
   intake: z.object({ name: z.string().nullable() }).nullable(),
+  prep_batch: z
+    .object({ recipe_name: z.string(), food_name: z.string() })
+    .nullable(),
   edit_notice: z.object({ servings: z.number() }).nullable(),
   retry: z.object({
     eligible: z.boolean(),

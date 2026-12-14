@@ -11,6 +11,7 @@ export type ListWeekContainersResult = {
   number: number;
   state: string;
   revision: number;
+  planned_item_id: number | null;
 };
 
 export function listWeekContainers(
@@ -18,7 +19,7 @@ export function listWeekContainers(
   params: ListWeekContainersParams,
 ): ListWeekContainersResult[] {
   const sql = `
-	SELECT container.id, container.batch_id, container.number, container.state, container.revision
+	SELECT container.id, container.batch_id, container.number, container.state, container.revision, container.planned_item_id
 	FROM prep_containers container
 	JOIN prep_batches batch ON batch.user_id = container.user_id AND batch.id = container.batch_id
 	JOIN plan_weeks week ON week.user_id = batch.user_id AND week.id = batch.week_id
@@ -41,6 +42,7 @@ function mapArrayToListWeekContainersResult(data: any) {
     number: data[2],
     state: data[3],
     revision: data[4],
+    planned_item_id: data[5],
   };
   return result;
 }

@@ -10,25 +10,34 @@ export type DetachPlannedItemsParams = {
 };
 
 export type DetachPlannedItemsResult = {
-  changes: number;
+  id: number;
+  state: string;
 };
 
 export function detachPlannedItems(
   db: Database,
   data: DetachPlannedItemsData,
   params: DetachPlannedItemsParams,
-): DetachPlannedItemsResult {
+): DetachPlannedItemsResult[] {
   const sql = `
 	UPDATE planned_items SET template_id = NULL, position = NULL,
 	revision = revision + CASE WHEN state = 'planned' THEN 1 ELSE 0 END, updated_at = ?
-	WHERE user_id = ? AND template_id = ?;
+	WHERE user_id = ? AND template_id = ?
+	RETURNING id, state;
 	
 	`;
-  return db
+  const rows = db
     .prepare(sql)
-    .run([
-      data.updated_at,
-      params.user_id,
-      params.template_id,
-    ]) as DetachPlannedItemsResult;
+    .raw(true)
+    .all([data.updated_at, params.user_id, params.template_id]);
+
+  return rows.map((data) => mapArrayToDetachPlannedItemsResult(data));
+}
+
+function mapArrayToDetachPlannedItemsResult(data: any) {
+  const result: DetachPlannedItemsResult = {
+    id: data[0],
+    state: data[1],
+  };
+  return result;
 }

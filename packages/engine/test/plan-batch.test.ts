@@ -1,143 +1,12 @@
 import assert from "node:assert/strict";
+import { writeTransaction } from "../src/db.ts";
+import { createPantryStock } from "../src/pantry/requests.ts";
 import { servingStep } from "../src/prep/batches.ts";
-import { insertSourceFood } from "../src/queries/insert-source-food.ts";
+import { listPrepBatchInputs } from "../src/queries/prep/list-prep-batch-inputs.ts";
 import { mcpSession } from "./auth-support.ts";
 import { test } from "./support/hang-ceiling.ts";
-import { json } from "./support/pantry-fake.ts";
-import { planDay } from "./support/plan-day.ts";
-import { twoUsers } from "./support/two-users.ts";
-
-type Setup = Awaited<ReturnType<typeof twoUsers>>;
-type Person = Setup["admin"];
-
-const lunchAndDinner = [
-  { name: "Lunch", start_minute: 0, end_minute: 720, share: 30 },
-  { name: "Dinner", start_minute: 720, end_minute: 1440, share: 70 },
-];
-
-async function createFood(
-  person: Person,
-  name: string,
-  serving_size: number,
-  serving_unit: string,
-  kcal: number,
-  protein_g: number,
-) {
-  const saved = await json(person, "/api/foods", {
-    mutation_id: crypto.randomUUID(),
-    name,
-    serving_size,
-    serving_unit,
-    kcal,
-    protein_g,
-    provenance: "label",
-    source: "Example label",
-  });
-  assert.equal(saved.status, 201);
-  return saved.body.food.id as number;
-}
-
-/** Gives the person a lunch template, a 2000 kcal ceiling, the week of 2026-01-04 and an approved recipe. */
-async function prepare(users: Setup, person: Person, chicken: number) {
-  const { database } = users;
-  await planDay(database, person, "UTC", lunchAndDinner);
-  assert.equal(
-    (await json(person, "/api/plan/settings", { kcal_ceiling: 2000 })).status,
-    200,
-  );
-  assert.equal(
-    (await json(person, "/api/plan/weeks", { start: "2026-01-04" })).status,
-    201,
-  );
-  const template = database
-    .prepare("SELECT id FROM day_templates WHERE user_id = ?")
-    .pluck()
-    .get(person.user.id) as number;
-  // 4.5 rice servings at 120 kcal plus 830 g chicken at 200 kcal per 100 g: 2200 kcal at base.
-  const rice = await createFood(
-    person,
-    "Example rice",
-    0.25,
-    "cup dry",
-    120,
-    2,
-  );
-  const draft = (name: string) =>
-    json(person, "/api/recipes", {
-      name,
-      slot: "Lunch",
-      containers: 4,
-      inputs: [
-        { source_food_id: chicken, grams: 830, note: "thighs, raw" },
-        { food_id: rice, servings: 4.5 },
-      ],
-    });
-  const saved = await draft("Example chicken and rice");
-  assert.equal(saved.status, 201);
-  const [question] = (await json(person, "/api/questions")).body.questions;
-  const answered = await json(person, "/api/questions/answer", {
-    id: question.id,
-    answer: { action: "approve" },
-  });
-  assert.equal(answered.status, 200);
-  const recipe = saved.body.recipe.id as number;
-  const batch = (body: object = {}) =>
-    json(person, "/api/plan/batch", {
-      mutation_id: crypto.randomUUID(),
-      recipe_id: recipe,
-      containers: 4,
-      template_id: template,
-      position: 0,
-      week_revision: 1,
-      ...body,
-    });
-  return { person, rice, recipe, template, batch, draft };
-}
-
-/** Access tokens expire when the clock moves, so only the MCP test uses access mode and keeps the clock. */
-async function setup(
-  context: Parameters<typeof twoUsers>[0],
-  mode: "access" | "fallback" = "fallback",
-) {
-  const users = await twoUsers(context, mode);
-  if (mode === "fallback") users.setNow("2026-01-03T12:00:00.000Z");
-  const chicken = insertSourceFood(users.database, {
-    source: "usda",
-    source_key: "example-chicken",
-    brand: null,
-    name: "Example chicken",
-    serving_size: 100,
-    serving_unit: "g",
-    kcal: 200,
-    protein_g: 24,
-    carbs_g: 0,
-    fat_g: 8,
-    fiber_g: 0,
-    provenance: "verified",
-    fetched_at: "2026-01-01T12:00:00.000Z",
-  });
-  assert.ok(chicken);
-  const prepared = await prepare(users, users.admin, chicken.id);
-  const count = (table: string) =>
-    users.database.prepare(`SELECT COUNT(*) FROM ${table}`).pluck().get();
-  const written = () =>
-    ["foods", "prep_batches", "prep_batch_inputs", "prep_containers"].map(
-      count,
-    );
-  const revision = () =>
-    users.database
-      .prepare("SELECT revision FROM plan_weeks WHERE user_id = ?")
-      .pluck()
-      .get(users.admin.user.id);
-  return {
-    ...users,
-    ...prepared,
-    chicken: chicken.id,
-    count,
-    written,
-    revision,
-  };
-}
+import { createPantryService, grocy, json } from "./support/pantry-fake.ts";
+import { prepare, setup } from "./support/prep-batch.ts";
 
 const refused = (status: number, code: string) => ({
   status,
@@ -426,5 +295,53 @@ test("an unset ceiling reads the target when it is ready and refuses when it is 
   assert.deepEqual(
     await batch({ week_revision: 2 }),
     refused(409, "plan_limits_unavailable"),
+  );
+});
+
+test("a gram input is queued from its stored servings, never converted again", async (context) => {
+  const { admin, database, batch, chicken } = await setup(context);
+  // A 85 g weight serving, so the stored servings are not grams over 100.
+  database
+    .prepare(
+      "UPDATE source_foods SET serving_size = 85, kcal = 170, protein_g = 20.4 WHERE id = ?",
+    )
+    .run(chicken);
+  const planned = await batch();
+  assert.equal(planned.status, 201);
+  const owner = admin.user.id;
+  const clock = { now: () => new Date("2026-01-03T12:00:00.000Z") };
+  createPantryService({ database, config: grocy, ownerId: owner, clock });
+  database
+    .prepare(
+      "INSERT INTO pantry_bindings VALUES (?, 1, 'source_food', ?, 7, 2, 0.5, 'valid', 'token')",
+    )
+    .run(owner, chicken);
+  const stock = createPantryStock({
+    config: grocy,
+    ownerId: owner,
+    clock,
+    report: assert.fail,
+  });
+  const inputs = listPrepBatchInputs(database, {
+    user_id: owner,
+    batch_id: planned.body.batch.id,
+  });
+  const gram = inputs.find((input) => input.source_food_id === chicken);
+  assert.ok(gram?.grams && gram.servings);
+  assert.ok(Math.abs(gram.servings - gram.grams / 100) > 1);
+  writeTransaction(database, (scope) =>
+    stock.recordBatch(
+      scope,
+      owner,
+      { id: planned.body.batch.id },
+      inputs,
+      true,
+    ),
+  );
+  assert.deepEqual(
+    database
+      .prepare("SELECT quantity, reference_kind FROM pantry_requests")
+      .all(),
+    [{ quantity: gram.servings * 0.5, reference_kind: "source_food" }],
   );
 });

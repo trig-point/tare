@@ -10,6 +10,7 @@ import {
 import { recoverGroceries } from "../grocery/store.ts";
 import type { GrocyResult, grocyBookingsSchema } from "../grocy/client.ts";
 import type { GrocyConfig } from "../grocy/config.ts";
+import type { Reference } from "../logging/intake.ts";
 import { OperationError } from "../operations/registry.ts";
 import { claimRequest as claimQuery } from "../queries/pantry/claim-request.ts";
 import { clearBackupMarker } from "../queries/pantry/clear-backup-marker.ts";
@@ -18,10 +19,15 @@ import { finalizeRequest } from "../queries/pantry/finalize-request.ts";
 import { insertAttempt } from "../queries/pantry/insert-attempt.ts";
 import { insertLocalRejection } from "../queries/pantry/insert-local-rejection.ts";
 import { insertOutcome } from "../queries/pantry/insert-outcome.ts";
+import { insertPrepInputOutcome } from "../queries/pantry/insert-prep-input-outcome.ts";
 import { insertRequest } from "../queries/pantry/insert-request.ts";
-import { readBinding } from "../queries/pantry/read-binding.ts";
+import {
+  type ReadBindingResult,
+  readBinding,
+} from "../queries/pantry/read-binding.ts";
 import { readConnection } from "../queries/pantry/read-connection.ts";
 import { readOutcome } from "../queries/pantry/read-outcome.ts";
+import { readPrepInputOutcomes } from "../queries/pantry/read-prep-input-outcomes.ts";
 import { readRequest } from "../queries/pantry/read-request.ts";
 import { readRequestByClient } from "../queries/pantry/read-request-by-client.ts";
 import { recoverAttempts } from "../queries/pantry/recover-attempts.ts";
@@ -58,6 +64,14 @@ type IntakeRow = {
   source_food_id: number | null;
   servings: number | null;
 };
+/** A stored prep batch input; its position names the request and the outcome. */
+export type BatchInput = {
+  position: number;
+  food_id: number | null;
+  source_food_id: number | null;
+  servings: number;
+};
+export type BatchInputOutcome = StockOutcome & { position: number };
 export interface PantryStock {
   record(
     scope: WriteScope,
@@ -65,7 +79,26 @@ export interface PantryStock {
     entry: IntakeRow,
     created: boolean,
   ): StockOutcome | null;
+  /** Queues one request per bound input of a stored batch; with `created` false it only reads the stored outcomes. */
+  recordBatch(
+    scope: WriteScope,
+    personId: number,
+    batch: { id: number },
+    inputs: readonly BatchInput[],
+    created: boolean,
+  ): BatchInputOutcome[];
 }
+/** Intake client ids may not start with this, so a batch request key is never taken by an intake. */
+export const prepBatchPrefix = "prep-batch:";
+const prepBatchClientId = (batchId: number, position: number) =>
+  `${prepBatchPrefix}${batchId}:${position}`;
+const referenceOf = (row: {
+  food_id: number | null;
+  source_food_id: number | null;
+}): Reference =>
+  row.food_id !== null
+    ? { kind: "food", id: row.food_id }
+    : { kind: "source_food", id: row.source_food_id as number };
 /** The connection a dispatcher validated; claims and rejections apply only while it is still current. */
 export type PantryConnection = {
   user_id: number;
@@ -101,7 +134,7 @@ export function createPantryStock({
   kick?: () => unknown;
   report: () => void;
 }): PantryStock {
-  function decide(database: Database, personId: number, entry: IntakeRow) {
+  function decide(database: Database, personId: number, reference: Reference) {
     if (!config) return { generation: null, reason: "disabled" as const };
     const row = readConnection(database);
     if (!row) throw new Error("Pantry connection missing");
@@ -118,15 +151,98 @@ export function createPantryStock({
     const [binding] = readBinding(database, {
       user_id: personId,
       generation,
-      reference_kind: entry.food_id !== null ? "food" : "source_food",
-      reference_id: (entry.food_id ?? entry.source_food_id) as number,
+      reference_kind: reference.kind,
+      reference_id: reference.id,
     });
     if (!binding) return { generation, reason: "no_binding" as const };
     if (binding.status !== "valid")
       return { generation, reason: binding.status as StockReason };
     return { generation, reason: null, binding };
   }
+  /** Freezes the binding into a pending request; an unusable quantity refuses the whole write. */
+  function queue(
+    database: Database,
+    personId: number,
+    generation: number,
+    binding: ReadBindingResult,
+    request: {
+      client_id: string;
+      intake_id: number | null;
+      prep_batch_id: number | null;
+      reference: Reference;
+      servings: number;
+      created_at: string;
+    },
+  ) {
+    const quantity = request.servings * binding.quantity_per_serving;
+    if (!Number.isFinite(quantity) || quantity <= 0)
+      throw new OperationError(400, "invalid_request");
+    const id = randomUUID();
+    insertRequest(database, {
+      id,
+      user_id: personId,
+      generation,
+      client_id: request.client_id,
+      intake_id: request.intake_id,
+      prep_batch_id: request.prep_batch_id,
+      reference_kind: request.reference.kind,
+      reference_id: request.reference.id,
+      product_id: binding.product_id,
+      stock_unit_id: binding.stock_unit_id,
+      quantity_per_serving: binding.quantity_per_serving,
+      quantity,
+      created_at: request.created_at,
+    });
+    return id;
+  }
+  function requestState(database: Database, requestId: string | null) {
+    if (requestId === null) return null;
+    return (readRequest(database, { id: requestId })[0]?.state ??
+      null) as RequestState | null;
+  }
   return {
+    recordBatch(scope, personId, batch, inputs, created) {
+      const database = scopeDatabase(scope);
+      if (created) {
+        const created_at = clock.now().toISOString();
+        let queued = false;
+        for (const input of inputs) {
+          const reference = referenceOf(input);
+          const decided = decide(database, personId, reference);
+          const requestId =
+            "binding" in decided && decided.binding
+              ? queue(database, personId, decided.generation, decided.binding, {
+                  client_id: prepBatchClientId(batch.id, input.position),
+                  intake_id: null,
+                  prep_batch_id: batch.id,
+                  reference,
+                  servings: input.servings,
+                  created_at,
+                })
+              : null;
+          queued ||= requestId !== null;
+          insertPrepInputOutcome(database, {
+            user_id: personId,
+            batch_id: batch.id,
+            position: input.position,
+            generation: decided.generation,
+            request_id: requestId,
+            reason: decided.reason,
+          });
+        }
+        if (queued && kick) afterCommit(scope, kick, report);
+      }
+      return readPrepInputOutcomes(database, {
+        user_id: personId,
+        batch_id: batch.id,
+      }).map((outcome) => ({
+        position: outcome.position,
+        generation: outcome.generation,
+        request_id: outcome.request_id,
+        reason: outcome.reason as StockReason | null,
+        state: requestState(database, outcome.request_id),
+      }));
+    },
     record(scope, personId, entry, created) {
       const database = scopeDatabase(scope);
       if (entry.servings === null) return null;
@@ -136,30 +252,26 @@ export function createPantryStock({
           user_id: personId,
           client_id: entry.client_id,
         });
+        const reference = referenceOf(entry);
         const decided = retained
           ? { generation: retained.generation, reason: null }
-          : decide(database, personId, entry);
+          : decide(database, personId, reference);
         let requestId = retained?.id ?? null;
         if ("binding" in decided && decided.binding) {
-          const { binding, generation } = decided;
-          const quantity = (entry.servings ?? 0) * binding.quantity_per_serving;
-          if (!Number.isFinite(quantity) || quantity <= 0)
-            throw new OperationError(400, "invalid_request");
-          requestId = randomUUID();
-          insertRequest(database, {
-            id: requestId,
-            user_id: personId,
-            generation,
-            client_id: entry.client_id,
-            intake_id: entry.id,
-            reference_kind: entry.food_id !== null ? "food" : "source_food",
-            reference_id: (entry.food_id ?? entry.source_food_id) as number,
-            product_id: binding.product_id,
-            stock_unit_id: binding.stock_unit_id,
-            quantity_per_serving: binding.quantity_per_serving,
-            quantity,
-            created_at: clock.now().toISOString(),
-          });
+          requestId = queue(
+            database,
+            personId,
+            decided.generation,
+            decided.binding,
+            {
+              client_id: entry.client_id,
+              intake_id: entry.id,
+              prep_batch_id: null,
+              reference,
+              servings: entry.servings ?? 0,
+              created_at: clock.now().toISOString(),
+            },
+          );
           if (kick) afterCommit(scope, kick, report);
         }
         insertOutcome(database, {
