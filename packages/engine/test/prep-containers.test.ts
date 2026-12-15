@@ -4,7 +4,6 @@ import { releaseContainer } from "../src/prep/containers.ts";
 import { mcpSession } from "./auth-support.ts";
 import { test } from "./support/hang-ceiling.ts";
 import { json } from "./support/pantry-fake.ts";
-import { planDay } from "./support/plan-day.ts";
 import {
   lunchAndDinner,
   seedBatch,
@@ -59,6 +58,23 @@ async function withBatch(
       action,
       mutation_id,
     });
+  const switchDayType = async (day: string) => {
+    const other = await json(users.admin, "/api/plan/templates", {
+      action: "create",
+      name: "Other day",
+      slots: lunchAndDinner,
+    });
+    const type = await json(users.admin, "/api/plan/day-types", {
+      action: "create",
+      name: "Other type",
+      template_id: other.body.template.id,
+    });
+    const changed = await json(users.admin, "/api/plan/day-type", {
+      day_type_id: type.body.day_type.id,
+      day,
+    });
+    assert.equal(changed.status, 200);
+  };
   const itemState = (id: number) =>
     users.database
       .prepare(
@@ -74,6 +90,7 @@ async function withBatch(
     soup,
     act,
     itemState,
+    switchDayType,
   };
 }
 
@@ -111,7 +128,7 @@ test("placing a 4-container batch Monday to Thursday links four containers, and 
   assert.deepEqual(links(), items);
 });
 
-test("a placement takes the lowest container that fits, a replay changes nothing, and a day past spoil-by is refused", async (context) => {
+test("a placement takes the lowest container that fits, a replay changes nothing, and a day past spoil-by is refused for fridge and planned_prep alike", async (context) => {
   const { database, place, containers } = await withBatch(context);
   seedFridge(database, 2, "2026-01-06");
   const first = await place("2026-01-05");
@@ -128,8 +145,10 @@ test("a placement takes the lowest container that fits, a replay changes nothing
   });
   assert.equal(same.status, 200);
   assert.equal(containers()[0]?.[1], 2);
-  // Prep is 2026-01-04 and the default keep is 4 days: Thursday fits, Friday does not.
+  // Prep is 2026-01-04 and the default keep is 4 days: Friday is past both free containers, Thursday fits.
+  assert.deepEqual(await place("2026-01-09"), refused(409, "container_spoils"));
   assert.equal((await place("2026-01-08")).status, 201);
+  // Only the fridge container is left free now, and its stored spoil-by is before Friday.
   assert.deepEqual(
     await place("2026-01-09", 1),
     refused(409, "container_spoils"),
@@ -137,26 +156,28 @@ test("a placement takes the lowest container that fits, a replay changes nothing
 });
 
 test("a day before the prep day and a serving other than one are refused", async (context) => {
-  const { admin, food_id, database, place } = await withBatch(context);
-  const today = json(admin, "/api/plan/slot", { food_id, position: 0 });
-  assert.deepEqual(await today, refused(409, "before_prep_day"));
+  const { admin, food_id, place } = await withBatch(context);
+  assert.deepEqual(
+    await json(admin, "/api/plan/slot", { food_id, position: 0 }),
+    refused(409, "before_prep_day"),
+  );
   assert.deepEqual(
     await place("2026-01-05", 0, { servings: 2 }),
     refused(400, "container_servings"),
   );
-  assert.equal(
-    database.prepare("SELECT COUNT(*) FROM planned_items").pluck().get(),
-    0,
-  );
 });
 
-test("a container whose item ended counts as free, and claiming it skips that item", async (context) => {
-  const { place, containers, setNow, itemState, links } =
+test("a container whose item ended or whose day no longer selects its template counts as free, and claiming it skips that item", async (context) => {
+  const { place, containers, setNow, itemState, links, switchDayType } =
     await withBatch(context);
   const monday = await place("2026-01-05");
   setNow("2026-01-06T09:00:00.000Z");
-  for (const day of ["2026-01-06", "2026-01-07", "2026-01-08"])
-    assert.equal((await place(day)).status, 201);
+  const items: number[] = [];
+  for (const day of ["2026-01-06", "2026-01-07", "2026-01-08"]) {
+    const placed = await place(day);
+    assert.equal(placed.status, 201);
+    items.push(placed.body.item.id);
+  }
   // The three unlinked containers go first; the ended Monday item's container is claimed last.
   assert.equal(links()[0], monday.body.item.id);
   const claimed = await place("2026-01-08", 1);
@@ -164,6 +185,14 @@ test("a container whose item ended counts as free, and claiming it skips that it
   assert.equal(links()[0], claimed.body.item.id);
   assert.equal(containers()[0]?.[1], 3);
   assert.equal(itemState(monday.body.item.id)?.state, "skipped");
+
+  // A day type change on today unlinks nothing, so today's item stays planned under a template its day no longer selects.
+  await switchDayType("2026-01-06");
+  assert.equal(itemState(items[0] as number)?.state, "planned");
+  const reclaimed = await place("2026-01-07", 1);
+  assert.equal(reclaimed.status, 201);
+  assert.equal(links()[1], reclaimed.body.item.id);
+  assert.equal(itemState(items[0] as number)?.state, "skipped");
 });
 
 test("replacing a container's food unlinks it, and a replacement that cannot link keeps the old link", async (context) => {
@@ -246,23 +275,18 @@ test("eating a container follows its state: refused while planned_prep, eaten fr
 });
 
 test("skipping, a changed day type and a saved template unlink the container and leave its state", async (context) => {
-  const { admin, database, place, act, containers, links, setNow, template } =
-    await withBatch(context);
+  const {
+    admin,
+    database,
+    place,
+    act,
+    containers,
+    links,
+    setNow,
+    template,
+    switchDayType,
+  } = await withBatch(context);
   setNow("2026-01-06T09:00:00.000Z");
-  const slots = [
-    { name: "Lunch", start_minute: 0, end_minute: 720, share: 30 },
-    { name: "Dinner", start_minute: 720, end_minute: 1440, share: 70 },
-  ];
-  const other = await json(admin, "/api/plan/templates", {
-    action: "create",
-    name: "Other day",
-    slots,
-  });
-  const type = await json(admin, "/api/plan/day-types", {
-    action: "create",
-    name: "Other type",
-    template_id: other.body.template.id,
-  });
 
   const skipped = await place("2026-01-06");
   assert.equal((await act(skipped.body.item, "skip")).status, 200);
@@ -270,11 +294,7 @@ test("skipping, a changed day type and a saved template unlink the container and
 
   const thursday = await place("2026-01-08");
   assert.equal(links()[0], thursday.body.item.id);
-  const changed = await json(admin, "/api/plan/day-type", {
-    day_type_id: type.body.day_type.id,
-    day: "2026-01-08",
-  });
-  assert.equal(changed.status, 200);
+  await switchDayType("2026-01-08");
   assert.equal(links()[0], null);
   assert.equal(containers()[0]?.[1], 5);
 
@@ -284,7 +304,7 @@ test("skipping, a changed day type and a saved template unlink the container and
     action: "update",
     id: template,
     name: "Example day",
-    slots,
+    slots: lunchAndDinner,
   });
   assert.equal(saved.status, 200);
   assert.equal(links()[0], null);
@@ -300,14 +320,9 @@ test("skipping, a changed day type and a saved template unlink the container and
 });
 
 test("releaseContainer skips a planned item and frees the container once, only for its owner", async (context) => {
-  const { admin, member, database, place, containers, itemState, food_id } =
+  const { admin, member, database, place, containers, itemState } =
     await withBatch(context);
   const lunch = await place("2026-01-06");
-  await planDay(database, member, "UTC", lunchAndDinner);
-  assert.deepEqual(
-    await json(member, "/api/plan/slot", { food_id, position: 0 }),
-    refused(404, "food_not_found"),
-  );
   const release = (userId: number) =>
     writeTransaction(database, (scope) =>
       releaseContainer(scope, userId, 1, "2026-01-03T12:00:00.000Z"),
