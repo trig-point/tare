@@ -90,6 +90,12 @@ export function refuseLeavingLunch(state: string): never {
   );
 }
 
+/** True when a closed window can move an intent in this state: the `window_closes` and `window_closes_no_result` rows. */
+export const windowCanClose = (state: string) =>
+  ["window_closes", "window_closes_no_result"].some(
+    (event) => (lifecycle[event]?.[state as StateOrNone]?.length ?? 0) > 0,
+  );
+
 export function assertDayChangeAllowed(state: string) {
   if (!lifecycle.day_change?.[state as StateOrNone])
     throw new OperationError(409, "order_in_progress");

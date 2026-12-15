@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import type { Database } from "better-sqlite3";
 import { createOrderQuestionKinds } from "../src/inbound/questions.ts";
-import { createOrderWindowCloseJob } from "../src/plan/order-window-close.ts";
+import {
+  closeWindowsForPerson,
+  createOrderWindowCloseJob,
+} from "../src/plan/order-window-close.ts";
+import { listPeople } from "../src/queries/home-assistant/list-people.ts";
 import { test } from "./support/hang-ceiling.ts";
 import {
   groceryCart,
@@ -79,6 +83,10 @@ test("once the window closes the job cancels an approved lunch and supersedes it
     mutation_id: claimId,
   });
   assert.equal(claimed.state, "placing");
+  // The claim's stored end decides; a recomputed window would now end hours later.
+  database
+    .prepare("UPDATE users SET timezone = 'America/New_York' WHERE id = ?")
+    .run(admin.user.id);
   assert.equal(await run("2026-01-06T11:29:59.999Z"), "order_windows_closed:0");
   assert.equal(stateOf(database, groceryId), "placing");
   assert.equal(await run("2026-01-06T11:30:00.000Z"), "order_windows_closed:1");
@@ -144,19 +152,50 @@ test("a window that no longer maps closes with its plan day, and one bad intent 
     .prepare(
       "UPDATE plan_order_intents SET start_minute = 300, end_minute = 420 WHERE id = ?",
     )
-    .run(lunchId);
-  const run = closeJob(setup);
-  assert.equal(await run("2026-01-06T05:59:00.000Z"), "order_windows_closed:0");
-  assert.equal(stateOf(database, lunchId), "approved");
-
-  // A placing intent with no claim cannot be judged.
+    .run(groceryId);
+  // The lower id is the bad one: a placing intent with no claim cannot be judged.
   database
     .prepare("UPDATE plan_order_intents SET state = 'placing' WHERE id = ?")
-    .run(groceryId);
+    .run(lunchId);
+  const run = closeJob(setup);
   await assert.rejects(
-    run("2026-01-06T06:00:00.000Z"),
+    run("2026-01-07T05:59:00.000Z"),
     /Order window close failed/,
   );
+  assert.equal(stateOf(database, groceryId), "approved");
+  await assert.rejects(
+    run("2026-01-07T06:00:00.000Z"),
+    /Order window close failed/,
+  );
+  assert.equal(stateOf(database, groceryId), "cancelled");
+  assert.equal(stateOf(database, lunchId), "placing");
+});
+
+test("an intent that leaves the closable set before the re-read is skipped, not failed", async (context) => {
+  const setup = await withIntents(context);
+  const { database, admin, lunchId } = setup;
+  const person = listPeople(database).find(
+    (candidate) => candidate.id === admin.user.id,
+  );
+  assert.ok(person);
+  const racing = new Proxy(database, {
+    get(target, property) {
+      if (property === "transaction")
+        return (callback: never) => {
+          target
+            .prepare(
+              "UPDATE plan_order_intents SET state = 'cancelled', cancelled_at = '2026-01-05T11:00:00.000Z' WHERE id = ?",
+            )
+            .run(lunchId);
+          return target.transaction(callback);
+        };
+      const value = Reflect.get(target, property);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  assert.deepEqual(
+    closeWindowsForPerson(racing, person, new Date("2026-01-05T11:30:00.000Z")),
+    { closed: 0, failed: 0 },
+  );
   assert.equal(stateOf(database, lunchId), "cancelled");
-  assert.equal(stateOf(database, groceryId), "placing");
 });

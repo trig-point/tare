@@ -12,6 +12,7 @@ import {
   type IntentEvent,
   type IntentState,
   moveIntent,
+  windowCanClose,
 } from "./order-lifecycle.ts";
 import { askAboutUncertainOrder } from "./order-questions.ts";
 import { windowInstants } from "./order-window.ts";
@@ -30,8 +31,9 @@ interface ClosableIntent {
 }
 
 /**
- * The move a closed window forces, or null while it is open. A placing intent ends with its
- * claim's stored window; a stored window that no longer maps to instants ends with its plan day.
+ * The move a closed window forces, or null while it is open or the intent is no longer closable.
+ * A placing intent ends with its claim's stored window; a stored window that no longer maps to
+ * instants ends with its plan day.
  */
 function closingMove(
   person: ClosablePerson,
@@ -39,6 +41,7 @@ function closingMove(
   claimWindowEnd: string | null,
   now: Date,
 ): { event: IntentEvent; to: IntentState } | null {
+  if (!windowCanClose(intent.state)) return null;
   const placing = intent.state === "placing";
   let ended: boolean;
   if (placing) {
