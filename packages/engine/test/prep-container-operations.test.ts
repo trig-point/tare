@@ -479,6 +479,29 @@ test("each refused move target names its code and leaves both slots unchanged", 
   await refuses(containerId + 1, "2026-01-07", 0, 409, "no_day_type");
 });
 
+test("a move whose target write matches no row is a conflict, not a server error", async (context) => {
+  const { database, containerId, move, place, snapshot } =
+    await withMoves(context);
+  const soup = Number(
+    database
+      .prepare(
+        "INSERT INTO foods (user_id, name, kcal, provenance) VALUES (1, 'Example soup', 100, 'estimated')",
+      )
+      .run().lastInsertRowid,
+  );
+  assert.equal((await place(soup, "2026-01-07", 0)).status, 201);
+  // Stands in for a concurrent writer: the update of the occupied slot finds nothing to change.
+  database.exec(
+    "CREATE TRIGGER ignore_food_change BEFORE UPDATE OF food_id ON planned_items BEGIN SELECT RAISE(IGNORE); END",
+  );
+  const before = snapshot();
+  assert.deepEqual(
+    await move(containerId, "2026-01-07", 0),
+    refusal(409, "stale_revision"),
+  );
+  assert.deepEqual(snapshot(), before);
+});
+
 test("a move replays by mutation id in any case, and a different day or position under it is a conflict", async (context) => {
   const { containerId, move, container } = await withMoves(context);
   const mutation_id = crypto.randomUUID();
