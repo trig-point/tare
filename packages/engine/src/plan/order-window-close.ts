@@ -12,6 +12,7 @@ import {
   type IntentEvent,
   type IntentState,
   moveIntent,
+  windowCanClose,
 } from "./order-lifecycle.ts";
 import { askAboutUncertainOrder } from "./order-questions.ts";
 import { windowInstants } from "./order-window.ts";
@@ -29,15 +30,6 @@ interface ClosableIntent {
   readonly end_minute: number;
 }
 
-/** Matches `list-closable-intents.sql`; an intent that has left these states is not this job's to move. */
-const closableStates: ReadonlySet<string> = new Set([
-  "unapproved",
-  "approved",
-  "awaiting_confirm",
-  "claimable",
-  "placing",
-]);
-
 /**
  * The move a closed window forces, or null while it is open or the intent is no longer closable.
  * A placing intent ends with its claim's stored window; a stored window that no longer maps to
@@ -49,7 +41,7 @@ function closingMove(
   claimWindowEnd: string | null,
   now: Date,
 ): { event: IntentEvent; to: IntentState } | null {
-  if (!closableStates.has(intent.state)) return null;
+  if (!windowCanClose(intent.state)) return null;
   const placing = intent.state === "placing";
   let ended: boolean;
   if (placing) {
