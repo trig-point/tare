@@ -1,27 +1,21 @@
 import assert from "node:assert/strict";
-import { loadConfig } from "../src/config.ts";
 import { createGroceryClient } from "../src/grocy/grocery.ts";
 import { OperationError } from "../src/operations/registry.ts";
 import { isGuardedOperation } from "../src/pantry/egress.ts";
 import { createShoppingService } from "../src/pantry/shopping.ts";
+import { listWeekBatches } from "../src/queries/prep/list-week-batches.ts";
+import { listWeekContainers } from "../src/queries/prep/list-week-containers.ts";
 import { accessConfig } from "./auth-support.ts";
 import { test } from "./support/hang-ceiling.ts";
 import { bowl, importer, menu } from "./support/menu.ts";
 import { grocy, grocyFetch, json } from "./support/pantry-fake.ts";
 import { planDay } from "./support/plan-day.ts";
+import { day, workPayer } from "./support/plan-orders.ts";
+import { seedBatch } from "./support/prep-batch.ts";
 import { disabledStock } from "./support/stock.ts";
 import { twoUsers } from "./support/two-users.ts";
 
 type Setup = Awaited<ReturnType<typeof twoUsers>>;
-
-const workPayer = {
-  name: "Work",
-  daily_cents: 2500,
-  weekdays: ["monday", "tuesday", "wednesday", "thursday", "friday"],
-  windows: [{ start: "10:00", end: "11:30" }],
-  delivery: "work",
-  channels: ["groceries", "lunch"],
-};
 
 // Saturday noon; the week starts Sunday 2026-01-04.
 async function setup(context: Parameters<typeof twoUsers>[0]) {
@@ -29,15 +23,13 @@ async function setup(context: Parameters<typeof twoUsers>[0]) {
   await planDay(users.database, users.admin, "UTC");
   await planDay(users.database, users.member, "UTC");
   users.setNow("2026-01-03T12:00:00.000Z");
-  const saved = await json(users.admin, "/api/plan/settings", {
-    payers: [workPayer],
-  });
-  assert.equal(saved.status, 200);
+  await json(users.admin, "/api/plan/settings", { payers: [workPayer] });
   assert.equal((await json(users.admin, "/api/plan/weeks", {})).status, 201);
   return users;
 }
 
-const read = (person: Setup["admin"]) => json(person, "/api/plan/week-context");
+const read = (person: Setup["admin"], weekStart = "") =>
+  json(person, `/api/plan/week-context${weekStart}`);
 
 test("read_week_context returns the week and marks pantry, shopping and restaurant parts unavailable", async (context) => {
   const { admin, member } = await setup(context);
@@ -50,8 +42,14 @@ test("read_week_context returns the week and marks pantry, shopping and restaura
     ["Work"],
   );
   assert.deepEqual(body.pantry, { status: "unavailable", reason: "disabled" });
-  assert.equal(body.shopping.status, "unavailable");
-  assert.equal(body.restaurant_picks.status, "unavailable");
+  assert.deepEqual(body.shopping, {
+    status: "unavailable",
+    reason: "pantry_disabled",
+  });
+  assert.deepEqual(body.restaurant_picks, {
+    status: "unavailable",
+    reason: "no_restaurant_items",
+  });
   const other = (await read(member)).body;
   assert.deepEqual([other.week, other.payers], [null, []]);
 });
@@ -60,46 +58,16 @@ test("read_week_context returns a planned week with its change note", async (con
   const users = await setup(context);
   const { admin, database } = users;
   await importer(users)([menu([bowl("Chicken bowl", 45, 600, 10)])]);
-  const rice = await json(admin, "/api/foods", {
-    mutation_id: crypto.randomUUID(),
-    name: "Example rice",
-    serving_size: 1,
-    serving_unit: "cup",
-    kcal: 120,
-    protein_g: 2,
-    provenance: "label",
-    source: "Example label",
-  });
-  const recipe = await json(admin, "/api/recipes", {
-    name: "Example rice bowl",
-    slot: "Breakfast",
-    containers: 4,
-    inputs: [{ food_id: rice.body.food.id, servings: 4 }],
-  });
-  assert.equal(recipe.status, 201);
-  const [question] = (await json(admin, "/api/questions")).body.questions;
-  await json(admin, "/api/questions/answer", {
-    id: question.id,
-    answer: { action: "approve" },
-  });
-  const batch = await json(admin, "/api/plan/batch", {
-    mutation_id: crypto.randomUUID(),
-    recipe_id: recipe.body.recipe.id,
-    containers: 2,
-    template_id: database
-      .prepare("SELECT id FROM day_templates WHERE user_id = ?")
-      .pluck()
-      .get(admin.user.id),
-    position: 0,
-    week_revision: 1,
-  });
-  assert.equal(batch.status, 201, JSON.stringify(batch.body));
+  seedBatch(database, admin.user.id, { containers: 2 });
+  database
+    .prepare("UPDATE recipes SET state = 'approved' WHERE user_id = ?")
+    .run(admin.user.id);
   const order = await json(admin, "/api/plan/orders", {
-    day: "2026-01-05",
+    day,
     purpose: "groceries",
     payer: "Work",
     window: { start: "10:00", end: "11:30" },
-    revision: batch.body.week_revision,
+    revision: 1,
     lines: [
       { name: "Rice", quantity: "1", estimate_cents: 200, freshness: "staple" },
     ],
@@ -119,7 +87,7 @@ test("read_week_context returns a planned week with its change note", async (con
   assert.equal(body.day_plans[0].plan.slots[0].name, "Breakfast");
   assert.deepEqual(
     body.recipes.map((entry: { name: string }) => entry.name),
-    ["Example rice bowl"],
+    ["Example seeded"],
   );
   assert.deepEqual(
     body.batches.map((entry: { containers: { state: string }[] }) =>
@@ -162,27 +130,18 @@ test("read_week_context lists below-minimum products without writing Grocy's lis
     "/objects/quantity_units": [
       { id: 4, name: "Bag", name_plural: "Bags", active: 1 },
     ],
-    "/stock/shoppinglist/add-missing-products": () => {
-      throw new Error("Grocy was written");
-    },
   });
-  const wired: { shopping?: object } = {};
+  const shopping = {} as ReturnType<typeof createShoppingService>;
   const egress = { ...grocy };
   const { admin, member, database } = await twoUsers(context, "access", {
-    shopping: new Proxy({} as never, {
-      get: (_target, key) => Reflect.get(wired.shopping ?? {}, key),
-    }),
+    shopping,
     pantry: {
       read: () => {
         throw new OperationError(503, "pantry_unavailable");
       },
     } as never,
     stock: disabledStock,
-    config: {
-      ...loadConfig({ DATABASE_URL: ":memory:" }),
-      ...accessConfig,
-      grocy: egress,
-    },
+    config: { ...accessConfig, grocy: egress },
   });
   const ownerId = admin.user.id;
   database
@@ -207,51 +166,88 @@ test("read_week_context lists below-minimum products without writing Grocy's lis
           product_id: id,
           name,
           amount,
-          stock_unit: {
-            id: unit,
-            name: unit === 4 ? "Bag" : "Box",
-            name_plural: null,
-          },
+          stock_unit: { id: unit, name: "Bag", name_plural: null },
           best_before_date: null,
           grams: null,
         }),
       );
-  wired.shopping = createShoppingService({
-    database,
-    config: egress,
-    ownerId,
-    client: createGroceryClient({
+  Object.assign(
+    shopping,
+    createShoppingService({
+      database,
       config: egress,
       ownerId,
-      fetch: fake.fetch,
+      client: createGroceryClient({
+        config: egress,
+        ownerId,
+        fetch: fake.fetch,
+      }),
     }),
-  });
+  );
 
   const { status, body } = await read(admin);
   assert.equal(status, 200, JSON.stringify(body));
-  assert.deepEqual(
-    body.shopping.data.items.map(
-      (item: { name: string; amount: number; unit: string }) => [
-        item.name,
-        item.amount,
-        item.unit,
-      ],
-    ),
-    [
-      ["Example broccoli", 2, "Bags"],
-      ["Example flour", 1, "Bag"],
-      ["Example oats", 2, "Bags"],
-      ["Example soup", 2, "Bags"],
-    ],
+  assert.equal(
+    body.shopping.data.items
+      .map(
+        (item: { name: string; amount: number; unit: string }) =>
+          `${item.name} ${item.amount} ${item.unit}`,
+      )
+      .join(", "),
+    "Example broccoli 2 Bags, Example flour 1 Bag, Example oats 2 Bags, Example soup 2 Bags",
   );
   assert.deepEqual([...new Set(fake.methods)], ["GET"]);
   assert.equal((await read(member)).body.shopping.reason, "forbidden");
 
   assert.equal(isGuardedOperation("read_week_context"), true);
+  seedBatch(database, ownerId);
   egress.apiKey = "Example broccoli";
-  const withheld = await read(admin);
+  for (const path of ["", "/2026-01-04"]) {
+    const withheld = await read(admin, path);
+    assert.deepEqual(
+      [withheld.status, withheld.body.error.code],
+      [503, "pantry_response_withheld"],
+    );
+  }
+
+  database.prepare("UPDATE pantry_connection SET reset_required = 1").run();
+  assert.equal(
+    (await read(admin)).body.shopping.reason,
+    "pantry_reset_required",
+  );
+});
+
+test("read_week_context days before today have no plan and an absent chosen week is 404", async (context) => {
+  const { admin, setNow } = await setup(context);
+  setNow("2026-01-06T12:00:00.000Z");
+  const { body } = await read(admin);
+  assert.equal(
+    body.day_plans
+      .map((entry: { plan: unknown }) => (entry.plan ? "plan" : "null"))
+      .join(),
+    "null,null,plan,plan,plan,plan,plan",
+  );
+  assert.equal((await read(admin, "/2026-01-11")).status, 404);
+});
+
+test("read_week_context batches and containers belong to the caller", async (context) => {
+  const { admin, member, database } = await setup(context);
+  const first = seedBatch(database, admin.user.id, {
+    name: "First",
+    containers: 2,
+  });
+  seedBatch(database, admin.user.id, { name: "Second" });
+  seedBatch(database, member.user.id, { name: "Member", containers: 3 });
+
+  const batches = (await read(admin)).body.batches;
   assert.deepEqual(
-    [withheld.status, withheld.body.error.code],
-    [503, "pantry_response_withheld"],
+    batches.map((batch: { containers: unknown[] }) => batch.containers.length),
+    [2, 1],
+  );
+  const key = { user_id: admin.user.id, week_start: "2026-01-04" };
+  assert.equal(listWeekBatches(database, key).length, 2);
+  assert.deepEqual(
+    listWeekContainers(database, key).map((container) => container.batch_id),
+    [first.batchId, first.batchId, batches[1].id],
   );
 });
