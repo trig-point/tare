@@ -278,18 +278,13 @@ test("a no-op plan_slot and a day template save leave a submitted week submitted
 });
 
 test("Approve covers every unapproved intent, copies the submit limits and replays by mutation id", async (context) => {
-  const { admin, database, addIntent } = await setup(context);
+  const { admin, database, addIntent, revisionOf } = await setup(context);
   const monday = await addIntent(admin, "2026-01-05");
   const thursday = await addIntent(admin, "2026-01-08");
   const dropped = await addIntent(admin, "2026-01-06");
   const cancelled = await call(admin, "POST", "/api/plan/orders/cancel", {
     intent_id: dropped,
-    revision: database
-      .prepare(
-        "SELECT revision FROM plan_weeks WHERE user_id = ? AND start_day = ?",
-      )
-      .pluck()
-      .get(admin.user.id, "2026-01-04"),
+    revision: revisionOf(admin, "2026-01-04"),
   });
   assert.equal(cancelled.status, 200);
   const seeded = seedSubmitted(database, admin.user.id, "2026-01-04", {
@@ -303,7 +298,10 @@ test("Approve covers every unapproved intent, copies the submit limits and repla
   const body = await first.json();
   assert.equal(first.status, 200);
   const expected = {
-    id: body.approval.id,
+    id: database
+      .prepare("SELECT id FROM plan_week_approvals WHERE mutation_id = ?")
+      .pluck()
+      .get(mutation) as number,
     revision: seeded.revision,
     covered_intent_ids: [monday, thursday].sort((left, right) => left - right),
   };
@@ -361,10 +359,7 @@ test("Approve covers every unapproved intent, copies the submit limits and repla
   });
   const edited = await call(admin, "POST", "/api/plan/orders/change", {
     intent_id: monday,
-    revision: database
-      .prepare("SELECT revision FROM plan_weeks WHERE id = ?")
-      .pluck()
-      .get(seeded.weekId),
+    revision: weekRow(database, seeded.weekId).revision,
     lines: groceries(1, "2026-01-05").lines,
   });
   assert.equal(edited.status, 200);
