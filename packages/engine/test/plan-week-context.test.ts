@@ -59,6 +59,9 @@ test("read_week_context returns a planned week with its change note", async (con
   const { admin, database } = users;
   await importer(users)([menu([bowl("Chicken bowl", 45, 600, 10)])]);
   seedBatch(database, admin.user.id, { containers: 2 });
+  database
+    .prepare("UPDATE recipes SET state = 'approved' WHERE user_id = ?")
+    .run(admin.user.id);
   const order = await json(admin, "/api/plan/orders", {
     day,
     purpose: "groceries",
