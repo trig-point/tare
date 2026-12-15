@@ -40,7 +40,10 @@ export async function brokerPresses(
     harness.clock.now().setTime(harness.clock.now().getTime() + 1000);
     await client.publishAsync(topic, payload, { qos: 1 });
     while ((await result()) === before) await setImmediate();
-    assert.equal(JSON.parse((await result()) ?? "{}").result, expected);
+    const reported = JSON.parse((await result()) ?? "{}");
+    assert.equal(reported.result, expected);
+    // The button reports only the code; refusal details stay out of the retained payload.
+    assert.equal("issues" in reported, false);
     await flushed();
   };
   return { flushed, press };
