@@ -214,7 +214,7 @@ test("read_week_context lists below-minimum products without writing Grocy's lis
   );
 });
 
-test("read_week_context reads a chosen week and leaves days before today without a plan", async (context) => {
+test("read_week_context days before today have no plan and an absent chosen week is 404", async (context) => {
   const { admin, setNow } = await setup(context);
   setNow("2026-01-06T12:00:00.000Z");
   const { body } = await read(admin);
