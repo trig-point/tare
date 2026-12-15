@@ -252,6 +252,7 @@ test("a lunch question shows its hint and Yes and No", () => {
   assert.match(markup, />Lunch order</);
   assert.match(markup, />10:00 to 11:30, about \$20\.00, Work</);
   assert.deepEqual(markup.match(/>(Yes|No)</g), [">Yes<", ">No<"]);
+  assert.equal(answerNotice(lunch, new ApiError(500, "internal")), null);
   const bare = deck(
     [question(2, "order_lunch_today", { window_start: 10 })],
     2,
