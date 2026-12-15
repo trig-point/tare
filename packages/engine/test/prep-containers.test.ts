@@ -156,7 +156,7 @@ test("a placement takes the lowest container that fits, a replay changes nothing
 });
 
 test("a day before the prep day and a serving other than one are refused", async (context) => {
-  const { admin, food_id, place } = await withBatch(context);
+  const { admin, food_id, database, place } = await withBatch(context);
   assert.deepEqual(
     await json(admin, "/api/plan/slot", { food_id, position: 0 }),
     refused(409, "before_prep_day"),
@@ -164,6 +164,10 @@ test("a day before the prep day and a serving other than one are refused", async
   assert.deepEqual(
     await place("2026-01-05", 0, { servings: 2 }),
     refused(400, "container_servings"),
+  );
+  assert.equal(
+    database.prepare("SELECT COUNT(*) FROM planned_items").pluck().get(),
+    0,
   );
 });
 
