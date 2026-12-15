@@ -136,7 +136,10 @@ test("a retried mutation id returns the stored receipt whatever changed since", 
     revision: container?.revision,
   });
   assert.equal(discarded.status, 200);
-  database.prepare("DELETE FROM pantry_bindings").run();
+  // The rice binding stays, so a replay that requeues bound inputs would collide with its request.
+  database
+    .prepare("DELETE FROM pantry_bindings WHERE reference_kind = 'source_food'")
+    .run();
   database.prepare("UPDATE pantry_requests SET state = 'cancelled'").run();
 
   const replay = await prep({ mutation_id });
@@ -289,6 +292,7 @@ test("a refused prep writes nothing", async (context) => {
         "prep_input_outcomes",
         "prep_containers",
         "planned_items",
+        "plan_weeks",
       ].map((table) => database.prepare(`SELECT * FROM ${table}`).all()),
     );
   const before = snapshot();
@@ -450,6 +454,7 @@ test("the egress guard withholds a prepped response that carries the pantry key 
     },
     session,
   );
+  assert.equal(mcp.status, 200);
   assert.equal(await mcp.text(), "");
 
   users.egress.apiKey = "invented-secret";
