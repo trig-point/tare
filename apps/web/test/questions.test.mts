@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { TestContext } from "node:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  MutationObserver,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { writeTransaction } from "../../../packages/engine/src/db.ts";
@@ -237,7 +241,7 @@ test("a week approval shows its dates, keeps one id until answered, and answers 
   );
 });
 
-test("a lunch question shows its hint, Yes and No, and a notice for a closed answer", () => {
+test("a lunch question shows its hint and Yes and No", () => {
   const lunch = question(1, "order_lunch_today", {
     window_start: "10:00",
     window_end: "11:30",
@@ -248,29 +252,56 @@ test("a lunch question shows its hint, Yes and No, and a notice for a closed ans
   assert.match(markup, />Lunch order</);
   assert.match(markup, />10:00 to 11:30, about \$20\.00, Work</);
   assert.deepEqual(markup.match(/>(Yes|No)</g), [">Yes<", ">No<"]);
+  assert.equal(answerNotice(lunch, new ApiError(500, "internal")), null);
   const bare = deck(
     [question(2, "order_lunch_today", { window_start: 10 })],
     2,
   );
   assert.match(bare, />No</);
   assert.doesNotMatch(bare, /question-hint/);
-  assert.equal(
-    answerNotice(lunch, new ApiError(409, "order_superseded")),
-    "Plan kept",
-  );
-  assert.equal(
-    answerNotice(lunch, new ApiError(409, "already_answered")),
-    "Question closed",
-  );
-  assert.equal(answerNotice(lunch, new ApiError(500)), null);
-  assert.equal(
-    answerNotice(
-      question(3, "approve_week"),
-      new ApiError(409, "order_superseded"),
-    ),
-    null,
-  );
 });
+
+for (const [code, text] of [
+  ["order_superseded", "Plan kept"],
+  ["already_answered", "Question closed"],
+] as const)
+  test(`a lunch answer refused with ${code} clears the notice, then reports ${text}`, async (context) => {
+    context.mock.method(
+      globalThis,
+      "fetch",
+      async () =>
+        new Response(JSON.stringify({ error: { code } }), {
+          status: 409,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+    const client = new QueryClient();
+    const mutations = context.mock.method(client, "defaultMutationOptions");
+    const notices: (string | null)[] = [];
+    renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(QuestionDeck, {
+          person: 1,
+          questions: [question(1, "order_lunch_today", {})],
+          online: true,
+          start: 1,
+          onNotice: (notice) => notices.push(notice),
+          onClose: () => {},
+        }),
+      ),
+    );
+    const [options] = mutations.mock.calls[0]?.arguments ?? [];
+    await assert.rejects(
+      new MutationObserver<unknown, Error, unknown>(
+        client,
+        options as never,
+      ).mutate({ action: "yes" }),
+      { status: 409, code },
+    );
+    assert.deepEqual(notices, [null, text]);
+  });
 
 test("a freeze notice shows its prompt and a Frozen control, and a notice for a closed answer", () => {
   const notice = question(1, "freeze_container", {});

@@ -33,12 +33,12 @@ const budgetUse = (lunch: Lunch) =>
     )
     .pluck()
     .get(lunch.admin.user.id, wednesday);
-const intents = (lunch: Lunch) =>
+const intents = (lunch: Lunch, person = lunch.admin) =>
   lunch.database
     .prepare(
       "SELECT purpose, day, (SELECT name FROM plan_payers WHERE id = payer_id) AS payer, start_minute, end_minute, estimate_cents, state, changed_after_approval, created_at FROM plan_order_intents WHERE user_id = ?",
     )
-    .all(lunch.admin.user.id);
+    .all(person.user.id) as Record<string, string | number | null>[];
 const week = (lunch: Lunch) =>
   lunch.database
     .prepare("SELECT state, revision FROM plan_weeks WHERE user_id = ?")
@@ -89,19 +89,18 @@ test("one run at window open raises one question and a second run returns it", a
     lunch.questions().map(({ id, status }) => [id, status]),
     [[first.id, "open"]],
   );
-  const listed = await json(lunch.admin, "/api/questions");
+  const extras = JSON.parse(first.answer_schema);
   assert.deepEqual(
-    listed.body.questions.map(
-      (row: { answer_schema: Record<string, unknown> }) => [
-        row.answer_schema.day,
-        row.answer_schema.window_start,
-        row.answer_schema.window_end,
-        row.answer_schema.estimate_cents,
-        row.answer_schema.payer,
-      ],
-    ),
-    [[wednesday, "10:00", "11:30", 2000, "Work"]],
+    [
+      extras.day,
+      extras.window_start,
+      extras.window_end,
+      extras.estimate_cents,
+      extras.payer,
+    ],
+    [wednesday, "10:00", "11:30", 2000, "Work"],
   );
+  assert.deepEqual(extras.properties.action.enum, ["yes", "no"]);
 });
 
 test("nothing is raised before the window starts or once it ends", async (context) => {
@@ -116,7 +115,7 @@ test("nothing is raised before the window starts or once it ends", async (contex
   assert.deepEqual(lunch.questions(), []);
 });
 
-test("an over-budget day raises nothing, then exactly one question once capacity frees", async (context) => {
+test("an over-budget day raises nothing, one question once capacity frees, and a later cut leaves it open", async (context) => {
   const lunch = await lunchSetup(context);
   setCap(lunch, 1500);
   for (const minute of ["00", "01", "02"]) {
@@ -129,6 +128,9 @@ test("an over-budget day raises nothing, then exactly one question once capacity
   assert.ok(raised);
   assert.equal(lunch.tick()?.id, raised.id);
   assert.equal(lunch.questions().length, 1);
+  setCap(lunch, 1500);
+  assert.equal(lunch.tick(), null);
+  assert.equal(lunch.questions()[0]?.status, "open");
 });
 
 test("Yes creates the approved intent, makes the day a lunch day and releases the container", async (context) => {
@@ -274,15 +276,6 @@ for (const [label, change, instant] of [
     const [closed] = lunch.questions();
     assert.deepEqual([closed?.status, closed?.answer], ["answered", null]);
   });
-
-test("a budget refusal leaves the open question open", async (context) => {
-  const lunch = await lunchSetup(context);
-  lunch.at(open);
-  assert.ok(lunch.tick());
-  setCap(lunch, 1500);
-  assert.equal(lunch.tick(), null);
-  assert.equal(lunch.questions()[0]?.status, "open");
-});
 
 test("set_plan_day closes the question on a real change only", async (context) => {
   const lunch = await lunchSetup(context);
@@ -454,5 +447,14 @@ test("two people in different timezones are isolated across the job, answers and
     refused(404, "not_found"),
   );
   assert.equal((await yes(lunch, memberQuestion.id, member)).status, 200);
-  assert.equal(intents(lunch).length, 0);
+  assert.deepEqual(intents(lunch), []);
+  assert.deepEqual(
+    intents(lunch, member).map((intent) => [
+      intent.day,
+      intent.payer,
+      intent.start_minute,
+      intent.end_minute,
+    ]),
+    [[wednesday, "Work", 930, 1020]],
+  );
 });
