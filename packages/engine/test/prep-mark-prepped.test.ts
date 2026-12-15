@@ -96,13 +96,34 @@ const refused = (status: number, code: string) => ({
 });
 
 test("a retried mutation id returns the stored receipt whatever changed since", async (context) => {
-  const { admin, database, batchId, prep, containers, requests, setNow } =
-    await withBatch(context);
-  setNow("2026-01-04T12:00:00.000Z");
+  const {
+    admin,
+    database,
+    batchId,
+    prep,
+    containers,
+    requests,
+    revision,
+    setNow,
+  } = await withBatch(context);
+  const food_id = database
+    .prepare("SELECT food_id FROM prep_batches WHERE id = ?")
+    .pluck()
+    .get(batchId);
+  const placed = await json(admin, "/api/plan/slot", {
+    food_id,
+    position: 0,
+    day: "2026-01-04",
+    week_revision: revision(),
+  });
+  assert.equal(placed.status, 201);
+  setNow("2026-01-05T12:00:00.000Z");
   const mutation_id = crypto.randomUUID();
   const first = await prep({ mutation_id });
   assert.equal(first.status, 201);
+  assert.equal(first.body.released.length, 1);
   const written = requests();
+  setNow("2026-01-06T12:00:00.000Z");
 
   assert.equal(
     (await json(admin, "/api/plan/settings", { keep_days: 2 })).status,
@@ -115,7 +136,10 @@ test("a retried mutation id returns the stored receipt whatever changed since", 
     revision: container?.revision,
   });
   assert.equal(discarded.status, 200);
-  database.prepare("DELETE FROM pantry_bindings").run();
+  // The rice binding stays, so a replay that requeues bound inputs would collide with its request.
+  database
+    .prepare("DELETE FROM pantry_bindings WHERE reference_kind = 'source_food'")
+    .run();
   database.prepare("UPDATE pantry_requests SET state = 'cancelled'").run();
 
   const replay = await prep({ mutation_id });
@@ -221,7 +245,8 @@ test("items placed before the prep day or after spoil-by are released and the re
 });
 
 test("frozen, eaten and discarded containers keep their state and revision", async (context) => {
-  const { database, containerIds, containers, prep } = await withBatch(context);
+  const { database, batchId, containerIds, containers, prep, requests } =
+    await withBatch(context);
   const set = database.prepare(
     "UPDATE prep_containers SET state = ?, spoil_by = ? WHERE id = ?",
   );
@@ -240,6 +265,17 @@ test("frozen, eaten and discarded containers keep their state and revision", asy
     prepped.body.containers.map((row: { number: number }) => row.number),
     [1, 2, 3, 4],
   );
+  // Only one container was planned_prep, yet every input is queued in full.
+  const stored = database
+    .prepare(
+      "SELECT servings FROM prep_batch_inputs WHERE batch_id = ? ORDER BY position",
+    )
+    .pluck()
+    .all(batchId) as number[];
+  assert.deepEqual(
+    requests().map((row) => row.quantity),
+    stored.map((servings) => servings * 0.5),
+  );
 });
 
 test("a refused prep writes nothing", async (context) => {
@@ -256,6 +292,7 @@ test("a refused prep writes nothing", async (context) => {
         "prep_input_outcomes",
         "prep_containers",
         "planned_items",
+        "plan_weeks",
       ].map((table) => database.prepare(`SELECT * FROM ${table}`).all()),
     );
   const before = snapshot();
@@ -417,9 +454,20 @@ test("the egress guard withholds a prepped response that carries the pantry key 
     },
     session,
   );
+  assert.equal(mcp.status, 200);
   assert.equal(await mcp.text(), "");
 
   users.egress.apiKey = "invented-secret";
   const control = await users.prep({ mutation_id });
   assert.deepEqual([control.status, control.body.created], [200, false]);
+  const clean = await send(
+    "tools/call",
+    {
+      name: "mark_batch_prepped",
+      arguments: { mutation_id, batch_id: users.batchId },
+    },
+    session,
+  );
+  const reply = JSON.parse((await clean.text()).split("data: ").at(-1) ?? "");
+  assert.equal(reply.result.structuredContent.created, false);
 });

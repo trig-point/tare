@@ -137,7 +137,7 @@ export async function setup(
   };
 }
 
-/** Puts a container in the fridge by SQL. Pre-4.2: mark_batch_prepped replaces this. */
+/** Puts a container in the fridge by SQL, for tests that need one without marking a whole batch prepped. */
 export function seedFridge(
   database: Setup["database"],
   containerId: number,
