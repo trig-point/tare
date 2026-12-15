@@ -376,6 +376,7 @@ export function moveContainer(
         revision: occupant.revision,
       })[0]
     : insertPlannedItem(database, { ...key, ...values, created_at: now });
+  // Same 409 as planSlot gives an update that finds no row.
   if (!target) throw new OperationError(409, "stale_revision");
   skipLinkedItem(scope, person.id, container, now);
   const linked = linkContainer(

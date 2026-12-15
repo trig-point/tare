@@ -395,6 +395,7 @@ test("each refused move target names its code and leaves both slots unchanged", 
     foodId,
     snapshot,
     setNow,
+    container,
   } = await withMoves(context);
   const ordered = await place(foodId, "2026-01-06", 0);
   assert.equal(ordered.status, 201);
@@ -437,6 +438,9 @@ test("each refused move target names its code and leaves both slots unchanged", 
   ];
   for (const [id, day, position, status, code] of cases)
     await refuses(id, day, position, status, code);
+  // Only a planned container is held to its prep day.
+  seedFridge(database, unlinked, "2026-01-10");
+  assert.equal((await move(unlinked, "2026-01-03", 1)).status, 200);
   for (const [state, spoilBy] of [
     ["eaten", "2026-01-09"],
     ["discarded", null],
@@ -471,7 +475,14 @@ test("each refused move target names its code and leaves both slots unchanged", 
   assert.equal((await move(unlinked, "2026-01-05", 0)).status, 200);
   setNow("2026-01-05T12:00:00.000Z");
   await refuses(containerId + 1, "2026-01-05", 0, 409, "slot_ended");
-  assert.equal((await move(unlinked, "2026-01-05", 1)).status, 200);
+  setNow("2026-01-05T13:00:00.000Z");
+  await refuses(containerId + 1, "2026-01-05", 0, 409, "slot_ended");
+
+  // A link to a skipped item is dead, so the container counts as unplaced and may go earlier.
+  database
+    .prepare("UPDATE planned_items SET state = 'skipped' WHERE id = ?")
+    .run(container(containerId + 1).planned_item_id);
+  assert.equal((await move(containerId + 1, "2026-01-05", 1)).status, 200);
 
   database
     .prepare("DELETE FROM default_day_types WHERE user_id = ?")
@@ -490,7 +501,7 @@ test("a move whose target write matches no row is a conflict, not a server error
       .run().lastInsertRowid,
   );
   assert.equal((await place(soup, "2026-01-07", 0)).status, 201);
-  // Stands in for a concurrent writer: the update of the occupied slot finds nothing to change.
+  // Makes the update of the occupied slot match no row, as a lost race would.
   database.exec(
     "CREATE TRIGGER ignore_food_change BEFORE UPDATE OF food_id ON planned_items BEGIN SELECT RAISE(IGNORE); END",
   );
@@ -505,13 +516,14 @@ test("a move whose target write matches no row is a conflict, not a server error
 test("a move replays by mutation id in any case, and a different day or position under it is a conflict", async (context) => {
   const { containerId, move, container } = await withMoves(context);
   const mutation_id = crypto.randomUUID();
-  const first = await move(containerId, "2026-01-06", 0, {
-    mutation_id: mutation_id.toUpperCase(),
-  });
+  const first = await move(containerId, "2026-01-06", 0, { mutation_id });
   assert.equal(first.status, 200);
   const settled = container();
   assert.deepEqual(
-    await move(containerId, "2026-01-06", 0, { mutation_id, revision: 1 }),
+    await move(containerId, "2026-01-06", 0, {
+      mutation_id: mutation_id.toUpperCase(),
+      revision: 1,
+    }),
     first,
   );
   for (const [day, position] of [
