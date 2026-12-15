@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "./support/hang-ceiling.ts";
+import { orderMeal } from "./support/order-meals.ts";
 import { json } from "./support/pantry-fake.ts";
 import { seedFridge, setup } from "./support/prep-batch.ts";
 
@@ -103,8 +104,16 @@ test("freezing a fridge container skips its item and bumps it once, and a replay
 const operationPath = (name: string) => `/api/prep/containers/${name}`;
 
 test("a discard releases the item and works from each allowed state, and each refused state names its code", async (context) => {
-  const { admin, database, containerId, itemId, container, itemState } =
-    await withFridgeContainer(context);
+  const {
+    admin,
+    database,
+    containerId,
+    itemId,
+    container,
+    itemState,
+    revision,
+  } = await withFridgeContainer(context);
+  const weekRevision = revision();
   const [planned, frozen, eaten] = [
     containerId + 1,
     containerId + 2,
@@ -150,6 +159,7 @@ test("a discard releases the item and works from each allowed state, and each re
     });
   }
   assert.equal(itemState(itemId), "skipped");
+  assert.equal(revision(), weekRevision);
   assert.deepEqual(
     await send("discard", planned),
     refused("container_not_discardable"),
@@ -208,14 +218,22 @@ test("a replay survives a revision change, a changed request is a conflict, and 
     { status: 409, body: { error: { code: "stale_revision" } } },
   );
   const before = container(second);
-  assert.deepEqual(
-    await json(member, operationPath("discard"), {
-      mutation_id: crypto.randomUUID(),
-      container_id: second,
-      revision: before.revision,
-    }),
-    { status: 404, body: { error: { code: "container_not_found" } } },
-  );
+  const target = { day: "2026-01-06", position: 0 };
+  for (const [name, extra] of [
+    ["discard", {}],
+    ["freeze", {}],
+    ["move", target],
+  ] as const)
+    assert.deepEqual(
+      await json(member, operationPath(name), {
+        mutation_id: crypto.randomUUID(),
+        container_id: second,
+        revision: before.revision,
+        ...extra,
+      }),
+      { status: 404, body: { error: { code: "container_not_found" } } },
+      name,
+    );
   assert.deepEqual(container(second), before);
   assert.equal(
     database
@@ -271,6 +289,7 @@ const refusal = (status: number, code: string) => ({
 
 test("a move to a later slot places the food, skips the slot it left, bumps the container once and leaves the week revision", async (context) => {
   const {
+    admin,
     database,
     containerId,
     itemId,
@@ -321,6 +340,48 @@ test("a move to a later slot places the food, skips the slot it left, bumps the 
   const unplaced = await move(containerId + 1, "2026-01-05", 1);
   assert.equal(unplaced.status, 200);
   assert.equal(unplaced.body.state, "planned_prep");
+  const added = database
+    .prepare(
+      "SELECT id, food_id, servings, state, day, position FROM planned_items WHERE id = ?",
+    )
+    .get(unplaced.body.planned_item_id);
+  assert.deepEqual(added, {
+    id: unplaced.body.planned_item_id,
+    food_id: foodId,
+    servings: 1,
+    state: "planned",
+    day: "2026-01-05",
+    position: 1,
+  });
+  assert.equal(container(containerId + 1).planned_item_id, added.id);
+
+  const mealId = await orderMeal(
+    database,
+    admin,
+    "2026-01-02",
+    1,
+    "2026-01-03T12:00:00.000Z",
+  );
+  const kit = await json(admin, "/api/plan/slot", {
+    meal_id: mealId,
+    position: 0,
+    day: "2026-01-08",
+    week_revision: revision(),
+  });
+  assert.equal(kit.status, 201);
+  const bumped = await move(containerId, "2026-01-08", 0);
+  assert.equal(bumped.body.planned_item_id, kit.body.item.id);
+  assert.deepEqual(
+    database
+      .prepare(
+        "SELECT order_meal_id, food_id, servings, state FROM planned_items WHERE id = ?",
+      )
+      .get(kit.body.item.id),
+    { order_meal_id: null, food_id: foodId, servings: 1, state: "planned" },
+  );
+  const onHand = (await (await admin.request("/api/meals/on-hand")).json())
+    .meals as { id: number }[];
+  assert.ok(onHand.some((meal) => meal.id === mealId));
 });
 
 test("each refused move target names its code and leaves both slots unchanged", async (context) => {
@@ -334,6 +395,7 @@ test("each refused move target names its code and leaves both slots unchanged", 
     foodId,
     snapshot,
     setNow,
+    container,
   } = await withMoves(context);
   const ordered = await place(foodId, "2026-01-06", 0);
   assert.equal(ordered.status, 201);
@@ -348,6 +410,21 @@ test("each refused move target names its code and leaves both slots unchanged", 
     )
     .run(containerId + 3);
   const unlinked = containerId + 2;
+  const refuses = async (
+    id: number,
+    day: string,
+    position: number,
+    status: number,
+    code: string,
+  ) => {
+    const before = snapshot();
+    assert.deepEqual(
+      await move(id, day, position),
+      refusal(status, code),
+      code,
+    );
+    assert.deepEqual(snapshot(), before, code);
+  };
   const cases: [number, string, number, number, string][] = [
     [containerId, "2026-01-05", 0, 409, "container_already_in_slot"],
     [containerId, "2026-01-04", 1, 409, "slot_not_later"],
@@ -359,46 +436,104 @@ test("each refused move target names its code and leaves both slots unchanged", 
     [unlinked, "2026-01-03", 1, 409, "before_prep_day"],
     [containerId + 3, "2026-01-07", 0, 409, "container_not_movable"],
   ];
-  for (const [id, day, position, status, code] of cases) {
-    const before = snapshot();
-    assert.deepEqual(
-      await move(id, day, position),
-      refusal(status, code),
-      code,
+  for (const [id, day, position, status, code] of cases)
+    await refuses(id, day, position, status, code);
+  // Only a planned container is held to its prep day.
+  seedFridge(database, unlinked, "2026-01-10");
+  assert.equal((await move(unlinked, "2026-01-03", 1)).status, 200);
+  for (const [state, spoilBy] of [
+    ["eaten", "2026-01-09"],
+    ["discarded", null],
+  ]) {
+    database
+      .prepare(
+        "UPDATE prep_containers SET state = ?, spoil_by = ? WHERE id = ?",
+      )
+      .run(state, spoilBy, containerId + 3);
+    await refuses(
+      containerId + 3,
+      "2026-01-07",
+      0,
+      409,
+      "container_not_movable",
     );
-    assert.deepEqual(snapshot(), before, code);
   }
 
+  // The same day: a later slot is fine, going back is not.
+  assert.equal((await move(containerId, "2026-01-05", 1)).status, 200);
+  await refuses(containerId, "2026-01-05", 0, 409, "slot_not_later");
+
+  // The spoil-by day itself is allowed; the day after is not.
   database
     .prepare("UPDATE prep_containers SET spoil_by = '2026-01-06' WHERE id = ?")
     .run(containerId);
-  assert.deepEqual(
-    await move(containerId, "2026-01-07", 0),
-    refusal(409, "container_spoils"),
-  );
+  await refuses(containerId, "2026-01-07", 0, 409, "container_spoils");
+  assert.equal((await move(containerId, "2026-01-06", 1)).status, 200);
 
-  // The same day, after the earlier slot has ended.
+  // Lunch ends at noon: the minute before still takes a move, noon does not.
+  setNow("2026-01-05T11:59:00.000Z");
+  assert.equal((await move(unlinked, "2026-01-05", 0)).status, 200);
+  setNow("2026-01-05T12:00:00.000Z");
+  await refuses(containerId + 1, "2026-01-05", 0, 409, "slot_ended");
   setNow("2026-01-05T13:00:00.000Z");
-  assert.deepEqual(
-    await move(unlinked, "2026-01-05", 0),
-    refusal(409, "slot_ended"),
-  );
-  assert.equal((await move(unlinked, "2026-01-05", 1)).status, 200);
+  await refuses(containerId + 1, "2026-01-05", 0, 409, "slot_ended");
+
+  // A link to a skipped item is dead, so the container counts as unplaced and may go earlier.
+  database
+    .prepare("UPDATE planned_items SET state = 'skipped' WHERE id = ?")
+    .run(container(containerId + 1).planned_item_id);
+  assert.equal((await move(containerId + 1, "2026-01-05", 1)).status, 200);
+
+  database
+    .prepare("DELETE FROM default_day_types WHERE user_id = ?")
+    .run(admin.user.id);
+  await refuses(containerId + 1, "2026-01-07", 0, 409, "no_day_type");
 });
 
-test("a move replays by mutation id, and a different target under it is a conflict", async (context) => {
+test("a move whose target write matches no row is a conflict, not a server error", async (context) => {
+  const { database, containerId, move, place, snapshot } =
+    await withMoves(context);
+  const soup = Number(
+    database
+      .prepare(
+        "INSERT INTO foods (user_id, name, kcal, provenance) VALUES (1, 'Example soup', 100, 'estimated')",
+      )
+      .run().lastInsertRowid,
+  );
+  assert.equal((await place(soup, "2026-01-07", 0)).status, 201);
+  // Makes the update of the occupied slot match no row, as a lost race would.
+  database.exec(
+    "CREATE TRIGGER ignore_food_change BEFORE UPDATE OF food_id ON planned_items BEGIN SELECT RAISE(IGNORE); END",
+  );
+  const before = snapshot();
+  assert.deepEqual(
+    await move(containerId, "2026-01-07", 0),
+    refusal(409, "stale_revision"),
+  );
+  assert.deepEqual(snapshot(), before);
+});
+
+test("a move replays by mutation id in any case, and a different day or position under it is a conflict", async (context) => {
   const { containerId, move, container } = await withMoves(context);
   const mutation_id = crypto.randomUUID();
   const first = await move(containerId, "2026-01-06", 0, { mutation_id });
   assert.equal(first.status, 200);
   const settled = container();
   assert.deepEqual(
-    await move(containerId, "2026-01-06", 0, { mutation_id, revision: 1 }),
+    await move(containerId, "2026-01-06", 0, {
+      mutation_id: mutation_id.toUpperCase(),
+      revision: 1,
+    }),
     first,
   );
-  assert.deepEqual(
-    await move(containerId, "2026-01-06", 1, { mutation_id }),
-    refusal(409, "mutation_conflict"),
-  );
+  for (const [day, position] of [
+    ["2026-01-06", 1],
+    ["2026-01-07", 0],
+  ] as const)
+    assert.deepEqual(
+      await move(containerId, day, position, { mutation_id }),
+      refusal(409, "mutation_conflict"),
+      day,
+    );
   assert.deepEqual(container(), settled);
 });
