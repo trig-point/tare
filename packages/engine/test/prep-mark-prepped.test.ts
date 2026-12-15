@@ -265,7 +265,7 @@ test("frozen, eaten and discarded containers keep their state and revision", asy
     prepped.body.containers.map((row: { number: number }) => row.number),
     [1, 2, 3, 4],
   );
-  // One container is still open, yet every input is queued in full.
+  // Only one container was planned_prep, yet every input is queued in full.
   const stored = database
     .prepare(
       "SELECT servings FROM prep_batch_inputs WHERE batch_id = ? ORDER BY position",
