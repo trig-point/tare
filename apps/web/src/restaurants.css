@@ -133,6 +133,12 @@ main:has(.restaurants-screen) {
   cursor: pointer;
   color: var(--color-ink-2);
 }
+.restaurants-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-2);
+}
 .restaurants-mark {
   margin-left: var(--spacing-1);
   color: var(--color-ink-2);

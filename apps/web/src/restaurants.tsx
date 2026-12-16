@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useTable } from "@tanstack/react-table";
 import { ArrowDown, ArrowUp } from "lucide-react";
-import { useId, useMemo, useState } from "react";
+import { useDeferredValue, useId, useMemo, useState } from "react";
 import {
   type BrowseRow,
   blankFilters,
@@ -15,6 +15,7 @@ import {
   listMessage,
   matchesFilters,
   type Provenance,
+  pageSize,
   placeLabels,
   withMiles,
 } from "./restaurant-browse.ts";
@@ -23,7 +24,7 @@ import {
   readRestaurantCatalog,
   restaurantsKey,
 } from "./restaurants-api.ts";
-import { Input } from "./shared/ui/index.ts";
+import { Button, Input } from "./shared/ui/index.ts";
 import "./restaurants.css";
 
 export function Restaurants({
@@ -155,24 +156,36 @@ function NumberField({
   );
 }
 
-function RestaurantBrowser({ catalog }: { catalog: Catalog }) {
+export function RestaurantBrowser({
+  catalog,
+  initialPage = 0,
+}: {
+  catalog: Catalog;
+  initialPage?: number;
+}) {
   const [filters, setFilters] = useState<Filters>(blankFilters);
   const set = (change: Partial<Filters>) =>
     setFilters((current) => ({ ...current, ...change }));
+  // The list follows this value, so the input stays responsive while 10,000 rows filter.
+  const applied = useDeferredValue(filters);
   const places = useMemo(() => placeLabels(catalog), [catalog]);
+  const located = useMemo(
+    () => withMiles(catalog, applied.place),
+    [catalog, applied.place],
+  );
   const rows = useMemo(
-    () =>
-      withMiles(catalog, filters.place).filter((row) =>
-        matchesFilters(row, filters),
-      ),
-    [catalog, filters],
+    () => located.filter((row) => matchesFilters(row, applied)),
+    [located, applied],
   );
   const table = useTable({
     features,
     columns,
     data: rows,
     getRowId: (row) => `${row.item_id}:${row.variant}`,
-    initialState: { sorting: [{ id: "score", desc: true }] },
+    initialState: {
+      sorting: [{ id: "score", desc: true }],
+      pagination: { pageIndex: initialPage, pageSize },
+    },
   });
   const message = listMessage(catalog.rows.length, rows.length);
   return (
@@ -292,7 +305,7 @@ function RestaurantBrowser({ catalog }: { catalog: Catalog }) {
               ))}
             </thead>
             <tbody>
-              {table.getRowModel().rows.map((row) => (
+              {table.getPaginatedRowModel().rows.map((row) => (
                 <tr key={row.id}>
                   {row.getAllCells().map((cell) => (
                     <td
@@ -311,6 +324,30 @@ function RestaurantBrowser({ catalog }: { catalog: Catalog }) {
             </tbody>
           </table>
         </div>
+      )}
+      {rows.length > 0 && (
+        <nav className="restaurants-pager" aria-label="Pages">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={!table.getCanPreviousPage()}
+            onClick={() => table.previousPage()}
+          >
+            Previous
+          </Button>
+          <span>
+            Page {table.state.pagination.pageIndex + 1} of{" "}
+            {table.getPageCount()}
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={!table.getCanNextPage()}
+            onClick={() => table.nextPage()}
+          >
+            Next
+          </Button>
+        </nav>
       )}
     </>
   );
