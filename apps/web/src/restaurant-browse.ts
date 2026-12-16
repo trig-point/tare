@@ -1,7 +1,9 @@
 import {
   type ColumnDef,
+  createPaginatedRowModel,
   createSortedRowModel,
   type Row,
+  rowPaginationFeature,
   rowSortingFeature,
   tableFeatures,
 } from "@tanstack/react-table";
@@ -114,9 +116,13 @@ export function estimateNote(row: BrowseRow) {
   return { label: row.label, range: formatKcalRange(row) };
 }
 
+export const pageSize = 50;
+
 export const features = tableFeatures({
   rowSortingFeature,
   sortedRowModel: createSortedRowModel(),
+  rowPaginationFeature,
+  paginatedRowModel: createPaginatedRowModel(),
 });
 
 export type ColumnId =
