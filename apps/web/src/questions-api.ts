@@ -123,13 +123,16 @@ export const formatCents = (amount: number) => `$${dollarsText(amount)}`;
 
 const maxPlacedCents = 1_000_000;
 
-/** Typed dollars ("12", "12.5", "12.50") to whole cents, or null for blank, signed, three-decimal or over-bound text. */
-export function dollarsToCents(text: string) {
+/** Typed dollars ("12", "12.5", "12.50") to whole cents, or null for blank, signed or three-decimal text. */
+export function typedCents(text: string) {
   const match = /^(\d{1,7})(?:\.(\d{1,2}))?$/.exec(text.trim());
   if (!match) return null;
-  const amount =
-    Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0"));
-  return amount <= maxPlacedCents ? amount : null;
+  return Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0"));
+}
+/** Like typedCents, and also null above the placed-total bound. */
+export function dollarsToCents(text: string) {
+  const amount = typedCents(text);
+  return amount !== null && amount <= maxPlacedCents ? amount : null;
 }
 
 const cents = z.number().int().nonnegative();

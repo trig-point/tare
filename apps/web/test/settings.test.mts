@@ -8,6 +8,7 @@ import {
   signAccessToken,
 } from "../../../packages/engine/test/auth-support.ts";
 import { twoUsers } from "../../../packages/engine/test/support/two-users.ts";
+import { readPlanSettings, savePlanSettings } from "../src/plan-api.ts";
 import {
   accountKey,
   addUser,
@@ -21,8 +22,15 @@ import {
 import { test } from "./support.mts";
 import "./tsx.mts";
 
-const { AccountRow, AccountSettings, DayBoundaryForm, MappingList } =
-  await import("../src/settings.tsx");
+const {
+  AccountRow,
+  AccountSettings,
+  DayBoundaryForm,
+  LunchOrderForm,
+  lunchOrderChanges,
+  lunchOrderFailure,
+  MappingList,
+} = await import("../src/settings.tsx");
 const signal = new AbortController().signal;
 const render = (
   node: ReactElement,
@@ -203,4 +211,54 @@ test("sign out shows while settings load or offline", () => {
   assert.match(offline, /Settings unavailable offline/);
   assert.match(offline, /Sign out/);
   assert.doesNotMatch(offline, /aria-busy/);
+});
+
+test("lunch order cap and tip show, save and survive a reload", async (context) => {
+  const { admin } = await twoUsers(context, "fallback");
+  actAs(context, admin);
+  const form = (settings: { overage_cap_cents: number; tip_percent: number }) =>
+    render(
+      createElement(LunchOrderForm, { person: 1, settings, online: true }),
+    );
+  const defaults = await readPlanSettings(signal);
+  assert.deepEqual(defaults, { overage_cap_cents: 0, tip_percent: 0 });
+  assert.match(form(defaults), /id="settings-cap"[^>]*value="0.00"/);
+  const changes = lunchOrderChanges(defaults, "12.5", "18");
+  assert.deepEqual(changes, { overage_cap_cents: 1250, tip_percent: 18 });
+  await savePlanSettings(changes ?? {});
+  const reloaded = await readPlanSettings(signal);
+  assert.deepEqual(reloaded, { overage_cap_cents: 1250, tip_percent: 18 });
+  const html = form(reloaded);
+  assert.match(html, /id="settings-cap"[^>]*value="12.50"/);
+  assert.match(html, /id="settings-tip"[^>]*value="18"/);
+});
+
+test("lunch order fields refuse empty entries and show the engine's range error", async (context) => {
+  const { admin } = await twoUsers(context, "fallback");
+  actAs(context, admin);
+  const settings = { overage_cap_cents: 0, tip_percent: 0 };
+  assert.deepEqual(lunchOrderChanges(settings, "0.00", "0"), {});
+  for (const [cap, tip] of [
+    ["", "0"],
+    ["0.00", ""],
+    ["-1", "0"],
+    ["0.00", "12.5"],
+  ] as const)
+    assert.equal(lunchOrderChanges(settings, cap, tip), null, `${cap}|${tip}`);
+  const refused = async (changes: object) =>
+    lunchOrderFailure(
+      await savePlanSettings(changes).then(
+        () => assert.fail("saved"),
+        (error: unknown) => error,
+      ),
+    );
+  assert.equal(
+    await refused(lunchOrderChanges(settings, "10000.01", "0") ?? {}),
+    "Cap is out of range",
+  );
+  assert.equal(
+    await refused(lunchOrderChanges(settings, "0.00", "101") ?? {}),
+    "Tip is out of range",
+  );
+  assert.deepEqual(await readPlanSettings(signal), settings);
 });

@@ -5,6 +5,13 @@ import { refreshDays } from "./days-api.ts";
 import { ConnectedSources } from "./health.tsx";
 import { ouraKey, readOura } from "./health-api.ts";
 import {
+  type LunchOrderSettings,
+  planSettingsKey,
+  readPlanSettings,
+  savePlanSettings,
+} from "./plan-api.ts";
+import { dollarsText, typedCents } from "./questions-api.ts";
+import {
   type Account,
   accountKey,
   addUser,
@@ -75,6 +82,9 @@ export function AccountSettings({
           {loading && <Skeleton label="Loading settings" className="h-72" />}
           {account.data && (
             <DayBoundaryForm account={account.data} online={online} />
+          )}
+          {account.data && (
+            <LunchOrders person={account.data.id} online={online} />
           )}
           {signOut}
         </div>
@@ -216,6 +226,118 @@ export function DayBoundaryForm({
         {save.isError && (
           <p role="alert" className="m-0 text-sm">
             {failure(save.error)}
+          </p>
+        )}
+      </div>
+    </form>
+  );
+}
+
+function LunchOrders({ person, online }: { person: number; online: boolean }) {
+  const settings = useQuery({
+    queryKey: planSettingsKey(person),
+    queryFn: ({ signal }) => readPlanSettings(signal),
+    enabled: online,
+  });
+  if (settings.isError) return <p role="alert">Couldn’t load lunch orders</p>;
+  if (!settings.data)
+    return online ? (
+      <Skeleton label="Loading lunch orders" className="h-48" />
+    ) : null;
+  return (
+    <LunchOrderForm person={person} settings={settings.data} online={online} />
+  );
+}
+
+/** The fields that changed, or null when one is not a valid entry. Range checks stay with the engine. */
+export function lunchOrderChanges(
+  settings: LunchOrderSettings,
+  cap: string,
+  tip: string,
+): Partial<LunchOrderSettings> | null {
+  const changes: Partial<LunchOrderSettings> = {};
+  if (cap !== dollarsText(settings.overage_cap_cents)) {
+    const amount = typedCents(cap);
+    if (amount === null) return null;
+    changes.overage_cap_cents = amount;
+  }
+  if (tip !== String(settings.tip_percent)) {
+    if (!/^\d{1,3}$/.test(tip.trim())) return null;
+    changes.tip_percent = Number(tip);
+  }
+  return changes;
+}
+
+export const lunchOrderFailure = (error: unknown) =>
+  error instanceof ApiError && error.code === "invalid_amount"
+    ? "Cap is out of range"
+    : error instanceof ApiError && error.code === "setting_out_of_range"
+      ? "Tip is out of range"
+      : failure(error);
+
+export function LunchOrderForm({
+  person,
+  settings,
+  online,
+}: {
+  person: number;
+  settings: LunchOrderSettings;
+  online: boolean;
+}) {
+  const client = useQueryClient();
+  const [cap, setCap] = useState(dollarsText(settings.overage_cap_cents));
+  const [tip, setTip] = useState(String(settings.tip_percent));
+  const changes = lunchOrderChanges(settings, cap, tip);
+  const save = useMutation({
+    mutationFn: (values: Partial<LunchOrderSettings>) =>
+      savePlanSettings(values),
+    onSuccess: (saved) => client.setQueryData(planSettingsKey(person), saved),
+  });
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (changes) save.mutate(changes);
+  }
+  const fields = [
+    ["cap", "Overage cap ($)", cap, setCap, "Most an order can go over budget"],
+    ["tip", "Tip (%)", tip, setTip, undefined],
+  ] as const;
+  return (
+    <form
+      aria-label="Lunch orders"
+      onSubmit={submit}
+      className="grid max-w-none gap-4"
+    >
+      <h2 className={heading}>Lunch orders</h2>
+      {fields.map(([key, label, value, setValue, note]) => (
+        <div key={key} className="grid gap-1.5">
+          <label htmlFor={`settings-${key}`}>{label}</label>
+          <input
+            id={`settings-${key}`}
+            inputMode={key === "cap" ? "decimal" : "numeric"}
+            className="numeric m-0 min-h-11"
+            value={value}
+            onChange={(event) => {
+              save.reset();
+              setValue(event.target.value);
+            }}
+          />
+          {note && (
+            <p className={cn(hint, "text-(length:--step--1)")}>{note}</p>
+          )}
+        </div>
+      ))}
+      <div className="flex min-h-11 flex-wrap items-center gap-3">
+        <Button
+          type="submit"
+          className={cn(press, "min-h-11 px-5")}
+          disabled={!online || save.isPending || changes === null}
+        >
+          {save.isPending ? "Saving..." : "Save"}
+        </Button>
+        {save.isSuccess && <output className="text-sm text-ok">Saved</output>}
+        {save.isError && (
+          <p role="alert" className="m-0 text-sm">
+            {lunchOrderFailure(save.error)}
           </p>
         )}
       </div>

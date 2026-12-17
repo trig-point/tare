@@ -118,3 +118,26 @@ export async function acceptShares(
     body: JSON.stringify({ template_id: plan.template.id, shares }),
   });
 }
+
+const planSettingsBody = z.object({
+  settings: z.object({
+    overage_cap_cents: z.number().int(),
+    tip_percent: z.number(),
+  }),
+});
+export type LunchOrderSettings = z.infer<typeof planSettingsBody>["settings"];
+export const planSettingsKey = (person: number) =>
+  ["plan", person, "settings"] as const;
+
+export async function readPlanSettings(signal: AbortSignal) {
+  return planSettingsBody.parse(await api("/api/plan/settings", { signal }))
+    .settings;
+}
+export async function savePlanSettings(changes: Partial<LunchOrderSettings>) {
+  return planSettingsBody.parse(
+    await api("/api/plan/settings", {
+      method: "POST",
+      body: JSON.stringify(changes),
+    }),
+  ).settings;
+}
