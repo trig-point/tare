@@ -1,4 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useIsMutating,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { ApiError, type Session } from "./api.ts";
 import { refreshDays } from "./days-api.ts";
@@ -249,21 +254,22 @@ function LunchOrders({ person, online }: { person: number; online: boolean }) {
   );
 }
 
-/** The fields that changed, or null when one is not a valid entry. Range checks stay with the engine. */
+/** Fields the person edited whose value differs from the latest read, or null when an edit is not a valid entry. Range checks stay with the engine. */
 export function lunchOrderChanges(
   settings: LunchOrderSettings,
-  cap: string,
-  tip: string,
+  cap: string | undefined,
+  tip: string | undefined,
 ): Partial<LunchOrderSettings> | null {
   const changes: Partial<LunchOrderSettings> = {};
-  if (cap !== dollarsText(settings.overage_cap_cents)) {
+  if (cap !== undefined) {
     const amount = typedCents(cap);
     if (amount === null) return null;
-    changes.overage_cap_cents = amount;
+    if (amount !== settings.overage_cap_cents)
+      changes.overage_cap_cents = amount;
   }
-  if (tip !== String(settings.tip_percent)) {
+  if (tip !== undefined) {
     if (!/^\d{1,3}$/.test(tip.trim())) return null;
-    changes.tip_percent = Number(tip);
+    if (Number(tip) !== settings.tip_percent) changes.tip_percent = Number(tip);
   }
   return changes;
 }
@@ -285,21 +291,33 @@ export function LunchOrderForm({
   online: boolean;
 }) {
   const client = useQueryClient();
-  const [cap, setCap] = useState(dollarsText(settings.overage_cap_cents));
-  const [tip, setTip] = useState(String(settings.tip_percent));
-  const changes = lunchOrderChanges(settings, cap, tip);
+  // Untouched fields show the latest read, so a save from an agent is never sent back.
+  const [edits, setEdits] = useState<{ cap?: string; tip?: string }>({});
+  const changes = lunchOrderChanges(settings, edits.cap, edits.tip);
+  const mutationKey = planSettingsKey(person);
+  // Read from the cache so save.reset() on an edit cannot re-enable Save mid-request.
+  const saving = useIsMutating({ mutationKey }) > 0;
   const save = useMutation({
+    mutationKey,
     mutationFn: (values: Partial<LunchOrderSettings>) =>
       savePlanSettings(values),
-    onSuccess: (saved) => client.setQueryData(planSettingsKey(person), saved),
+    onSuccess: (saved) => {
+      client.setQueryData(mutationKey, saved);
+      setEdits({});
+    },
   });
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (changes) save.mutate(changes);
+    if (changes && !saving) save.mutate(changes);
   }
   const fields = [
-    ["cap", "Overage cap ($)", cap, setCap, "Most an order can go over budget"],
-    ["tip", "Tip (%)", tip, setTip, undefined],
+    [
+      "cap",
+      "Overage cap ($)",
+      edits.cap ?? dollarsText(settings.overage_cap_cents),
+      "Most an order can go over budget",
+    ],
+    ["tip", "Tip (%)", edits.tip ?? String(settings.tip_percent), undefined],
   ] as const;
   return (
     <form
@@ -308,7 +326,7 @@ export function LunchOrderForm({
       className="grid max-w-none gap-4"
     >
       <h2 className={heading}>Lunch orders</h2>
-      {fields.map(([key, label, value, setValue, note]) => (
+      {fields.map(([key, label, value, note]) => (
         <div key={key} className="grid gap-1.5">
           <label htmlFor={`settings-${key}`}>{label}</label>
           <input
@@ -316,9 +334,10 @@ export function LunchOrderForm({
             inputMode={key === "cap" ? "decimal" : "numeric"}
             className="numeric m-0 min-h-11"
             value={value}
+            disabled={saving}
             onChange={(event) => {
               save.reset();
-              setValue(event.target.value);
+              setEdits({ ...edits, [key]: event.target.value });
             }}
           />
           {note && (
@@ -330,9 +349,9 @@ export function LunchOrderForm({
         <Button
           type="submit"
           className={cn(press, "min-h-11 px-5")}
-          disabled={!online || save.isPending || changes === null}
+          disabled={!online || saving || changes === null}
         >
-          {save.isPending ? "Saving..." : "Save"}
+          {saving ? "Saving..." : "Save"}
         </Button>
         {save.isSuccess && <output className="text-sm text-ok">Saved</output>}
         {save.isError && (

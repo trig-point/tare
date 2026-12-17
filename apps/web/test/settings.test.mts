@@ -8,7 +8,11 @@ import {
   signAccessToken,
 } from "../../../packages/engine/test/auth-support.ts";
 import { twoUsers } from "../../../packages/engine/test/support/two-users.ts";
-import { readPlanSettings, savePlanSettings } from "../src/plan-api.ts";
+import {
+  planSettingsKey,
+  readPlanSettings,
+  savePlanSettings,
+} from "../src/plan-api.ts";
 import {
   accountKey,
   addUser,
@@ -242,6 +246,7 @@ test("lunch order fields refuse empty entries and show the engine's range error"
     ["", "0"],
     ["0.00", ""],
     ["-1", "0"],
+    ["1.234", "0"],
     ["0.00", "12.5"],
   ] as const)
     assert.equal(lunchOrderChanges(settings, cap, tip), null, `${cap}|${tip}`);
@@ -261,4 +266,53 @@ test("lunch order fields refuse empty entries and show the engine's range error"
     "Tip is out of range",
   );
   assert.deepEqual(await readPlanSettings(signal), settings);
+});
+
+test("an agent's save while the page is open is not sent back", async (context) => {
+  const { admin } = await twoUsers(context, "fallback");
+  actAs(context, admin);
+  await savePlanSettings({ tip_percent: 18 });
+  await savePlanSettings({ tip_percent: 15 });
+  const changes = lunchOrderChanges(
+    await readPlanSettings(signal),
+    "5",
+    undefined,
+  );
+  assert.deepEqual(changes, { overage_cap_cents: 500 });
+  await savePlanSettings(changes ?? {});
+  assert.deepEqual(await readPlanSettings(signal), {
+    overage_cap_cents: 500,
+    tip_percent: 15,
+  });
+});
+
+test("a tip-only change sends only the tip", () => {
+  const settings = { overage_cap_cents: 1250, tip_percent: 0 };
+  assert.deepEqual(lunchOrderChanges(settings, "12.5", "18"), {
+    tip_percent: 18,
+  });
+});
+
+test("Save and the fields stay disabled while a save is in flight", () => {
+  const client = new QueryClient();
+  client
+    .getMutationCache()
+    .build(client, {
+      mutationKey: planSettingsKey(1),
+      mutationFn: () => new Promise(() => {}),
+    })
+    .execute(undefined);
+  const html = renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(LunchOrderForm, {
+        person: 1,
+        settings: { overage_cap_cents: 0, tip_percent: 0 },
+        online: true,
+      }),
+    ),
+  );
+  assert.match(html, /<button[^>]*disabled=""[^>]*>Saving\.\.\.<\/button>/);
+  assert.match(html, /id="settings-tip"[^>]*disabled=""/);
 });
