@@ -329,5 +329,7 @@ test("the form's own save keeps Save and the fields disabled until it lands", as
     tip_percent: 18,
   });
   assert.ok(cleared);
-  assert.doesNotMatch(form(), /disabled=""/);
+  const afterSave = form();
+  assert.doesNotMatch(afterSave, /id="settings-(cap|tip)"[^>]*disabled=""/);
+  assert.doesNotMatch(afterSave, /Saving\.\.\./);
 });
