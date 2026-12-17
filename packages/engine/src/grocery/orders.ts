@@ -16,7 +16,7 @@ import { readRestoreTime } from "../queries/grocery/read-restore-time.ts";
 import { updateOrderLine } from "../queries/grocery/update-order-line.ts";
 import { stockPerUnitScale } from "./mapping.ts";
 
-export const issuerProbeRecorded = { doordash: false, instacart: false };
+export const issuerProbeRecorded = { doordash: false, instacart: true };
 export const linkedFreezeShipped = true;
 export const groceryOrderLineLimit = 60;
 const states = z.enum([

@@ -33,18 +33,21 @@ const result = async (...args: Parameters<typeof json>) => {
   return body.error ? `${status} ${body.error.code}` : String(status);
 };
 
-test("both issuers default to disabled and write no rows", async (context) => {
+test("DoorDash defaults to disabled and Instacart records by default", async (context) => {
   const { admin, database } = await pantryHarness(context);
-  for (const issuer of ["doordash", "instacart"]) {
-    const body = { ...data.orderPayload, issuer };
-    assert.equal(
-      await result(admin, root, body),
-      "409 grocery_issuer_disabled",
-    );
-  }
+  const orderRows = () =>
+    database.prepare("SELECT issuer FROM grocery_orders").all();
+  const doordash = { ...data.orderPayload, issuer: "doordash" };
   assert.equal(
-    database.prepare("SELECT id FROM grocery_orders").get(),
-    undefined,
+    await result(admin, root, doordash),
+    "409 grocery_issuer_disabled",
+  );
+  assert.deepEqual(orderRows(), []);
+  const instacart = { ...data.orderPayload, issuer: "instacart" };
+  assert.equal(await result(admin, root, instacart), "200");
+  assert.deepEqual(
+    orderRows().map((row) => ({ ...(row as object) })),
+    [{ issuer: "instacart" }],
   );
 });
 test("browser routes refuse non-owners and admit their fallback owner session", async (context) => {
