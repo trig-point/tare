@@ -245,7 +245,9 @@ function LunchOrders({ person, online }: { person: number; online: boolean }) {
     queryFn: ({ signal }) => readPlanSettings(signal),
     enabled: online,
   });
-  if (settings.isError) return <p role="alert">Couldn’t load lunch orders</p>;
+  // A failed background refetch keeps the cached form, and any typing in it.
+  if (settings.isError && !settings.data)
+    return <p role="alert">Couldn’t load lunch orders</p>;
   if (!settings.data)
     return online ? (
       <Skeleton label="Loading lunch orders" className="h-48" />
@@ -361,7 +363,12 @@ export function LunchOrderForm({
         <Button
           type="submit"
           className={cn(press, "min-h-11 px-5")}
-          disabled={!online || saving || changes === null}
+          disabled={
+            !online ||
+            saving ||
+            changes === null ||
+            Object.keys(changes).length === 0
+          }
         >
           {saving ? "Saving..." : "Save"}
         </Button>

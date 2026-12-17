@@ -273,12 +273,9 @@ test("an agent's save while the page is open is not sent back", async (context) 
   const { admin } = await twoUsers(context, "fallback");
   actAs(context, admin);
   await savePlanSettings({ tip_percent: 18 });
+  const pageRead = await readPlanSettings(signal);
   await savePlanSettings({ tip_percent: 15 });
-  const changes = lunchOrderChanges(
-    await readPlanSettings(signal),
-    "5",
-    undefined,
-  );
+  const changes = lunchOrderChanges(pageRead, "5", undefined);
   assert.deepEqual(changes, { overage_cap_cents: 500 });
   await savePlanSettings(changes ?? {});
   assert.deepEqual(await readPlanSettings(signal), {
@@ -332,4 +329,37 @@ test("the form's own save keeps Save and the fields disabled until it lands", as
   const afterSave = form();
   assert.doesNotMatch(afterSave, /id="settings-(cap|tip)"[^>]*disabled=""/);
   assert.doesNotMatch(afterSave, /Saving\.\.\./);
+  assert.match(afterSave, /<button[^>]*disabled=""[^>]*>Save<\/button>/);
+});
+
+test("a failed refetch keeps the form when settings are cached", () => {
+  const account = {
+    id: 3,
+    username: "example-sam",
+    timezone: "UTC",
+    day_start_hour: 4,
+    is_admin: false,
+  };
+  const client = new QueryClient();
+  client.setQueryData(accountKey(3), account);
+  client.setQueryData(planSettingsKey(3), {
+    overage_cap_cents: 0,
+    tip_percent: 0,
+  });
+  client
+    .getQueryCache()
+    .find({ queryKey: planSettingsKey(3) })
+    ?.setState({ status: "error", error: new Error("offline") });
+  const html = renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(AccountSettings, {
+        session: { mode: "fallback", user: account },
+        online: false,
+      }),
+    ),
+  );
+  assert.match(html, /aria-label="Lunch orders"/);
+  assert.doesNotMatch(html, /Couldn’t load lunch orders/);
 });
