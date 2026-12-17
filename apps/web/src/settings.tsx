@@ -1,4 +1,5 @@
 import {
+  type QueryClient,
   useIsMutating,
   useMutation,
   useQuery,
@@ -281,6 +282,26 @@ export const lunchOrderFailure = (error: unknown) =>
       ? "Tip is out of range"
       : failure(error);
 
+/** The form's save; its mutation key is what keeps Save disabled while it runs. */
+export function lunchOrderSave(
+  client: QueryClient,
+  person: number,
+  onSaved: () => void,
+) {
+  const queryKey = planSettingsKey(person);
+  return {
+    mutationKey: queryKey,
+    mutationFn: (values: Partial<LunchOrderSettings>) =>
+      savePlanSettings(values),
+    onSuccess: async (saved: LunchOrderSettings) => {
+      // A focus refetch still in flight would otherwise land after the save.
+      await client.cancelQueries({ queryKey, exact: true });
+      client.setQueryData(queryKey, saved);
+      onSaved();
+    },
+  };
+}
+
 export function LunchOrderForm({
   person,
   settings,
@@ -294,18 +315,9 @@ export function LunchOrderForm({
   // Untouched fields show the latest read, so a save from an agent is never sent back.
   const [edits, setEdits] = useState<{ cap?: string; tip?: string }>({});
   const changes = lunchOrderChanges(settings, edits.cap, edits.tip);
-  const mutationKey = planSettingsKey(person);
   // Read from the cache so save.reset() on an edit cannot re-enable Save mid-request.
-  const saving = useIsMutating({ mutationKey }) > 0;
-  const save = useMutation({
-    mutationKey,
-    mutationFn: (values: Partial<LunchOrderSettings>) =>
-      savePlanSettings(values),
-    onSuccess: (saved) => {
-      client.setQueryData(mutationKey, saved);
-      setEdits({});
-    },
-  });
+  const saving = useIsMutating({ mutationKey: planSettingsKey(person) }) > 0;
+  const save = useMutation(lunchOrderSave(client, person, () => setEdits({})));
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (changes && !saving) save.mutate(changes);

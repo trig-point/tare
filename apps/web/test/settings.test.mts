@@ -33,6 +33,7 @@ const {
   LunchOrderForm,
   lunchOrderChanges,
   lunchOrderFailure,
+  lunchOrderSave,
   MappingList,
 } = await import("../src/settings.tsx");
 const signal = new AbortController().signal;
@@ -293,26 +294,40 @@ test("a tip-only change sends only the tip", () => {
   });
 });
 
-test("Save and the fields stay disabled while a save is in flight", () => {
+test("the form's own save keeps Save and the fields disabled until it lands", async (context) => {
+  const { admin } = await twoUsers(context, "fallback");
+  actAs(context, admin);
+  const person = admin.user.id;
   const client = new QueryClient();
-  client
+  let cleared = false;
+  const save = lunchOrderSave(client, person, () => {
+    cleared = true;
+  });
+  const landed = client
     .getMutationCache()
-    .build(client, {
-      mutationKey: planSettingsKey(1),
-      mutationFn: () => new Promise(() => {}),
-    })
-    .execute(undefined);
-  const html = renderToStaticMarkup(
-    createElement(
-      QueryClientProvider,
-      { client },
-      createElement(LunchOrderForm, {
-        person: 1,
-        settings: { overage_cap_cents: 0, tip_percent: 0 },
-        online: true,
-      }),
-    ),
-  );
-  assert.match(html, /<button[^>]*disabled=""[^>]*>Saving\.\.\.<\/button>/);
-  assert.match(html, /id="settings-tip"[^>]*disabled=""/);
+    .build(client, save)
+    .execute({ tip_percent: 18 });
+  const form = () =>
+    renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(LunchOrderForm, {
+          person,
+          settings: { overage_cap_cents: 0, tip_percent: 0 },
+          online: true,
+        }),
+      ),
+    );
+  const pending = form();
+  assert.match(pending, /<button[^>]*disabled=""[^>]*>Saving\.\.\.<\/button>/);
+  assert.match(pending, /id="settings-cap"[^>]*disabled=""/);
+  assert.match(pending, /id="settings-tip"[^>]*disabled=""/);
+  await landed;
+  assert.deepEqual(client.getQueryData(planSettingsKey(person)), {
+    overage_cap_cents: 0,
+    tip_percent: 18,
+  });
+  assert.ok(cleared);
+  assert.doesNotMatch(form(), /disabled=""/);
 });
