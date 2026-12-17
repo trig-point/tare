@@ -9,6 +9,11 @@ import {
 } from "../../../packages/engine/test/auth-support.ts";
 import { twoUsers } from "../../../packages/engine/test/support/two-users.ts";
 import {
+  planSettingsKey,
+  readPlanSettings,
+  savePlanSettings,
+} from "../src/plan-api.ts";
+import {
   accountKey,
   addUser,
   mapClientId,
@@ -21,8 +26,16 @@ import {
 import { test } from "./support.mts";
 import "./tsx.mts";
 
-const { AccountRow, AccountSettings, DayBoundaryForm, MappingList } =
-  await import("../src/settings.tsx");
+const {
+  AccountRow,
+  AccountSettings,
+  DayBoundaryForm,
+  LunchOrderForm,
+  lunchOrderChanges,
+  lunchOrderFailure,
+  lunchOrderSave,
+  MappingList,
+} = await import("../src/settings.tsx");
 const signal = new AbortController().signal;
 const render = (
   node: ReactElement,
@@ -203,4 +216,150 @@ test("sign out shows while settings load or offline", () => {
   assert.match(offline, /Settings unavailable offline/);
   assert.match(offline, /Sign out/);
   assert.doesNotMatch(offline, /aria-busy/);
+});
+
+test("lunch order cap and tip show, save and survive a reload", async (context) => {
+  const { admin } = await twoUsers(context, "fallback");
+  actAs(context, admin);
+  const form = (settings: { overage_cap_cents: number; tip_percent: number }) =>
+    render(
+      createElement(LunchOrderForm, { person: 1, settings, online: true }),
+    );
+  const defaults = await readPlanSettings(signal);
+  assert.deepEqual(defaults, { overage_cap_cents: 0, tip_percent: 0 });
+  assert.match(form(defaults), /id="settings-cap"[^>]*value="0.00"/);
+  const changes = lunchOrderChanges(defaults, "12.5", "18");
+  assert.deepEqual(changes, { overage_cap_cents: 1250, tip_percent: 18 });
+  await savePlanSettings(changes ?? {});
+  const reloaded = await readPlanSettings(signal);
+  assert.deepEqual(reloaded, { overage_cap_cents: 1250, tip_percent: 18 });
+  const html = form(reloaded);
+  assert.match(html, /id="settings-cap"[^>]*value="12.50"/);
+  assert.match(html, /id="settings-tip"[^>]*value="18"/);
+});
+
+test("lunch order fields refuse empty entries and show the engine's range error", async (context) => {
+  const { admin } = await twoUsers(context, "fallback");
+  actAs(context, admin);
+  const settings = { overage_cap_cents: 0, tip_percent: 0 };
+  assert.deepEqual(lunchOrderChanges(settings, "0.00", "0"), {});
+  for (const [cap, tip] of [
+    ["", "0"],
+    ["0.00", ""],
+    ["-1", "0"],
+    ["1.234", "0"],
+    ["0.00", "12.5"],
+  ] as const)
+    assert.equal(lunchOrderChanges(settings, cap, tip), null, `${cap}|${tip}`);
+  const refused = async (changes: object) =>
+    lunchOrderFailure(
+      await savePlanSettings(changes).then(
+        () => assert.fail("saved"),
+        (error: unknown) => error,
+      ),
+    );
+  assert.equal(
+    await refused(lunchOrderChanges(settings, "10000.01", "0") ?? {}),
+    "Cap is out of range",
+  );
+  assert.equal(
+    await refused(lunchOrderChanges(settings, "0.00", "101") ?? {}),
+    "Tip is out of range",
+  );
+  assert.deepEqual(await readPlanSettings(signal), settings);
+});
+
+test("an agent's save while the page is open is not sent back", async (context) => {
+  const { admin } = await twoUsers(context, "fallback");
+  actAs(context, admin);
+  await savePlanSettings({ tip_percent: 18 });
+  const pageRead = await readPlanSettings(signal);
+  await savePlanSettings({ tip_percent: 15 });
+  const changes = lunchOrderChanges(pageRead, "5", undefined);
+  assert.deepEqual(changes, { overage_cap_cents: 500 });
+  await savePlanSettings(changes ?? {});
+  assert.deepEqual(await readPlanSettings(signal), {
+    overage_cap_cents: 500,
+    tip_percent: 15,
+  });
+});
+
+test("a tip-only change sends only the tip", () => {
+  const settings = { overage_cap_cents: 1250, tip_percent: 0 };
+  assert.deepEqual(lunchOrderChanges(settings, "12.5", "18"), {
+    tip_percent: 18,
+  });
+});
+
+test("the form's own save keeps Save and the fields disabled until it lands", async (context) => {
+  const { admin } = await twoUsers(context, "fallback");
+  actAs(context, admin);
+  const person = admin.user.id;
+  const client = new QueryClient();
+  let cleared = false;
+  const save = lunchOrderSave(client, person, () => {
+    cleared = true;
+  });
+  const landed = client
+    .getMutationCache()
+    .build(client, save)
+    .execute({ tip_percent: 18 });
+  const form = () =>
+    renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(LunchOrderForm, {
+          person,
+          settings: { overage_cap_cents: 0, tip_percent: 0 },
+          online: true,
+        }),
+      ),
+    );
+  const pending = form();
+  assert.match(pending, /<button[^>]*disabled=""[^>]*>Saving\.\.\.<\/button>/);
+  assert.match(pending, /id="settings-cap"[^>]*disabled=""/);
+  assert.match(pending, /id="settings-tip"[^>]*disabled=""/);
+  await landed;
+  assert.deepEqual(client.getQueryData(planSettingsKey(person)), {
+    overage_cap_cents: 0,
+    tip_percent: 18,
+  });
+  assert.ok(cleared);
+  const afterSave = form();
+  assert.doesNotMatch(afterSave, /id="settings-(cap|tip)"[^>]*disabled=""/);
+  assert.doesNotMatch(afterSave, /Saving\.\.\./);
+  assert.match(afterSave, /<button[^>]*disabled=""[^>]*>Save<\/button>/);
+});
+
+test("a failed refetch keeps the form when settings are cached", () => {
+  const account = {
+    id: 3,
+    username: "example-sam",
+    timezone: "UTC",
+    day_start_hour: 4,
+    is_admin: false,
+  };
+  const client = new QueryClient();
+  client.setQueryData(accountKey(3), account);
+  client.setQueryData(planSettingsKey(3), {
+    overage_cap_cents: 0,
+    tip_percent: 0,
+  });
+  client
+    .getQueryCache()
+    .find({ queryKey: planSettingsKey(3) })
+    ?.setState({ status: "error", error: new Error("offline") });
+  const html = renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(AccountSettings, {
+        session: { mode: "fallback", user: account },
+        online: false,
+      }),
+    ),
+  );
+  assert.match(html, /aria-label="Lunch orders"/);
+  assert.doesNotMatch(html, /Couldn’t load lunch orders/);
 });

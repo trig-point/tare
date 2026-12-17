@@ -1,9 +1,22 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type QueryClient,
+  useIsMutating,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { ApiError, type Session } from "./api.ts";
 import { refreshDays } from "./days-api.ts";
 import { ConnectedSources } from "./health.tsx";
 import { ouraKey, readOura } from "./health-api.ts";
+import {
+  type LunchOrderSettings,
+  planSettingsKey,
+  readPlanSettings,
+  savePlanSettings,
+} from "./plan-api.ts";
+import { dollarsText, typedCents } from "./questions-api.ts";
 import {
   type Account,
   accountKey,
@@ -75,6 +88,9 @@ export function AccountSettings({
           {loading && <Skeleton label="Loading settings" className="h-72" />}
           {account.data && (
             <DayBoundaryForm account={account.data} online={online} />
+          )}
+          {account.data && (
+            <LunchOrders person={account.data.id} online={online} />
           )}
           {signOut}
         </div>
@@ -216,6 +232,150 @@ export function DayBoundaryForm({
         {save.isError && (
           <p role="alert" className="m-0 text-sm">
             {failure(save.error)}
+          </p>
+        )}
+      </div>
+    </form>
+  );
+}
+
+function LunchOrders({ person, online }: { person: number; online: boolean }) {
+  const settings = useQuery({
+    queryKey: planSettingsKey(person),
+    queryFn: ({ signal }) => readPlanSettings(signal),
+    enabled: online,
+  });
+  // A failed background refetch keeps the cached form, and any typing in it.
+  if (settings.isError && !settings.data)
+    return <p role="alert">Couldn’t load lunch orders</p>;
+  if (!settings.data)
+    return online ? (
+      <Skeleton label="Loading lunch orders" className="h-48" />
+    ) : null;
+  return (
+    <LunchOrderForm person={person} settings={settings.data} online={online} />
+  );
+}
+
+/** Fields the person edited whose value differs from the latest read, or null when an edit is not a valid entry. Range checks stay with the engine. */
+export function lunchOrderChanges(
+  settings: LunchOrderSettings,
+  cap: string | undefined,
+  tip: string | undefined,
+): Partial<LunchOrderSettings> | null {
+  const changes: Partial<LunchOrderSettings> = {};
+  if (cap !== undefined) {
+    const amount = typedCents(cap);
+    if (amount === null) return null;
+    if (amount !== settings.overage_cap_cents)
+      changes.overage_cap_cents = amount;
+  }
+  if (tip !== undefined) {
+    if (!/^\d{1,3}$/.test(tip.trim())) return null;
+    if (Number(tip) !== settings.tip_percent) changes.tip_percent = Number(tip);
+  }
+  return changes;
+}
+
+export const lunchOrderFailure = (error: unknown) =>
+  error instanceof ApiError && error.code === "invalid_amount"
+    ? "Cap is out of range"
+    : error instanceof ApiError && error.code === "setting_out_of_range"
+      ? "Tip is out of range"
+      : failure(error);
+
+/** The form's save; its mutation key is what keeps Save disabled while it runs. */
+export function lunchOrderSave(
+  client: QueryClient,
+  person: number,
+  onSaved: () => void,
+) {
+  const queryKey = planSettingsKey(person);
+  return {
+    mutationKey: queryKey,
+    mutationFn: (values: Partial<LunchOrderSettings>) =>
+      savePlanSettings(values),
+    onSuccess: async (saved: LunchOrderSettings) => {
+      // A focus refetch still in flight would otherwise land after the save.
+      await client.cancelQueries({ queryKey, exact: true });
+      client.setQueryData(queryKey, saved);
+      onSaved();
+    },
+  };
+}
+
+export function LunchOrderForm({
+  person,
+  settings,
+  online,
+}: {
+  person: number;
+  settings: LunchOrderSettings;
+  online: boolean;
+}) {
+  const client = useQueryClient();
+  // Untouched fields show the latest read, so a save from an agent is never sent back.
+  const [edits, setEdits] = useState<{ cap?: string; tip?: string }>({});
+  const changes = lunchOrderChanges(settings, edits.cap, edits.tip);
+  // Read from the cache so save.reset() on an edit cannot re-enable Save mid-request.
+  const saving = useIsMutating({ mutationKey: planSettingsKey(person) }) > 0;
+  const save = useMutation(lunchOrderSave(client, person, () => setEdits({})));
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (changes && !saving) save.mutate(changes);
+  }
+  const fields = [
+    [
+      "cap",
+      "Overage cap ($)",
+      edits.cap ?? dollarsText(settings.overage_cap_cents),
+      "Most an order can go over budget",
+    ],
+    ["tip", "Tip (%)", edits.tip ?? String(settings.tip_percent), undefined],
+  ] as const;
+  return (
+    <form
+      aria-label="Lunch orders"
+      onSubmit={submit}
+      className="grid max-w-none gap-4"
+    >
+      <h2 className={heading}>Lunch orders</h2>
+      {fields.map(([key, label, value, note]) => (
+        <div key={key} className="grid gap-1.5">
+          <label htmlFor={`settings-${key}`}>{label}</label>
+          <input
+            id={`settings-${key}`}
+            inputMode={key === "cap" ? "decimal" : "numeric"}
+            className="numeric m-0 min-h-11"
+            value={value}
+            disabled={saving}
+            onChange={(event) => {
+              save.reset();
+              setEdits({ ...edits, [key]: event.target.value });
+            }}
+          />
+          {note && (
+            <p className={cn(hint, "text-(length:--step--1)")}>{note}</p>
+          )}
+        </div>
+      ))}
+      <div className="flex min-h-11 flex-wrap items-center gap-3">
+        <Button
+          type="submit"
+          className={cn(press, "min-h-11 px-5")}
+          disabled={
+            !online ||
+            saving ||
+            changes === null ||
+            Object.keys(changes).length === 0
+          }
+        >
+          {saving ? "Saving..." : "Save"}
+        </Button>
+        {save.isSuccess && <output className="text-sm text-ok">Saved</output>}
+        {save.isError && (
+          <p role="alert" className="m-0 text-sm">
+            {lunchOrderFailure(save.error)}
           </p>
         )}
       </div>
