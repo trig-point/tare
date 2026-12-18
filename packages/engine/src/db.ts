@@ -1,5 +1,6 @@
 import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { foldName } from "@tare/nutrition";
 import Database from "better-sqlite3";
 import { markBackup } from "./queries/pantry/mark-backup.ts";
 
@@ -7,6 +8,10 @@ export function applyMigrations(
   database: Database.Database,
   migrationsFolder = new URL("../migrations/", import.meta.url),
 ) {
+  // Migrations compare names with the same rule log_food uses; SQLite alone has no Unicode case folding.
+  database.function("fold_name", { deterministic: true }, (text: unknown) =>
+    typeof text === "string" ? foldName(text) : null,
+  );
   database.exec(
     "CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY NOT NULL, content_hash TEXT NOT NULL)",
   );

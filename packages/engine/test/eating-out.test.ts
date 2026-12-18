@@ -375,3 +375,29 @@ test("food choices report the default of a fresh log, independent of past overri
     assert.equal(fields?.can_tag_eating_out, fresh.can_tag_eating_out, surface);
   }
 });
+
+test("a legacy ad hoc entry linked to its saved food stays taggable", async (context) => {
+  const { database, send, log, patch } = await setup(context);
+  const { entry } = await log({
+    client_id: "backfilled",
+    eaten_at: instant,
+    name: "Example takeout bowl",
+    kcal: 600,
+    provenance: "estimated",
+  });
+  assert.notEqual(entry.food_id, null);
+  // The shape 0089 leaves: a pre-0055 ad hoc entry now linked to its saved food.
+  database
+    .prepare(
+      "UPDATE intake_entries SET kcal_basis = 'legacy', eating_out = 1 WHERE id = ?",
+    )
+    .run(entry.id);
+  const read = async () =>
+    (await send(`/api/days/${day}`)).entries.find(
+      (row: { id: number }) => row.id === entry.id,
+    );
+  assert.equal((await read()).can_tag_eating_out, true);
+  await patch(entry.id, { eating_out: true });
+  assert.equal((await patch(entry.id, { kcal: 650 })).entry.eating_out, 1);
+  assert.equal((await read()).eating_out, 1);
+});
