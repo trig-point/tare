@@ -473,7 +473,9 @@ test("0055 tags archived menu history and leaves sign-off and calories intact", 
   });
   cpSync(migrations, folder, { recursive: true });
   const migration = "0055_eating_out.sql";
-  rmSync(join(folder, migration));
+  // Later migrations may read 0055's columns, so they run after it as on a real database.
+  for (const name of readdirSync(folder))
+    if (name >= migration) rmSync(join(folder, name));
   const before = pathToFileURL(folder + sep);
   database.pragma("foreign_keys = ON");
   applyMigrations(database, before);
@@ -517,7 +519,7 @@ test("0055 tags archived menu history and leaves sign-off and calories intact", 
       VALUES (1, 'example-parts', '00000000-0000-4000-8000-000000000001', printf('%064d', 0), 1, '${instant}');
     UPDATE days SET signed_off_at = '${instant}';
   `);
-  cpSync(new URL(migration, migrations), join(folder, migration));
+  cpSync(migrations, folder, { recursive: true });
   applyMigrations(database, before);
 
   const snapshot = database
