@@ -34,8 +34,13 @@ test("0089 saves one food per unlinked entry name and links the entries", (conte
   addUser.run(1, "example-person", stamp);
   addUser.run(2, "example-other", stamp);
   database.exec(
-    "INSERT INTO foods (user_id, id, name, serving_size, serving_unit, kcal, provenance) VALUES (1, 10, 'Example Oat Cup', 1, 'cup', 200, 'label')",
+    "INSERT INTO foods (user_id, id, name, serving_size, serving_unit, kcal, provenance) VALUES (1, 10, 'Example Oat Cup', 1, 'cup', 200, 'label'), (2, 11, 'Example Soup Mix', 1, 'cup', 300, 'label')",
   );
+  database
+    .prepare(
+      "INSERT INTO regular_meals (user_id, food_id, restaurant, baseline, archived_at, created_at) VALUES (2, 11, 'Example cafe', 'menu', ?, ?)",
+    )
+    .run(stamp, stamp);
   database
     .prepare(
       "INSERT INTO source_foods (id, source, source_key, name, provenance, fetched_at) VALUES (20, 'usda', 'example-key', 'Example Rice', 'verified', ?)",
@@ -52,6 +57,7 @@ test("0089 saves one food per unlinked entry name and links the entries", (conte
     [1, 104, "Example Rice", "2026-01-02", 130, 20, 0],
     [2, 201, "Example Berry Bar", "2026-01-01", 90, null, 0],
     [2, 202, "Example Oat Cup", "2026-01-01", 190, null, 0],
+    [2, 203, "example soup mix", "2026-01-01", 80, null, 0],
   ];
   for (const [userId, id, name, day, kcal, sourceFoodId, packaged] of entries)
     addEntry.run(
@@ -76,7 +82,7 @@ test("0089 saves one food per unlinked entry name and links the entries", (conte
       .all(),
     [
       [1, 2],
-      [2, 2],
+      [2, 4],
     ],
   );
   assert.deepEqual(
@@ -111,6 +117,7 @@ test("0089 saves one food per unlinked entry name and links the entries", (conte
       [104, null, null, null, null, null, null, null],
       [201, 2, "Example Berry Bar", "serving", 90, 9, "estimated", null],
       [202, 2, "Example Oat Cup", "serving", 190, 19, "estimated", null],
+      [203, 2, "example soup mix", "serving", 80, 8, "estimated", null],
     ],
   );
   // Column 3 is food_id, the only entry column the backfill may change.
