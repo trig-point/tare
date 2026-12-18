@@ -13,7 +13,15 @@ import { planDay } from "./support/plan-day.ts";
 import { day, workPayer } from "./support/plan-orders.ts";
 import { seedBatch } from "./support/prep-batch.ts";
 import { disabledStock } from "./support/stock.ts";
+import {
+  call,
+  passingWeek,
+  submit,
+  weekRevision,
+  weekStart,
+} from "./support/submit-week.ts";
 import { twoUsers } from "./support/two-users.ts";
+import { answer, approveAnswer } from "./support/week-approval.ts";
 
 type Setup = Awaited<ReturnType<typeof twoUsers>>;
 
@@ -250,4 +258,44 @@ test("read_week_context batches and containers belong to the caller", async (con
     listWeekContainers(database, key).map((container) => container.batch_id),
     [first.batchId, first.batchId, batches[1].id],
   );
+});
+
+test("read_week_context returns the revision the week was last submitted at", async (context) => {
+  const { admin, member, database } = await passingWeek(context);
+  await planDay(database, member, "UTC");
+  const memberWeek = await call(member, "POST", "/api/plan/weeks", {
+    start: weekStart,
+  });
+  assert.equal(memberWeek.status, 201);
+  const submittedAt = async (person = admin) =>
+    (await call(person, "GET", `/api/plan/week-context/${weekStart}`)).body.week
+      .submitted_revision;
+  assert.equal(await submittedAt(), null);
+
+  const first = await weekRevision(admin);
+  const raised = await submit(admin, first);
+  assert.equal(raised.body.submitted, true);
+  assert.equal(await submittedAt(), first);
+  const note = { action: "change", note: "Swap Tuesday dinner" };
+  assert.equal(
+    (await answer(admin, raised.body.question_id, note)).status,
+    200,
+  );
+  assert.equal(await submittedAt(), first);
+  for (let write = 0; write < 2; write++)
+    await call(admin, "POST", "/api/plan/weeks/day", {
+      day: "2026-01-04",
+      free: true,
+      revision: await weekRevision(admin),
+    });
+  const later = await weekRevision(admin);
+  assert.equal(later, first + 2);
+  assert.equal(await submittedAt(), first);
+
+  const again = await submit(admin, later);
+  assert.equal(await submittedAt(), later);
+  const approved = await answer(admin, again.body.question_id, approveAnswer());
+  assert.equal(approved.status, 200);
+  assert.equal(await submittedAt(), later);
+  assert.equal(await submittedAt(member), null);
 });

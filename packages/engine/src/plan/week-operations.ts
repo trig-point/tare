@@ -78,7 +78,7 @@ const settingsOutput = zod.strictObject({
   limits: limitsSchema,
   payers: zod.array(payerSchema),
 });
-const weekSchema = zod.strictObject({
+export const weekSchema = zod.strictObject({
   start_day: date,
   end_day: date,
   state: zod.enum(weekStates),

@@ -45,7 +45,7 @@ A free day's nutrition is not checked, but a fresh grocery line ordered on a fre
 `read_week_context` takes an optional `week_start`. Without one it reads next week when that week exists, otherwise the week containing today. It writes no plan data and nothing to Grocy. It returns:
 
 - `today`, `settings`, `limits` and `payers`.
-- `week`: the state, revision, change note and the seven days with their free flag, budget use and lunch details.
+- `week`: the state, revision, change note and the seven days with their free flag, budget use and lunch details. `submitted_revision` is the revision the week was last submitted at, or `null` if it never was.
 - `day_plans`: each day's template and slots with their shares and budgets. A day before today reads `plan: null`.
 - `recipes`, with per-container nutrition and any change note.
 - `batches`, with each container's state, revision and planned item.

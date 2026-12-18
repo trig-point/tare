@@ -12,6 +12,7 @@ export type SelectPlanWeekResult = {
   state: string;
   change_note: string | null;
   revision: number;
+  submitted_revision: number | null;
   created_at: string;
 };
 
@@ -20,7 +21,7 @@ export function selectPlanWeek(
   params: SelectPlanWeekParams,
 ): SelectPlanWeekResult[] {
   const sql = `
-	SELECT id, user_id, start_day, state, change_note, revision, created_at
+	SELECT id, user_id, start_day, state, change_note, revision, submitted_revision, created_at
 	FROM plan_weeks WHERE user_id = ? AND start_day = ?
 	
 	`;
@@ -40,7 +41,8 @@ function mapArrayToSelectPlanWeekResult(data: any) {
     state: data[3],
     change_note: data[4],
     revision: data[5],
-    created_at: data[6],
+    submitted_revision: data[6],
+    created_at: data[7],
   };
   return result;
 }
