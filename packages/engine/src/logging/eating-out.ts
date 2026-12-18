@@ -23,6 +23,7 @@ type EntryIdentity = Pick<
   | "kcal_basis"
   | "packaged_food"
   | "provenance"
+  | "servings"
 >;
 
 export function referenceEatingOut(
@@ -140,8 +141,8 @@ function isMealPart(database: Database, entry: EntryIdentity) {
 export function canTagEatingOut(database: Database, entry: EntryIdentity) {
   if (entry.packaged_food === 1 || entry.kcal_basis === "label") return false;
   if (entry.kcal_basis !== "legacy") return true;
-  if (entry.food_id === null && entry.source_food_id === null)
-    return entry.provenance !== "label";
+  // Ad hoc entries carry no servings even once linked to the food they were saved as.
+  if (entry.servings === null) return entry.provenance !== "label";
   if (
     entry.food_id === null ||
     entry.source_food_id !== null ||
