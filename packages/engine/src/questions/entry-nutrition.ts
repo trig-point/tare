@@ -4,6 +4,7 @@ import {
   adHocBasis,
   canTagEatingOut,
   eatingOutValue,
+  takesMenuNumbers,
 } from "../logging/eating-out.ts";
 import { resolveProvenance } from "../logging/provenance.ts";
 import { validateNumbers } from "../logging/schemas.ts";
@@ -68,8 +69,8 @@ export function entryNutritionKind(
       if (state === "positive" && answer.kcal === 0)
         throw new OperationError(400, "invalid_answer");
       const ratio = state === "positive" ? (kcal as number) / answer.kcal : 1;
-      const updated = {
-        ...entry,
+      const menu = takesMenuNumbers(database, entry);
+      const scaled = {
         kcal: kcal ?? answer.kcal,
         kcal_low: kcal === null ? null : entry.kcal_low,
         kcal_high: kcal === null ? null : entry.kcal_high,
@@ -79,24 +80,36 @@ export function entryNutritionKind(
         fiber_g:
           entry.fiber_g ??
           (answer.fiber_g === undefined ? null : answer.fiber_g * ratio),
+      };
+      // A restaurant's published numbers replace the posted ones, unscaled.
+      const published = {
+        kcal: answer.kcal,
+        kcal_low: null,
+        kcal_high: null,
+        protein_g: answer.protein_g,
+        carbs_g: answer.carbs_g,
+        fat_g: answer.fat_g,
+        fiber_g: answer.fiber_g ?? entry.fiber_g,
+      };
+      const updated = {
+        ...entry,
+        ...(menu ? published : scaled),
         updated_at: clock.now().toISOString(),
       };
-      if (entry.servings === null) {
+      if (entry.servings === null || menu) {
         updated.provenance = resolveProvenance(
           { provenance: "label", source: answer.source },
           null,
         );
         updated.source = answer.source;
-        // A restaurant's label numbers stay a menu.
-        updated.kcal_basis =
-          entry.kcal_basis === "menu" && entry.provenance === "label"
-            ? "menu"
-            : adHocBasis(
-                undefined,
-                updated.kcal,
-                true,
-                entry.packaged_food === 1,
-              );
+        updated.kcal_basis = menu
+          ? "menu"
+          : adHocBasis(
+              undefined,
+              updated.kcal,
+              true,
+              entry.packaged_food === 1,
+            );
         updated.eating_out = eatingOutValue(
           undefined,
           entry.eating_out === 1,

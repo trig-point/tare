@@ -157,6 +157,22 @@ export function canTagEatingOut(database: Database, entry: EntryIdentity) {
   return food !== null && referenceEatingOut(database, food).defaultTag;
 }
 
+/** Label numbers for a restaurant's food are its menu, not a package label. */
+export function takesMenuNumbers(database: Database, entry: EntryIdentity) {
+  if (entry.packaged_food === 1) return false;
+  if (entry.kcal_basis === "menu" && entry.provenance === "label") return true;
+  if (entry.food_id === null) return false;
+  const food = selectFood(database, {
+    user_id: entry.user_id,
+    id: entry.food_id,
+  });
+  return (
+    food !== null &&
+    food.restaurant !== null &&
+    referenceEatingOut(database, food).defaultTag
+  );
+}
+
 export function eatingOutValue(
   override: boolean | undefined,
   fallback: boolean,
