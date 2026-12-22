@@ -1,9 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRouterState } from "@tanstack/react-router";
+import {
+  type AnyRouter,
+  Link,
+  useRouter,
+  useRouterState,
+} from "@tanstack/react-router";
 import { ChevronRight, XIcon } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { ApiError } from "./api.ts";
+import { dayName } from "./goals-api.ts";
+import { Skeleton } from "./profile.tsx";
 import {
   advisory,
   answerNotice,
@@ -26,6 +33,7 @@ import {
   readQuestions,
   refreshAnswered,
   weekRange,
+  windowHint,
 } from "./questions-api.ts";
 import {
   Button,
@@ -35,6 +43,8 @@ import {
   DialogTitle,
   Input,
 } from "./shared/ui/index.ts";
+import { itemName } from "./slots.tsx";
+import { type OpenWeekView, weekViewQuery } from "./week-api.ts";
 import "./questions.css";
 
 const search = z.object({
@@ -49,6 +59,17 @@ export function openingQuestion(
   return (
     questions.find(({ id }) => id === requested)?.id ?? questions[0]?.id ?? 0
   );
+}
+
+/** Names the question in the current /questions entry, so Back reopens it and not the first. */
+export function keepForBack(router: AnyRouter, question: number) {
+  const { href } = router.buildLocation({
+    to: "/questions",
+    search: { question },
+  });
+  router.history.replace(href);
+  // Unflushed, browser history folds this into the link's push.
+  router.history.flush();
 }
 
 export function Questions({
@@ -468,7 +489,13 @@ function QuestionForm({
         />
       ) : question.kind === "recipe_draft" ||
         question.kind === "approve_week" ? (
-        <ApprovalForm question={question} answer={answer} disabled={disabled} />
+        <ApprovalForm
+          person={person}
+          question={question}
+          online={online}
+          answer={answer}
+          disabled={disabled}
+        />
       ) : question.kind === "recipe_joined" ? (
         <>
           <RecipeDetails question={question} />
@@ -619,11 +646,110 @@ function RecipeDetails({ question }: { question: Question }) {
   );
 }
 
-function ApprovalForm({
+const weekExtras = z.object({
+  week_start: z.iso.date(),
+  revision: z.number(),
+});
+
+function WeekContents({
+  person,
   question,
+  online,
+}: {
+  person: number;
+  question: Question;
+  online: boolean;
+}) {
+  const extras = weekExtras.safeParse(question.answer_schema).data;
+  const router = useRouter();
+  const view = useQuery({
+    ...weekViewQuery(person, extras?.week_start),
+    enabled: online && extras !== undefined,
+    refetchOnMount: "always",
+  });
+  if (!extras) return null;
+  // A cached read of another revision would show a plan this approval does not cover.
+  const open =
+    view.data?.status === "open_week" &&
+    view.data.week.revision === extras.revision
+      ? view.data
+      : undefined;
+  return (
+    <div className="mb-4">
+      {open ? (
+        <PlannedWeek view={open} />
+      ) : view.isFetching || (online && !view.data && !view.isError) ? (
+        <Skeleton label="Loading the week" className="h-24" />
+      ) : (
+        online && <p className="question-hint">Couldn’t load the week</p>
+      )}
+      <Link
+        to="/week"
+        search={{ start: extras.week_start }}
+        onClick={() => keepForBack(router, question.id)}
+        className="inline-flex min-h-11 items-center text-accent underline underline-offset-2"
+      >
+        See the week
+      </Link>
+    </div>
+  );
+}
+
+function PlannedWeek({ view }: { view: OpenWeekView }) {
+  const orders = view.order_intents.filter(
+    ({ state }) => state !== "cancelled" && state !== "failed",
+  );
+  // Past days come without a plan, so they are neither listed nor counted as empty.
+  const days = view.day_plans.flatMap(({ day, plan }) =>
+    plan
+      ? [
+          {
+            day,
+            names: plan.planned_items
+              .filter(({ state }) => state !== "skipped")
+              .sort((first, second) => first.position - second.position)
+              .map(itemName),
+          },
+        ]
+      : [],
+  );
+  const empty = days.filter(({ names }) => names.length === 0).length;
+  return (
+    <>
+      {orders.length === 0 ? (
+        <p className="question-hint">No orders</p>
+      ) : (
+        <ul className="question-details">
+          {orders.map((order) => (
+            <li key={order.id}>
+              {`${dayName(order.day)}: ${order.purpose}, ${windowHint(order.window.start, order.window.end, order.estimate_cents, order.payer)}`}
+            </li>
+          ))}
+        </ul>
+      )}
+      <ul className="question-details">
+        {days
+          .filter(({ names }) => names.length > 0)
+          .map(({ day, names }) => (
+            <li key={day}>{`${dayName(day)}: ${names.join(", ")}`}</li>
+          ))}
+        {empty > 0 && (
+          <li>{`${empty} ${empty === 1 ? "day" : "days"} with no meals planned`}</li>
+        )}
+      </ul>
+    </>
+  );
+}
+
+function ApprovalForm({
+  person,
+  question,
+  online,
   answer,
   disabled,
 }: {
+  person: number;
+  online: boolean;
   question: Question;
   answer: Answer;
   disabled: boolean;
@@ -634,7 +760,10 @@ function ApprovalForm({
   return (
     <>
       {question.kind === "approve_week" ? (
-        range && <p className="question-hint">{range}</p>
+        <>
+          {range && <p className="question-hint">{range}</p>}
+          <WeekContents person={person} question={question} online={online} />
+        </>
       ) : (
         <RecipeDetails question={question} />
       )}
