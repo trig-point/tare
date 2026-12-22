@@ -490,6 +490,7 @@ export type SaveInput = Partial<Pick<Schedule, "days" | "times">> & {
   active?: boolean;
   late_after_minutes?: number;
   water_ml?: number | null;
+  next_day_food_id?: number | null;
 };
 
 export function saveMedication(
@@ -506,6 +507,10 @@ export function saveMedication(
     input.late_after_minutes ?? stored?.late_after_minutes ?? 60;
   const water_ml =
     input.water_ml === undefined ? (stored?.water_ml ?? null) : input.water_ml;
+  const next_day_food_id =
+    input.next_day_food_id === undefined
+      ? (stored?.next_day_food_id ?? null)
+      : input.next_day_food_id;
   const revisions = stored
     ? listRevisions(database, { medication_id: stored.id })
     : [];
@@ -527,7 +532,13 @@ export function saveMedication(
     interval_days === null ? !schedule.days.length : schedule.times.length > 1
   )
     throw new OperationError(400, "invalid_request");
-  const data = { name, active, late_after_minutes, water_ml };
+  const data = {
+    name,
+    active,
+    late_after_minutes,
+    water_ml,
+    next_day_food_id,
+  };
   if (!stored) {
     const medication = insertMedication(database, {
       ...data,

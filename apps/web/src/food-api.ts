@@ -311,12 +311,13 @@ export async function enqueueFood(
   food: FoodChoice,
   servings: string,
   checked?: boolean,
+  key?: string,
 ) {
   const value = Number(servings);
   if (!servings.trim() || !Number.isFinite(value) || value <= 0)
     throw new Error("Invalid servings");
   const eating_out = eatingOutOverride(food, checked);
-  await replay.enqueue(
+  return replay.enqueue(
     "intake",
     {
       [food.reference.kind === "food" ? "food_id" : "source_food_id"]:
@@ -325,6 +326,7 @@ export async function enqueueFood(
       ...(eating_out === undefined ? {} : { eating_out }),
     },
     person,
+    key,
   );
 }
 

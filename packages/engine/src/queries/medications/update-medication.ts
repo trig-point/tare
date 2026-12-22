@@ -6,6 +6,7 @@ export type UpdateMedicationData = {
   late_after_minutes: number;
   water_ml: number | null;
   generated_until: string;
+  next_day_food_id: number | null;
 };
 
 export type UpdateMedicationParams = {
@@ -24,7 +25,8 @@ export function updateMedication(
   const sql = `
 	UPDATE medications
 	SET name = ?, active = ?, late_after_minutes = ?,
-	    water_ml = ?, generated_until = ?
+	    water_ml = ?, generated_until = ?,
+	    next_day_food_id = ?
 	WHERE id = ?
 	
 	`;
@@ -36,6 +38,7 @@ export function updateMedication(
       data.late_after_minutes,
       data.water_ml,
       data.generated_until,
+      data.next_day_food_id,
       params.id,
     ]) as UpdateMedicationResult;
 }

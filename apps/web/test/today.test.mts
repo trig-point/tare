@@ -73,7 +73,13 @@ async function render(
   const router = createRouter({
     routeTree: createRootRoute({
       component: () =>
-        createElement(Today, { person, records, online: false, units }),
+        createElement(Today, {
+          person,
+          records,
+          online: false,
+          units,
+          replay: {} as OutboxReplay, // Static markup never taps.
+        }),
     }),
     history: createMemoryHistory({ initialEntries: [path] }),
   });

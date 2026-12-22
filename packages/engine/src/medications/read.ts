@@ -53,6 +53,7 @@ export const medicationSchema = z.strictObject({
   active: z.boolean(),
   late_after_minutes: z.number(),
   water_ml: z.number().nullable(),
+  next_day_food_id: z.number().nullable(),
   every_days: z.number().nullable(),
   status: z
     .strictObject({
@@ -188,7 +189,8 @@ export function readMedication(
   now: string,
   rows?: ReturnType<typeof medicationRows>,
 ) {
-  const { id, name, active, late_after_minutes, water_ml } = medication;
+  const { id, name, active, late_after_minutes, water_ml, next_day_food_id } =
+    medication;
   const revisions = listRevisions(database, { medication_id: id });
   const every_days = latestRevision(revisions)?.interval_days ?? null;
   const base = {
@@ -197,6 +199,7 @@ export function readMedication(
     active: Boolean(active),
     late_after_minutes,
     water_ml,
+    next_day_food_id,
     every_days,
   };
   if (!active) return { ...base, status: null };
