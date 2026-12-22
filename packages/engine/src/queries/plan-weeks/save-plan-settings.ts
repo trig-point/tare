@@ -10,7 +10,6 @@ export type SavePlanSettingsParams = {
   free_days_per_week: number;
   graduation_count: number;
   overage_cap_cents: number;
-  tip_percent: number;
 };
 
 export type SavePlanSettingsResult = {
@@ -23,8 +22,8 @@ export function savePlanSettings(
   params: SavePlanSettingsParams,
 ): SavePlanSettingsResult {
   const sql = `
-	INSERT INTO plan_settings (user_id, protein_floor_g, kcal_ceiling, prep_weekday, pending_prep_weekday, keep_days, free_days_per_week, graduation_count, overage_cap_cents, tip_percent)
-	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	INSERT INTO plan_settings (user_id, protein_floor_g, kcal_ceiling, prep_weekday, pending_prep_weekday, keep_days, free_days_per_week, graduation_count, overage_cap_cents)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT (user_id) DO UPDATE SET
 	  protein_floor_g = excluded.protein_floor_g,
 	  kcal_ceiling = excluded.kcal_ceiling,
@@ -33,8 +32,7 @@ export function savePlanSettings(
 	  keep_days = excluded.keep_days,
 	  free_days_per_week = excluded.free_days_per_week,
 	  graduation_count = excluded.graduation_count,
-	  overage_cap_cents = excluded.overage_cap_cents,
-	  tip_percent = excluded.tip_percent
+	  overage_cap_cents = excluded.overage_cap_cents
 	
 	`;
   return db
@@ -49,6 +47,5 @@ export function savePlanSettings(
       params.free_days_per_week,
       params.graduation_count,
       params.overage_cap_cents,
-      params.tip_percent,
     ]) as SavePlanSettingsResult;
 }

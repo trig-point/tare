@@ -47,7 +47,6 @@ export const defaultPlanSettings: PlanSettingsRow = {
   free_days_per_week: 1,
   graduation_count: 5,
   overage_cap_cents: 0,
-  tip_percent: 0,
   auto_order: 0,
 };
 

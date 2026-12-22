@@ -7,7 +7,6 @@ export type InsertOrderClaimParams = {
   mutation_id: string;
   payer_label: string;
   delivery_label: string;
-  tip_percent: number;
   window_end: string;
   claimed_at: string;
 };
@@ -22,8 +21,8 @@ export function insertOrderClaim(
   params: InsertOrderClaimParams,
 ): InsertOrderClaimResult {
   const sql = `
-	INSERT INTO plan_order_claims (user_id, intent_id, cart_id, mutation_id, payer_label, delivery_label, tip_percent, window_end, claimed_at)
-	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	INSERT INTO plan_order_claims (user_id, intent_id, cart_id, mutation_id, payer_label, delivery_label, window_end, claimed_at)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 	
 	`;
   return db
@@ -35,7 +34,6 @@ export function insertOrderClaim(
       params.mutation_id,
       params.payer_label,
       params.delivery_label,
-      params.tip_percent,
       params.window_end,
       params.claimed_at,
     ]) as InsertOrderClaimResult;

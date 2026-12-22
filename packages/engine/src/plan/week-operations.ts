@@ -27,6 +27,11 @@ import {
   resolveDayLunch,
 } from "./payers.ts";
 import {
+  readTipRanges,
+  replaceTipRanges,
+  tipRangeSchema,
+} from "./tip-ranges.ts";
+import {
   advanceWeekRevision,
   budgetUses,
   currentPlanSettings,
@@ -66,7 +71,7 @@ const settingsSchema = zod.strictObject({
   free_days_per_week: zod.number().int(),
   graduation_count: zod.number().int(),
   overage_cap_cents: zod.number().int(),
-  tip_percent: zod.number(),
+  tip_ranges: zod.array(tipRangeSchema),
   auto_order: zod.boolean(),
 });
 const limitsSchema = zod.strictObject({
@@ -109,7 +114,7 @@ const saveSettingsInput = zod.strictObject({
   free_days_per_week: zod.number().optional(),
   graduation_count: zod.number().optional(),
   overage_cap_cents: zod.number().optional(),
-  tip_percent: zod.number().optional(),
+  tip_ranges: zod.array(tipRangeSchema).optional(),
   payers: zod.array(payerInput).max(10).optional(),
 });
 
@@ -117,10 +122,6 @@ const outOfRange = () => new OperationError(400, "setting_out_of_range");
 function integerWithin(value: number, low: number, high: number) {
   if (!Number.isInteger(value) || value < low || value > high)
     throw outOfRange();
-  return value;
-}
-function percentWithin(value: number) {
-  if (!(value >= 0 && value <= 100)) throw outOfRange();
   return value;
 }
 function limitWithin(value: number | null | undefined) {
@@ -152,7 +153,10 @@ function settingsBody(
   settings: PlanSettingsRow,
 ) {
   return {
-    settings: settingsView(settings),
+    settings: {
+      ...settingsView(settings),
+      tip_ranges: readTipRanges(context.database, person.id),
+    },
     limits: readPlanLimits(
       context.database,
       person,
@@ -195,7 +199,7 @@ export const planWeekOperations = [
     method: "GET",
     path: "/api/plan/settings",
     description:
-      "Plan settings and the effective limits. An unset protein floor reads as today's protein target; an unset kcal ceiling reads as today's base kcal target, without the activity bonus.",
+      "Plan settings, including the tip ranges, and the effective limits. An unset protein floor reads as today's protein target; an unset kcal ceiling reads as today's base kcal target, without the activity bonus.",
     input: zod.strictObject({}),
     output: settingsOutput,
     handler(_input, context) {
@@ -218,7 +222,7 @@ export const planWeekOperations = [
     name: "save_plan_settings",
     path: "/api/plan/settings",
     description:
-      "Save plan settings; omitted fields keep their value and null clears a limit. A new prep weekday applies after every open week has ended. Money is in integer cents. payers, when given, is the full list: payers match by name, a missing name is removed, and a payer a day from today on uses (a lunch day or a live order intent) cannot be removed or narrowed (payer_in_use), a lowered or newly set daily amount cannot sit below a day's intent estimates (day_budget_exceeded), and one only past days or finished intents used is archived. Weekdays are names, windows are local HH:MM. auto_order is not saved here.",
+      "Save plan settings; omitted fields keep their value and null clears a limit. A new prep weekday applies after every open week has ended. Money is in integer cents. tip_ranges, when given, replaces the whole tip list: one to six ranges of up_to_miles and tip_cents, limits above 0, at most 100 and strictly rising, with up_to_miles null on the last one only. payers, when given, is the full list: payers match by name, a missing name is removed, and a payer a day from today on uses (a lunch day or a live order intent) cannot be removed or narrowed (payer_in_use), a lowered or newly set daily amount cannot sit below a day's intent estimates (day_budget_exceeded), and one only past days or finished intents used is archived. Weekdays are names, windows are local HH:MM. auto_order is not saved here.",
     input: saveSettingsInput,
     output: settingsOutput,
     handler(input, context) {
@@ -253,10 +257,6 @@ export const planWeekOperations = [
             input.overage_cap_cents === undefined
               ? current.overage_cap_cents
               : cents(input.overage_cap_cents),
-          tip_percent:
-            input.tip_percent === undefined
-              ? current.tip_percent
-              : percentWithin(input.tip_percent),
           auto_order: current.auto_order,
         };
         if (input.prep_weekday !== undefined) {
@@ -270,6 +270,8 @@ export const planWeekOperations = [
           }
         }
         savePlanSettings(context.database, { user_id: person.id, ...next });
+        if (input.tip_ranges)
+          replaceTipRanges(context.database, person.id, input.tip_ranges);
         if (input.payers)
           replacePayers(
             context.database,

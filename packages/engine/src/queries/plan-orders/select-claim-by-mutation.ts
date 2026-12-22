@@ -12,7 +12,6 @@ export type SelectClaimByMutationResult = {
   mutation_id: string;
   payer_label: string;
   delivery_label: string;
-  tip_percent: number;
   window_end: string;
   claimed_at: string;
   result_kind: string | null;
@@ -33,7 +32,7 @@ export function selectClaimByMutation(
   params: SelectClaimByMutationParams,
 ): SelectClaimByMutationResult[] {
   const sql = `
-	SELECT id, intent_id, cart_id, mutation_id, payer_label, delivery_label, tip_percent, window_end, claimed_at, result_kind, result_total_cents, result_out_of_pocket_cents, overage_cents, external_order_id, failure_reason, result_at, resolution, resolved_total_cents, resolved_at, resolve_mutation_id
+	SELECT id, intent_id, cart_id, mutation_id, payer_label, delivery_label, window_end, claimed_at, result_kind, result_total_cents, result_out_of_pocket_cents, overage_cents, external_order_id, failure_reason, result_at, resolution, resolved_total_cents, resolved_at, resolve_mutation_id
 	FROM plan_order_claims WHERE user_id = ? AND mutation_id = ?
 	
 	`;
@@ -53,20 +52,19 @@ function mapArrayToSelectClaimByMutationResult(data: any) {
     mutation_id: data[3],
     payer_label: data[4],
     delivery_label: data[5],
-    tip_percent: data[6],
-    window_end: data[7],
-    claimed_at: data[8],
-    result_kind: data[9],
-    result_total_cents: data[10],
-    result_out_of_pocket_cents: data[11],
-    overage_cents: data[12],
-    external_order_id: data[13],
-    failure_reason: data[14],
-    result_at: data[15],
-    resolution: data[16],
-    resolved_total_cents: data[17],
-    resolved_at: data[18],
-    resolve_mutation_id: data[19],
+    window_end: data[6],
+    claimed_at: data[7],
+    result_kind: data[8],
+    result_total_cents: data[9],
+    result_out_of_pocket_cents: data[10],
+    overage_cents: data[11],
+    external_order_id: data[12],
+    failure_reason: data[13],
+    result_at: data[14],
+    resolution: data[15],
+    resolved_total_cents: data[16],
+    resolved_at: data[17],
+    resolve_mutation_id: data[18],
   };
   return result;
 }

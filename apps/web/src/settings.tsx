@@ -261,11 +261,31 @@ function LunchOrders({ person, online }: { person: number; online: boolean }) {
   );
 }
 
+type TipRow = { miles: string; tip: string };
+export const tipRows = (ranges: LunchOrderSettings["tip_ranges"]): TipRow[] =>
+  ranges.map(({ up_to_miles, tip_cents }) => ({
+    miles: up_to_miles === null ? "" : String(up_to_miles),
+    tip: dollarsText(tip_cents),
+  }));
+
+/** The last row is the open-ended range, so its miles are never read. */
+function typedTipRanges(rows: TipRow[]) {
+  const ranges = rows.map((row, index) => {
+    const farther = index === rows.length - 1;
+    const miles = row.miles.trim();
+    const amount = typedCents(row.tip);
+    if (amount === null || (!farther && !/^(\d+(\.\d*)?|\.\d+)$/.test(miles)))
+      return null;
+    return { up_to_miles: farther ? null : Number(miles), tip_cents: amount };
+  });
+  return ranges.every((range) => range !== null) ? ranges : null;
+}
+
 /** Fields the person edited whose value differs from the latest read, or null when an edit is not a valid entry. Range checks stay with the engine. */
 export function lunchOrderChanges(
   settings: LunchOrderSettings,
   cap: string | undefined,
-  tip: string | undefined,
+  tips: TipRow[] | undefined,
 ): Partial<LunchOrderSettings> | null {
   const changes: Partial<LunchOrderSettings> = {};
   if (cap !== undefined) {
@@ -274,9 +294,11 @@ export function lunchOrderChanges(
     if (amount !== settings.overage_cap_cents)
       changes.overage_cap_cents = amount;
   }
-  if (tip !== undefined) {
-    if (!/^\d{1,3}$/.test(tip.trim())) return null;
-    if (Number(tip) !== settings.tip_percent) changes.tip_percent = Number(tip);
+  if (tips !== undefined) {
+    const ranges = typedTipRanges(tips);
+    if (ranges === null) return null;
+    if (JSON.stringify(ranges) !== JSON.stringify(settings.tip_ranges))
+      changes.tip_ranges = ranges;
   }
   return changes;
 }
@@ -285,7 +307,7 @@ export const lunchOrderFailure = (error: unknown) =>
   error instanceof ApiError && error.code === "invalid_amount"
     ? "Cap is out of range"
     : error instanceof ApiError && error.code === "setting_out_of_range"
-      ? "Tip is out of range"
+      ? "Tip ranges are out of range"
       : failure(error);
 
 /** The form's save; its mutation key is what keeps Save disabled while it runs. */
@@ -319,8 +341,9 @@ export function LunchOrderForm({
 }) {
   const client = useQueryClient();
   // Untouched fields show the latest read, so a save from an agent is never sent back.
-  const [edits, setEdits] = useState<{ cap?: string; tip?: string }>({});
-  const changes = lunchOrderChanges(settings, edits.cap, edits.tip);
+  const [edits, setEdits] = useState<{ cap?: string; tips?: TipRow[] }>({});
+  const changes = lunchOrderChanges(settings, edits.cap, edits.tips);
+  const rows = edits.tips ?? tipRows(settings.tip_ranges);
   // Read from the cache so save.reset() on an edit cannot re-enable Save mid-request.
   const saving = useIsMutating({ mutationKey: planSettingsKey(person) }) > 0;
   const save = useMutation(lunchOrderSave(client, person, () => setEdits({})));
@@ -328,15 +351,14 @@ export function LunchOrderForm({
     event.preventDefault();
     if (changes && !saving) save.mutate(changes);
   }
-  const fields = [
-    [
-      "cap",
-      "Overage cap ($)",
-      edits.cap ?? dollarsText(settings.overage_cap_cents),
-      "Most an order can go over budget",
-    ],
-    ["tip", "Tip (%)", edits.tip ?? String(settings.tip_percent), undefined],
-  ] as const;
+  function edit(next: typeof edits) {
+    save.reset();
+    setEdits({ ...edits, ...next });
+  }
+  const editRow = (index: number, change: Partial<TipRow>) =>
+    edit({
+      tips: rows.map((row, at) => (at === index ? { ...row, ...change } : row)),
+    });
   return (
     <form
       aria-label="Lunch orders"
@@ -344,25 +366,90 @@ export function LunchOrderForm({
       className="grid max-w-none gap-4"
     >
       <h2 className={heading}>Lunch orders</h2>
-      {fields.map(([key, label, value, note]) => (
-        <div key={key} className="grid gap-1.5">
-          <label htmlFor={`settings-${key}`}>{label}</label>
-          <input
-            id={`settings-${key}`}
-            inputMode={key === "cap" ? "decimal" : "numeric"}
-            className="numeric m-0 min-h-11"
-            value={value}
+      <div className="grid gap-1.5">
+        <label htmlFor="settings-cap">Overage cap ($)</label>
+        <input
+          id="settings-cap"
+          inputMode="decimal"
+          className="numeric m-0 min-h-11"
+          value={edits.cap ?? dollarsText(settings.overage_cap_cents)}
+          disabled={saving}
+          onChange={(event) => edit({ cap: event.target.value })}
+        />
+        <p className={cn(hint, "text-(length:--step--1)")}>
+          Most an order can go over budget
+        </p>
+      </div>
+      <fieldset className="m-0 grid gap-2 border-0 p-0">
+        <legend className="mb-1.5 p-0">Tip by distance</legend>
+        {rows.map((row, index) => {
+          const farther = index === rows.length - 1;
+          return (
+            <div
+              // biome-ignore lint/suspicious/noArrayIndexKey: rows have no identity and every input is controlled
+              key={index}
+              className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_5.5rem] items-end gap-2"
+            >
+              {farther ? (
+                <span className="flex min-h-11 items-center">Farther</span>
+              ) : (
+                <label className="grid gap-1.5">
+                  Up to (mi)
+                  <input
+                    id={`settings-miles-${index}`}
+                    inputMode="decimal"
+                    className="numeric m-0 min-h-11 w-full"
+                    value={row.miles}
+                    disabled={saving}
+                    onChange={(event) =>
+                      editRow(index, { miles: event.target.value })
+                    }
+                  />
+                </label>
+              )}
+              <label className="grid gap-1.5">
+                Tip ($)
+                <input
+                  id={`settings-tip-${index}`}
+                  inputMode="decimal"
+                  className="numeric m-0 min-h-11 w-full"
+                  value={row.tip}
+                  disabled={saving}
+                  onChange={(event) =>
+                    editRow(index, { tip: event.target.value })
+                  }
+                />
+              </label>
+              {!farther && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="min-h-11"
+                  disabled={saving}
+                  onClick={() =>
+                    edit({ tips: rows.filter((_row, at) => at !== index) })
+                  }
+                >
+                  Remove
+                </Button>
+              )}
+            </div>
+          );
+        })}
+        {rows.length < 6 && (
+          <Button
+            type="button"
+            variant="ghost"
+            className="min-h-11 justify-self-start"
             disabled={saving}
-            onChange={(event) => {
-              save.reset();
-              setEdits({ ...edits, [key]: event.target.value });
-            }}
-          />
-          {note && (
-            <p className={cn(hint, "text-(length:--step--1)")}>{note}</p>
-          )}
-        </div>
-      ))}
+            onClick={() =>
+              edit({ tips: rows.toSpliced(-1, 0, { miles: "", tip: "" }) })
+            }
+          >
+            Add range
+          </Button>
+        )}
+      </fieldset>
       <div className="flex min-h-11 flex-wrap items-center gap-3">
         <Button
           type="submit"

@@ -54,6 +54,7 @@ export function cartView(database: Database, userId: number, cartId: number) {
     restaurant_item_id: cart.restaurant_item_id,
     restaurant_variant: cart.restaurant_variant,
     over_limit_reason: cart.over_limit_reason,
+    distance_miles: cart.distance_miles ?? null,
   };
 }
 
@@ -69,7 +70,6 @@ export function claimView(
     cart: cartView(database, userId, claim.cart_id),
     payer: claim.payer_label,
     delivery: claim.delivery_label as (typeof deliveryLabels)[number],
-    tip_percent: claim.tip_percent,
     window_end: claim.window_end,
     expired: now.getTime() >= Date.parse(claim.window_end),
     result:
@@ -190,7 +190,6 @@ export function claimOrder(
     mutation_id: input.mutation_id,
     payer_label: payer.name,
     delivery_label: payer.delivery,
-    tip_percent: settings.tip_percent,
     window_end: windowInstants(
       person,
       intent.day,

@@ -269,7 +269,7 @@ test("a cart over what other intents left is over the limit, and a resolved tota
     .get(owner, groceryId, at);
   const claim = database
     .prepare(
-      "INSERT INTO plan_order_claims (user_id, intent_id, cart_id, mutation_id, payer_label, delivery_label, tip_percent, window_end, claimed_at, result_kind, result_total_cents, result_out_of_pocket_cents, overage_cents, external_order_id, result_at) VALUES (?, ?, ?, ?, 'Work', 'work', 0, ?, ?, 'placed', 2100, 0, 0, 'ext-1', ?) RETURNING id",
+      "INSERT INTO plan_order_claims (user_id, intent_id, cart_id, mutation_id, payer_label, delivery_label, window_end, claimed_at, result_kind, result_total_cents, result_out_of_pocket_cents, overage_cents, external_order_id, result_at) VALUES (?, ?, ?, ?, 'Work', 'work', ?, ?, 'placed', 2100, 0, 0, 'ext-1', ?) RETURNING id",
     )
     .pluck()
     .get(owner, groceryId, cart, crypto.randomUUID(), at, at, at);
@@ -433,7 +433,7 @@ test("one current cart per intent, a claim only on its own intent's cart, and on
   const claim = (intent: number, cartId: number, placed = false) =>
     database
       .prepare(
-        `INSERT INTO plan_order_claims (user_id, intent_id, cart_id, mutation_id, payer_label, delivery_label, tip_percent, window_end, claimed_at${placed ? ", result_kind, result_total_cents, result_out_of_pocket_cents, overage_cents, external_order_id, result_at" : ""}) VALUES (?, ?, ?, ?, 'Work', 'work', 0, ?, ?${placed ? ", 'placed', 100, 0, 0, 'ext', ?" : ""})`,
+        `INSERT INTO plan_order_claims (user_id, intent_id, cart_id, mutation_id, payer_label, delivery_label, window_end, claimed_at${placed ? ", result_kind, result_total_cents, result_out_of_pocket_cents, overage_cents, external_order_id, result_at" : ""}) VALUES (?, ?, ?, ?, 'Work', 'work', ?, ?${placed ? ", 'placed', 100, 0, 0, 'ext', ?" : ""})`,
       )
       .run(
         owner,

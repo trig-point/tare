@@ -155,6 +155,8 @@ const orderBase = {
     tip_cents: cents,
     total_cents: cents,
     over_limit_reason: z.string().nullable(),
+    // Absent on a question stored before carts carried a distance.
+    distance_miles: z.number().nullish(),
   }),
 };
 const orderExtras = {
@@ -182,8 +184,12 @@ export function orderView(question: Question) {
   if (!parsed.success) return null;
   const extras = parsed.data;
   const { cart } = extras;
+  const distance =
+    cart.distance_miles == null
+      ? "distance unknown"
+      : `${cart.distance_miles.toFixed(1)} mi`;
   const facts = [
-    `Total ${formatCents(cart.total_cents)}, tip ${formatCents(cart.tip_cents)}`,
+    `Total ${formatCents(cart.total_cents)}, tip ${formatCents(cart.tip_cents)} (${distance})`,
     `Deliver to ${extras.delivery}`,
   ];
   if ("out_of_pocket_cents" in extras) {
