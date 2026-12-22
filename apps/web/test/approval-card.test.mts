@@ -6,7 +6,9 @@ import { weekViewKey } from "../src/week-api.ts";
 import { test } from "./support.mts";
 import "./tsx.mts";
 
-const { QuestionDeck } = await import("../src/questions.tsx");
+const { openingQuestion, QuestionDeck, keepForBack } = await import(
+  "../src/questions.tsx"
+);
 const Router = await import("@tanstack/react-router");
 
 const extras = { week_start: "2026-01-04", revision: 3 };
@@ -112,4 +114,19 @@ test("a failed week read keeps Approve", async () => {
 
 test("a week read at another revision is not shown", async () => {
   assert.doesNotMatch(await card(week([lunch], 2)), /Work lunch|No orders/);
+});
+
+test("Back from the week reopens the approval that was followed", async () => {
+  const history = Router.createMemoryHistory({
+    initialEntries: ["/questions"],
+  });
+  const routeTree = Router.createRootRoute();
+  const router = Router.createRouter({ routeTree, history });
+  await router.load();
+  keepForBack(router, 2);
+  await router.navigate({ to: "/week" });
+  history.back();
+  await router.load();
+  const { question } = router.state.location.search as { question?: number };
+  assert.equal(openingQuestion([{ id: 1 }, { id: 2 }], question), 2);
 });

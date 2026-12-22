@@ -1,5 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useRouterState } from "@tanstack/react-router";
+import {
+  type AnyRouter,
+  Link,
+  useRouter,
+  useRouterState,
+} from "@tanstack/react-router";
 import { ChevronRight, XIcon } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { z } from "zod";
@@ -54,6 +59,17 @@ export function openingQuestion(
   return (
     questions.find(({ id }) => id === requested)?.id ?? questions[0]?.id ?? 0
   );
+}
+
+/** Names the question in the current /questions entry, so Back reopens it and not the first. */
+export function keepForBack(router: AnyRouter, question: number) {
+  const { href } = router.buildLocation({
+    to: "/questions",
+    search: { question },
+  });
+  router.history.replace(href);
+  // Unflushed, browser history folds this into the link's push.
+  router.history.flush();
 }
 
 export function Questions({
@@ -645,6 +661,7 @@ function WeekContents({
   online: boolean;
 }) {
   const extras = weekExtras.safeParse(question.answer_schema).data;
+  const router = useRouter();
   const view = useQuery({
     ...weekViewQuery(person, extras?.week_start),
     enabled: online && extras !== undefined,
@@ -669,6 +686,7 @@ function WeekContents({
       <Link
         to="/week"
         search={{ start: extras.week_start }}
+        onClick={() => keepForBack(router, question.id)}
         className="inline-flex min-h-11 items-center text-accent underline underline-offset-2"
       >
         See the week
