@@ -1,11 +1,21 @@
-import { useMutation } from "@tanstack/react-query";
+import {
+  type QueryClient,
+  useMutation,
+  useMutationState,
+  useQueryClient,
+} from "@tanstack/react-query";
 import type { Session } from "./api.ts";
 import { enqueueFood } from "./food-api.ts";
 import type { OutboxReplay } from "./outbox-replay.ts";
 import type { QueueEntry } from "./outbox-store.ts";
 import { Button } from "./shared/ui/index.ts";
 import { press } from "./slots.tsx";
-import { displayNumber, type TodayData } from "./today-api.ts";
+import {
+  displayNumber,
+  refreshToday,
+  type TodayData,
+  todayKey,
+} from "./today-api.ts";
 
 type Suggestion = TodayData["food_suggestions"][number];
 
@@ -15,6 +25,7 @@ export function FoodSuggestions({
   ...rest
 }: {
   suggestions: Suggestion[];
+  day: string;
   person: Session["user"];
   replay: OutboxReplay;
   pending: QueueEntry[];
@@ -24,21 +35,39 @@ export function FoodSuggestions({
   ));
 }
 
-function SuggestionRow({
-  food,
-  person,
-  replay,
-  pending,
-}: {
-  food: Suggestion;
-  person: Session["user"];
-  replay: OutboxReplay;
-  pending: QueueEntry[];
-}) {
-  const log = useMutation({
-    networkMode: "always",
-    mutationFn: () =>
-      enqueueFood(
+/** Resolves once the queued entry is sent; throws if the server rejects it. */
+function sent(replay: OutboxReplay, person: number, clientId: string) {
+  return new Promise<void>((resolve, reject) => {
+    const unsubscribe = replay.subscribe((snapshot) => {
+      if (
+        snapshot.type !== "ready" ||
+        snapshot.session.session?.user.id !== person
+      )
+        return;
+      const entry = snapshot.records.find(
+        (record) => record.client_id === clientId,
+      );
+      if (entry?.state === "pending") return;
+      unsubscribe();
+      if (entry) reject(new Error("Rejected"));
+      else resolve();
+    });
+  });
+}
+
+/** One tap's log, pending until sent. Its key ties it to the day and outlives the row. */
+export function suggestionLog(
+  client: QueryClient,
+  replay: OutboxReplay,
+  person: Session["user"],
+  day: string,
+  food: Suggestion,
+) {
+  return {
+    mutationKey: ["food-suggestion", person.id, day, food.food_id],
+    networkMode: "always" as const,
+    mutationFn: async () => {
+      const { client_id } = await enqueueFood(
         replay,
         person,
         {
@@ -50,11 +79,48 @@ function SuggestionRow({
           protein_g: food.protein_g,
         },
         "1",
-      ),
-  });
-  // Stays hidden between the outbox send and the next Today read, so one tap logs once.
+      );
+      await sent(replay, person.id, client_id);
+      // Only a read started after the send may bring the suggestion back.
+      const queryKey = todayKey(person.id);
+      await client.cancelQueries({ queryKey });
+      client.setQueryData<TodayData>(queryKey, (today) =>
+        today?.day === day
+          ? {
+              ...today,
+              food_suggestions: today.food_suggestions.filter(
+                (other) => other.food_id !== food.food_id,
+              ),
+            }
+          : today,
+      );
+      void refreshToday(client, person.id);
+    },
+  };
+}
+
+function SuggestionRow({
+  food,
+  day,
+  person,
+  replay,
+  pending,
+}: {
+  food: Suggestion;
+  day: string;
+  person: Session["user"];
+  replay: OutboxReplay;
+  pending: QueueEntry[];
+}) {
+  const options = suggestionLog(useQueryClient(), replay, person, day, food);
+  const log = useMutation(options);
+  const latest = useMutationState({
+    filters: { mutationKey: options.mutationKey },
+    select: (mutation) => mutation.state.status,
+  }).at(-1);
+  // The queued record still hides the row after a reload drops the mutation.
   const queued = pending.some((entry) => entry.body.food_id === food.food_id);
-  if (queued || log.isSuccess) return null;
+  if (queued || latest === "pending") return null;
   return (
     <section
       aria-label="Low-appetite day"
@@ -71,11 +137,10 @@ function SuggestionRow({
             ? "Calories unknown"
             : `${displayNumber(food.kcal)} kcal`}
         </p>
-        {log.isError && <p role="alert">Not saved</p>}
+        {latest === "error" && <p role="alert">Not saved</p>}
       </div>
       <Button
         className={`max-w-full whitespace-normal [overflow-wrap:anywhere] ${press}`}
-        disabled={log.isPending}
         onClick={() => log.mutate()}
       >
         Log {food.name}

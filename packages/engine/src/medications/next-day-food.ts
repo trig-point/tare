@@ -24,14 +24,23 @@ export function readFoodSuggestions(
   database: Database,
   person: DosePerson,
   day: string,
-  eaten: { food_id: number | null }[],
+  eaten: { food_id: number | null; source_food_id: number | null }[],
 ) {
   const yesterday = shiftDay(day, -1);
   const suggestions = new Map<number, z.infer<typeof foodSuggestionSchema>>();
-  for (const { medication_id, food_id, ...food } of listNextDayFoods(database, {
-    user_id: person.id,
-  })) {
-    if (eaten.some((entry) => entry.food_id === food_id)) continue;
+  for (const {
+    medication_id,
+    food_id,
+    source_food_id,
+    ...food
+  } of listNextDayFoods(database, { user_id: person.id })) {
+    // An entry names its food by either column, as usual foods and Today read it.
+    const logged = eaten.some(
+      (entry) =>
+        entry.food_id === food_id ||
+        (source_food_id !== null && entry.source_food_id === source_food_id),
+    );
+    if (logged) continue;
     const taken = listDoses(database, { medication_id }).some(
       (dose) =>
         dose.status === "taken" &&

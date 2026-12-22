@@ -1,4 +1,4 @@
-SELECT medications.id AS medication_id, foods.id AS food_id, foods.name, foods.kcal, foods.protein_g
+SELECT medications.id AS medication_id, foods.id AS food_id, foods.source_food_id, foods.name, foods.kcal, foods.protein_g
 FROM medications
 JOIN foods ON foods.id = medications.next_day_food_id AND foods.user_id = :user_id
 WHERE NOT EXISTS (

@@ -5,7 +5,7 @@ import { twoUsers } from "./support/two-users.ts";
 
 async function setup(context: TestContext) {
   let now = new Date("2026-01-01T12:00:00Z");
-  const { admin, member } = await twoUsers(context, "fallback", {
+  const { admin, member, database } = await twoUsers(context, "fallback", {
     clock: { now: () => now },
   });
   const call = async (path: string, body?: unknown, client = admin) => {
@@ -37,6 +37,7 @@ async function setup(context: TestContext) {
   const { medication } = await call("/api/medications/save", medicine);
   const dose = medication.status.next_dose.public_key;
   return {
+    database,
     call,
     food,
     medicine,
@@ -140,4 +141,37 @@ test("an archived food is refused and no longer suggested", async (context) => {
   await call("/api/regular-meals", { action: "delete", id: meal.meal.id });
   assert.deepEqual(await suggested(), []);
   assert.equal((await call("/api/medications/save", choose)).code, 404);
+});
+
+test("an entry naming the food's source removes the suggestion", async (context) => {
+  const { call, id, answer, step, suggested, database } = await setup(context);
+  const source = database
+    .prepare(
+      "INSERT INTO source_foods (source, source_key, name, serving_size, serving_unit, kcal, provenance, fetched_at) VALUES ('usda', 'example', 'Example source shake', 1, 'bottle', 160, 'verified', '2026-01-01T00:00:00.000Z')",
+    )
+    .run().lastInsertRowid as number;
+  const linked = await call("/api/foods", {
+    mutation_id: "00000000-0000-4000-8000-000000000001",
+    name: "Example linked shake",
+    serving_size: 1,
+    serving_unit: "bottle",
+    kcal: 160,
+    provenance: "label",
+    source: "Package label",
+    source_food_id: source,
+  });
+  await call("/api/medications/save", {
+    id,
+    next_day_food_id: linked.food.id,
+  });
+  await answer();
+  step("2026-01-02T12:00:00Z");
+  assert.equal((await suggested()).length, 1);
+  const logged = await call("/api/intake", {
+    client_id: "source",
+    source_food_id: source,
+    servings: 1,
+  });
+  assert.equal(logged.entry.food_id, null);
+  assert.deepEqual(await suggested(), []);
 });
