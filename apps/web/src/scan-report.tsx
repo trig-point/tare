@@ -3,6 +3,7 @@ import { type FormEvent, useState } from "react";
 import { photoProbeQuery, savedPhotoProbe } from "./photo-api.ts";
 import {
   editScan,
+  futureDay,
   readMessage,
   readScanReport,
   type ScanDraft,
@@ -15,6 +16,13 @@ import { Button, cn } from "./shared/ui/index.ts";
 import { refreshToday } from "./today-api.ts";
 
 const note = "m-0 text-sm text-ink-2";
+
+// The month by name, so a swapped day and month is easy to spot.
+const namedDay = (day: string) =>
+  new Date(`${day}T00:00:00Z`).toLocaleDateString("en-US", {
+    dateStyle: "long",
+    timeZone: "UTC",
+  });
 
 export function ScanReport({
   person,
@@ -52,7 +60,6 @@ export function ScanReport({
             const file = event.target.files?.[0];
             event.target.value = "";
             if (!file) return;
-            setDraft(null);
             save.reset();
             read.mutate(file);
           }}
@@ -64,7 +71,7 @@ export function ScanReport({
       {draft && (
         <ScanForm
           draft={draft}
-          busy={!online || save.isPending}
+          busy={!online || read.isPending || save.isPending}
           error={save.isError ? saveMessage(save.error) : null}
           onChange={(next) => {
             save.reset();
@@ -118,6 +125,7 @@ export function ScanForm({
           id,
           className: "m-0 min-h-11",
           value: draft.values[key],
+          disabled: busy,
           "aria-describedby": hint ? `${id}-hint` : undefined,
           onChange: (event: { target: { value: string } }) =>
             onChange(editScan(draft, key, event.target.value)),
@@ -137,6 +145,14 @@ export function ScanForm({
                 step={key === "day" ? undefined : "any"}
               />
             )}
+            {key === "day" && draft.values.day && (
+              <p className={note}>{namedDay(draft.values.day)}</p>
+            )}
+            {key === "day" && futureDay(draft.values.day) && (
+              <p role="alert" className="m-0 text-sm">
+                Check the scan date
+              </p>
+            )}
             {hint && (
               <p id={`${id}-hint`} className={note}>
                 {hint}
@@ -153,7 +169,12 @@ export function ScanForm({
         >
           Save
         </Button>
-        <Button type="button" variant="ghost" onClick={onCancel}>
+        <Button
+          type="button"
+          variant="ghost"
+          onClick={onCancel}
+          disabled={busy}
+        >
           Cancel
         </Button>
         {error && (

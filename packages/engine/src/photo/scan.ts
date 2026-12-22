@@ -29,11 +29,16 @@ const kilograms: Record<string, number> = {
   lbs: 0.45359237,
 };
 
+// An adult's total mass; anything outside it is a misread scale or unit.
+const totalMassKg = { min: 20, max: 400 };
+
 /** A printed mass such as "20150 g", in kg; anything without a known unit is refused. */
 function toKilograms(printed: unknown) {
   if (typeof printed !== "string") return undefined;
   const match = /^(\d+(?:\.\d+)?)\s*(kg|g|lbs?)$/i.exec(printed.trim());
   if (!match) return undefined;
+  // "20.150 g" is a thousands separator read as a decimal point.
+  if (/^\d+\.\d{3}\s*g$/i.test(printed.trim())) return undefined;
   const factor = kilograms[String(match[2]).toLowerCase()] ?? Number.NaN;
   return Math.round(Number(match[1]) * factor * 1000) / 1000;
 }
@@ -42,6 +47,20 @@ function parseScan(value: unknown) {
   const parsed = z.record(z.string(), z.unknown()).safeParse(value);
   if (!parsed.success) return { status: "vision_invalid_response" } as const;
   const outOfRange: ReportField[] = [];
+  const printedTotal = reportFields.total_mass_kg.safeParse(
+    toKilograms(parsed.data.total_mass_kg),
+  ).data;
+  const total =
+    printedTotal !== undefined &&
+    printedTotal >= totalMassKg.min &&
+    printedTotal <= totalMassKg.max
+      ? printedTotal
+      : undefined;
+  const plausible = (name: ReportField, value: unknown) =>
+    !isMass(name) ||
+    (name === "total_mass_kg"
+      ? value === total
+      : Number(value) <= (total ?? totalMassKg.max));
   const fields = Object.fromEntries(
     names.map((name) => {
       const printed = parsed.data[name] ?? null;
@@ -49,7 +68,8 @@ function parseScan(value: unknown) {
       const result = reportFields[name].safeParse(
         isMass(name) ? toKilograms(printed) : printed,
       );
-      if (result.success) return [name, result.data];
+      if (result.success && plausible(name, result.data))
+        return [name, result.data];
       outOfRange.push(name);
       return [name, null];
     }),

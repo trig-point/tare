@@ -59,11 +59,24 @@ export const editScan = (
   draft: ScanDraft,
   key: ScanKey,
   value: string,
-): ScanDraft => ({ ...draft, values: { ...draft.values, [key]: value } });
+): ScanDraft => ({
+  values: { ...draft.values, [key]: value },
+  missing: draft.missing.filter((other) => other !== key),
+  refused: draft.refused.filter((other) => other !== key),
+});
+
+export function futureDay(day: string) {
+  const now = new Date();
+  const today = new Date(now.getTime() - now.getTimezoneOffset() * 60_000);
+  return day > today.toISOString().slice(0, 10);
+}
 
 /** The save_body_scan input, or null while a required field is empty. */
 export function scanBody({ values }: ScanDraft) {
-  if (scanFields.some(([key, , required]) => required && !values[key].trim()))
+  if (
+    scanFields.some(([key, , required]) => required && !values[key].trim()) ||
+    futureDay(values.day)
+  )
     return null;
   return Object.fromEntries(
     scanFields.flatMap(([key]) => {

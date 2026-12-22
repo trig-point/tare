@@ -49,6 +49,7 @@ test("a report's printed values map to scan fields in kg, the rest stay null, an
     body_fat_pct: 25,
     fat_mass_kg: "17.5 kg",
     lean_mass_kg: "110 lb",
+    bone_mineral_kg: "2600 g",
     t_score: -0.5,
   });
   const printed = {
@@ -58,6 +59,7 @@ test("a report's printed values map to scan fields in kg, the rest stay null, an
     body_fat_pct: 25,
     fat_mass_kg: 17.5,
     lean_mass_kg: 49.895,
+    bone_mineral_kg: 2.6,
     t_score: -0.5,
   };
   assert.deepEqual(result.out_of_range, []);
@@ -85,4 +87,17 @@ test("a value outside its range or without a unit is null and named", async (con
   ]);
   for (const name of result.out_of_range)
     assert.equal(result.fields[name], null);
+});
+
+test("a mass at the wrong scale is null and named", async (context) => {
+  for (const [reply, refused] of [
+    [{ total_mass_kg: "70.000 g" }, ["total_mass_kg"]],
+    [{ total_mass_kg: "20150 kg" }, ["total_mass_kg"]],
+    [{ lean_mass_kg: "20.150 g" }, ["lean_mass_kg"]],
+    [{ lean_mass_kg: "20150 kg" }, ["lean_mass_kg"]],
+    [{ total_mass_kg: "70 kg", fat_mass_kg: "175 kg" }, ["fat_mass_kg"]],
+  ] as const) {
+    const { result } = await read(context, reply);
+    assert.deepEqual(result.out_of_range, refused, JSON.stringify(reply));
+  }
 });
