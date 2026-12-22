@@ -9,6 +9,7 @@ import {
 } from "../../../packages/engine/test/auth-support.ts";
 import { twoUsers } from "../../../packages/engine/test/support/two-users.ts";
 import {
+  type LunchOrderSettings,
   planSettingsKey,
   readPlanSettings,
   savePlanSettings,
@@ -34,6 +35,7 @@ const {
   lunchOrderChanges,
   lunchOrderFailure,
   lunchOrderSave,
+  tipRows,
   MappingList,
 } = await import("../src/settings.tsx");
 const signal = new AbortController().signal;
@@ -218,39 +220,56 @@ test("sign out shows while settings load or offline", () => {
   assert.doesNotMatch(offline, /aria-busy/);
 });
 
-test("lunch order cap and tip show, save and survive a reload", async (context) => {
+const defaultTips = [
+  { up_to_miles: 2, tip_cents: 400 },
+  { up_to_miles: 4, tip_cents: 500 },
+  { up_to_miles: null, tip_cents: 600 },
+];
+
+test("lunch order cap and tip ranges show, save and survive a reload", async (context) => {
   const { admin } = await twoUsers(context, "fallback");
   actAs(context, admin);
-  const form = (settings: { overage_cap_cents: number; tip_percent: number }) =>
+  const form = (settings: LunchOrderSettings) =>
     render(
       createElement(LunchOrderForm, { person: 1, settings, online: true }),
     );
   const defaults = await readPlanSettings(signal);
-  assert.deepEqual(defaults, { overage_cap_cents: 0, tip_percent: 0 });
+  assert.deepEqual(defaults, {
+    overage_cap_cents: 0,
+    tip_ranges: defaultTips,
+  });
   assert.match(form(defaults), /id="settings-cap"[^>]*value="0.00"/);
-  const changes = lunchOrderChanges(defaults, "12.5", "18");
-  assert.deepEqual(changes, { overage_cap_cents: 1250, tip_percent: 18 });
+  const rows = tipRows(defaults.tip_ranges).toSpliced(1, 1);
+  const changes = lunchOrderChanges(defaults, "12.5", rows);
+  const tip_ranges = [defaultTips[0], defaultTips[2]];
+  assert.deepEqual(changes, { overage_cap_cents: 1250, tip_ranges });
   await savePlanSettings(changes ?? {});
   const reloaded = await readPlanSettings(signal);
-  assert.deepEqual(reloaded, { overage_cap_cents: 1250, tip_percent: 18 });
+  assert.deepEqual(reloaded, { overage_cap_cents: 1250, tip_ranges });
   const html = form(reloaded);
-  assert.match(html, /id="settings-cap"[^>]*value="12.50"/);
-  assert.match(html, /id="settings-tip"[^>]*value="18"/);
+  assert.match(html, /id="settings-miles-0"[^>]*value="2"/);
+  assert.match(html, /id="settings-tip-1"[^>]*value="6.00"/);
+  assert.match(html, /Farther/);
+  assert.doesNotMatch(html, /id="settings-miles-1"/);
 });
 
 test("lunch order fields refuse empty entries and show the engine's range error", async (context) => {
   const { admin } = await twoUsers(context, "fallback");
   actAs(context, admin);
-  const settings = { overage_cap_cents: 0, tip_percent: 0 };
-  assert.deepEqual(lunchOrderChanges(settings, "0.00", "0"), {});
-  for (const [cap, tip] of [
-    ["", "0"],
-    ["0.00", ""],
-    ["-1", "0"],
-    ["1.234", "0"],
-    ["0.00", "12.5"],
+  const settings = await readPlanSettings(signal);
+  const rows = tipRows(settings.tip_ranges);
+  const withRow = (index: number, change: object) =>
+    rows.map((row, at) => (at === index ? { ...row, ...change } : row));
+  assert.deepEqual(lunchOrderChanges(settings, "0.00", rows), {});
+  for (const [cap, tips] of [
+    ["", rows],
+    ["-1", rows],
+    ["1.234", rows],
+    ["0", withRow(2, { tip: "" })],
+    ["0", withRow(0, { miles: "" })],
+    ["0", withRow(0, { tip: "1.234" })],
   ] as const)
-    assert.equal(lunchOrderChanges(settings, cap, tip), null, `${cap}|${tip}`);
+    assert.equal(lunchOrderChanges(settings, cap, tips), null);
   const refused = async (changes: object) =>
     lunchOrderFailure(
       await savePlanSettings(changes).then(
@@ -259,12 +278,14 @@ test("lunch order fields refuse empty entries and show the engine's range error"
       ),
     );
   assert.equal(
-    await refused(lunchOrderChanges(settings, "10000.01", "0") ?? {}),
+    await refused(lunchOrderChanges(settings, "10000.01", rows) ?? {}),
     "Cap is out of range",
   );
   assert.equal(
-    await refused(lunchOrderChanges(settings, "0.00", "101") ?? {}),
-    "Tip is out of range",
+    await refused(
+      lunchOrderChanges(settings, "0", withRow(1, { miles: "1" })) ?? {},
+    ),
+    "Tip ranges are out of range",
   );
   assert.deepEqual(await readPlanSettings(signal), settings);
 });
@@ -272,22 +293,28 @@ test("lunch order fields refuse empty entries and show the engine's range error"
 test("an agent's save while the page is open is not sent back", async (context) => {
   const { admin } = await twoUsers(context, "fallback");
   actAs(context, admin);
-  await savePlanSettings({ tip_percent: 18 });
+  const flat = (tip_cents: number) => [{ up_to_miles: null, tip_cents }];
+  await savePlanSettings({ tip_ranges: flat(300) });
   const pageRead = await readPlanSettings(signal);
-  await savePlanSettings({ tip_percent: 15 });
+  await savePlanSettings({ tip_ranges: flat(350) });
   const changes = lunchOrderChanges(pageRead, "5", undefined);
   assert.deepEqual(changes, { overage_cap_cents: 500 });
   await savePlanSettings(changes ?? {});
   assert.deepEqual(await readPlanSettings(signal), {
     overage_cap_cents: 500,
-    tip_percent: 15,
+    tip_ranges: flat(350),
   });
 });
 
-test("a tip-only change sends only the tip", () => {
-  const settings = { overage_cap_cents: 1250, tip_percent: 0 };
-  assert.deepEqual(lunchOrderChanges(settings, "12.5", "18"), {
-    tip_percent: 18,
+test("a tip-only change sends only the tip ranges", () => {
+  const settings = { overage_cap_cents: 1250, tip_ranges: defaultTips };
+  const rows = tipRows(defaultTips);
+  rows[2] = { miles: "", tip: "0" };
+  assert.deepEqual(lunchOrderChanges(settings, "12.5", rows), {
+    tip_ranges: [
+      ...defaultTips.slice(0, 2),
+      { up_to_miles: null, tip_cents: 0 },
+    ],
   });
 });
 
@@ -303,7 +330,7 @@ test("the form's own save keeps Save and the fields disabled until it lands", as
   const landed = client
     .getMutationCache()
     .build(client, save)
-    .execute({ tip_percent: 18 });
+    .execute({ tip_ranges: defaultTips });
   const form = () =>
     renderToStaticMarkup(
       createElement(
@@ -311,7 +338,7 @@ test("the form's own save keeps Save and the fields disabled until it lands", as
         { client },
         createElement(LunchOrderForm, {
           person,
-          settings: { overage_cap_cents: 0, tip_percent: 0 },
+          settings: { overage_cap_cents: 0, tip_ranges: defaultTips },
           online: true,
         }),
       ),
@@ -319,15 +346,15 @@ test("the form's own save keeps Save and the fields disabled until it lands", as
   const pending = form();
   assert.match(pending, /<button[^>]*disabled=""[^>]*>Saving\.\.\.<\/button>/);
   assert.match(pending, /id="settings-cap"[^>]*disabled=""/);
-  assert.match(pending, /id="settings-tip"[^>]*disabled=""/);
+  assert.match(pending, /id="settings-tip-0"[^>]*disabled=""/);
   await landed;
   assert.deepEqual(client.getQueryData(planSettingsKey(person)), {
     overage_cap_cents: 0,
-    tip_percent: 18,
+    tip_ranges: defaultTips,
   });
   assert.ok(cleared);
   const afterSave = form();
-  assert.doesNotMatch(afterSave, /id="settings-(cap|tip)"[^>]*disabled=""/);
+  assert.doesNotMatch(afterSave, /id="settings-(cap|tip-0)"[^>]*disabled=""/);
   assert.doesNotMatch(afterSave, /Saving\.\.\./);
   assert.match(afterSave, /<button[^>]*disabled=""[^>]*>Save<\/button>/);
 });
@@ -344,7 +371,7 @@ test("a failed refetch keeps the form when settings are cached", () => {
   client.setQueryData(accountKey(3), account);
   client.setQueryData(planSettingsKey(3), {
     overage_cap_cents: 0,
-    tip_percent: 0,
+    tip_ranges: defaultTips,
   });
   client
     .getQueryCache()

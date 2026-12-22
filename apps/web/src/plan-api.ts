@@ -122,7 +122,12 @@ export async function acceptShares(
 const planSettingsBody = z.object({
   settings: z.object({
     overage_cap_cents: z.number().int(),
-    tip_percent: z.number(),
+    tip_ranges: z.array(
+      z.object({
+        up_to_miles: z.number().nullable(),
+        tip_cents: z.number().int(),
+      }),
+    ),
   }),
 });
 export type LunchOrderSettings = z.infer<typeof planSettingsBody>["settings"];

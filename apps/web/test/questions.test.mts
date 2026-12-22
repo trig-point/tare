@@ -359,13 +359,26 @@ test("a confirm_order question from its fixture shows the cart total, and Yes se
   const markup = deck([confirm], 1);
   assert.match(markup, />Confirm order</);
   assert.match(markup, />1 x Example bowl, \$19\.50</);
-  assert.match(markup, />Total \$26\.00, tip \$3\.00</);
+  assert.match(markup, />Total \$26\.00, tip \$3\.00 \(3\.1 mi\)</);
   assert.match(markup, />Deliver to work</);
   assert.deepEqual(buttons(markup), [">Yes<", ">No<"]);
   assert.deepEqual(orderChoices(confirm), [
     ["Yes", { action: "yes" }],
     ["No", { action: "no" }],
   ]);
+});
+
+test("a cart with no distance, or none recorded, says so and keeps its buttons", () => {
+  const confirm = orderFixture("confirm_order", 1);
+  const { distance_miles: _stored, ...older } = confirm.answer_schema.cart;
+  for (const cart of [older, { ...older, distance_miles: null }]) {
+    const markup = deck(
+      [{ ...confirm, answer_schema: { ...confirm.answer_schema, cart } }],
+      1,
+    );
+    assert.match(markup, />Total \$26\.00, tip \$3\.00 \(distance unknown\)</);
+    assert.deepEqual(buttons(markup), [">Yes<", ">No<"]);
+  }
 });
 
 test("an order_over_limit question shows the amount and reason, with Approve once and Skip", () => {
