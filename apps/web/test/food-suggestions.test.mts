@@ -5,7 +5,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { twoUsers } from "../../../packages/engine/test/support/two-users.ts";
 import { OutboxReplay } from "../src/outbox-replay.ts";
-import { openOutboxStore } from "../src/outbox-store.ts";
+import { openOutboxStore, type QueueEntry } from "../src/outbox-store.ts";
 import { type TodayData, todayKey } from "../src/today-api.ts";
 import "fake-indexeddb/auto";
 import { test } from "./support.mts";
@@ -59,17 +59,17 @@ async function setup(context: TestContext, refuse = false) {
       suggestionLog(client, replay, admin.user, "2026-01-02", food),
     );
   const done = log.execute(undefined);
-  // The refusal lands during send(), before the test awaits it.
   done.catch(() => undefined);
   return {
     done,
+    foodId: food.food_id,
     send: () => {
       online = true;
       return replay.wake();
     },
     cached: () =>
       client.getQueryData<TodayData>(todayKey(admin.user.id))?.food_suggestions,
-    render: (day: string) =>
+    render: (day: string, pending: object[] = []) =>
       renderToStaticMarkup(
         createElement(
           QueryClientProvider,
@@ -79,7 +79,7 @@ async function setup(context: TestContext, refuse = false) {
             day,
             person: admin.user,
             replay,
-            pending: [],
+            pending: pending as QueueEntry[],
           }),
         ),
       ),
@@ -87,9 +87,13 @@ async function setup(context: TestContext, refuse = false) {
 }
 
 test("a tap hides the food for its day until sent, then leaves the day read", async (context) => {
-  const { done, send, cached, render } = await setup(context);
+  const { done, send, cached, render, foodId } = await setup(context);
   assert.equal(render("2026-01-02"), "");
-  assert.match(render("2026-01-03"), /Log Example shake/);
+  assert.match(
+    render("2026-01-03"),
+    /Low-appetite day.*1 g protein · 1 kcal.*Log Example shake/s,
+  );
+  assert.equal(render("2026-01-03", [{ body: { food_id: foodId } }]), "");
   await send();
   await done;
   assert.deepEqual(cached(), []);

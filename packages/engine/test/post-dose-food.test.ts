@@ -55,7 +55,7 @@ async function setup(context: TestContext) {
   };
 }
 
-test("a taken dose suggests its food the next Tare day only, once", async (context) => {
+test("a taken dose suggests its food once, the next Tare day, until logged", async (context) => {
   const { call, medicine, answer, step, suggested, food } =
     await setup(context);
   const second = await call("/api/medications/save", {
@@ -69,19 +69,9 @@ test("a taken dose suggests its food the next Tare day only, once", async (conte
   assert.deepEqual(await suggested(), []);
   step("2026-01-02T12:00:00Z");
   assert.deepEqual(await suggested(), [food]);
-  step("2026-01-03T12:00:00Z");
+  await call("/api/intake", { client_id: "eaten", food_id: food, servings: 1 });
   assert.deepEqual(await suggested(), []);
-});
-
-test("an entry of the food today removes the suggestion", async (context) => {
-  const { call, answer, step, suggested, food } = await setup(context);
-  await answer();
-  step("2026-01-02T12:00:00Z");
-  await call("/api/intake", {
-    client_id: "again",
-    food_id: food,
-    servings: 1,
-  });
+  step("2026-01-03T12:00:00Z");
   assert.deepEqual(await suggested(), []);
 });
 
