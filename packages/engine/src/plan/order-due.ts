@@ -9,6 +9,7 @@ import { latestCart } from "./order-carts.ts";
 import { cartView } from "./order-claims.ts";
 import { openWindowEnd } from "./order-window.ts";
 import { type payerChannels, payerRejection, readPayers } from "./payers.ts";
+import { readTipRanges } from "./tip-ranges.ts";
 import { personToday, storedPlanSettings, weekdayOf } from "./weeks.ts";
 
 /**
@@ -19,6 +20,7 @@ export function listDueOrders(database: Database, person: Person, now: Date) {
   const userId = person.id;
   const today = personToday(person, now);
   const settings = storedPlanSettings(database, userId);
+  const tipRanges = readTipRanges(database, userId);
   const payers = new Map(
     readPayers(database, userId).map((payer) => [payer.id, payer]),
   );
@@ -87,7 +89,7 @@ export function listDueOrders(database: Database, person: Person, now: Date) {
         settings.overage_cap_cents,
         cart?.approved_out_of_pocket_cents ?? null,
       ),
-      tip_percent: settings.tip_percent,
+      tip_ranges: tipRanges,
       cart: cart ? cartView(database, userId, cart.id) : null,
       last_failure:
         selectLastFailure(database, { user_id: userId, intent_id: intent.id })

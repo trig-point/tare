@@ -23,6 +23,7 @@ import { askAboutUncertainOrder, askForReason } from "./order-questions.ts";
 import { reportResult, resolveUncertain } from "./order-results.ts";
 import { windowOpenNow } from "./order-window.ts";
 import { deliveryLabels, payerChannels } from "./payers.ts";
+import { tipRangeSchema } from "./tip-ranges.ts";
 
 const money = zod.number().int().min(0).max(1_000_000);
 const cartItem = zod.strictObject({
@@ -43,6 +44,7 @@ const cartFields = {
   restaurant_item_id: zod.number().int().min(1).nullish(),
   restaurant_variant: zod.string().max(80).nullish(),
   over_limit_reason: zod.string().trim().min(1).max(200).optional(),
+  distance_miles: zod.number().min(0).max(100).nullish(),
 };
 const intentId = zod.number().int().min(1);
 const cartInput = zod
@@ -65,13 +67,13 @@ const storedCart = zod.strictObject({
   restaurant_item_id: zod.number().int().nullable(),
   restaurant_variant: zod.string().nullable(),
   over_limit_reason: zod.string().nullable(),
+  distance_miles: zod.number().nullable(),
 });
 const claimSchema = zod.strictObject({
   mutation_id: zod.string(),
   cart: storedCart,
   payer: zod.string(),
   delivery: zod.enum(deliveryLabels),
-  tip_percent: zod.number(),
   window_end: zod.string(),
   expired: zod.boolean(),
   result: zod
@@ -129,7 +131,7 @@ const dueOrder = zod.strictObject({
   delivery: zod.enum(deliveryLabels),
   remaining_cents: zod.number().int().nullable(),
   allowance_cents: zod.number().int(),
-  tip_percent: zod.number(),
+  tip_ranges: zod.array(tipRangeSchema),
   cart: storedCart.nullable(),
   last_failure: zod.string().nullable(),
 });
@@ -144,7 +146,7 @@ export const planOrderDriverOperations = [
     admin: false,
     bodyLimit: 65_536,
     description:
-      "Report the cart the driver built for an approved, awaiting_confirm or claimable order intent while its window is open. It stores the exact cart: items (1 to 60, each with name, quantity text and price_cents), subtotal, tip and total in cents, for a lunch the restaurant item (restaurant_item_id and restaurant_variant, the empty variant being the item itself) and an over_limit_reason. It never enters placing. An identical current cart changes nothing and returns reason null; any other cart replaces the current one. The reply gives the intent's state (claimable, or awaiting_confirm when the cart is over the limit, needs confirmation or differs from a cart stored before), the reason for it, and the cart's out-of-pocket amount. For any reason the person is asked, and the intent stays awaiting_confirm until they answer.",
+      "Report the cart the driver built for an approved, awaiting_confirm or claimable order intent while its window is open. It stores the exact cart: items (1 to 60, each with name, quantity text and price_cents), subtotal, tip and total in cents, for a lunch the restaurant item (restaurant_item_id and restaurant_variant, the empty variant being the item itself), an over_limit_reason and distance_miles (the delivery distance, 0 to 100; omit it or send null when unknown). It never enters placing. An identical current cart changes nothing and returns reason null; any other cart replaces the current one. The reply gives the intent's state (claimable, or awaiting_confirm when the cart is over the limit, needs confirmation or differs from a cart stored before), the reason for it, and the cart's out-of-pocket amount. For any reason the person is asked, and the intent stays awaiting_confirm until they answer.",
     input: cartInput,
     output: zod.strictObject({
       intent_id: zod.number().int(),
@@ -190,6 +192,7 @@ export const planOrderDriverOperations = [
             restaurant_item_id: item,
             restaurant_variant: variant,
             over_limit_reason: input.over_limit_reason ?? null,
+            distance_miles: input.distance_miles ?? null,
           },
           now.toISOString(),
         );
@@ -213,7 +216,7 @@ export const planOrderDriverOperations = [
     callerClass: "browser_and_agent",
     admin: false,
     description:
-      "List today's order intents the driver can act on: approved or claimable, window open now, and the payer still allowing the channel, weekday and window. Each is needs_cart (report a cart) or claimable (claim it), with its purpose, lines or lunch estimate, payer and delivery labels, window and window_end (its end as an ISO instant), the payer's remaining budget (null for an uncapped payer), the cart's allowance in cents, the tip percent, the current cart (claimable only) and the reason of the last failed attempt.",
+      "List today's order intents the driver can act on: approved or claimable, window open now, and the payer still allowing the channel, weekday and window. Each is needs_cart (report a cart) or claimable (claim it), with its purpose, lines or lunch estimate, payer and delivery labels, window and window_end (its end as an ISO instant), the payer's remaining budget (null for an uncapped payer), the cart's allowance in cents, the tip ranges (up_to_miles, null on the farthest, and tip_cents), the current cart (claimable only) and the reason of the last failed attempt.",
     input: zod.strictObject({}),
     output: zod.strictObject({ orders: zod.array(dueOrder) }),
     handler(_input, context) {
@@ -234,7 +237,7 @@ export const planOrderDriverOperations = [
     admin: false,
     bodyLimit: 1024,
     description:
-      "Claim a claimable order intent for checkout with a UUID mutation_id. Within limits it moves to placing and the reply carries the claim: the cart, payer and delivery labels, tip percent and the window end, after which checkout is void (expired true). Over the limit it returns over_limit true with no claim and the intent awaits the person (out_of_pocket_cents says by how much) and the person is asked; list due orders again later. A retry with the same mutation_id returns the first claim with its current state, result and resolution. Another claim of a placing intent fails with 409 order_claimed. Errors: 404 not_found; 409 order_claimed, order_window_closed, order_transition_not_allowed, mutation_conflict.",
+      "Claim a claimable order intent for checkout with a UUID mutation_id. Within limits it moves to placing and the reply carries the claim: the cart, payer and delivery labels and the window end, after which checkout is void (expired true). Over the limit it returns over_limit true with no claim and the intent awaits the person (out_of_pocket_cents says by how much) and the person is asked; list due orders again later. A retry with the same mutation_id returns the first claim with its current state, result and resolution. Another claim of a placing intent fails with 409 order_claimed. Errors: 404 not_found; 409 order_claimed, order_window_closed, order_transition_not_allowed, mutation_conflict.",
     input: zod.strictObject({ intent_id: intentId, mutation_id: mutationId }),
     output: zod.strictObject({
       intent_id: zod.number().int(),
@@ -305,6 +308,7 @@ export const planOrderDriverOperations = [
                       restaurant_variant:
                         result.cart.restaurant_variant ?? null,
                       over_limit_reason: result.cart.over_limit_reason ?? null,
+                      distance_miles: result.cart.distance_miles ?? null,
                     },
                   }
                 : result,

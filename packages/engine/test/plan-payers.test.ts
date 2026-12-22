@@ -69,23 +69,17 @@ test("a work payer saves with auto_order still off", async (context) => {
   const saved = await saveSettings(admin, {
     payers: [workPayer, homeCard],
     overage_cap_cents: 400,
-    tip_percent: 18,
   });
   assert.equal(saved.status, 200);
   assert.deepEqual(saved.body.payers, [homeCard, workPayer]);
   assert.deepEqual(
-    [
-      saved.body.settings.auto_order,
-      saved.body.settings.overage_cap_cents,
-      saved.body.settings.tip_percent,
-    ],
-    [false, 400, 18],
+    [saved.body.settings.auto_order, saved.body.settings.overage_cap_cents],
+    [false, 400],
   );
   const kept = await saveSettings(admin, { keep_days: 5 });
   assert.deepEqual(kept.body.payers, [homeCard, workPayer]);
   const dropped = await saveSettings(admin, { payers: [workPayer] });
   assert.deepEqual(dropped.body.payers, [workPayer]);
-  assert.equal(dropped.body.settings.tip_percent, 18);
 });
 
 test("invalid windows, unknown weekdays and negative amounts are rejected and change nothing", async (context) => {
@@ -109,7 +103,7 @@ test("invalid windows, unknown weekdays and negative amounts are rejected and ch
     [{ payers: [{ ...workPayer, daily_cents: -1 }] }, "invalid_amount"],
     [{ payers: [{ ...workPayer, daily_cents: 12.5 }] }, "invalid_amount"],
     [{ overage_cap_cents: -400 }, "invalid_amount"],
-    [{ tip_percent: 120 }, "setting_out_of_range"],
+    [{ keep_days: 8 }, "setting_out_of_range"],
     [
       { payers: [workPayer, { ...workPayer, name: "WORK" }] },
       "duplicate_payer",
@@ -297,7 +291,8 @@ test("a payer a lunch day still uses cannot be removed or narrowed", async (cont
 
 test("one person never reads or uses another's payers or auto_order", async (context) => {
   const { admin, member } = await setup(context);
-  await saveSettings(admin, { payers: [workPayer], tip_percent: 15 });
+  const tip_ranges = [{ up_to_miles: null, tip_cents: 250 }];
+  await saveSettings(admin, { payers: [workPayer], tip_ranges });
   await call(admin, "POST", "/api/plan/settings/auto-order", {
     auto_order: true,
   });
@@ -305,10 +300,10 @@ test("one person never reads or uses another's payers or auto_order", async (con
   assert.deepEqual(
     [
       read.body.payers,
-      read.body.settings.tip_percent,
+      read.body.settings.tip_ranges.length,
       read.body.settings.auto_order,
     ],
-    [[], 0, false],
+    [[], 3, false],
   );
   const revision = await startWeek(member);
   const borrowed = await call(member, "POST", "/api/plan/weeks/day", {
