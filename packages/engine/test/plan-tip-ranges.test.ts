@@ -30,11 +30,8 @@ const save = (person: Requester, body: unknown) =>
 const rangesOf = async (person: Requester) =>
   (await call(person, "GET", "/api/plan/settings")).body.settings.tip_ranges;
 
-test("tip ranges default until saved, stay when omitted and are replaced as a whole", async (context) => {
+test("saved tip ranges read back, stay when omitted and are replaced as a whole", async (context) => {
   const admin = await settingsFor(context);
-  assert.deepEqual(await rangesOf(admin), defaults);
-  await save(admin, { keep_days: 5 });
-  assert.deepEqual(await rangesOf(admin), defaults);
   assert.equal((await save(admin, { tip_ranges: two })).status, 200);
   assert.deepEqual(await rangesOf(admin), two);
   await save(admin, { keep_days: 6 });
@@ -48,8 +45,11 @@ test("tip ranges default until saved, stay when omitted and are replaced as a wh
   assert.deepEqual(await rangesOf(admin), one);
 });
 
-test("a bad list of tip ranges is refused and changes nothing", async (context) => {
+test("tip ranges default until saved, and a bad list is refused and changes nothing", async (context) => {
   const admin = await settingsFor(context);
+  assert.deepEqual(await rangesOf(admin), defaults);
+  await save(admin, { keep_days: 5 });
+  assert.deepEqual(await rangesOf(admin), defaults);
   await save(admin, { tip_ranges: two });
   const upTo = (up_to_miles: number | null, tip_cents = 400) => ({
     up_to_miles,
@@ -76,7 +76,7 @@ test("a bad list of tip ranges is refused and changes nothing", async (context) 
     );
   }
   const read = await call(admin, "GET", "/api/plan/settings");
-  assert.equal(read.body.settings.keep_days, 4);
+  assert.equal(read.body.settings.keep_days, 5);
   assert.deepEqual(read.body.settings.tip_ranges, two);
 });
 
