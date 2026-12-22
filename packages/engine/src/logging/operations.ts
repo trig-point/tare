@@ -22,6 +22,7 @@ import {
   eatingOutValue,
   intakeRead,
   isOrderEntry,
+  takesMenuNumbers,
 } from "./eating-out.ts";
 import { insertIntake, readServingRange, referenceSnapshot } from "./intake.ts";
 import { logMealParts } from "./meal-parts.ts";
@@ -256,12 +257,10 @@ const editIntake = defineOperation({
           input.source === undefined ? stored.source : input.source;
       }
       const replacesKcal = !reference && input.kcal !== undefined;
-      // A restaurant's label numbers stay a menu while the entry keeps label provenance.
       const menuLabel =
         !reference &&
-        stored.kcal_basis === "menu" &&
-        stored.provenance === "label" &&
-        merged.provenance === "label";
+        merged.provenance === "label" &&
+        takesMenuNumbers(context.database, stored);
       const label =
         !reference &&
         changesNumbers &&

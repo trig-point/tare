@@ -130,6 +130,68 @@ test("entry answers preserve completed rows and close deleted or replaced rows",
   }
 });
 
+test("label numbers keep a restaurant one-off on the menu", async (context) => {
+  const { admin } = await twoUsers(context, "fallback");
+  const posted = { restaurant: "Example diner", kcal_basis: "menu" };
+  const answered = await entryQuestion(admin, "answered", 100, posted);
+  const edited = await entryQuestion(admin, "edited", 100, posted);
+  const kept = { kcal_basis: "menu", provenance: "label", eating_out: 1 };
+  const read = async (response: Promise<Response>) =>
+    (await (await response).json()).entry;
+  const claim = { kcal_basis: "menu", provenance: "label", source: "Menu" };
+  const patched = await read(edited.patch({ kcal: 250, ...claim }));
+  assert.partialDeepStrictEqual(patched, { ...kept, kcal: 250 });
+  assert.equal((await answered.answer(answered.id)).status, 200);
+  const after = await read(answered.patch({ portion_note: "Bowl" }));
+  const typed = { kcal: 200, protein_g: 12, carbs_g: 20, fat_g: 5 };
+  assert.partialDeepStrictEqual(after, { ...kept, ...typed });
+});
+
+test("label numbers leave servings, estimates, label and other bases alone", async (context) => {
+  const { admin } = await twoUsers(context, "fallback");
+  const read = async (response: Promise<Response>) =>
+    (await (await response).json()).entry;
+  const send = (path: string, method: string, body: object) =>
+    admin.request(path, { ...post(body), method });
+  const log = (client_id: string, body: object) =>
+    read(send("/api/intake", "POST", { client_id, ...body }));
+  const claim = { provenance: "label", source: "Menu" };
+  const stew = { name: "Example stew", kcal: 100, protein_g: 6 };
+  const diner = { ...stew, restaurant: "Example diner", ...claim };
+  const { food_id } = await log("menu", diner);
+  const answered = async (entryId: number) => {
+    const asked = await send(askPath, "POST", { entry_id: entryId });
+    const { id } = await asked.json();
+    const body = { id, answer: label };
+    assert.equal((await send(answerPath, "POST", body)).status, 200);
+    const note = { portion_note: "Bowl" };
+    return read(send(`/api/intake/${entryId}`, "PATCH", note));
+  };
+  for (const amount of [{}, { amount_estimated: true }]) {
+    const served = { food_id, servings: 3, ...amount };
+    const entry = await log(`served-${Object.keys(amount)}`, served);
+    assert.partialDeepStrictEqual(await answered(entry.id), {
+      kcal: 300,
+      carbs_g: 30,
+      provenance: entry.provenance,
+    });
+  }
+  // Reusing the saved menu food without a restaurant keeps a label basis.
+  const reused = await log("reused", { ...stew, ...claim });
+  assert.partialDeepStrictEqual(await answered(reused.id), {
+    kcal: 100,
+    carbs_g: 10,
+    kcal_basis: "label",
+  });
+  const plain = { ...stew, name: "Example soup", restaurant: "Example diner" };
+  const other = await log("other", plain);
+  const macros = { protein_g: 9, ...claim };
+  assert.partialDeepStrictEqual(
+    await read(send(`/api/intake/${other.id}`, "PATCH", macros)),
+    { kcal_basis: "label", eating_out: 0 },
+  );
+});
+
 async function entryQuestion(
   admin: Awaited<ReturnType<typeof twoUsers>>["admin"],
   client_id: string,

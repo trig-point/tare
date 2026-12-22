@@ -157,6 +157,24 @@ export function canTagEatingOut(database: Database, entry: EntryIdentity) {
   return food !== null && referenceEatingOut(database, food).defaultTag;
 }
 
+/** Label numbers for a restaurant's menu one-off replace its posted numbers. */
+export function takesMenuNumbers(database: Database, entry: EntryIdentity) {
+  // Only one-offs: an estimated amount always has servings (migration 0043).
+  if (entry.servings !== null || entry.packaged_food === 1) return false;
+  if (entry.kcal_basis !== "menu") return false;
+  if (entry.provenance === "label") return true;
+  if (entry.food_id === null) return false;
+  const food = selectFood(database, {
+    user_id: entry.user_id,
+    id: entry.food_id,
+  });
+  return (
+    food !== null &&
+    food.restaurant !== null &&
+    referenceEatingOut(database, food).defaultTag
+  );
+}
+
 export function eatingOutValue(
   override: boolean | undefined,
   fallback: boolean,
