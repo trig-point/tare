@@ -666,7 +666,11 @@ function WeekContents({
       ) : (
         online && <p className="question-hint">Couldn’t load the week</p>
       )}
-      <Link to="/week" search={{ start: extras.week_start }} className="button">
+      <Link
+        to="/week"
+        search={{ start: extras.week_start }}
+        className="inline-flex min-h-11 items-center text-accent underline underline-offset-2"
+      >
         See the week
       </Link>
     </div>
