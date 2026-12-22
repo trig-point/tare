@@ -83,6 +83,11 @@ test("due and late doses list with Taken and Skip; answering marks the dose", as
   const [tablet, drops] = ["Example Tablet", "Example Drops"].map(
     (name) => due.find((dose) => dose.name === name)?.key ?? "",
   ) as [string, string];
+  context.mock.timers.enable({ apis: ["Date"], now: now.getTime() });
+  assert.doesNotMatch(await render(due), /Jan/);
+  context.mock.timers.setTime(Date.parse("2026-01-03T08:30:00Z"));
+  assert.match(await render(due), /Example Drops.*Jan 1.*6:00/s);
+  context.mock.timers.reset();
   await answerDose("log", tablet);
   await answerDose("skip", drops);
   const status = database.prepare(

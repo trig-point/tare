@@ -12,6 +12,7 @@ export type ListRevisionsResult = {
   timezone: string;
   days: string;
   times: string;
+  interval_days: number | null;
 };
 
 export function listRevisions(
@@ -37,6 +38,7 @@ function mapArrayToListRevisionsResult(data: any) {
     timezone: data[4],
     days: data[5],
     times: data[6],
+    interval_days: data[7],
   };
   return result;
 }
