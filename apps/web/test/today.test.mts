@@ -73,7 +73,13 @@ async function render(
   const router = createRouter({
     routeTree: createRootRoute({
       component: () =>
-        createElement(Today, { person, records, online: false, units }),
+        createElement(Today, {
+          person,
+          records,
+          online: false,
+          units,
+          replay: {} as OutboxReplay, // Static markup never taps.
+        }),
     }),
     history: createMemoryHistory({ initialEntries: [path] }),
   });
@@ -149,6 +155,24 @@ test("today renders engine totals and provenance", async (context) => {
     await render(setupData.person, rounded),
     /Target changed.*>2,100 → 1,820<\/span> kcal.*>112 → 140<\/span> g protein/s,
   );
+});
+test("a suggested food has one log button, hidden while its log is queued", async (context) => {
+  const { person, read } = await setup(context);
+  const data = await read();
+  data.food_suggestions = [
+    { food_id: 7, name: "Example shake", kcal: 160, protein_g: 30 },
+  ];
+  assert.match(
+    await render(person, data),
+    /Low-appetite day.*30 g protein · 160 kcal.*<button[^>]*>Log Example shake</s,
+  );
+  const queued = {
+    state: "pending",
+    client_id: "queued",
+    kind: "intake",
+    body: { food_id: 7 },
+  } as unknown as Parameters<typeof Today>[0]["records"][number];
+  assert.doesNotMatch(await render(person, data, [queued]), /Low-appetite/);
 });
 test("unknown totals are incomplete; missing and malformed responses fail", async (context) => {
   const setupData = await setup(context);

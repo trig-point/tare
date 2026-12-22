@@ -16,6 +16,7 @@ import { refreshDays } from "./days-api.ts";
 import { DueDoses } from "./due-doses.tsx";
 import { EatingOutSwitch } from "./eating-out.tsx";
 import { loggedByReference } from "./food-api.ts";
+import { FoodSuggestions } from "./food-suggestions.tsx";
 import { GoalHeatMap } from "./goal-heat-map.tsx";
 import { BodyCard } from "./health.tsx";
 import type { OutboxReplay } from "./outbox-replay.ts";
@@ -50,7 +51,9 @@ export function Today({
   records,
   online,
   units = "metric",
+  replay,
 }: {
+  replay: OutboxReplay;
   person: Session["user"];
   records: QueueEntry[];
   online: boolean;
@@ -109,6 +112,14 @@ export function Today({
         online={online}
         timezone={today.data?.timezone}
       />
+      {today.data && (
+        <FoodSuggestions
+          suggestions={today.data.food_suggestions}
+          person={person}
+          replay={replay}
+          pending={pending}
+        />
+      )}
       {today.data && (
         <GoalHeatMap
           person={person.id}

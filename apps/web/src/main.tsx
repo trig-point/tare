@@ -322,9 +322,10 @@ function TabShell() {
 }
 
 function TodayScreen() {
-  const { session, records, online, units } = useApp();
+  const { runtime, session, records, online, units } = useApp();
   return (
     <Today
+      replay={runtime.queue}
       person={session.user}
       records={records}
       online={online}

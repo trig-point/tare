@@ -15,6 +15,7 @@ import { listMedications } from "../queries/medications/list-medications.ts";
 import { listRevisions } from "../queries/medications/list-revisions.ts";
 import { shortenHold } from "../queries/medications/shorten-hold.ts";
 import { selectUser } from "../queries/select-user.ts";
+import { isSuggestable } from "./next-day-food.ts";
 import {
   doseSchema,
   holdSchema,
@@ -60,6 +61,7 @@ const medicationInput = z.strictObject({
   active: z.boolean().optional(),
   late_after_minutes: z.number().int().min(0).max(20_160).optional(),
   water_ml: z.number().int().min(1).max(10_000).nullable().optional(),
+  next_day_food_id: id.nullable().optional(),
   days: scheduleDays.optional(),
   every_days: z.number().int().min(1).max(365).optional(),
   times: scheduleTimes.optional(),
@@ -136,7 +138,7 @@ export const medicationOperations = [
     name: "save_medication",
     path: "/api/medications/save",
     description:
-      "Create with name, weekday days and HH:MM times, or edit a medication by id. every_days (1 to 365) instead of days makes it due that many days after the last dose, at exactly one time; sending days or every_days clears the other. water_ml is the water taken with each dose (whole ml), added to the day's water when a dose is logged; null clears it.",
+      "Create with name, weekday days and HH:MM times, or edit a medication by id. every_days (1 to 365) instead of days makes it due that many days after the last dose, at exactly one time; sending days or every_days clears the other. water_ml is the water taken with each dose (whole ml), added to the day's water when a dose is logged; null clears it. next_day_food_id is one of your saved foods, suggested on Today the day after a taken dose; null clears it.",
     input: medicationInput,
     mcpInput: mcpInput(medicationInput),
     output: z.strictObject({ medication: medicationSchema }),
@@ -148,6 +150,9 @@ export const medicationOperations = [
           const person = selectUser(database, { id });
           if (!person) throw new OperationError(401, "unauthenticated");
           const now = context.clock.now().toISOString();
+          const food = input.next_day_food_id;
+          if (food != null && !isSuggestable(database, person.id, food))
+            throw new OperationError(404, "food_not_found");
           const savedId = saveMedication(database, person, now, input);
           return readMedication(
             database,

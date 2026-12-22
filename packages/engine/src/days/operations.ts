@@ -5,6 +5,10 @@ import {
   foodChoiceFields,
 } from "../logging/eating-out.ts";
 import { intakeReadRow, weightRow } from "../logging/schemas.ts";
+import {
+  foodSuggestionSchema,
+  readFoodSuggestions,
+} from "../medications/next-day-food.ts";
 import { doseSchema, readDayDoses } from "../medications/read.ts";
 import { defineOperation, operationPerson } from "../operations/registry.ts";
 import { searchOwnFoods } from "../queries/search-own-foods.ts";
@@ -36,6 +40,7 @@ export const dayReadOperations = [
         }),
       ),
       doses: zod.array(doseSchema),
+      food_suggestions: zod.array(foodSuggestionSchema),
       weights: zod.array(weightRow),
       timezone: zod.string(),
       target: targetSchema,
@@ -69,6 +74,12 @@ export const dayReadOperations = [
             ),
           })),
           doses: readDayDoses(context.database, person, day, now.toISOString()),
+          food_suggestions: readFoodSuggestions(
+            context.database,
+            person,
+            day,
+            ledger.entries,
+          ),
           timezone: person.timezone,
           weights: selectTodayWeights(context.database, {
             user_id: person.id,
