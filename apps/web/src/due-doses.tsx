@@ -127,7 +127,12 @@ function DoseRow({
   // The answer outlives this row when the screen remounts mid-request.
   const answering = useIsMutating({ mutationKey }) > 0;
   const disabled = !online || !tapsReady || answering;
-  const time = new Date(dose.scheduled_at).toLocaleTimeString([], {
+  const scheduled = new Date(dose.scheduled_at);
+  const day = (instant: Date) =>
+    instant.toLocaleDateString("en-CA", { timeZone: timezone });
+  // A dose can stay due for days, so an old one names its date.
+  const time = scheduled.toLocaleString([], {
+    ...(day(scheduled) < day(new Date()) && { month: "short", day: "numeric" }),
     hour: "numeric",
     minute: "2-digit",
     timeZone: timezone,

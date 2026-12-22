@@ -722,6 +722,17 @@ test("medication sensor follows the dose clock, replays and removes retained mes
   const late = state(await retained());
   assert.equal(late.late_count, 1);
   assert.equal(late.next_dose_at, "2026-01-01T08:10:00.000Z");
+  assert.equal(late.every_days, null);
+  const weekly = await send(admin.request, "/api/medications/save", {
+    name: "Example Weekly",
+    every_days: 7,
+    times: ["20:00"],
+  });
+  const weeklyTopic = `tare/${install}/${admin.user.id}/medication_${weekly.medication.id}`;
+  await settle(
+    (messages) =>
+      JSON.parse(messages.get(weeklyTopic) ?? "null")?.every_days === 7,
+  );
   await send(admin.request, "/api/medications/holds/save", {
     medication_id: medication.id,
     from_date: "2026-01-02",

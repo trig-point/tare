@@ -95,6 +95,16 @@ export const todaySchema = z.object({
   day: z.string(),
   timezone: z.string(),
   entries: z.array(intakeSchema),
+  food_suggestions: z.array(
+    z.object({
+      food_id: z.number().int().positive(),
+      source_food_id: z.number().int().positive().nullable(),
+      client_id: z.string(),
+      name: z.string(),
+      kcal: z.number().nullable(),
+      protein_g: z.number().nullable(),
+    }),
+  ),
   weights: z.array(weightSchema),
   totals: z.object({
     kcal: total,

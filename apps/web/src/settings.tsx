@@ -17,6 +17,7 @@ import {
   savePlanSettings,
 } from "./plan-api.ts";
 import { dollarsText, typedCents } from "./questions-api.ts";
+import { ScanReport } from "./scan-report.tsx";
 import {
   type Account,
   accountKey,
@@ -85,6 +86,9 @@ export function AccountSettings({
       <div className="settings-grid">
         <div className="settings-column">
           {body}
+          {account.data && (
+            <ScanReport person={account.data.id} online={online} />
+          )}
           {loading && <Skeleton label="Loading settings" className="h-72" />}
           {account.data && (
             <DayBoundaryForm account={account.data} online={online} />

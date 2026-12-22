@@ -260,3 +260,53 @@ test("session compare-and-write rejects stale results and clearing or resetting 
     assert.deepEqual(await reset.session(), { session: null, version: 0 });
   }
 });
+
+test("a given intake key holds one record until a refusal is replaced", async (context) => {
+  let now = new Date("2026-01-01T06:00:00.000Z");
+  const { store, open } = await fixture(context, { clock: () => now });
+  const second = await open();
+  const send = (target: OutboxStore) =>
+    target.enqueue(
+      "intake",
+      { food_id: 1, servings: 1 },
+      person,
+      "example-key",
+    );
+  const [first, repeat] = await Promise.all([send(store), send(second)]);
+  assert.equal(repeat.seq, first.seq);
+  assert.equal((await store.entries()).length, 1);
+  let changes = 0;
+  store.subscribe(() => changes++);
+  await send(store);
+  assert.equal(changes, 0);
+
+  let previous = first;
+  for (const error_code of ["invalid_request", "already_saved"]) {
+    await store.settle(previous, {
+      error_code,
+      ...(error_code === "already_saved" && { server_row: { id: 1 } }),
+    });
+    now = new Date(now.getTime() + 3_600_000);
+    const fresh = await send(store);
+    assert.deepEqual(await store.entries(), [fresh]);
+    assert.ok(fresh.seq > previous.seq);
+    assert.deepEqual(
+      [fresh.state, fresh.revision, fresh.body.eaten_at],
+      ["pending", 0, now.toISOString()],
+    );
+    previous = fresh;
+  }
+  await assert.rejects(
+    store.enqueue(
+      "intake",
+      { client_id: "example-key" },
+      person,
+      "example-key",
+    ),
+    /assigned by the queue/,
+  );
+  await assert.rejects(
+    store.enqueue("weight", { weight_kg: 1 }, person, "example-weight"),
+    /intake/,
+  );
+});

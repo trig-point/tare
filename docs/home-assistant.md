@@ -209,6 +209,35 @@ actions:
       retain: false
 ```
 
+A medication due every few days can stay late for a week or more, and the automation above reminds you only when something changes. Add this one to repeat the reminder daily. Its `Log dose` button uses the automation above that publishes the press. The date in the `tag` and the missing `alert_once` make each day's reminder alert again.
+
+```yaml
+alias: Tare late interval medication reminder
+triggers:
+  - trigger: time
+    at: "18:00:00"
+actions:
+  - repeat:
+      for_each: >
+        {{ states.sensor
+           | selectattr('entity_id', 'match', 'sensor.tare_example_medication_')
+           | selectattr('state', 'eq', 'late')
+           | selectattr('attributes.every_days', 'defined')
+           | selectattr('attributes.every_days')
+           | map(attribute='entity_id')
+           | list }}
+      sequence:
+        - variables:
+            dose_key: "{{ state_attr(repeat.item, 'next_dose_key') }}"
+        - action: notify.mobile_app_example
+          data:
+            title: "{{ state_attr(repeat.item, 'friendly_name') }}"
+            message: Late dose
+            data:
+              tag: "{{ 'tare_' ~ dose_key ~ '_' ~ now().date() }}"
+              actions: "{{ [{'action': 'TARE_DOSE_' ~ dose_key, 'title': 'Log dose'}] }}"
+```
+
 Tare ignores the button once the dose is no longer due or late. Changing which dose the sensor shows never changes the key on a notification already sent.
 
 ## Replay and copies

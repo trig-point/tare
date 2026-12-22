@@ -18,8 +18,8 @@ import {
   type ListRevisionsResult,
   listRevisions,
 } from "../queries/medications/list-revisions.ts";
-import { nextSlot, slotKey } from "./schedule.ts";
-import { type PersonDay, tareDay } from "./store.ts";
+import { nextSlot, slotInstant, slotKey, slotOnDay } from "./schedule.ts";
+import { latestRevision, type PersonDay, tareDay } from "./store.ts";
 
 const instant = z.iso.datetime();
 export const holdSchema = z.strictObject({
@@ -53,6 +53,8 @@ export const medicationSchema = z.strictObject({
   active: z.boolean(),
   late_after_minutes: z.number(),
   water_ml: z.number().nullable(),
+  next_day_food_id: z.number().nullable(),
+  every_days: z.number().nullable(),
   status: z
     .strictObject({
       next_dose: nextSchema.nullable(),
@@ -66,10 +68,48 @@ function holdsOn(holds: ListHoldsResult[], day: string) {
   return holds.filter((hold) => hold.from_date <= day && day <= hold.to_date);
 }
 
+/**
+ * An open interval dose waits out any hold on or after its day, then is due at its
+ * slot time on the first day after, not at the day start.
+ */
+function holdOpenDose(
+  dose: ListDosesResult,
+  holds: ListHoldsResult[],
+  person: PersonDay,
+  now: string,
+) {
+  const later = tareDay(
+    now > dose.scheduled_at ? now : dose.scheduled_at,
+    person,
+  );
+  if (holdsOn(holds, later).length)
+    return { held: true, at: dose.scheduled_at };
+  const from = tareDay(dose.scheduled_at, person);
+  const ended = holds
+    .filter(
+      (hold) =>
+        hold.from_date <= hold.to_date &&
+        hold.from_date <= later &&
+        hold.to_date >= from,
+    )
+    .map((hold) => hold.to_date)
+    .sort()
+    .at(-1);
+  if (!ended) return { held: false, at: dose.scheduled_at };
+  const resumed = slotInstant(
+    slotOnDay(shiftDay(ended, 1), dose.slot_time, person.day_start_hour),
+    person.timezone,
+  );
+  return {
+    held: false,
+    at: resumed > dose.scheduled_at ? resumed : dose.scheduled_at,
+  };
+}
+
 export function readDose(
   dose: ListDosesResult,
   medication: ListMedicationsResult,
-  holds: ListHoldsResult[],
+  { holds, intervals }: { holds: ListHoldsResult[]; intervals: Set<number> },
   person: PersonDay,
   now: string,
 ) {
@@ -81,17 +121,24 @@ export function readDose(
     ...publicDose
   } = dose;
   let status = state.parse(dose.status);
+  let { scheduled_at } = dose;
   if (status === "scheduled") {
-    if (holdsOn(holds, tareDay(dose.scheduled_at, person)).length)
-      status = "held";
+    const open = intervals.has(dose.revision_id)
+      ? holdOpenDose(dose, holds, person, now)
+      : {
+          held: holdsOn(holds, tareDay(scheduled_at, person)).length > 0,
+          at: scheduled_at,
+        };
+    scheduled_at = open.at;
+    if (open.held) status = "held";
     else if (
-      Date.parse(dose.scheduled_at) + medication.late_after_minutes * 60_000 <=
+      Date.parse(scheduled_at) + medication.late_after_minutes * 60_000 <=
       Date.parse(now)
     )
       status = "late";
-    else if (dose.scheduled_at <= now) status = "due";
+    else if (scheduled_at <= now) status = "due";
   }
-  return { ...publicDose, status };
+  return { ...publicDose, scheduled_at, status };
 }
 
 function upcomingPlan(
@@ -142,18 +189,24 @@ export function readMedication(
   now: string,
   rows?: ReturnType<typeof medicationRows>,
 ) {
-  const { id, name, active, late_after_minutes, water_ml } = medication;
+  const { id, name, active, late_after_minutes, water_ml, next_day_food_id } =
+    medication;
+  const revisions = listRevisions(database, { medication_id: id });
+  const every_days = latestRevision(revisions)?.interval_days ?? null;
   const base = {
     id,
     name,
     active: Boolean(active),
     late_after_minutes,
     water_ml,
+    next_day_food_id,
+    every_days,
   };
   if (!active) return { ...base, status: null };
-  const { holds, doses } = rows ?? medicationRows(database, id);
+  const stored = rows ?? medicationRows(database, id);
+  const { holds, doses } = stored;
   const views = doses.map((dose) =>
-    readDose(dose, medication, holds, person, now),
+    readDose(dose, medication, stored, person, now),
   );
   const cutoff = new Date(Date.parse(now) - calendarDayMs).toISOString();
   const due = views.findLast(
@@ -161,7 +214,13 @@ export function readMedication(
       (dose.status === "due" || dose.status === "late") &&
       dose.scheduled_at >= cutoff,
   );
-  const upcoming = due ?? views.find((dose) => dose.status === "scheduled");
+  // An interval has one open dose, shown however old it is and hidden while held.
+  const upcoming =
+    every_days === null
+      ? (due ?? views.find((dose) => dose.status === "scheduled"))
+      : views.find(
+          (dose) => !["taken", "skipped", "held"].includes(dose.status),
+        );
   const next = upcoming
     ? {
         id: upcoming.id,
@@ -169,13 +228,9 @@ export function readMedication(
         scheduled_at: upcoming.scheduled_at,
         status: upcoming.status,
       }
-    : upcomingPlan(
-        listRevisions(database, { medication_id: id }),
-        doses,
-        holds,
-        person,
-        now,
-      );
+    : every_days === null
+      ? upcomingPlan(revisions, doses, holds, person, now)
+      : null;
   return {
     ...base,
     status: {
@@ -190,6 +245,11 @@ export function medicationRows(database: Database, medicationId: number) {
   return {
     holds: listHolds(database, { medication_id: medicationId }),
     doses: listDoses(database, { medication_id: medicationId }),
+    intervals: new Set(
+      listRevisions(database, { medication_id: medicationId })
+        .filter((revision) => revision.interval_days !== null)
+        .map((revision) => revision.id),
+    ),
   };
 }
 
@@ -210,9 +270,9 @@ export function readDayDoses(
   now: string,
 ) {
   return listMedications(database).flatMap((medication) => {
-    const { holds, doses } = medicationRows(database, medication.id);
-    return dosesOnDay(doses, person, day).map((dose) =>
-      readDose(dose, medication, holds, person, now),
+    const rows = medicationRows(database, medication.id);
+    return dosesOnDay(rows.doses, person, day).map((dose) =>
+      readDose(dose, medication, rows, person, now),
     );
   });
 }
