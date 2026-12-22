@@ -40,6 +40,7 @@
 - [x] 5.3a Order questions on the Questions screen: render and answer `confirm_order`, `order_over_limit` and `order_uncertain` against a pinned payload contract, with one shared JSON fixture per kind; spending controls are withheld when the cart cannot be shown, and a superseded answer shows one short notice. Split from 5.3 by the approach gate; merges before 5.3b. Builds on the Questions screen and 5.1's lunch notice. (depends on: 5.1, 5.2c) (complexity: judgment) (gate: none) Done: #354, merged 4da6b5c. The Questions screen renders and answers the three order kinds against shared fixtures in `packages/engine/test/fixtures/order-questions/`; a superseded answer removes its card with one notice only for order and lunch kinds.
 - [x] 5.3b `confirm_order` and `order_over_limit` in the engine: one `askAboutOrder` helper raising from 5.2's typed reasons at `report_order_cart`, `claim_order` and a checkout `cart_changed`; Yes rechecks the cart against the out-of-pocket rule, Approve once records the amount its question showed as the cart's allowance (or raises a new question when the current amount is higher), No and Skip cancel, and a changed cart needs a new answer; a contract test against 5.3a's fixtures; two-user test. Split from 5.3 by the approach gate. Builds on the questions kinds registry, 2.3's person-only answer guard and 5.2a to 5.2c. (depends on: 2.3, 5.2c, 5.3a) (complexity: judgment) (gate: none) Done: #353, merged b0e62fc. `askAboutOrder` raises `confirm_order` and `order_over_limit` inside the cart, claim and result writes; Yes and Approve once re-ask with the current amount when it no longer fits, and the engine contract test reads the 5.3a fixtures.
 - [x] 5.3c `order_uncertain`: raised from a `placed` result over the allowance and from the window-close job; Placed (with a total), Not placed and Abandoned resolve the `uncertain` intent through `resolveUncertain`, whose input becomes a strict union so `placed` needs a total; two-user test. Split from 5.3 by the approach gate. Builds on 5.3b's helper and 5.2c's resolve. (depends on: 5.3b) (complexity: judgment) (gate: none) Done: #356, merged ef317d4. A placed result over the allowance and the window-close job raise `order_uncertain`; Placed (with a total), Not placed and Abandoned resolve the intent, and `resolveUncertain` takes a strict union so `placed` needs a total. No intent was uncertain live at merge.
+- [ ] 5.4 Tip ranges: the delivery tip is a dollar amount per distance range, edited in Settings, in place of a percent; a cart report may carry the delivery distance, and order questions show it beside the tip. (depends on: 3.1, 5.3b) (complexity: judgment) (gate: none)
 
 ## 6. Agent and app surfaces
 
@@ -56,6 +57,7 @@
 - [ ] 7.2a Private ordering driver, carts only: build lunch carts from the owner's regulars and report them through the driver contract inside the configured limits, with the journal, lock, scheduler, credentials, dry-run and a no-purchase smoke; checkout stays off. Split from 7.2 by its approach gate; a PR in the owner's separate private tooling repository, not this one. Builds on the owner's existing private delivery-ordering tool. (depends on: 5.2c, 5.2d, 5.3c, 7.2p) (complexity: judgment) (gate: none)
 - [ ] 7.2b Private ordering driver, checkout: claim a confirmed lunch, submit it at most once, poll and reconcile its status, and report the result, including the changed-cart path; an unknown outcome is left to the uncertain question. Split from 7.2 by its approach gate; a PR in the owner's separate private tooling repository, not this one. (depends on: 7.2a) (complexity: judgment) (gate: none)
 - [ ] 7.2c Private ordering driver, groceries: build grocery carts from the shopping list and report them, then claim, submit and report the result for grocery intents through 7.2b's checkout path, inside the configured limits and the operator's spending ruling. Split from 7.2 by its approach gate; a PR in the owner's separate private tooling repository, not this one. (depends on: 7.2a, 7.2b) (complexity: judgment) (gate: none)
+- [ ] 7.2d Private ordering driver, tip ranges: take the tip from the due order's ranges by delivery distance and report that distance with the cart; a PR in the owner's separate private tooling repository, not this one. Deploys together with 5.4. (depends on: 5.4, 7.2a) (complexity: judgment) (gate: none)
 
 ## 8. Follow-ups from review
 
@@ -105,6 +107,7 @@
     { "task": "5.3a", "ticket": "MHA-492", "noPr": null, "dependsOn": ["5.1", "5.2c"], "complexity": "judgment", "gate": "none" },
     { "task": "5.3b", "ticket": "MHA-465", "noPr": null, "dependsOn": ["2.3", "5.2c", "5.3a"], "complexity": "judgment", "gate": "none" },
     { "task": "5.3c", "ticket": "MHA-493", "noPr": null, "dependsOn": ["5.3b"], "complexity": "judgment", "gate": "none" },
+    { "task": "5.4", "ticket": "MHA-518", "noPr": null, "dependsOn": ["3.1", "5.3b"], "complexity": "judgment", "gate": "none" },
     { "task": "6.1", "ticket": "MHA-464", "noPr": null, "dependsOn": ["1.1", "2.2b", "3.2a", "3.2b", "3.2c"], "complexity": "standard", "gate": "none" },
     { "task": "6.2", "ticket": "MHA-466", "noPr": null, "dependsOn": ["1.3", "2.2b", "3.2a", "3.2b", "3.2c", "3.3b", "4.1a"], "complexity": "standard", "gate": "none" },
     { "task": "6.3", "ticket": "MHA-467", "noPr": null, "dependsOn": ["6.2"], "complexity": "standard", "gate": "none" },
@@ -115,6 +118,7 @@
     { "task": "7.2a", "ticket": "MHA-495", "noPr": null, "dependsOn": ["5.2c", "5.2d", "5.3c", "7.2p"], "complexity": "judgment", "gate": "none" },
     { "task": "7.2b", "ticket": "MHA-496", "noPr": null, "dependsOn": ["7.2a"], "complexity": "judgment", "gate": "none" },
     { "task": "7.2c", "ticket": "MHA-497", "noPr": null, "dependsOn": ["7.2a", "7.2b"], "complexity": "judgment", "gate": "none" },
+    { "task": "7.2d", "ticket": "MHA-519", "noPr": null, "dependsOn": ["5.4", "7.2a"], "complexity": "judgment", "gate": "none" },
     { "task": "8.1", "ticket": "MHA-476", "noPr": null, "dependsOn": ["3.2b"], "complexity": "standard", "gate": "none" },
     { "task": "8.2", "ticket": "MHA-479", "noPr": null, "dependsOn": ["6.1"], "complexity": "standard", "gate": "none" },
     { "task": "8.3", "ticket": "MHA-481", "noPr": null, "dependsOn": ["4.1a"], "complexity": "standard", "gate": "none" },
