@@ -96,7 +96,7 @@ export function entryNutritionKind(
         ...(menu ? published : scaled),
         updated_at: clock.now().toISOString(),
       };
-      if (entry.servings === null || menu) {
+      if (entry.servings === null) {
         updated.provenance = resolveProvenance(
           { provenance: "label", source: answer.source },
           null,
