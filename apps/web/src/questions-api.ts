@@ -113,8 +113,15 @@ export function lunchHint(question: Question) {
   const parsed = lunchExtras.safeParse(question.answer_schema);
   if (!parsed.success) return null;
   const { window_start, window_end, estimate_cents, payer } = parsed.data;
-  return `${window_start} to ${window_end}, about ${formatCents(estimate_cents)}, ${payer}`;
+  return windowHint(window_start, window_end, estimate_cents, payer);
 }
+
+export const windowHint = (
+  start: string,
+  end: string,
+  estimateCents: number,
+  payer: string,
+) => `${start} to ${end}, about ${formatCents(estimateCents)}, ${payer}`;
 
 /** Whole cents as dollars text such as "12.50", built from integers so nothing rounds. */
 export const dollarsText = (amount: number) =>
