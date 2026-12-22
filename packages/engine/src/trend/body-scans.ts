@@ -49,6 +49,8 @@ const nullableFields = {
     .refine((note) => !note.includes("\0") && !/[\uD800-\uDFFF]/u.test(note))
     .nullable(),
 };
+/** The accepted range of every scan field. */
+export const scanFields = { ...requiredFields, ...nullableFields };
 const optionalFields = Object.keys(nullableFields) as OptionalField[];
 const scanInput = zod
   .strictObject({

@@ -10,6 +10,7 @@ import {
 import { photoLabel } from "./estimate-schema.ts";
 
 export type ImageType = "image/jpeg" | "image/png" | "image/webp";
+export type MediaType = ImageType | "application/pdf";
 type VisionFailure = {
   status: "vision_failed" | "vision_rate_limited" | "vision_invalid_response";
 };
@@ -108,7 +109,7 @@ type RequestFormat = Pick<
 
 function anthropic(
   config: VisionConfig,
-  mediaType: ImageType,
+  mediaType: MediaType,
   data: string,
   call: RequestFormat,
 ) {
@@ -123,7 +124,7 @@ function anthropic(
           role: "user",
           content: [
             {
-              type: "image",
+              type: mediaType === "application/pdf" ? "document" : "image",
               source: { type: "base64", media_type: mediaType, data },
             },
             { type: "text", text: call.prompt },
@@ -142,7 +143,7 @@ function anthropic(
 
 function gemini(
   config: VisionConfig,
-  mediaType: ImageType,
+  mediaType: MediaType,
   data: string,
   call: RequestFormat,
 ) {
@@ -185,7 +186,7 @@ export function createVisionTransport(
   const adapter = config.provider === "anthropic" ? anthropic : gemini;
   return async <Result extends { status: string }>(
     image: Buffer,
-    mediaType: ImageType,
+    mediaType: MediaType,
     requestSignal: AbortSignal,
     call: VisionCall<Result>,
   ): Promise<Result | VisionFailure | Incomplete> => {
