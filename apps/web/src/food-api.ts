@@ -311,6 +311,7 @@ export async function enqueueFood(
   food: FoodChoice,
   servings: string,
   checked?: boolean,
+  key?: string,
 ) {
   const value = Number(servings);
   if (!servings.trim() || !Number.isFinite(value) || value <= 0)
@@ -325,6 +326,7 @@ export async function enqueueFood(
       ...(eating_out === undefined ? {} : { eating_out }),
     },
     person,
+    key,
   );
 }
 

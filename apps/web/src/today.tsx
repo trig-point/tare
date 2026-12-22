@@ -115,10 +115,9 @@ export function Today({
       {today.data && (
         <FoodSuggestions
           suggestions={today.data.food_suggestions}
-          day={today.data.day}
           person={person}
           replay={replay}
-          pending={pending}
+          records={records}
         />
       )}
       {today.data && (

@@ -1,21 +1,16 @@
 import {
+  hashKey,
   type QueryClient,
-  useMutation,
-  useMutationState,
   useQueryClient,
 } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import type { Session } from "./api.ts";
 import { enqueueFood } from "./food-api.ts";
 import type { OutboxReplay } from "./outbox-replay.ts";
 import type { QueueEntry } from "./outbox-store.ts";
 import { Button } from "./shared/ui/index.ts";
 import { press } from "./slots.tsx";
-import {
-  displayNumber,
-  refreshToday,
-  type TodayData,
-  todayKey,
-} from "./today-api.ts";
+import { displayNumber, type TodayData, todayKey } from "./today-api.ts";
 
 type Suggestion = TodayData["food_suggestions"][number];
 
@@ -25,49 +20,110 @@ export function FoodSuggestions({
   ...rest
 }: {
   suggestions: Suggestion[];
-  day: string;
   person: Session["user"];
   replay: OutboxReplay;
-  pending: QueueEntry[];
+  records: QueueEntry[];
 }) {
   return suggestions.map((food) => (
-    <SuggestionRow key={food.food_id} food={food} {...rest} />
+    <SuggestionRow key={food.client_id} food={food} {...rest} />
   ));
 }
 
-/** Resolves once the queued entry is sent; throws if the server rejects it. */
-function sent(replay: OutboxReplay, person: number, clientId: string) {
-  return new Promise<void>((resolve, reject) => {
-    const unsubscribe = replay.subscribe((snapshot) => {
-      if (
-        snapshot.type !== "ready" ||
-        snapshot.session.session?.user.id !== person
-      )
-        return;
-      const entry = snapshot.records.find(
-        (record) => record.client_id === clientId,
-      );
-      if (entry?.state === "pending") return;
-      unsubscribe();
-      if (entry) reject(new Error("Rejected"));
-      else resolve();
-    });
-  });
+/** Whether the queue lets the row show, and whether its last tap was refused. */
+function suggestionRow(food: Suggestion, records: QueueEntry[]) {
+  const intakes = records.filter((entry) => entry.kind === "intake");
+  const hidden = intakes.some(
+    (entry) =>
+      entry.state === "pending" &&
+      (entry.client_id === food.client_id ||
+        entry.body.food_id === food.food_id ||
+        (food.source_food_id !== null &&
+          entry.body.source_food_id === food.source_food_id)),
+  );
+  const refused = intakes.some(
+    (entry) =>
+      entry.state === "rejected" &&
+      entry.client_id === food.client_id &&
+      entry.error_code !== "already_saved",
+  );
+  return { hidden, refused };
 }
 
-/** One tap's log, pending until sent. Its key ties it to the day and outlives the row. */
-export function suggestionLog(
+/** Calls `done` when a read of `queryKey` that starts from now on succeeds. */
+function afterNewRead(
+  client: QueryClient,
+  queryKey: readonly unknown[],
+  done: () => void,
+) {
+  const hash = hashKey(queryKey);
+  let started = false;
+  const stop = client.getQueryCache().subscribe((event) => {
+    if (event.type !== "updated" || event.query.queryHash !== hash) return;
+    if (event.action.type === "fetch") started = true;
+    else if (started && event.action.type === "success") {
+      stop();
+      done();
+    }
+  });
+  void client.invalidateQueries({ queryKey, exact: true });
+  return stop;
+}
+
+/** Calls `end` once a queued tap is refused, or is sent and Today is read again. */
+export function watchTap(
   client: QueryClient,
   replay: OutboxReplay,
-  person: Session["user"],
-  day: string,
-  food: Suggestion,
+  person: number,
+  key: string,
+  end: () => void,
 ) {
-  return {
-    mutationKey: ["food-suggestion", person.id, day, food.food_id],
-    networkMode: "always" as const,
-    mutationFn: async () => {
-      const { client_id } = await enqueueFood(
+  let stopRead = () => {};
+  const stopQueue = replay.subscribe((snapshot) => {
+    if (
+      snapshot.type !== "ready" ||
+      snapshot.session.session?.user.id !== person
+    )
+      return;
+    const entry = snapshot.records.find((record) => record.client_id === key);
+    if (entry?.state === "pending") return;
+    stopQueue();
+    if (entry) end();
+    // An earlier read may predate the entry and still suggest the food.
+    else stopRead = afterNewRead(client, todayKey(person), end);
+  });
+  return () => {
+    stopQueue();
+    stopRead();
+  };
+}
+
+function SuggestionRow({
+  food,
+  person,
+  replay,
+  records,
+}: {
+  food: Suggestion;
+  person: Session["user"];
+  replay: OutboxReplay;
+  records: QueueEntry[];
+}) {
+  const client = useQueryClient();
+  const [tap, setTap] = useState<"idle" | "saving" | "queued" | "failed">(
+    "idle",
+  );
+  useEffect(() => {
+    if (tap !== "queued") return;
+    return watchTap(client, replay, person.id, food.client_id, () =>
+      setTap("idle"),
+    );
+  }, [tap, client, replay, person.id, food.client_id]);
+  const { hidden, refused } = suggestionRow(food, records);
+  if (hidden || tap === "saving" || tap === "queued") return null;
+  const log = async () => {
+    setTap("saving");
+    try {
+      await enqueueFood(
         replay,
         person,
         {
@@ -79,48 +135,14 @@ export function suggestionLog(
           protein_g: food.protein_g,
         },
         "1",
+        undefined,
+        food.client_id,
       );
-      await sent(replay, person.id, client_id);
-      // Only a read started after the send may bring the suggestion back.
-      const queryKey = todayKey(person.id);
-      await client.cancelQueries({ queryKey });
-      client.setQueryData<TodayData>(queryKey, (today) =>
-        today?.day === day
-          ? {
-              ...today,
-              food_suggestions: today.food_suggestions.filter(
-                (other) => other.food_id !== food.food_id,
-              ),
-            }
-          : today,
-      );
-      void refreshToday(client, person.id);
-    },
+      setTap("queued");
+    } catch {
+      setTap("failed");
+    }
   };
-}
-
-function SuggestionRow({
-  food,
-  day,
-  person,
-  replay,
-  pending,
-}: {
-  food: Suggestion;
-  day: string;
-  person: Session["user"];
-  replay: OutboxReplay;
-  pending: QueueEntry[];
-}) {
-  const options = suggestionLog(useQueryClient(), replay, person, day, food);
-  const log = useMutation(options);
-  const latest = useMutationState({
-    filters: { mutationKey: options.mutationKey },
-    select: (mutation) => mutation.state.status,
-  }).at(-1);
-  // The queued record still hides the row after a reload drops the mutation.
-  const queued = pending.some((entry) => entry.body.food_id === food.food_id);
-  if (queued || latest === "pending") return null;
   return (
     <section
       aria-label="Low-appetite day"
@@ -137,11 +159,11 @@ function SuggestionRow({
             ? "Calories unknown"
             : `${displayNumber(food.kcal)} kcal`}
         </p>
-        {latest === "error" && <p role="alert">Not saved</p>}
+        {(refused || tap === "failed") && <p role="alert">Not saved</p>}
       </div>
       <Button
         className={`max-w-full whitespace-normal [overflow-wrap:anywhere] ${press}`}
-        onClick={() => log.mutate()}
+        onClick={() => void log()}
       >
         Log {food.name}
       </Button>

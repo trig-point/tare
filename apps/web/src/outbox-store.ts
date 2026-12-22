@@ -130,10 +130,19 @@ export class OutboxStore {
     return requireCache(await this.#database.get("session", "current"));
   }
 
-  async enqueue(kind: EntryKind, fields: EntryBody, person: Session["user"]) {
+  /** `key` names an intake that repeats must share; a refused one is replaced. */
+  async enqueue(
+    kind: EntryKind,
+    fields: EntryBody,
+    person: Session["user"],
+    key?: string,
+  ) {
     if (Object.hasOwn(fields, "client_id"))
       throw new Error("Client id is assigned by the queue");
-    const client_id = clientId(this.#options.crypto ?? globalThis.crypto);
+    if (key !== undefined && kind !== "intake")
+      throw new Error("Only an intake entry takes a key");
+    const client_id =
+      key ?? clientId(this.#options.crypto ?? globalThis.crypto);
     const body = bodySchema.parse({ ...fields, client_id });
     const timeField = kind === "intake" ? "eaten_at" : "measured_at";
     if (body[timeField] === undefined)
@@ -147,9 +156,20 @@ export class OutboxStore {
       state: "pending",
       revision: 0,
     };
-    const seq = await this.#write(["entries"], (transaction) =>
-      transaction.objectStore("entries").add(record),
-    );
+    const held = await this.#write(["entries"], async (transaction) => {
+      const store = transaction.objectStore("entries");
+      const match =
+        key === undefined
+          ? null
+          : await store.index("client_id").openCursor(key);
+      if (match?.value.state === "pending")
+        return { ...match.value, seq: match.primaryKey };
+      await match?.delete();
+      return await store.add(record);
+    });
+    // A number is the new record's place in the queue; a record was there already.
+    if (typeof held !== "number") return held;
+    const seq = held;
     this.#events.dispatchEvent(new Event("change"));
     this.#requestPersistence();
     return { ...record, seq };

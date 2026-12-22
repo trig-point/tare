@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
+import { suggestedFoodKey } from "../src/medications/next-day-food.ts";
 import { mcpSession } from "./auth-support.ts";
 import { test } from "./support/hang-ceiling.ts";
 import { orderMeal } from "./support/order-meals.ts";
@@ -97,6 +98,24 @@ test("food logs record stock over HTTP and MCP, and edits and deletes report it"
     servings: 1,
   });
   assert.deepEqual(other.body.stock, reasonOnly("not_owner"));
+  assert.equal(count(), 1);
+});
+
+test("a suggested food logged again makes no second pantry request", async (context) => {
+  const harness = await setup(context);
+  const { admin, send, count } = harness;
+  const food = harness.addFood(admin.user.id);
+  harness.bindAll();
+  const log = {
+    client_id: suggestedFoodKey("2026-01-02", food),
+    food_id: food,
+    servings: 1,
+  };
+  const logged = await send(admin, "/api/intake", log);
+  await send(admin, `/api/intake/${logged.body.entry.id}`, {}, "DELETE");
+  const again = await send(admin, "/api/intake", log);
+  assert.equal(again.status, 201);
+  assert.equal(again.body.stock.request_id, logged.body.stock.request_id);
   assert.equal(count(), 1);
 });
 

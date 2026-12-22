@@ -37,6 +37,7 @@ async function setup(context: TestContext) {
   const { medication } = await call("/api/medications/save", medicine);
   const dose = medication.status.next_dose.public_key;
   return {
+    admin,
     database,
     call,
     food,
@@ -164,4 +165,46 @@ test("an entry naming the food's source removes the suggestion", async (context)
   });
   assert.equal(logged.entry.food_id, null);
   assert.deepEqual(await suggested(), []);
+});
+
+test("the suggestion's key logs its food once, on any day it sits", async (context) => {
+  const { admin, call, id, answer, step, food, database } =
+    await setup(context);
+  await call("/api/medications/save", { id, days: ["thu", "fri"] });
+  await answer();
+  step("2026-01-02T12:00:00Z");
+  const [first] = (await call("/api/today")).food_suggestions;
+  assert.equal(first.client_id, `suggested-food:2026-01-02:${food}`);
+  assert.equal(first.source_food_id, null);
+  const log = { client_id: first.client_id, food_id: food, servings: 1 };
+  const sent = await call("/api/intake", log);
+  assert.equal(sent.created, true);
+  assert.equal((await call("/api/intake", log)).created, false);
+  const path = `/api/intake/${sent.entry.id}`;
+  const change = async (method: string, body?: object) => {
+    const response = await admin.request(path, {
+      method,
+      body: body && JSON.stringify(body),
+    });
+    assert.equal(response.status, 200);
+  };
+  await change("PATCH", { eaten_at: "2026-01-01T12:00:00Z" });
+  assert.deepEqual((await call("/api/today")).food_suggestions, []);
+  await change("DELETE");
+  assert.deepEqual((await call("/api/today")).food_suggestions, [first]);
+  assert.equal((await call("/api/intake", log)).created, true);
+
+  const { medications } = await call("/api/medications");
+  await call("/api/medications/doses/log", {
+    dose: medications[0].status.next_dose.public_key,
+  });
+  step("2026-01-03T12:00:00Z");
+  const [next] = (await call("/api/today")).food_suggestions;
+  assert.equal(next.client_id, `suggested-food:2026-01-03:${food}`);
+  const again = { ...log, client_id: next.client_id };
+  assert.equal((await call("/api/intake", again)).created, true);
+  assert.equal(
+    database.prepare("SELECT count(*) FROM intake_entries").pluck().get(),
+    3,
+  );
 });
