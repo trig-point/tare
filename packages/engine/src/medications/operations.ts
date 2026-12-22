@@ -237,7 +237,15 @@ export const medicationOperations = [
                 throw new OperationError(400, "invalid_request");
               if (!medication.active || dose.status !== "scheduled")
                 throw conflict();
-              const base = now > dose.scheduled_at ? now : dose.scheduled_at;
+              // A hold can show the dose later than it is stored.
+              const shown = readDose(
+                dose,
+                medication,
+                medicationRows(database, medication.id),
+                person,
+                now,
+              ).scheduled_at;
+              const base = now > shown ? now : shown;
               const target =
                 until === undefined
                   ? new Date(

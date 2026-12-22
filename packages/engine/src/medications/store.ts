@@ -103,25 +103,30 @@ function answeredAt(dose: ListDosesResult) {
   return dose.skip_reason === "user" ? dose.resolved_at : null;
 }
 
-/** Where the current run of interval revisions began; a timezone or N edit continues it. */
+/** Where the current run of interval revisions began, and its last time or N change. */
 function intervalStart(revisions: Revision[], current: Revision) {
   let run = current;
+  let edited: string | undefined;
   for (;;) {
     const prior = revisions.find(
       (revision) =>
         revision.effective_to === run.effective_from &&
         revision.effective_from < run.effective_from,
     );
-    if (prior && prior.interval_days === null)
-      return { at: run.effective_from, reactivated: false };
-    if (!prior) break;
+    if (!prior || prior.interval_days === null) {
+      edited ??= run.effective_from;
+      if (!prior) break;
+      return { at: run.effective_from, edited, reactivated: false };
+    }
+    if (prior.times !== run.times || prior.interval_days !== run.interval_days)
+      edited ??= run.effective_from;
     run = prior;
   }
   // A gap behind the run means the medication was inactive before it.
   const reactivated = revisions.some(
     (revision) => revision.effective_from < run.effective_from,
   );
-  return { at: run.effective_from, reactivated };
+  return { at: run.effective_from, edited, reactivated };
 }
 
 function intervalSlot(
@@ -145,7 +150,8 @@ function intervalSlot(
     })
     .sort((left, right) => right.at.localeCompare(left.at));
 
-  let slot = nextOccurrence(time, start.at, zone);
+  // With no dose to count from, an edit must not put the slot in the past.
+  let slot = nextOccurrence(time, start.edited, zone);
   if (anchor) {
     let from = day(anchor.at);
     if (anchor.dose.status === "skipped" && day(anchor.dose.slot_at) > from)

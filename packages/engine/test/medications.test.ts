@@ -769,6 +769,29 @@ test("a hold hides an interval dose until its slot time after the hold", async (
   assert.equal((await lane.next()).scheduled_at, "2026-01-13T09:00:00.000Z");
 });
 
+test("a snooze after a hold starts from the shown time", async (context) => {
+  const lane = await weekly(context);
+  await lane.action("log", lane.open().id);
+  await lane.call("/api/medications/holds/save", {
+    medication_id: lane.id,
+    from_date: "2026-01-08",
+    to_date: "2026-01-09",
+  });
+  lane.step("2026-01-10T06:00:00Z");
+  await lane.action("snooze", lane.open().id, { minutes: 60 });
+  assert.equal((await lane.next()).scheduled_at, "2026-01-10T10:00:00.000Z");
+});
+
+test("a time or interval change before any dose counts from now", async (context) => {
+  const lane = await weekly(context, 7, "21:00");
+  lane.step("2026-01-03T10:30:00Z");
+  await lane.edit({ times: ["09:00"] });
+  assert.equal(lane.open().scheduled_at, "2026-01-04T09:00:00.000Z");
+  lane.step("2026-01-06T10:30:00Z");
+  await lane.edit({ every_days: 3 });
+  assert.equal(lane.open().scheduled_at, "2026-01-07T09:00:00.000Z");
+});
+
 test("a timezone edit keeps an overdue interval dose's date and time", async (context) => {
   const lane = await weekly(context);
   lane.step("2026-01-03T12:00:00Z");
@@ -821,7 +844,17 @@ test("the hourly job inserts a missing interval dose once and never moves it", a
   lane.database.prepare("DELETE FROM medication_doses").run();
   assert.equal(lane.generate(), 1);
   const open = lane.open();
-  lane.step("2026-02-01T12:00:00Z");
+  lane.step("2026-01-20T12:00:00Z");
   assert.equal(lane.generate(), 0);
   assert.deepEqual(lane.open(), open);
+  const taken_at = "2026-01-20T05:00:00Z";
+  const logged = await lane.action("log", open.id, { taken_at });
+  assert.equal(logged.status, 200);
+  const planned = lane.open();
+  // A later day start puts that dose on the day before, so a replan would move.
+  const settings = { timezone: "UTC", day_start_hour: 6 };
+  const changed = await lane.call("/api/me", settings, "PATCH");
+  assert.equal(changed.status, 200);
+  assert.equal(lane.generate(), 0);
+  assert.deepEqual(lane.open(), planned);
 });
