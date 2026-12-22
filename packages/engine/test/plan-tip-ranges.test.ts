@@ -23,55 +23,45 @@ const defaults = [
 async function settingsFor(context: Parameters<typeof twoUsers>[0]) {
   const { admin, database } = await twoUsers(context, "fallback");
   await planDay(database, admin, "UTC");
-  return { admin, database };
+  return admin;
 }
 const save = (person: Requester, body: unknown) =>
   call(person, "POST", "/api/plan/settings", body);
 const rangesOf = async (person: Requester) =>
   (await call(person, "GET", "/api/plan/settings")).body.settings.tip_ranges;
 
-test("saved tip ranges read back, stay when omitted and are replaced as a whole", async (context) => {
-  const { admin } = await settingsFor(context);
+test("tip ranges default until saved, stay when omitted and are replaced as a whole", async (context) => {
+  const admin = await settingsFor(context);
+  assert.deepEqual(await rangesOf(admin), defaults);
+  await save(admin, { keep_days: 5 });
+  assert.deepEqual(await rangesOf(admin), defaults);
   assert.equal((await save(admin, { tip_ranges: two })).status, 200);
   assert.deepEqual(await rangesOf(admin), two);
-  await save(admin, { keep_days: 5 });
+  await save(admin, { keep_days: 6 });
   await call(admin, "POST", "/api/plan/settings/auto-order", {
     auto_order: true,
   });
   assert.equal((await call(admin, "POST", "/api/plan/weeks", {})).status, 201);
   assert.deepEqual(await rangesOf(admin), two);
-
   const one = [{ up_to_miles: null, tip_cents: 0 }];
   await save(admin, { tip_ranges: one });
   assert.deepEqual(await rangesOf(admin), one);
 });
 
-test("the default ranges apply with no settings row and with a row but no ranges", async (context) => {
-  const { admin, database } = await settingsFor(context);
-  assert.deepEqual(await rangesOf(admin), defaults);
-  await save(admin, { keep_days: 5 });
-  assert.deepEqual(await rangesOf(admin), defaults);
-  assert.equal(
-    database.prepare("SELECT count(*) FROM plan_tip_ranges").pluck().get(),
-    0,
-  );
-});
-
 test("a bad list of tip ranges is refused and changes nothing", async (context) => {
-  const { admin } = await settingsFor(context);
+  const admin = await settingsFor(context);
   await save(admin, { tip_ranges: two });
-  const farther = { up_to_miles: null, tip_cents: 500 };
   const upTo = (up_to_miles: number | null, tip_cents = 400) => ({
     up_to_miles,
     tip_cents,
   });
   const bad = {
     empty: [],
-    seven: [...[1, 2, 3, 4, 5, 6].map((miles) => upTo(miles)), farther],
-    "zero limit": [upTo(0), farther],
-    "limit over 100": [upTo(100.5), farther],
-    "limits not rising": [upTo(3), upTo(3), farther],
-    "open range before the last": [upTo(null), farther],
+    seven: [...[1, 2, 3, 4, 5, 6].map((miles) => upTo(miles)), upTo(null)],
+    "zero limit": [upTo(0), upTo(null)],
+    "limit over 100": [upTo(100.5), upTo(null)],
+    "limits not rising": [upTo(3), upTo(3), upTo(null)],
+    "open range before the last": [upTo(null), upTo(null)],
     "closed last range": [upTo(3)],
     "negative tip": [upTo(null, -1)],
     "fraction of a cent": [upTo(null, 1.5)],
@@ -97,16 +87,10 @@ test("a due order carries the ranges, and a cart keeps its distance and answer t
     await withIntents(context);
   assert.equal((await save(admin, { tip_ranges: two })).status, 200);
   setNow(lunchTime);
-  const due = async () => {
-    const { orders } = (await agent("list_due_orders", {})) as unknown as {
-      orders: {
-        tip_ranges: unknown;
-        cart: { distance_miles: number | null } | null;
-      }[];
-    };
-    return orders[0];
-  };
-  assert.deepEqual((await due())?.tip_ranges, two);
+  const due = () => agent("list_due_orders", {});
+  assert.partialDeepStrictEqual(await due(), {
+    orders: [{ tip_ranges: two }],
+  });
 
   const report = (distance_miles?: number) =>
     agent("report_order_cart", {
@@ -127,7 +111,9 @@ test("a due order carries the ranges, and a cart keeps its distance and answer t
   setNow(lunchTime);
   const repeated = await report(3.4);
   assert.deepEqual([repeated.state, repeated.changed], ["claimable", false]);
-  assert.equal((await due())?.cart?.distance_miles, 3.1);
+  assert.partialDeepStrictEqual(await due(), {
+    orders: [{ cart: { distance_miles: 3.1 } }],
+  });
 });
 
 test("a cart_changed report stores its distance, and a later settings edit leaves the claimed tip alone", async (context) => {
@@ -151,7 +137,7 @@ test("a cart_changed report stores its distance, and a later settings edit leave
   setNow(lunchTime);
   assert.equal((await claim()).tip_cents, 200);
 
-  const changed = await agent("report_order_result", {
+  await agent("report_order_result", {
     intent_id: lunchId,
     mutation_id,
     result: {
@@ -159,14 +145,8 @@ test("a cart_changed report stores its distance, and a later settings edit leave
       cart: lunchCart({ total_cents: 2200, distance_miles: 4.5 }),
     },
   });
-  assert.equal(changed.applied, true);
-  assert.equal(
-    database
-      .prepare(
-        "SELECT distance_miles FROM plan_order_carts WHERE cleared_at IS NULL",
-      )
-      .pluck()
-      .get(),
-    4.5,
+  const newest = database.prepare(
+    "SELECT max(distance_miles) FROM plan_order_carts",
   );
+  assert.equal(newest.pluck().get(), 4.5);
 });

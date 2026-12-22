@@ -717,21 +717,14 @@ test("0079 keeps stored plan days and settings and enforces the payer link", (co
 test("0091 drops the tip percent and keeps settings, carts and claims", (context) => {
   const database = upgrade(context, 89);
   database.exec(`
-    INSERT INTO users (id, username, timezone, created_at)
-    VALUES (1, 'example-person', 'UTC', '2026-01-01T00:00:00.000Z');
+    INSERT INTO users (id, username, timezone, created_at) VALUES (1, 'example-person', 'UTC', '2026-01-01T00:00:00.000Z');
     INSERT INTO plan_settings (user_id, keep_days, tip_percent) VALUES (1, 6, 18);
-    INSERT INTO plan_weeks (id, user_id, start_day, created_at)
-    VALUES (1, 1, '2026-01-04', '2026-01-01T00:00:00.000Z');
-    INSERT INTO plan_week_days (user_id, week_id, day, free, budget_use)
-    VALUES (1, 1, '2026-01-05', 0, 'groceries');
-    INSERT INTO plan_payers (id, user_id, name, weekday_mask, delivery, groceries, lunch)
-    VALUES (1, 1, 'Work', 62, 'work', 1, 1);
-    INSERT INTO plan_order_intents (id, user_id, week_id, purpose, day, payer_id, start_minute, end_minute, estimate_cents, state, created_at)
-    VALUES (1, 1, 1, 'groceries', '2026-01-05', 1, 600, 660, 900, 'placing', '2026-01-01T00:00:00.000Z');
-    INSERT INTO plan_order_carts (id, user_id, intent_id, subtotal_cents, tip_cents, total_cents, created_at)
-    VALUES (1, 1, 1, 900, 100, 1000, '2026-01-01T00:00:00.000Z');
-    INSERT INTO plan_order_claims (id, user_id, intent_id, cart_id, mutation_id, payer_label, delivery_label, tip_percent, window_end, claimed_at)
-    VALUES (1, 1, 1, 1, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'Work', 'work', 18, '2026-01-05T11:00:00.000Z', '2026-01-05T10:00:00.000Z');
+    INSERT INTO plan_weeks (id, user_id, start_day, created_at) VALUES (1, 1, '2026-01-04', '2026-01-01T00:00:00.000Z');
+    INSERT INTO plan_week_days (user_id, week_id, day, free, budget_use) VALUES (1, 1, '2026-01-05', 0, 'groceries');
+    INSERT INTO plan_payers (id, user_id, name, weekday_mask, delivery, groceries, lunch) VALUES (1, 1, 'Work', 62, 'work', 1, 1);
+    INSERT INTO plan_order_intents (id, user_id, week_id, purpose, day, payer_id, start_minute, end_minute, estimate_cents, state, created_at) VALUES (1, 1, 1, 'groceries', '2026-01-05', 1, 600, 660, 900, 'placing', '2026-01-01T00:00:00.000Z');
+    INSERT INTO plan_order_carts (id, user_id, intent_id, subtotal_cents, tip_cents, total_cents, created_at) VALUES (1, 1, 1, 900, 100, 1000, '2026-01-01T00:00:00.000Z');
+    INSERT INTO plan_order_claims (id, user_id, intent_id, cart_id, mutation_id, payer_label, delivery_label, tip_percent, window_end, claimed_at) VALUES (1, 1, 1, 1, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'Work', 'work', 18, '2026-01-05T11:00:00.000Z', '2026-01-05T10:00:00.000Z');
   `);
   applyMigrations(database);
   const row = (table: string) =>

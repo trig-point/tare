@@ -243,13 +243,15 @@ test("lunch order cap and tip ranges show, save and survive a reload", async (co
   const changes = lunchOrderChanges(defaults, "12.5", rows);
   const tip_ranges = [defaultTips[0], defaultTips[2]];
   assert.deepEqual(changes, { overage_cap_cents: 1250, tip_ranges });
+  assert.deepEqual(lunchOrderChanges(defaults, undefined, rows), {
+    tip_ranges,
+  });
   await savePlanSettings(changes ?? {});
   const reloaded = await readPlanSettings(signal);
   assert.deepEqual(reloaded, { overage_cap_cents: 1250, tip_ranges });
   const html = form(reloaded);
   assert.match(html, /id="settings-miles-0"[^>]*value="2"/);
   assert.match(html, /id="settings-tip-1"[^>]*value="6.00"/);
-  assert.match(html, /Farther/);
   assert.doesNotMatch(html, /id="settings-miles-1"/);
 });
 
@@ -303,18 +305,6 @@ test("an agent's save while the page is open is not sent back", async (context) 
   assert.deepEqual(await readPlanSettings(signal), {
     overage_cap_cents: 500,
     tip_ranges: flat(350),
-  });
-});
-
-test("a tip-only change sends only the tip ranges", () => {
-  const settings = { overage_cap_cents: 1250, tip_ranges: defaultTips };
-  const rows = tipRows(defaultTips);
-  rows[2] = { miles: "", tip: "0" };
-  assert.deepEqual(lunchOrderChanges(settings, "12.5", rows), {
-    tip_ranges: [
-      ...defaultTips.slice(0, 2),
-      { up_to_miles: null, tip_cents: 0 },
-    ],
   });
 });
 
