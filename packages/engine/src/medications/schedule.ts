@@ -17,12 +17,18 @@ export const scheduleTimes = z
   .array(z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/))
   .min(1)
   .max(1440);
+const noDays = z.array(z.enum(weekdays)).length(0);
 export const horizonMs = 14 * calendarDayMs;
 
 export function readSchedule(revision: ListRevisionsResult) {
+  const days = JSON.parse(revision.days);
   return {
-    days: scheduleDays.parse(JSON.parse(revision.days)),
+    days:
+      revision.interval_days === null
+        ? scheduleDays.parse(days)
+        : noDays.parse(days),
     times: scheduleTimes.parse(JSON.parse(revision.times)),
+    interval_days: revision.interval_days,
   };
 }
 
@@ -64,6 +70,8 @@ export function expand(
       : until;
   if (end <= start) return [];
   const { days, times } = readSchedule(revision);
+  // An interval has no weekdays: its one open dose is planned from the last dose.
+  if (!days.length) return [];
   const first = shiftDay(
     wallTime(new Date(start), revision.timezone).toISOString().slice(0, 10),
     -1,
@@ -103,4 +111,26 @@ export function nextSlot(
         left.slot_at.localeCompare(right.slot_at) ||
         slotKey(left).localeCompare(slotKey(right)),
     )[0];
+}
+
+/** The wall time on a Tare day: a time before the day start is on the next date. */
+export function slotOnDay(day: string, time: string, dayStartHour: number) {
+  const early = Number(time.slice(0, 2)) < dayStartHour;
+  return { slot_date: early ? shiftDay(day, 1) : day, slot_time: time };
+}
+
+export function nextOccurrence(time: string, from: string, zone: string) {
+  let day = shiftDay(
+    wallTime(new Date(from), zone).toISOString().slice(0, 10),
+    -1,
+  );
+  while (slotInstant({ slot_date: day, slot_time: time }, zone) < from)
+    day = shiftDay(day, 1);
+  return { slot_date: day, slot_time: time };
+}
+
+export function nextMinute(slot: Parameters<typeof slotKey>[0]) {
+  const next = new Date(Date.parse(`${slotKey(slot)}:00.000Z`) + 60_000);
+  const [slot_date = "", time = ""] = next.toISOString().split("T");
+  return { slot_date, slot_time: time.slice(0, 5) };
 }

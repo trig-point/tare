@@ -577,3 +577,29 @@ test("a taken dose adds its water to its Tare day and undo removes it", async (c
   assert.deepEqual(await water("2025-12-31"), [["agent", 250]]);
   assert.deepEqual(await water("2026-01-01"), [["agent", 0]]);
 });
+
+test("an interval dose is next due N days after it is taken, even a day early", async (context) => {
+  const lane = await setup(context);
+  const { status, medication } = await lane.save({
+    name: "Example Weekly",
+    every_days: 7,
+    times: ["09:00"],
+  });
+  assert.equal(status, 200);
+  const [first] = lane.doses(medication.id);
+  assert.ok(first);
+  assert.equal(
+    (
+      await lane.action("log", first.id, {
+        taken_at: "2025-12-31T09:00:00Z",
+      })
+    ).status,
+    200,
+  );
+  const listed = await lane.call("/api/medications");
+  assert.equal(listed.medications[0].every_days, 7);
+  assert.equal(
+    listed.medications[0].status.next_dose.scheduled_at,
+    "2026-01-07T09:00:00.000Z",
+  );
+});

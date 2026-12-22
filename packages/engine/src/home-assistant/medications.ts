@@ -29,10 +29,10 @@ export function pressMedication(
   return writeTransaction(database, () => {
     for (const medication of listMedications(database)) {
       if (!medication.active) continue;
-      const { doses, holds } = medicationRows(database, medication.id);
-      const dose = doses.find((row) => row.public_key === doseKey);
+      const rows = medicationRows(database, medication.id);
+      const dose = rows.doses.find((row) => row.public_key === doseKey);
       if (!dose) continue;
-      const { status } = readDose(dose, medication, holds, person, now);
+      const { status } = readDose(dose, medication, rows, person, now);
       if (status === "due" || status === "late") {
         recordTakenDose(database, person, medication, dose, now, now);
         return "logged";
@@ -102,13 +102,13 @@ export function medicationProvider({
     for (const medication of listMedications(database)) {
       if (!medication.active) continue;
       const rows = medicationRows(database, medication.id);
-      const view = readMedication(
+      const { status: view, every_days } = readMedication(
         database,
         medication,
         person,
         now,
         rows,
-      ).status;
+      );
       if (!view) continue;
       const { next_dose: next, active_holds: holds, late_count } = view;
       const today = dosesOnDay(rows.doses, person, day);
@@ -132,7 +132,7 @@ export function medicationProvider({
           value_template: "{{ value_json.state }}",
           json_attributes_topic: topic,
           json_attributes_template:
-            "{{ {'next_dose_key': value_json.next_dose_key, 'next_dose_at': value_json.next_dose_at, 'late_count': value_json.late_count} | tojson }}",
+            "{{ {'next_dose_key': value_json.next_dose_key, 'next_dose_at': value_json.next_dose_at, 'late_count': value_json.late_count, 'every_days': value_json.every_days} | tojson }}",
         },
       });
       state[topic] = JSON.stringify({
@@ -140,15 +140,14 @@ export function medicationProvider({
         next_dose_key: next?.public_key ?? null,
         next_dose_at: next?.scheduled_at ?? null,
         late_count,
+        every_days,
       });
 
       for (const dose of rows.doses) {
-        if (
-          dose.status !== "scheduled" ||
-          readDose(dose, medication, rows.holds, person, now).status === "held"
-        )
-          continue;
-        const at = Date.parse(dose.scheduled_at);
+        if (dose.status !== "scheduled") continue;
+        const shown = readDose(dose, medication, rows, person, now);
+        if (shown.status === "held") continue;
+        const at = Date.parse(shown.scheduled_at);
         consider(at);
         consider(at + medication.late_after_minutes * 60_000);
         consider(at + calendarDayMs + 1);

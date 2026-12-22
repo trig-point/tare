@@ -18,6 +18,7 @@ import { selectUser } from "../queries/select-user.ts";
 import {
   doseSchema,
   holdSchema,
+  medicationRows,
   medicationSchema,
   readDose,
   readMedication,
@@ -26,6 +27,7 @@ import { nextSlot, scheduleDays, scheduleTimes, slotKey } from "./schedule.ts";
 import {
   changeDose,
   generate,
+  planInterval,
   recordTakenDose,
   requireMedication,
   saveMedication,
@@ -59,6 +61,7 @@ const medicationInput = z.strictObject({
   late_after_minutes: z.number().int().min(0).max(20_160).optional(),
   water_ml: z.number().int().min(1).max(10_000).nullable().optional(),
   days: scheduleDays.optional(),
+  every_days: z.number().int().min(1).max(365).optional(),
   times: scheduleTimes.optional(),
 });
 const saveHoldInput = z.strictObject({
@@ -133,7 +136,7 @@ export const medicationOperations = [
     name: "save_medication",
     path: "/api/medications/save",
     description:
-      "Create with name, weekday days and HH:MM times, or edit a medication by id. water_ml is the water taken with each dose (whole ml), added to the day's water when a dose is logged; null clears it.",
+      "Create with name, weekday days and HH:MM times, or edit a medication by id. every_days (1 to 365) instead of days makes it due that many days after the last dose, at exactly one time; sending days or every_days clears the other. water_ml is the water taken with each dose (whole ml), added to the day's water when a dose is logged; null clears it.",
     input: medicationInput,
     mcpInput: mcpInput(medicationInput),
     output: z.strictObject({ medication: medicationSchema }),
@@ -222,6 +225,7 @@ export const medicationOperations = [
                 dose.scheduled_at,
                 now,
               );
+              planInterval(database, person, medication, now);
               break;
             case "undo_dose": {
               updated = undoDose(database, person, medication, dose, now);
@@ -272,7 +276,7 @@ export const medicationOperations = [
               dose: readDose(
                 updated,
                 medication,
-                listHolds(database, { medication_id: medication.id }),
+                medicationRows(database, medication.id),
                 person,
                 now,
               ),

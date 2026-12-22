@@ -7,6 +7,7 @@ export type InsertRevisionParams = {
   timezone: string;
   days: string;
   times: string;
+  interval_days: number | null;
 };
 
 export type InsertRevisionResult = {
@@ -17,6 +18,7 @@ export type InsertRevisionResult = {
   timezone: string;
   days: string;
   times: string;
+  interval_days: number | null;
 };
 
 export function insertRevision(
@@ -25,8 +27,8 @@ export function insertRevision(
 ): InsertRevisionResult | null {
   const sql = `
 	INSERT INTO medication_schedule_revisions
-	  (medication_id, effective_from, effective_to, timezone, days, times)
-	VALUES (?, ?, ?, ?, ?, ?)
+	  (medication_id, effective_from, effective_to, timezone, days, times, interval_days)
+	VALUES (?, ?, ?, ?, ?, ?, ?)
 	RETURNING *
 	
 	`;
@@ -40,6 +42,7 @@ export function insertRevision(
       params.timezone,
       params.days,
       params.times,
+      params.interval_days,
     ]);
 
   return res ? mapArrayToInsertRevisionResult(res) : null;
@@ -54,6 +57,7 @@ function mapArrayToInsertRevisionResult(data: any) {
     timezone: data[4],
     days: data[5],
     times: data[6],
+    interval_days: data[7],
   };
   return result;
 }

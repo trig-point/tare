@@ -4,6 +4,7 @@ import { calendarDayMs, personDayBounds, wallTime } from "../calendar/time.ts";
 import { writeTransaction } from "../db.ts";
 import { localDay, shiftDay } from "../logging/day.ts";
 import { OperationError } from "../operations/registry.ts";
+import { listPeople } from "../queries/home-assistant/list-people.ts";
 import { addWater } from "../queries/medications/add-water.ts";
 import { deleteDose } from "../queries/medications/delete-dose.ts";
 import { endRevision } from "../queries/medications/end-revision.ts";
@@ -31,9 +32,13 @@ import {
   expand,
   hasSlot,
   horizonMs,
+  nextMinute,
+  nextOccurrence,
   nextSlot,
   readSchedule,
   slotInstant,
+  slotKey,
+  slotOnDay,
 } from "./schedule.ts";
 
 export type PersonDay = { timezone: string; day_start_hour: number };
@@ -84,14 +89,133 @@ export function generate(
   return added;
 }
 
-export function generateAll(database: Database, now: Date) {
-  return writeTransaction(database, () =>
-    listMedications(database).reduce(
-      (added, medication) =>
-        added + generate(database, medication, now.toISOString()),
-      0,
-    ),
+export function latestRevision(revisions: Revision[]) {
+  return revisions.reduce<Revision | undefined>(
+    (latest, revision) =>
+      !latest || revision.id > latest.id ? revision : latest,
+    undefined,
   );
+}
+
+/** When a dose counts as answered. A stopped skip never does. */
+function answeredAt(dose: ListDosesResult) {
+  if (dose.status === "taken") return dose.taken_at;
+  return dose.skip_reason === "user" ? dose.resolved_at : null;
+}
+
+/** Where the current run of interval revisions began; a timezone or N edit continues it. */
+function intervalStart(revisions: Revision[], current: Revision) {
+  let run = current;
+  for (;;) {
+    const prior = revisions.find(
+      (revision) =>
+        revision.effective_to === run.effective_from &&
+        revision.effective_from < run.effective_from,
+    );
+    if (prior && prior.interval_days === null)
+      return { at: run.effective_from, reactivated: false };
+    if (!prior) break;
+    run = prior;
+  }
+  // A gap behind the run means the medication was inactive before it.
+  const reactivated = revisions.some(
+    (revision) => revision.effective_from < run.effective_from,
+  );
+  return { at: run.effective_from, reactivated };
+}
+
+function intervalSlot(
+  person: PersonDay,
+  current: Revision,
+  revisions: Revision[],
+  doses: ListDosesResult[],
+) {
+  const { times, interval_days } = readSchedule(current);
+  const [time] = times;
+  if (!time || interval_days === null)
+    throw new Error("Invalid medication interval");
+  const zone = current.timezone;
+  const day = (instant: string) =>
+    tareDay(instant, { ...person, timezone: zone });
+  const start = intervalStart(revisions, current);
+  const [anchor] = doses
+    .flatMap((dose) => {
+      const at = answeredAt(dose);
+      return at ? [{ dose, at }] : [];
+    })
+    .sort((left, right) => right.at.localeCompare(left.at));
+
+  let slot = nextOccurrence(time, start.at, zone);
+  if (anchor) {
+    let from = day(anchor.at);
+    if (anchor.dose.status === "skipped" && day(anchor.dose.slot_at) > from)
+      from = day(anchor.dose.slot_at);
+    let due = shiftDay(from, interval_days);
+    if (!start.reactivated && due < day(start.at)) due = day(start.at);
+    const planned = slotOnDay(due, time, person.day_start_hour);
+    if (!start.reactivated || slotInstant(planned, zone) >= start.at)
+      slot = planned;
+  }
+  const resolved = new Set(
+    doses.filter((dose) => dose.status !== "scheduled").map(slotKey),
+  );
+  while (resolved.has(slotKey(slot))) slot = nextMinute(slot);
+  return { ...slot, slot_at: slotInstant(slot, zone) };
+}
+
+/** Keeps the one open dose of an active interval medication where the last dose puts it. */
+export function planInterval(
+  database: Database,
+  person: PersonDay,
+  medication: Medication,
+  now: string,
+) {
+  if (!medication.active) return false;
+  const revisions = listRevisions(database, { medication_id: medication.id });
+  const current = revisions.find((revision) => covers(revision, now));
+  if (!current || current.interval_days === null) return false;
+  const doses = listDoses(database, { medication_id: medication.id });
+  const slot = intervalSlot(person, current, revisions, doses);
+  const open = doses.find((dose) => dose.status === "scheduled");
+  if (!open) {
+    const { changes } = insertDose(database, {
+      ...slot,
+      public_key: randomUUID(),
+      medication_id: medication.id,
+      revision_id: current.id,
+      scheduled_at: slot.slot_at,
+    });
+    if (changes !== 1) throw new Error("Missing new interval dose");
+    return true;
+  }
+  const unchanged =
+    slotKey(open) === slotKey(slot) && open.slot_at === slot.slot_at;
+  applySlot(
+    database,
+    { ...open, slot_date: slot.slot_date, slot_time: slot.slot_time },
+    { revision: current, instant: slot.slot_at },
+    unchanged ? open.scheduled_at : slot.slot_at,
+  );
+  return false;
+}
+
+export function generateAll(database: Database, now: Date) {
+  return writeTransaction(database, () => {
+    // Medications belong to the install, so the job uses the first person's day start.
+    const [person] = listPeople(database);
+    return listMedications(database).reduce((added, medication) => {
+      const generated = generate(database, medication, now.toISOString());
+      const missing =
+        person &&
+        !listDoses(database, { medication_id: medication.id }).some(
+          (dose) => dose.status === "scheduled",
+        );
+      const planned =
+        missing &&
+        planInterval(database, person, medication, now.toISOString());
+      return added + generated + Number(Boolean(planned));
+    }, 0);
+  });
 }
 
 function append(
@@ -109,6 +233,7 @@ function append(
     timezone,
     days: JSON.stringify(schedule.days),
     times: JSON.stringify(schedule.times),
+    interval_days: schedule.interval_days,
   });
   if (!revision) throw new Error("Missing medication revision");
   return revision;
@@ -161,6 +286,8 @@ function applySlot(
 ) {
   const timing = {
     revision_id: slot.revision.id,
+    slot_date: dose.slot_date,
+    slot_time: dose.slot_time,
     slot_at: slot.instant,
     scheduled_at,
   };
@@ -183,13 +310,63 @@ export function undoDose(
   const elapsed = Date.parse(now) - Date.parse(dose.resolved_at);
   if (elapsed < 0 || elapsed > calendarDayMs)
     throw new OperationError(409, "undo_expired");
+  const current = listRevisions(database, {
+    medication_id: medication.id,
+  }).find((revision) => covers(revision, now));
+  const interval =
+    current && current.interval_days !== null ? current : undefined;
+  if (interval) {
+    const doses = listDoses(database, { medication_id: medication.id });
+    const answered = answeredAt(dose) ?? "";
+    if (doses.some((other) => (answeredAt(other) ?? "") > answered))
+      throw new OperationError(409, "invalid_dose_state");
+    for (const other of doses)
+      if (other.status === "scheduled") deleteDose(database, other);
+  }
   moveWater(
     database,
     person.id,
     [[dose.water_day, dose.water_ml === null ? null : -dose.water_ml]],
     now,
   );
-  return changeDose(database, dose, "scheduled", null, null, dose.slot_at);
+  const reopened = changeDose(
+    database,
+    dose,
+    "scheduled",
+    null,
+    null,
+    dose.slot_at,
+  );
+  if (!interval) return reopened;
+  return applySlot(
+    database,
+    reopened,
+    { revision: interval, instant: reopened.slot_at },
+    reopened.slot_at,
+  );
+}
+
+/** Drops future open doses and marks past ones stopped. */
+function closeOpenDoses(
+  database: Database,
+  medication_id: number,
+  now: string,
+  keep?: number,
+) {
+  for (const dose of listDoses(database, { medication_id })) {
+    if (dose.status !== "scheduled" || dose.id === keep) continue;
+    if (dose.slot_at > now) deleteDose(database, dose);
+    else
+      changeDose(
+        database,
+        dose,
+        "skipped",
+        null,
+        "stopped",
+        dose.scheduled_at,
+        now,
+      );
+  }
 }
 
 function replan(
@@ -250,6 +427,23 @@ export function editDaySettings(
     if (!pending && current.timezone === person.timezone) continue;
     cancelPending(database, revisions, now);
     endRevision(database, { effective_to: now }, current);
+    if (current.interval_days !== null) {
+      const revision = append(
+        database,
+        medication.id,
+        now,
+        person.timezone,
+        readSchedule(current),
+      );
+      for (const dose of listDoses(database, {
+        medication_id: medication.id,
+      })) {
+        if (dose.status !== "scheduled") continue;
+        const instant = slotInstant(dose, person.timezone);
+        applySlot(database, dose, { revision, instant }, instant);
+      }
+      continue;
+    }
     const pendingStart =
       pending &&
       personDayBounds(
@@ -283,7 +477,8 @@ export function editDaySettings(
   }
 }
 
-export type SaveInput = Partial<Schedule> & {
+export type SaveInput = Partial<Pick<Schedule, "days" | "times">> & {
+  every_days?: number;
   id?: number;
   name?: string;
   active?: boolean;
@@ -308,20 +503,24 @@ export function saveMedication(
   const revisions = stored
     ? listRevisions(database, { medication_id: stored.id })
     : [];
-  const latest = revisions.reduce<Revision | undefined>(
-    (latest, revision) =>
-      !latest || revision.id > latest.id ? revision : latest,
-    undefined,
-  );
+  const latest = latestRevision(revisions);
   const previous = latest && readSchedule(latest);
-  const days = input.days ?? previous?.days;
+  const interval_days = input.days
+    ? null
+    : (input.every_days ?? previous?.interval_days ?? null);
+  const days = interval_days === null ? (input.days ?? previous?.days) : [];
   const times = input.times ?? previous?.times;
-  if (!name || !days || !times)
+  if (!name || !days || !times || (input.days && input.every_days))
     throw new OperationError(400, "invalid_request");
   const schedule = {
     days: [...new Set(days)].sort(),
     times: [...new Set(times)].sort(),
+    interval_days,
   };
+  if (
+    interval_days === null ? !schedule.days.length : schedule.times.length > 1
+  )
+    throw new OperationError(400, "invalid_request");
   const data = { name, active, late_after_minutes, water_ml };
   if (!stored) {
     const medication = insertMedication(database, {
@@ -338,6 +537,7 @@ export function saveMedication(
       active ? null : now,
     );
     generate(database, medication, now);
+    planInterval(database, person, medication, now);
     return medication.id;
   }
 
@@ -351,25 +551,38 @@ export function saveMedication(
     const current = revisions.find((revision) => covers(revision, now));
     if (current) endRevision(database, { effective_to: now }, current);
     append(database, stored.id, now, person.timezone, schedule, now);
-    if (stored.active) {
-      for (const dose of listDoses(database, { medication_id: stored.id })) {
-        if (dose.status !== "scheduled") continue;
-        if (dose.slot_at > now) deleteDose(database, dose);
-        else
-          changeDose(
-            database,
-            dose,
-            "skipped",
-            null,
-            "stopped",
-            dose.scheduled_at,
-            now,
-          );
-      }
-    }
+    if (stored.active) closeOpenDoses(database, stored.id, now);
   } else if (active && !stored.active) {
     append(database, stored.id, now, person.timezone, schedule);
     generated_until = now;
+  } else if (
+    active &&
+    changed &&
+    (interval_days !== null || previous?.interval_days != null)
+  ) {
+    // Interval edits apply now, so no interval revision is ever pending.
+    cancelPending(database, revisions, now);
+    const current = revisions.find((revision) => covers(revision, now));
+    if (!current) throw new Error("Missing current medication revision");
+    endRevision(database, { effective_to: now }, current);
+    const next = append(database, stored.id, now, person.timezone, schedule);
+    if (interval_days === null) {
+      closeOpenDoses(database, stored.id, now);
+      generated_until = now;
+    } else if (current.interval_days === null) {
+      const doses = listDoses(database, { medication_id: stored.id });
+      const slot = intervalSlot(
+        person,
+        next,
+        listRevisions(database, { medication_id: stored.id }),
+        doses,
+      );
+      const adopted = doses.find(
+        (dose) =>
+          dose.status === "scheduled" && slotKey(dose) === slotKey(slot),
+      );
+      closeOpenDoses(database, stored.id, now, adopted?.id);
+    }
   } else if (active && changed) {
     const day = tareDay(now, person);
     let next = personDayBounds(
@@ -395,6 +608,8 @@ export function saveMedication(
   const medication = { id: stored.id, ...data, generated_until };
   updateMedication(database, medication, medication);
   generate(database, medication, now);
+  if (changed || !stored.active)
+    planInterval(database, person, medication, now);
   return medication.id;
 }
 
@@ -465,7 +680,7 @@ export function recordTakenDose(
     ],
     now,
   );
-  return changeDose(
+  const taken = changeDose(
     database,
     dose,
     "taken",
@@ -476,4 +691,6 @@ export function recordTakenDose(
     medication.water_ml,
     water_day,
   );
+  planInterval(database, person, medication, now);
+  return taken;
 }
