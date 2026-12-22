@@ -28,6 +28,7 @@ import {
   mountPhotoExtraction,
   receiptPhotoPath,
 } from "./photo/extract-route.ts";
+import { mountScanReport, scanReportPath } from "./photo/scan-route.ts";
 import { createOffAdapter } from "./sources/off.ts";
 import { createUsdaAdapter } from "./sources/usda.ts";
 import { mountWeb } from "./web.ts";
@@ -86,6 +87,7 @@ export function createApp(
     photoEstimatePath,
     receiptPhotoPath,
     labelPhotoPath,
+    scanReportPath,
     agentTurnPath,
   ])
     app.use(path, async (context, next) => {
@@ -149,6 +151,7 @@ export function createApp(
   mountOuraCallback(app, dependencies);
   mountPhotoEstimate(app, dependencies);
   mountPhotoExtraction(app, dependencies);
+  mountScanReport(app, dependencies);
   mountAgentTurn(app, dependencies);
   mountOperations(app, operations, dependencies);
   if (options.config.identity.mode === "access") mountMcp(app, dependencies);
