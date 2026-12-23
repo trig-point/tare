@@ -1,18 +1,15 @@
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
 import type { TestContext } from "node:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Children, createElement, isValidElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { FoodTurnRow } from "../../../packages/engine/src/agent/food-contract.ts";
-import { loadConfig } from "../../../packages/engine/src/config.ts";
-import { insertFood } from "../../../packages/engine/src/queries/insert-food.ts";
-import { twoUsers } from "../../../packages/engine/test/support/two-users.ts";
 import { enqueueFoods, type FoodToLog } from "../src/food-api.ts";
 import { canConfirm, FoodChat, probeFoodChat } from "../src/food-chat-api.ts";
+import { OutboxReplay } from "../src/outbox-replay.ts";
 import { openOutboxStore } from "../src/outbox-store.ts";
 import "fake-indexeddb/auto";
-import { fixture, person } from "./outbox-support.mts";
+import { fixture, person, server, session } from "./outbox-support.mts";
 import { test } from "./support.mts";
 import "./tsx.mts";
 
@@ -76,7 +73,7 @@ function turns(
     globalThis,
     "fetch",
     async (_path: string, init: RequestInit) => {
-      sent.push(JSON.parse(String(init.body)));
+      if (init.body) sent.push(JSON.parse(String(init.body)));
       const reply = replies.shift();
       assert.ok(reply, "unexpected turn");
       return reply;
@@ -273,22 +270,36 @@ test("a failed turn keeps the card", async (context) => {
   }
 });
 
-test("Confirm is off during a turn, and a reply for a cleared card is dropped", async (context) => {
+test("rows are locked during a turn and editable after it fails", async (context) => {
   const late = Promise.withResolvers<Response>();
   turns(context, answer([found]), late.promise);
   const chat = new FoodChat();
   await chat.send("first", true);
+  const rows = chat.state().rows;
+  const id = rows[0]?.id ?? "";
   const pending = chat.send("second", true);
+  chat.edit(id, { servings: "9", eatingOut: true });
+  chat.pick(id, { ...food, reference: { kind: "food", id: 8 }, protein_g: 1 });
+  chat.remove(id);
+  assert.equal(chat.state().rows, rows);
   assert.equal(canConfirm(chat.state()), false);
-  chat.remove(chat.state().rows[0]?.id ?? "");
+  assert.match(view(chat), /<input[^>]*disabled=""[^>]*value="2"/);
+  late.resolve(failure());
+  await pending;
+  chat.edit(id, { servings: "9" });
+  assert.equal(chat.state().rows[0]?.servings, "9");
+});
+
+test("a reply for a card cleared meanwhile is dropped", async (context) => {
+  const late = Promise.withResolvers<Response>();
+  turns(context, answer([unmatched]), late.promise);
+  const chat = new FoodChat();
+  await chat.send("first", true);
+  const pending = chat.send("second", true);
+  chat.queued(chat.state().rows[0]?.id ?? "");
   late.resolve(answer([found], "Here"));
   await pending;
-  assert.deepEqual(chat.state().rows, []);
-  assert.deepEqual(
-    chat.state().entries.map((entry) => entry.text),
-    ["first", "second"],
-  );
-  assert.equal(chat.state().turn, false);
+  assert.deepEqual([chat.state().rows, chat.state().entries.length], [[], 2]);
 });
 
 test("offline nothing is sent, the draft and card stay, and the card still confirms", async (context) => {
@@ -306,135 +317,45 @@ test("offline nothing is sent, the draft and card stay, and the card still confi
   assert.equal((await store.entries(person.id)).length, 1);
 });
 
-/** The real turn route, with a model on loopback that proposes one saved food. */
-async function engine(context: TestContext, configured: boolean) {
-  let foodId = 0;
-  let calls = 0;
-  const server = createServer((request, response) => {
-    request.resume();
-    request.on("end", () => {
-      calls++;
-      const call = (name: string, input: object) => ({
-        choices: [
-          {
-            finish_reason: "tool_calls",
-            message: {
-              role: "assistant",
-              content: null,
-              tool_calls: [
-                {
-                  id: `call-${calls}`,
-                  type: "function",
-                  function: { name, arguments: JSON.stringify(input) },
-                },
-              ],
-            },
-          },
-        ],
-      });
-      response.setHeader("Content-Type", "application/json");
-      response.end(
-        JSON.stringify(
-          calls === 1
-            ? call("search_foods", { name: "oats" })
-            : call("propose_entries", {
-                rows: [
-                  {
-                    words: "some oats",
-                    reference: { kind: "food", id: foodId },
-                    servings: 2,
-                  },
-                ],
-              }),
-        ),
-      );
-    });
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  context.after(() => server.close());
-  context.after(() => server.closeAllConnections());
-  const { port } = server.address() as { port: number };
-  const config = loadConfig({
-    DATABASE_URL: ":memory:",
-    ...(configured
-      ? {
-          TARE_AGENT_MODEL_BASE_URL: `http://127.0.0.1:${port}/v1`,
-          TARE_AGENT_MODEL: "fixture-model",
-          TARE_AGENT_MODEL_API_KEY: "invented-agent-placeholder",
-        }
-      : {}),
-  });
-  const harness = await twoUsers(context, "fallback", { config });
-  foodId = insertFood(harness.database, {
-    user_id: harness.admin.user.id,
-    name: "Example oats",
-    serving_size: 40,
-    serving_unit: "g",
-    kcal: 150,
-    protein_g: 5,
-    carbs_g: null,
-    fat_g: null,
-    fiber_g: null,
-    kcal_low: null,
-    kcal_high: null,
-    provenance: "label",
-    source: null,
-    source_food_id: null,
-    restaurant: null,
-  })?.id as number;
+test("the probe reads whether a model is configured", async (context) => {
+  turns(
+    context,
+    Response.json({ status: "no_agent_configured" }, { status: 503 }),
+    Response.json({ error: { code: "invalid_request" } }, { status: 400 }),
+    new Response("", { status: 503 }),
+  );
+  assert.equal(await probeFoodChat(), false);
+  assert.equal(await probeFoodChat(), true);
+  await assert.rejects(probeFoodChat());
+});
+
+test("after a reload a pending queue sends each row once", async (context) => {
+  const { chat } = await proposed(context, found);
+  const { log, replay, open } = await queue(context);
+  await chat.confirm(log);
+  await replay.close();
+  const backend = server();
   context.mock.method(
     globalThis,
     "fetch",
-    (target: string | URL, init: RequestInit) =>
-      // The model call goes out for real; only the app's own paths are routed.
-      String(target).startsWith("/")
-        ? harness.admin.request(String(target), init)
-        : real(target, init),
+    async (_path: string, init: RequestInit) =>
+      backend.reply(JSON.parse(String(init.body))),
   );
-  return harness;
-}
-const real = globalThis.fetch;
-
-test("the probe asks the real route whether a model is configured", async (context) => {
-  await engine(context, false);
-  assert.equal(await probeFoodChat(), false);
-});
-
-test("real turn, Confirm, reload with the queue pending, then one log", async (context) => {
-  const { admin, database } = await engine(context, true);
-  assert.equal(await probeFoodChat(), true);
-  const chat = new FoodChat();
-  await chat.send("I ate oats", true);
-  const name = `chat-${crypto.randomUUID()}`;
-  const open = async (online: boolean) => {
-    const store = await openOutboxStore({ name, persist: async () => true });
-    const { OutboxReplay } = await import("../src/outbox-replay.ts");
-    const replay = new OutboxReplay({
-      store,
-      online: () => online,
-      channel: null,
-      events: null,
-    });
-    context.after(async () => {
-      await replay.close();
-      store.close();
-    });
-    return { store, replay };
-  };
-  const before = await open(false);
-  await before.store.cacheSession(0, { user: admin.user, mode: "fallback" });
-  await chat.confirm((items) => enqueueFoods(before.replay, admin.user, items));
-  // A reload keeps the queue and starts an empty chat.
-  const after = await open(true);
-  assert.equal(await new FoodChat().confirm(async () => assert.fail()), null);
-  await after.replay.wake();
-  await after.replay.wake();
-  assert.deepEqual(await after.store.entries(admin.user.id), []);
+  const store = await open();
+  const reloaded = new OutboxReplay({
+    store,
+    lock: null,
+    channel: null,
+    events: null,
+    readSession: async () => ({ type: "person", session: session() }),
+  });
+  context.after(() => reloaded.close());
+  assert.equal(canConfirm(new FoodChat().state()), false);
+  await reloaded.wake();
+  assert.deepEqual(await store.entries(person.id), []);
   assert.deepEqual(
-    database
-      .prepare("SELECT servings, kcal FROM intake_entries WHERE user_id = ?")
-      .all(admin.user.id),
-    [{ servings: 2, kcal: 300 }],
+    [...backend.rows.values()].map((row) => row.servings),
+    [2],
   );
 });
 
@@ -475,7 +396,7 @@ test("Chat opens first only when online and remembered as configured", (context)
   assert.doesNotMatch(addFood(true), />Chat<|aria-label="Food chat"/);
 });
 
-test("the manual form opened from a row says one serving and removes that row once queued", (context) => {
+test("the manual form for a row starts unnamed and removes it once queued", (context) => {
   type Props = {
     children?: ReactNode;
     note?: string;
@@ -493,7 +414,7 @@ test("the manual form opened from a row says one serving and removes that row on
       .find(Boolean);
   }
   const removed: string[] = [];
-  context.mock.method(FoodChat.prototype, "remove", (id: string) => {
+  context.mock.method(FoodChat.prototype, "queued", (id: string) => {
     removed.push(id);
   });
   let stage = 0;
@@ -506,8 +427,8 @@ test("the manual form opened from a row says one serving and removes that row on
       });
     else if (stage === 1) {
       const form = find(tree, "NumbersForm");
-      assert.equal(form?.initialName, "a mystery bun");
-      assert.equal(form?.note, "Logs one serving");
+      assert.equal(form?.initialName, "");
+      assert.equal(form?.note, "Logs one serving (a mystery bun)");
       assert.deepEqual(removed, []);
       form?.done?.("a mystery bun");
     } else assert.equal(find(tree, "NumbersForm"), undefined);

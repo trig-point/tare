@@ -78,7 +78,7 @@ export function FoodChatView({
   const { entries, draft, rows, turn, confirming, failed } = state;
   const busy = !online || turn || confirming;
   return (
-    <section aria-label="Food chat" className="grid gap-3">
+    <section aria-label="Food chat" className="grid gap-3 py-0">
       <ul aria-label="Chat" className="m-0 grid list-none gap-2 p-0 text-sm">
         {entries.map((entry) => (
           <li
@@ -107,7 +107,7 @@ export function FoodChatView({
               <Row
                 key={row.id}
                 row={row}
-                locked={confirming}
+                locked={confirming || turn}
                 online={online}
                 search={search}
                 {...actions}

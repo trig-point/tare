@@ -221,7 +221,7 @@ export class FoodChat {
   }
 
   #change(id: string, patch: Partial<CardRow>) {
-    if (this.#state.confirming) return;
+    if (this.#locked()) return;
     this.#set({
       failed: false,
       rows: this.#state.rows.map((row) =>
@@ -230,8 +230,17 @@ export class FoodChat {
     });
   }
 
+  /** A reply replaces the rows, so a change made while waiting for it would be lost. */
+  #locked() {
+    return this.#state.turn || this.#state.confirming;
+  }
+
   remove(id: string) {
-    if (this.#state.confirming) return;
+    if (!this.#locked()) this.queued(id);
+  }
+
+  /** Drops a row already queued elsewhere, even during a turn, so it cannot log twice. */
+  queued(id: string) {
     const rows = this.#state.rows.filter((row) => row.id !== id);
     if (rows.length === 0 && this.#state.rows.length > 0) this.#card++;
     this.#set({ rows, failed: false });

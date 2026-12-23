@@ -63,7 +63,7 @@ export function AddFood({ person, replay, online }: Props) {
   );
   const [chat] = useState(() => new FoodChat());
   /** The chat row the manual form was opened for. */
-  const [manualRow, setManualRow] = useState<string>();
+  const [manualRow, setManualRow] = useState<{ id: string; words: string }>();
   const [name, setName] = useState("");
   const [manual, setManual] = useState<string | null>(null);
   const [manualBarcode, setManualBarcode] = useState<string>();
@@ -206,8 +206,9 @@ export function AddFood({ person, replay, online }: Props) {
                 )
               }
               enterManually={(row) => {
-                openManual(row.words);
-                setManualRow(row.id);
+                // The words describe a portion, so they are not a food's name.
+                openManual("");
+                setManualRow(row);
               }}
             />
           </TabsContent>
@@ -362,16 +363,16 @@ export function AddFood({ person, replay, online }: Props) {
       </Tabs>
       {manual !== null && (
         <NumbersForm
-          key={manualRow ?? manualBarcode ?? manual}
+          key={manualRow?.id ?? manualBarcode ?? manual}
           barcode={manualBarcode}
           title="New food"
           initialName={manual}
           person={person}
           replay={replay}
-          note={manualRow === undefined ? undefined : "Logs one serving"}
+          note={manualRow && `Logs one serving (${manualRow.words})`}
           done={(food) => {
-            if (manualRow === undefined) return onLogged(food);
-            chat.remove(manualRow);
+            if (!manualRow) return onLogged(food);
+            chat.queued(manualRow.id);
             announceLogged(`Logged ${food}`);
           }}
         />
