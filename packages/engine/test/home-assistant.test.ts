@@ -30,6 +30,7 @@ import { sensorProvider } from "../src/home-assistant/snapshot.ts";
 import { targetEventProvider } from "../src/home-assistant/target-event.ts";
 import {
   workoutProvider,
+  workoutRestTopic,
   workoutTopic,
 } from "../src/home-assistant/workout.ts";
 import { listPeople } from "../src/queries/home-assistant/list-people.ts";
@@ -509,6 +510,33 @@ test("the workout sensor shows no schedule, then today's session after a replace
   await harness.settle((now) => sensor(now)?.state === "Push B");
   assert.equal(await day(), "2026-01-02");
   assert.equal(sensor(await harness.retained()).today.source, "planned");
+});
+
+test("the rest sensor follows one person's start, replace and clear", async (context) => {
+  const harness = await setup(context);
+  const { admin, member, database, install, clock, publisher } = harness;
+  publisher.addProvider(workoutProvider(database, clock));
+  const mine = workoutRestTopic(install, admin.user.id);
+  const theirs = workoutRestTopic(install, member.user.id);
+  const unset = JSON.stringify({ ends_at: null });
+  await harness.settle(
+    (now) => now.get(mine) === unset && now.get(theirs) === unset,
+  );
+  for (const [seconds, endsAt] of [
+    [90, "2026-01-01T00:01:30.000Z"],
+    [30, "2026-01-01T00:00:30.000Z"],
+    [null, null],
+  ] as const) {
+    const response = await admin.request("/api/workout-rest", {
+      method: "POST",
+      body: JSON.stringify({ seconds }),
+    });
+    assert.equal(response.status, 204);
+    await harness.settle(
+      (now) => now.get(mine) === JSON.stringify({ ends_at: endsAt }),
+    );
+    assert.equal((await harness.retained()).get(theirs), unset);
+  }
 });
 
 test("a recompute that changes a target fires one event and sets the TDEE sensor, per person", async (context) => {

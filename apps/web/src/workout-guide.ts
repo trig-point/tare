@@ -286,6 +286,25 @@ export function restEnd(movement: PlannedMovement, clock: () => number) {
   return clock() + (movement.card?.rest_seconds ?? DEFAULT_REST_SECONDS) * 1000;
 }
 
+let restSent = Promise.resolve();
+
+/** Tells Home Assistant when the screen's rest ends; best effort, so it never rejects. */
+export function publishRest(end: number | null, clock = Date.now) {
+  // One at a time, so a clear cannot arrive before the start it follows.
+  restSent = restSent
+    .then(async () => {
+      await api("/api/workout-rest", {
+        method: "POST",
+        body: JSON.stringify({
+          seconds: end === null ? null : restSeconds(end, clock),
+        }),
+        keepalive: true,
+      });
+    })
+    .catch(() => {});
+  return restSent;
+}
+
 export function guideRestAfterSave(
   saved: boolean,
   action:
