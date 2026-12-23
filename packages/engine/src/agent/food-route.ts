@@ -8,24 +8,42 @@ import {
 import { photoGuards } from "../photo/mount.ts";
 import {
   foodRequestBytes,
+  foodRowsRequest,
+  foodRowsResult,
   foodTurnRequest,
   foodTurnResult,
 } from "./food-contract.ts";
-import { runFoodTurn } from "./food-turn.ts";
+import { readRows, runFoodTurn } from "./food-turn.ts";
 
 export const foodTurnPath = "/api/food/agent/turn";
+export const foodRowsPath = "/api/food/agent/rows";
 
-/** Runs one food chat turn: it proposes rows and logs nothing. */
+/** Runs one food chat turn, or reads rows again; neither logs anything. */
 export function mountFoodTurn(app: Hono<AuthEnv>, deps: OperationDependencies) {
+  const limit = bodyLimit({
+    maxSize: foodRequestBytes,
+    onError: (context) =>
+      context.json({ error: { code: "body_too_large" } }, 413),
+  });
+  app.on(
+    ["POST"],
+    [foodRowsPath],
+    ...photoGuards(deps),
+    limit,
+    async (context) => {
+      const request = foodRowsRequest.safeParse(
+        await context.req.json().catch(() => undefined),
+      );
+      if (!request.success) throw new OperationError(400, "invalid_request");
+      const rows = readRows(deps, currentPerson(context), request.data.rows);
+      return context.json(foodRowsResult.parse({ rows }));
+    },
+  );
   app.on(
     ["POST"],
     [foodTurnPath],
     ...photoGuards(deps),
-    bodyLimit({
-      maxSize: foodRequestBytes,
-      onError: (context) =>
-        context.json({ error: { code: "body_too_large" } }, 413),
-    }),
+    limit,
     async (context) => {
       if (!deps.config.agentModel)
         return context.json(

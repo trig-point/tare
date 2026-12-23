@@ -18,7 +18,7 @@ import { insertFood } from "../src/queries/insert-food.ts";
 import { insertSourceFood } from "../src/queries/insert-source-food.ts";
 import { questionOperations } from "../src/questions/operations.ts";
 
-const passCount = 10;
+const passCount = 11;
 const config = loadConfig({ ...process.env, DATABASE_URL: ":memory:" });
 if (!config.agentModel) {
   console.error(
@@ -176,6 +176,15 @@ const cases: Case[] = [
     name: "meal on hand",
     said: "I ate the example bowl.",
     rows: [["Example bowl", 1]],
+    onHand: true,
+  },
+  {
+    name: "two meals on hand",
+    said: "I ate two example bowls.",
+    rows: [
+      ["Example bowl", 1],
+      ["Example bowl", 1],
+    ],
     onHand: true,
   },
 ];

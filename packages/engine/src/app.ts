@@ -1,6 +1,10 @@
 import { Hono } from "hono";
 import { createRemoteJWKSet } from "jose";
-import { foodTurnPath, mountFoodTurn } from "./agent/food-route.ts";
+import {
+  foodRowsPath,
+  foodTurnPath,
+  mountFoodTurn,
+} from "./agent/food-route.ts";
 import { agentTurnPath, mountAgentTurn } from "./agent/route.ts";
 import { createAccessVerifier } from "./auth/access.ts";
 import { type AuthEnv, accessAuth } from "./auth/middleware.ts";
@@ -91,6 +95,7 @@ export function createApp(
     scanReportPath,
     agentTurnPath,
     foodTurnPath,
+    foodRowsPath,
   ])
     app.use(path, async (context, next) => {
       context.header("Cache-Control", "no-store");

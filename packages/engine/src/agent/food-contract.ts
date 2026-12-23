@@ -32,6 +32,9 @@ export const foodTurnRequest = z.strictObject({
   rows: rows(z.strictObject(rowFields)),
 });
 
+/** Card rows to read again, without a model turn. */
+export const foodRowsRequest = foodTurnRequest.pick({ rows: true });
+
 export const foodTurnRow = z.strictObject({
   ...rowFields,
   /** Read from the person's data by the server, never from the model. */
@@ -58,6 +61,7 @@ export const foodTurnRow = z.strictObject({
     .nullable(),
 });
 export type FoodTurnRow = z.output<typeof foodTurnRow>;
+export const foodRowsResult = z.strictObject({ rows: rows(foodTurnRow) });
 
 export const foodTurnStatuses = agentStatuses.filter(
   (status) => status !== "batch_changed",

@@ -29,7 +29,10 @@ import { selectIntakeEntry } from "../queries/select-intake-entry.ts";
 import { selectPlannedItem } from "../queries/select-planned-item.ts";
 import { isDue } from "./index.ts";
 
+/** The share of one meal eaten; replaces the share the action stands for. */
+const portion = zod.number().positive().max(1).optional();
 export const eatMealInput = zod.strictObject({
+  portion,
   meal_id: zod.number().int().positive(),
   revision: zod.number().int().positive(),
   action: zod.enum(["ate", "ate_three_quarters"]),
@@ -58,6 +61,7 @@ const plannedItemActionBase = zod.strictObject({
 });
 export const plannedItemActionInput = plannedItemActionBase.extend({
   eating_out: zod.boolean().optional(),
+  portion,
 });
 export const planPressPayload = plannedItemActionBase.omit({
   mutation_id: true,
@@ -208,6 +212,9 @@ function applyMealAction(
   const eatingOut = planned ? input.eating_out : undefined;
   if (input.action === "skip" && eatingOut !== undefined)
     throw new OperationError(400, "invalid_request");
+  if (input.action === "skip" && input.portion !== undefined)
+    throw new OperationError(400, "invalid_request");
+  const share = input.portion ?? (input.action === "ate" ? 1 : 0.75);
   const receipt = selectMealAction(database, {
     user_id: person.id,
     mutation_id: input.mutation_id,
@@ -224,6 +231,13 @@ function applyMealAction(
     const saved = (planned ? plannedItemActionReceipt : eatMealReceipt).parse(
       JSON.parse(receipt.result),
     );
+    // A meal entry's servings are the share eaten; other food only ever took the action's.
+    if (
+      receipt.order_meal_id === null
+        ? input.portion !== undefined
+        : saved.entry?.servings !== share
+    )
+      throw new OperationError(409, "mutation_conflict");
     return { ...saved, stock: replayStock(scope, person, receipt, stock) };
   }
   const item = planned
@@ -251,6 +265,8 @@ function applyMealAction(
       throw new OperationError(404, "meal_not_found");
     if (!planned && meal?.revision !== input.revision)
       throw new OperationError(409, "stale_revision");
+    if (!meal && input.portion !== undefined)
+      throw new OperationError(400, "invalid_request");
     let foodId = item?.food_id ?? null;
     if (meal) {
       if (meal.quantity < 1) throw new OperationError(409, "meal_out_of_stock");
@@ -291,9 +307,7 @@ function applyMealAction(
       eating_out: eatingOut,
       orderMeal: meal !== null,
       reference: { kind: "food", id: foodId },
-      servings:
-        (meal ? 1 : (item?.servings ?? 1)) *
-        (input.action === "ate" ? 1 : 0.75),
+      servings: (meal ? 1 : (item?.servings ?? 1)) * share,
       claim: {},
       ...(item
         ? {

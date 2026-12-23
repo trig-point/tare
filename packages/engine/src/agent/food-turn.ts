@@ -12,7 +12,12 @@ import {
   foodRowCaps,
   foodRowReference,
 } from "./food-contract.ts";
-import { type FoodToolContext, foodTools, readRow } from "./food-tools.ts";
+import {
+  type FoodToolContext,
+  foodTools,
+  noClaims,
+  readRow,
+} from "./food-tools.ts";
 import { runAgentLoop, turnBudget } from "./loop.ts";
 
 const instructions = [
@@ -52,10 +57,22 @@ export const foodToolSchemas: AgentToolSchemas = {
   }),
 };
 
+type SentRow = Pick<FoodTurnRow, "words" | "reference" | "servings">;
+
+/** Reads a card's rows in order, so two rows never take the same unit of a meal. */
+export function readRows(
+  deps: FoodToolContext["deps"],
+  person: Parameters<typeof readRow>[1],
+  rows: readonly SentRow[],
+) {
+  const claims = noClaims();
+  return rows.map((row) => readRow(deps, person, row, claims));
+}
+
 export async function runFoodTurn(
   input: FoodToolContext & {
     messages: readonly AgentMessage[];
-    rows: readonly Pick<FoodTurnRow, "words" | "reference" | "servings">[];
+    rows: readonly SentRow[];
     fetcher?: typeof fetch;
   },
 ): Promise<FoodTurnResult> {
@@ -76,7 +93,7 @@ export async function runFoodTurn(
   );
   const unsafe = configuredEgressPredicate(config);
   const person = operationPerson(identity);
-  const carried = input.rows.map((row) => readRow(deps, person, row));
+  const carried = readRows(deps, person, input.rows);
   const tools = foodTools(
     { deps, identity, call: { signal: budget.signal, unsafeEgress: unsafe } },
     carried,

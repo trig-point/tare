@@ -247,6 +247,7 @@ test("MCP advertises the meal action with object input fields", async (context) 
     "action",
     "meal_id",
     "mutation_id",
+    "portion",
     "revision",
   ]);
 });
