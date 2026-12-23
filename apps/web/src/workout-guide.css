@@ -770,3 +770,28 @@
     transition: none;
   }
 }
+
+/* A chosen color may be close to the background, so shape and focus cannot rely on it. */
+:root[data-workout-color] .guide-scope :focus-visible:not(.guide-status) {
+  outline: 3px solid var(--color-ink);
+  outline-offset: 1px;
+}
+:root[data-workout-color] .guide-scope .bg-primary,
+:root[data-workout-color] .guide-scope .guide-primary {
+  box-shadow: inset 0 0 0 1px var(--color-on-accent);
+}
+/* The fill is clipped, so its end is drawn as a line inside the part left. */
+:root[data-workout-color] .guide-bar[data-rest="running"] .guide-lit::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: calc(100% * var(--share) - 1px);
+  width: 1px;
+  background: var(--color-on-accent);
+  transition: left 1s linear;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-workout-color] .guide-bar[data-rest="running"] .guide-lit::after {
+    transition: none;
+  }
+}

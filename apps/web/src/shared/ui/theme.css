@@ -37,7 +37,10 @@
   --ring: var(--color-accent);
 }
 
-/* The workout guide's own values of the app tokens ("Warm stone"). */
+/*
+ * The workout guide's own values of the app tokens ("Warm stone"). The --workout-* properties
+ * are the person's chosen color, set on the root so dialogs in a portal get it too.
+ */
 .guide-scope {
   color-scheme: light;
   --color-bg: #d5cdc0;
@@ -51,8 +54,8 @@
   --color-ink: #1f1a16;
   --color-ink-2: #4a4238;
   --color-ink-3: #4a4238;
-  --color-accent: #e8622f;
-  --color-on-accent: #1a110c;
+  --color-accent: var(--workout-accent, #e8622f);
+  --color-on-accent: var(--workout-on-accent, #1a110c);
   --color-ok: #1f1a16;
   --color-on-ok: #f7f3ec;
   --color-caution: #73400a;
@@ -74,8 +77,8 @@
     --color-ink: #f5efe7;
     --color-ink-2: #b8aea3;
     --color-ink-3: #b8aea3;
-    --color-accent: #ee6a36;
-    --color-on-accent: #180e08;
+    --color-accent: var(--workout-accent, #ee6a36);
+    --color-on-accent: var(--workout-on-accent, #180e08);
     --color-ok: #f5efe7;
     --color-on-ok: #180e08;
     --color-caution: #dcb27c;
@@ -97,8 +100,8 @@
   --color-ink: #f5efe7;
   --color-ink-2: #b8aea3;
   --color-ink-3: #b8aea3;
-  --color-accent: #ee6a36;
-  --color-on-accent: #180e08;
+  --color-accent: var(--workout-accent, #ee6a36);
+  --color-on-accent: var(--workout-on-accent, #180e08);
   --color-ok: #f5efe7;
   --color-on-ok: #180e08;
   --color-caution: #dcb27c;

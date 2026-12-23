@@ -14,13 +14,16 @@ import {
 import {
   chartData,
   historyKey,
+  inkOn,
   profileKey,
   profileValues,
   readBodyUnits,
   readHistory,
   readProfile,
+  readWorkoutColor,
   saveBodyUnits,
   saveProfile,
+  saveWorkoutColor,
 } from "../src/profile-api.ts";
 import { readToday } from "../src/today-api.ts";
 import { test } from "./support.mts";
@@ -348,4 +351,23 @@ test("stored weight round-trips within half the display increment", () => {
       Math.abs(weightToKg(displayed, "imperial") - kg) <= 0.05 * 0.45359237,
     );
   }
+});
+
+test("workout color requests name the person they are for", async (context) => {
+  const { person } = await engine(context);
+  const send = context.mock.method(globalThis, "fetch", globalThis.fetch);
+  await saveWorkoutColor(person, "#1a7f64");
+  const headers = new Headers(send.mock.calls[0]?.arguments[1]?.headers);
+  assert.equal(headers.get("X-Tare-Person"), String(person));
+  await assert.rejects(saveWorkoutColor(person + 1, "#d0342c"), {
+    status: 409,
+  });
+  assert.equal(await readWorkoutColor(person, signal), "#1a7f64");
+  await assert.rejects(readWorkoutColor(person + 1, signal), { status: 409 });
+});
+
+test("text on a workout color takes whichever ink reads better", () => {
+  assert.equal(inkOn("#fdfbe0"), "#180e08");
+  assert.equal(inkOn("#10142a"), "#f7f3ec");
+  assert.equal(inkOn("#e8622f"), "#180e08");
 });
