@@ -57,7 +57,7 @@ import "./tsx.mts";
 const { GuideTile, ProposalView, WorkoutGuideEntry } = await import(
   "../src/workout-guide-screen.tsx"
 );
-const { GuideHeader, GuideListRows } = await import(
+const { GuideFailures, GuideHeader, GuideListRows } = await import(
   "../src/workout-guide-pages.tsx"
 );
 
@@ -679,7 +679,6 @@ test("the finish view and the reopened guide share one proposal that Approve set
       createElement(ProposalView, {
         proposal: shown,
         busy: false,
-        notice: null,
         decide: () => {},
       }),
     ).replaceAll("<!-- -->", "");
@@ -786,4 +785,16 @@ test("the header fills by the rest left and the list marks a failure", (context)
   assert.equal(list.match(/<li>/g)?.length, 3);
   assert.match(list, /aria-current="true".*Row \+ Press.*Not saved.*1\/2/);
   assert.match(list, /Discard.*Finish/);
+});
+
+test("the header says whether the Discard or the proposal failed", () => {
+  const lines = (discard: boolean, decide: Error | null) =>
+    renderToStaticMarkup(createElement(GuideFailures, { discard, decide }));
+  assert.equal(lines(false, null), "");
+  assert.match(lines(true, null), /discard workout<\/p>$/);
+  assert.match(lines(false, new Error("offline")), />Proposal not saved</);
+  assert.match(
+    lines(false, new ApiError(409, "proposal_stale")),
+    />Plan changed</,
+  );
 });

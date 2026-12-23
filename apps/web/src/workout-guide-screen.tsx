@@ -58,6 +58,7 @@ import {
   withRir,
 } from "./workout-guide.ts";
 import {
+  GuideFailures,
   GuideHeader,
   GuideList,
   GuideNav,
@@ -458,6 +459,7 @@ function GuideSession({
     moved.current = true;
     const key = openingPage(pages, saved?.proposal?.status === "pending");
     setPage(key);
+    setGuide((state) => mergeGuideState(state, { page: key }));
     turnTo(
       pager.current,
       pages.findIndex((candidate) => candidate.key === key),
@@ -588,20 +590,11 @@ function GuideSession({
     <ProposalView
       proposal={saved.proposal}
       busy={busy || !online}
-      notice={
-        decide.error instanceof ApiError &&
-        decide.error.code === "proposal_stale"
-          ? "Plan changed"
-          : decide.isError
-            ? "Not saved"
-            : null
-      }
       decide={(approve) => decide.mutate({ current: saved, approve })}
     />
   );
   const ends = (
     <div className="guide-actions">
-      {discard.isError && <p role="alert">Couldn’t discard workout</p>}
       {confirm !== null ? (
         <>
           <p className="body-note">Delete saved workout?</p>
@@ -660,7 +653,10 @@ function GuideSession({
     >
       <GuideHeader
         title={
-          <DialogTitle className="guide-session">{workout.name}</DialogTitle>
+          // Focusable so the dialog's focus trap has a first control that is never inert.
+          <DialogTitle className="guide-session" tabIndex={0}>
+            {workout.name}
+          </DialogTitle>
         }
         name={workout.name}
         week={workout.training_week}
@@ -676,6 +672,7 @@ function GuideSession({
           </Button>
         )}
         {message && <p role="alert">{message}</p>}
+        <GuideFailures discard={discard.isError} decide={decide.error} />
         {failed && (
           <Button
             variant="outline"
@@ -765,12 +762,10 @@ function GuideSession({
 export function ProposalView({
   proposal,
   busy,
-  notice,
   decide,
 }: {
   proposal: CoachProposal;
   busy: boolean;
-  notice: string | null;
   decide: (approve: boolean) => void;
 }) {
   return (
@@ -789,7 +784,6 @@ export function ProposalView({
       </ul>
       {proposal.status === "pending" ? (
         <div className="guide-actions">
-          {notice && <p role="alert">{notice}</p>}
           <Button
             variant="outline"
             disabled={busy}

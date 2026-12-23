@@ -192,6 +192,13 @@
   font-weight: 700;
   line-height: 1.15;
 }
+/* The filled copy covers the title, so its focus ring goes on the bar. */
+.guide-bar:has(.guide-session:focus-visible)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 3px solid var(--color-ink);
+}
 .guide-who p {
   margin: 0;
   font-size: 14px;
@@ -322,6 +329,7 @@
 .guide-turn {
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 4px;
   min-height: 44px;
   padding: 0 8px;

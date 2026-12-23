@@ -14,6 +14,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { ApiError } from "./api.ts";
 import {
   Button,
   Dialog,
@@ -195,6 +196,28 @@ export function GuideHeader({
   );
 }
 
+/** The failed Discard and proposal decision, shown in the header so no page turn hides them. */
+export function GuideFailures({
+  discard,
+  decide,
+}: {
+  discard: boolean;
+  decide: Error | null;
+}) {
+  return (
+    <>
+      {discard && <p role="alert">Couldn’t discard workout</p>}
+      {decide && (
+        <p role="alert">
+          {decide instanceof ApiError && decide.code === "proposal_stale"
+            ? "Plan changed"
+            : "Proposal not saved"}
+        </p>
+      )}
+    </>
+  );
+}
+
 export function GuideNav({
   pages,
   index,
@@ -313,13 +336,13 @@ export function GuideList({
   choose: (index: number) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const chosen = useRef(false);
+  const chosen = useRef<number | null>(null);
   const exercises = pages.length - 1;
   return (
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (next) chosen.current = false;
+        if (next) chosen.current = null;
         setOpen(next);
       }}
     >
@@ -339,8 +362,11 @@ export function GuideList({
         aria-describedby={undefined}
         showCloseButton={false}
         // A chosen page takes the focus; a dismissed list gives it back to its button.
+        // The jump waits for the close: until then the list holds focus.
         onCloseAutoFocus={(event) => {
-          if (chosen.current) event.preventDefault();
+          if (chosen.current === null) return;
+          event.preventDefault();
+          choose(chosen.current);
         }}
       >
         <div className="guide-list-head">
@@ -356,9 +382,8 @@ export function GuideList({
           index={index}
           failed={failed}
           choose={(to) => {
-            chosen.current = true;
+            chosen.current = to;
             setOpen(false);
-            choose(to);
           }}
         />
       </DialogContent>
