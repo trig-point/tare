@@ -1,11 +1,23 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import type { TestContext } from "node:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { Children, createElement, isValidElement, type ReactNode } from "react";
+import {
+  Children,
+  createElement,
+  isValidElement,
+  type ReactNode,
+  useState,
+} from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { FoodTurnRow } from "../../../packages/engine/src/agent/food-contract.ts";
 import { enqueueFoods, type FoodToLog } from "../src/food-api.ts";
-import { canConfirm, FoodChat, probeFoodChat } from "../src/food-chat-api.ts";
+import {
+  type CardRow,
+  canConfirm,
+  FoodChat,
+  probeFoodChat,
+} from "../src/food-chat-api.ts";
 import { OutboxReplay } from "../src/outbox-replay.ts";
 import { openOutboxStore } from "../src/outbox-store.ts";
 import "fake-indexeddb/auto";
@@ -89,11 +101,19 @@ async function proposed(context: TestContext, ...rows: FoodTurnRow[]) {
   return { chat, sent };
 }
 
-async function queue(context: TestContext) {
+async function queue(context: TestContext, clock?: () => Date) {
   const setup = await fixture(context);
-  const replay = setup.replay({ online: () => false });
+  const store = clock
+    ? await openOutboxStore({
+        name: `clock-${crypto.randomUUID()}`,
+        clock,
+        persist: async () => true,
+      })
+    : setup.store;
+  if (clock) context.after(() => store.close());
+  const replay = setup.replay({ store, online: () => false });
   const log = (items: FoodToLog[]) => enqueueFoods(replay, person, items);
-  return { ...setup, replay, log };
+  return { ...setup, store, replay, log };
 }
 
 function view(chat: FoodChat, online = true) {
@@ -173,7 +193,11 @@ test("Confirm waits for every ordinary row and needs one to log", async (context
 
 test("a double tap on Confirm queues each row once, under the card's ids and one time", async (context) => {
   const { chat } = await proposed(context, found, { ...found, words: "more" });
-  const { store, log } = await queue(context);
+  let second = 0;
+  const { store, log } = await queue(
+    context,
+    () => new Date(Date.UTC(2026, 0, 1, 0, 0, second++)),
+  );
   const ids = chat.state().rows.map((row) => row.id);
   const taps = await Promise.all([chat.confirm(log), chat.confirm(log)]);
   assert.deepEqual(taps, [["Example oats", "Example oats"], null]);
@@ -256,6 +280,54 @@ test("a follow-up before Confirm sends the edited rows; after it, only rows stil
     ],
   });
   assert.equal(chat.state().rows.length, 1, "a text reply keeps the card");
+});
+
+test("a row logged by the manual form starts the history fresh; Remove does not", async (context) => {
+  const sent = turns(
+    context,
+    answer([unmatched, onHand, found], "Three foods"),
+    answer([], "Sure"),
+    Response.json({
+      status: "limit_reached",
+      reply: "",
+      limit: "tool_calls",
+      rows: [],
+    }),
+    answer([], "Sure"),
+  );
+  const chat = new FoodChat();
+  await chat.send("a bun and more", true);
+  chat.remove(chat.state().rows[2]?.id ?? "");
+  await chat.send("thanks", true);
+  assert.equal(sent[1]?.messages.length, 3);
+  await chat.send("more", true);
+  chat.queued(chat.state().rows[0]?.id ?? "");
+  await chat.send("and tea", true);
+  assert.deepEqual(sent[3], {
+    messages: [{ role: "user", content: "and tea" }],
+    rows: [
+      { words: "the example bowl", reference: onHand.reference, servings: 1 },
+    ],
+  });
+});
+
+test("Continue is not offered once Confirm has started the history fresh", async (context) => {
+  turns(
+    context,
+    answer([found]),
+    Response.json({
+      status: "limit_reached",
+      reply: "",
+      limit: "tool_calls",
+      rows: [],
+    }),
+  );
+  const chat = new FoodChat();
+  await chat.send("first", true);
+  await chat.send("more", true);
+  assert.match(view(chat), />Continue</);
+  await chat.confirm(async () => {});
+  assert.doesNotMatch(view(chat), />Continue</);
 });
 
 test("a failed turn keeps the card", async (context) => {
@@ -430,45 +502,68 @@ test("Chat opens first only when online and remembered as configured", (context)
   assert.doesNotMatch(addFood(true), />Chat<|aria-label="Food chat"/);
 });
 
-test("the manual form for a row starts unnamed and removes it once queued", (context) => {
-  type Props = {
-    children?: ReactNode;
-    note?: string;
-    initialName?: string;
-    chat?: FoodChat;
-    enterManually?: (row: { id: string; words: string }) => void;
-    done?: (name: string) => void;
-    close?: () => void;
-    formOpen?: boolean;
-  };
-  function find(tree: ReactNode, name: string): Props | undefined {
-    if (!isValidElement<Props>(tree)) return undefined;
-    if (typeof tree.type === "function" && tree.type.name === name)
-      return tree.props;
-    return Children.toArray(tree.props.children)
-      .map((child) => find(child, name))
-      .find(Boolean);
-  }
-  const removed: string[] = [];
-  context.mock.method(FoodChat.prototype, "queued", (id: string) => {
-    removed.push(id);
+/** AddFood over a chat the test filled, as the screen would hold after a turn. */
+async function addFoodOver(context: TestContext, chat: FoodChat) {
+  const url = new URL(
+    `../src/add-food.tsx#${crypto.randomUUID()}.tsx`,
+    import.meta.url,
+  );
+  const real = import.meta.resolve("../src/food-chat-api.ts");
+  const globals = globalThis as typeof globalThis & { heldChat?: FoodChat };
+  globals.heldChat = chat;
+  const hooks = registerHooks({
+    resolve(specifier, resolution, next) {
+      if (
+        resolution.parentURL === url.href &&
+        specifier === "./food-chat-api.ts"
+      ) {
+        const source = `export { foodChatProbeQuery, savedFoodChatProbe } from "${real}";
+          export function FoodChat() { return globalThis.heldChat; }`;
+        return {
+          url: `data:text/javascript,${encodeURIComponent(source)}`,
+          shortCircuit: true,
+        };
+      }
+      return next(specifier, resolution);
+    },
   });
-  let stage = 0;
+  context.after(() => {
+    hooks.deregister();
+    delete globals.heldChat;
+  });
+  return (await import(url.href)).AddFood as typeof AddFood;
+}
+
+type Props = {
+  children?: ReactNode;
+  note?: string;
+  initialName?: string;
+  formOpen?: boolean;
+  enterManually?: (row: CardRow) => void;
+  done?: (name: string) => void;
+  close?: () => void;
+};
+function find(tree: ReactNode, name: string): Props | undefined {
+  if (!isValidElement<Props>(tree)) return undefined;
+  if (typeof tree.type === "function" && tree.type.name === name)
+    return tree.props;
+  return Children.toArray(tree.props.children)
+    .map((child) => find(child, name))
+    .find(Boolean);
+}
+
+/** Renders AddFood once per step, each step seeing what the one before did. */
+function drive(Screen: typeof AddFood, steps: ((tree: ReactNode) => void)[]) {
+  let ran = 0;
   function Driver() {
-    const tree = AddFood({ person, replay: {} as never, online: true });
-    const panel = find(tree, "FoodChatPanel");
-    assert.equal(panel?.formOpen, stage === 1 || stage === 3);
-    const row = { id: "row-a", words: "a mystery bun" };
-    if (stage === 0 || stage === 2) panel?.enterManually?.(row);
-    else if (stage === 1) find(tree, "NumbersForm")?.close?.();
-    else if (stage === 3) {
-      const form = find(tree, "NumbersForm");
-      assert.equal(form?.initialName, "");
-      assert.equal(form?.note, "Logs one serving (a mystery bun)");
-      assert.deepEqual(removed, []);
-      form?.done?.("a mystery bun");
-    } else assert.equal(find(tree, "NumbersForm"), undefined);
-    stage++;
+    const [step, setStep] = useState(0);
+    const tree = Screen({ person, replay: {} as never, online: true });
+    const run = steps[step];
+    if (run) {
+      run(tree);
+      ran++;
+      setStep(step + 1);
+    }
     return null;
   }
   renderToStaticMarkup(
@@ -478,5 +573,54 @@ test("the manual form for a row starts unnamed and removes it once queued", (con
       createElement(Driver),
     ),
   );
-  assert.deepEqual([stage, removed], [5, ["row-a"]]);
+  assert.equal(ran, steps.length);
+}
+
+const open = (chat: FoodChat) => (tree: ReactNode) => {
+  const row = chat.state().rows[0];
+  assert.ok(row);
+  find(tree, "FoodChatPanel")?.enterManually?.(row);
+};
+const formShown = (shown: boolean) => (tree: ReactNode) => {
+  assert.equal(find(tree, "NumbersForm") !== undefined, shown);
+  assert.equal(find(tree, "FoodChatPanel")?.formOpen, shown);
+};
+
+test("the manual form for a row starts unnamed, cancels, and removes it once queued", async (context) => {
+  const { chat } = await proposed(context, unmatched);
+  drive(await addFoodOver(context, chat), [
+    open(chat),
+    (tree) => find(tree, "NumbersForm")?.close?.(),
+    formShown(false),
+    open(chat),
+    (tree) => {
+      const form = find(tree, "NumbersForm");
+      assert.equal(form?.initialName, "");
+      assert.equal(form?.note, "Logs one serving (a mystery bun)");
+      assert.equal(chat.state().rows.length, 1);
+      form?.done?.("Example bun");
+    },
+    formShown(false),
+  ]);
+  assert.deepEqual(chat.state().rows, []);
+});
+
+test("the manual form closes when its row is given a food or removed", async (context) => {
+  for (const change of [
+    (chat: FoodChat, id: string) =>
+      chat.pick(id, {
+        ...food,
+        reference: { kind: "food", id: 8 },
+        protein_g: 1,
+      }),
+    (chat: FoodChat, id: string) => chat.remove(id),
+  ]) {
+    const { chat } = await proposed(context, unmatched);
+    drive(await addFoodOver(context, chat), [
+      open(chat),
+      formShown(true),
+      () => change(chat, chat.state().rows[0]?.id ?? ""),
+      formShown(false),
+    ]);
+  }
 });

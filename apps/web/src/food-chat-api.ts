@@ -79,6 +79,8 @@ export type FoodChatState = {
   turn: boolean;
   confirming: boolean;
   failed: boolean;
+  /** The first entry the model still sees. */
+  since: number;
 };
 
 export function cardRow(row: FoodTurnRow): CardRow {
@@ -144,11 +146,10 @@ export class FoodChat {
     turn: false,
     confirming: false,
     failed: false,
+    since: 0,
   };
   #listeners = new Set<() => void>();
   #lastId = 0;
-  /** The first entry the model still sees. */
-  #since = 0;
   /** Counts cleared cards, so a reply for one of them is dropped. */
   #card = 0;
 
@@ -185,7 +186,7 @@ export class FoodChat {
     const card = this.#card;
     try {
       const result = await sendFoodTurn(
-        this.#state.entries.slice(this.#since),
+        this.#state.entries.slice(this.#state.since),
         rows,
       );
       if (card !== this.#card) return;
@@ -236,11 +237,16 @@ export class FoodChat {
   }
 
   remove(id: string) {
-    if (!this.#locked()) this.queued(id);
+    if (!this.#locked()) this.#drop(id);
   }
 
-  /** Drops a row already queued elsewhere, even during a turn, so it cannot log twice. */
+  /** Drops a row logged elsewhere and the history that names it, so it is not proposed again. */
   queued(id: string) {
+    this.#drop(id);
+    this.#set({ since: this.#state.entries.length });
+  }
+
+  #drop(id: string) {
     const rows = this.#state.rows.filter((row) => row.id !== id);
     if (rows.length === 0 && this.#state.rows.length > 0) this.#card++;
     this.#set({ rows, failed: false });
@@ -272,8 +278,8 @@ export class FoodChat {
       return null;
     }
     this.#card++;
-    this.#since = this.#state.entries.length;
     this.#set({
+      since: this.#state.entries.length,
       confirming: false,
       rows: this.#state.rows.filter((row) => row.onHand),
     });

@@ -87,7 +87,7 @@ export function FoodChatView({
   formOpen?: boolean;
   search: SavedSearch;
 } & Actions) {
-  const { entries, draft, rows, turn, confirming, failed } = state;
+  const { entries, draft, rows, turn, confirming, failed, since } = state;
   const busy = !online || turn || confirming || formOpen;
   return (
     <section aria-label="Food chat" className="grid gap-3 py-0">
@@ -109,7 +109,7 @@ export function FoodChatView({
           </li>
         ))}
       </ul>
-      {entries.at(-1)?.limit && (
+      {entries.slice(since).at(-1)?.limit && (
         <ContinueButton busy={busy} send={actions.send} />
       )}
       {rows.length > 0 && (

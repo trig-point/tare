@@ -1,5 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Fragment, type ReactNode, useMemo, useState } from "react";
+import {
+  Fragment,
+  type ReactNode,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { ApiError, type Session } from "./api.ts";
 import type { BarcodeScan } from "./barcode.ts";
 import { BarcodeScanner } from "./barcode-scan.tsx";
@@ -64,6 +70,11 @@ export function AddFood({ person, replay, online }: Props) {
   const [chat] = useState(() => new FoodChat());
   /** The chat row the manual form was opened for. */
   const [manualRow, setManualRow] = useState<{ id: string; words: string }>();
+  const card = useSyncExternalStore(chat.subscribe, chat.state, chat.state);
+  // A row given a food, or gone, must not be logged again from the form.
+  const rowSettled =
+    manualRow !== undefined &&
+    !card.rows.some((row) => row.id === manualRow.id && row.food === null);
   const [name, setName] = useState("");
   const [manual, setManual] = useState<string | null>(null);
   const [manualBarcode, setManualBarcode] = useState<string>();
@@ -192,7 +203,7 @@ export function AddFood({ person, replay, online }: Props) {
             <FoodChatPanel
               chat={chat}
               online={online}
-              formOpen={manualRow !== undefined}
+              formOpen={manualRow !== undefined && !rowSettled}
               search={{
                 query: (term) => addFoodSearchQuery(person.id, term, online),
                 choices: (found, term) =>
@@ -362,7 +373,7 @@ export function AddFood({ person, replay, online }: Props) {
           </TabsContent>
         )}
       </Tabs>
-      {manual !== null && (
+      {manual !== null && !rowSettled && (
         <NumbersForm
           key={manualRow?.id ?? manualBarcode ?? manual}
           barcode={manualBarcode}
