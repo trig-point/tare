@@ -21,6 +21,7 @@
   --color-ink-3: #85857d;
 
   --color-accent: #2f4fd0;
+  --color-on-accent: var(--color-surface);
   --color-needs-human: #a8321f;
   --color-caution: #8a6a12;
   --color-ok: #2b6b45;

@@ -50,6 +50,10 @@ test("built worker verifies its HTML and only caches built assets", async () => 
     "ibm-plex-mono-latin-400",
     "ibm-plex-mono-latin-500",
     "ibm-plex-mono-latin-600",
+    "barlow-condensed-latin-700",
+    "barlow-latin-500",
+    "barlow-latin-600",
+    "barlow-latin-700",
   ])
     assert.ok(
       fonts.some((url) => url.includes(family)),

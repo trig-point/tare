@@ -4,8 +4,27 @@ import { guideClientId, type ScheduledWorkout } from "./workout-guide.ts";
 const guideState = z.object({
   rest: z.number().int().nonnegative().nullable(),
   cards: z.record(z.string(), z.boolean()),
+  // Optional, so state saved before the pager still parses.
+  page: z.string().optional(),
+  restTotal: z.number().int().nonnegative().optional(),
 });
 export type GuideState = z.infer<typeof guideState>;
+
+/** Every write of the saved state goes through here, so one change keeps the other fields. */
+export function mergeGuideState(
+  current: GuideState | null,
+  change: Partial<GuideState>,
+): GuideState {
+  const next = {
+    rest: null,
+    ...current,
+    ...change,
+    cards: { ...current?.cards, ...change.cards },
+  };
+  // The length belongs to one end time, so both change together.
+  if (change.rest !== undefined) next.restTotal = change.restTotal;
+  return next;
+}
 
 function personPrefix(person: number) {
   return `tare:workout-guide:${person}:`;
