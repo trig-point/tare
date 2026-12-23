@@ -13,7 +13,7 @@ import { fixture, person, server, session } from "./outbox-support.mts";
 import { test } from "./support.mts";
 import "./tsx.mts";
 
-const { FoodChatView } = await import("../src/food-chat.tsx");
+const { FoodChatPanel, FoodChatView } = await import("../src/food-chat.tsx");
 const { AddFood } = await import("../src/add-food.tsx");
 
 const food = {
@@ -302,6 +302,40 @@ test("a reply for a card cleared meanwhile is dropped", async (context) => {
   assert.deepEqual([chat.state().rows, chat.state().entries.length], [[], 2]);
 });
 
+test("Send waits for the row's manual form, and a saved row is not sent again", async (context) => {
+  const { chat, sent } = await proposed(context, unmatched);
+  const send = (formOpen: boolean) => {
+    function Driver() {
+      const panel = FoodChatPanel({
+        chat,
+        formOpen,
+        online: true,
+        search: {} as never,
+        log: async () => {},
+        logged: () => {},
+        enterManually: () => {},
+      });
+      (panel.props as { send: (text: string) => void }).send("next");
+      return null;
+    }
+    renderToStaticMarkup(createElement(Driver));
+  };
+  send(true);
+  assert.equal(sent.length, 1);
+  chat.queued(chat.state().rows[0]?.id ?? "");
+  assert.deepEqual(chat.state().rows, []);
+  context.mock.method(
+    globalThis,
+    "fetch",
+    async (_path: string, init: RequestInit) => {
+      sent.push(JSON.parse(String(init.body)));
+      return answer([], "Sure");
+    },
+  );
+  send(false);
+  assert.deepEqual(sent[1]?.rows, []);
+});
+
 test("offline nothing is sent, the draft and card stay, and the card still confirms", async (context) => {
   const { chat, sent } = await proposed(context, found);
   chat.setDraft("and a coffee");
@@ -404,6 +438,8 @@ test("the manual form for a row starts unnamed and removes it once queued", (con
     chat?: FoodChat;
     enterManually?: (row: { id: string; words: string }) => void;
     done?: (name: string) => void;
+    close?: () => void;
+    formOpen?: boolean;
   };
   function find(tree: ReactNode, name: string): Props | undefined {
     if (!isValidElement<Props>(tree)) return undefined;
@@ -420,12 +456,12 @@ test("the manual form for a row starts unnamed and removes it once queued", (con
   let stage = 0;
   function Driver() {
     const tree = AddFood({ person, replay: {} as never, online: true });
-    if (stage === 0)
-      find(tree, "FoodChatPanel")?.enterManually?.({
-        id: "row-a",
-        words: "a mystery bun",
-      });
-    else if (stage === 1) {
+    const panel = find(tree, "FoodChatPanel");
+    assert.equal(panel?.formOpen, stage === 1 || stage === 3);
+    const row = { id: "row-a", words: "a mystery bun" };
+    if (stage === 0 || stage === 2) panel?.enterManually?.(row);
+    else if (stage === 1) find(tree, "NumbersForm")?.close?.();
+    else if (stage === 3) {
       const form = find(tree, "NumbersForm");
       assert.equal(form?.initialName, "");
       assert.equal(form?.note, "Logs one serving (a mystery bun)");
@@ -442,5 +478,5 @@ test("the manual form for a row starts unnamed and removes it once queued", (con
       createElement(Driver),
     ),
   );
-  assert.deepEqual([stage, removed], [3, ["row-a"]]);
+  assert.deepEqual([stage, removed], [5, ["row-a"]]);
 });

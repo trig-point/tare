@@ -37,6 +37,7 @@ type Actions = {
 export function FoodChatPanel({
   chat,
   online,
+  formOpen,
   search,
   log,
   logged,
@@ -44,6 +45,8 @@ export function FoodChatPanel({
 }: {
   chat: FoodChat;
   online: boolean;
+  /** The manual form is open for a row, so a reply could bring that row back. */
+  formOpen: boolean;
   search: SavedSearch;
   log: Parameters<FoodChat["confirm"]>[0];
   logged: (names: string[]) => void;
@@ -54,9 +57,12 @@ export function FoodChatPanel({
     <FoodChatView
       state={state}
       online={online}
+      formOpen={formOpen}
       search={search}
       setDraft={(draft) => chat.setDraft(draft)}
-      send={(text) => void chat.send(text, online)}
+      send={(text) => {
+        if (!formOpen) void chat.send(text, online);
+      }}
       edit={(id, patch) => chat.edit(id, patch)}
       pick={(id, food) => chat.pick(id, food)}
       remove={(id) => chat.remove(id)}
@@ -72,11 +78,17 @@ export function FoodChatPanel({
 export function FoodChatView({
   state,
   online,
+  formOpen = false,
   search,
   ...actions
-}: { state: FoodChatState; online: boolean; search: SavedSearch } & Actions) {
+}: {
+  state: FoodChatState;
+  online: boolean;
+  formOpen?: boolean;
+  search: SavedSearch;
+} & Actions) {
   const { entries, draft, rows, turn, confirming, failed } = state;
-  const busy = !online || turn || confirming;
+  const busy = !online || turn || confirming || formOpen;
   return (
     <section aria-label="Food chat" className="grid gap-3 py-0">
       <ul aria-label="Chat" className="m-0 grid list-none gap-2 p-0 text-sm">

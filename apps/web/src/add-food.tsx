@@ -192,6 +192,7 @@ export function AddFood({ person, replay, online }: Props) {
             <FoodChatPanel
               chat={chat}
               online={online}
+              formOpen={manualRow !== undefined}
               search={{
                 query: (term) => addFoodSearchQuery(person.id, term, online),
                 choices: (found, term) =>
@@ -370,6 +371,7 @@ export function AddFood({ person, replay, online }: Props) {
           person={person}
           replay={replay}
           note={manualRow && `Logs one serving (${manualRow.words})`}
+          close={manualRow && resetManual}
           done={(food) => {
             if (!manualRow) return onLogged(food);
             chat.queued(manualRow.id);
@@ -738,6 +740,7 @@ function NumbersForm({
   initialName,
   barcode,
   note,
+  close,
   required = [],
   person,
   replay,
@@ -747,6 +750,7 @@ function NumbersForm({
   initialName?: string;
   barcode?: string | undefined;
   note?: string | undefined;
+  close?: (() => void) | undefined;
   required?: Nutrient[];
   person: Session["user"];
   replay: OutboxReplay;
@@ -921,6 +925,11 @@ function NumbersForm({
         <Button type="submit" size="lg" className={cn(press, "mt-2 w-full")}>
           {newFood ? "Save and log" : "Log food"}
         </Button>
+        {close && (
+          <Button type="button" variant="ghost" onClick={close}>
+            Cancel
+          </Button>
+        )}
       </fieldset>
       {save.isError && (
         <p role="alert">
