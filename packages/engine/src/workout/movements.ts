@@ -26,6 +26,8 @@ const text = (max: number) =>
 const steps = zod.array(text(300)).max(20);
 const listFields = ["setup", "cues", "mistakes", "safety", "pictures"] as const;
 
+export const restLength = zod.number().int().min(0).max(3600);
+
 // Matches log_activity's exercise limit, so every card can gain sessions.
 const movementName = text(80);
 const movementInput = zod.strictObject({
@@ -38,7 +40,7 @@ const movementInput = zod.strictObject({
     .array(zod.url({ protocol: /^https?$/ }).max(2000))
     .max(10)
     .optional(),
-  rest_seconds: zod.number().int().min(0).max(3600).nullish(),
+  rest_seconds: restLength.nullish(),
   source: text(200).nullish(),
   equipment: text(300).nullish(),
 });

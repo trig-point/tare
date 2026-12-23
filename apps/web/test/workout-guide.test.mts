@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
@@ -30,6 +31,7 @@ import {
   pendingGuideAction,
   prescribedSet,
   proposeGuide,
+  publishRest,
   readGuideActivity,
   readScheduledWorkout,
   readSelectedWorkout,
@@ -696,6 +698,61 @@ test("the finish view and the reopened guide share one proposal that Approve set
     newGuideSet(topSet),
   );
   assert.equal(later.activity.proposal?.status, "approved");
+});
+
+test("rest ends are sent one at a time and a failed send stays quiet", async (context) => {
+  const sent: RequestInit[] = [];
+  const first = Promise.withResolvers<Response>();
+  context.mock.method(
+    globalThis,
+    "fetch",
+    async (_path: string, init: RequestInit) =>
+      sent.push(init) === 1
+        ? first.promise
+        : new Response(null, { status: 204 }),
+  );
+  const start = publishRest("a", 90_000, () => 500);
+  let now = 500;
+  const next = publishRest("a", 200_000, () => now);
+  const clear = publishRest("a", null);
+  await setImmediate();
+  assert.equal(sent.length, 1);
+  now = 100_000;
+  first.reject(new TypeError("offline"));
+  await Promise.all([start, next, clear]);
+  assert.deepEqual(
+    sent.map(({ body, keepalive, signal }) => [
+      body,
+      keepalive,
+      signal instanceof AbortSignal,
+    ]),
+    [
+      ['{"seconds":90}', true, true],
+      ['{"seconds":100}', true, true],
+      ['{"seconds":null}', true, true],
+    ],
+  );
+});
+
+test("a rest clear is dropped only when another workout owns the rest", async (context) => {
+  const sent: unknown[] = [];
+  context.mock.method(
+    globalThis,
+    "fetch",
+    async (_path: string, init: RequestInit) => {
+      sent.push(init.body);
+      return new Response(null, { status: 204 });
+    },
+  );
+  await publishRest("a", null);
+  await publishRest("b", 90_000, () => 0);
+  await publishRest("a", null);
+  await publishRest("b", null);
+  assert.deepEqual(sent, [
+    '{"seconds":null}',
+    '{"seconds":90}',
+    '{"seconds":null}',
+  ]);
 });
 
 const repeated = guidePages(
