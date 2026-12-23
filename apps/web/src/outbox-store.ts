@@ -137,42 +137,63 @@ export class OutboxStore {
     person: Session["user"],
     key?: string,
   ) {
-    if (Object.hasOwn(fields, "client_id"))
-      throw new Error("Client id is assigned by the queue");
-    if (key !== undefined && kind !== "intake")
-      throw new Error("Only an intake entry takes a key");
-    const client_id =
-      key ?? clientId(this.#options.crypto ?? globalThis.crypto);
-    const body = bodySchema.parse({ ...fields, client_id });
+    const [entry] = await this.enqueueAll(kind, [{ fields, key }], person);
+    if (!entry) throw new Error("Entry was not queued");
+    return entry;
+  }
+
+  /** Queues every item or none, in one transaction and with one shared time. */
+  async enqueueAll(
+    kind: EntryKind,
+    items: readonly { fields: EntryBody; key?: string | undefined }[],
+    person: Session["user"],
+  ): Promise<QueueEntry[]> {
     const timeField = kind === "intake" ? "eaten_at" : "measured_at";
-    if (body[timeField] === undefined)
-      body[timeField] = (this.#options.clock?.() ?? new Date()).toISOString();
-    requireTime(kind, body);
-    const record: StoredEntry = {
-      client_id,
-      kind,
-      person_id: person.id,
-      body,
-      state: "pending",
-      revision: 0,
-    };
-    const held = await this.#write(["entries"], async (transaction) => {
-      const store = transaction.objectStore("entries");
-      const match =
-        key === undefined
-          ? null
-          : await store.index("client_id").openCursor(key);
-      if (match?.value.state === "pending")
-        return { ...match.value, seq: match.primaryKey };
-      await match?.delete();
-      return await store.add(record);
+    const now = (this.#options.clock?.() ?? new Date()).toISOString();
+    const records = items.map(({ fields, key }) => {
+      if (Object.hasOwn(fields, "client_id"))
+        throw new Error("Client id is assigned by the queue");
+      if (key !== undefined && kind !== "intake")
+        throw new Error("Only an intake entry takes a key");
+      const client_id =
+        key ?? clientId(this.#options.crypto ?? globalThis.crypto);
+      const body = bodySchema.parse({ ...fields, client_id });
+      if (body[timeField] === undefined) body[timeField] = now;
+      requireTime(kind, body);
+      const record: StoredEntry = {
+        client_id,
+        kind,
+        person_id: person.id,
+        body,
+        state: "pending",
+        revision: 0,
+      };
+      return { key, record };
     });
-    // A number is the new record's place in the queue; a record was there already.
-    if (typeof held !== "number") return held;
-    const seq = held;
-    this.#events.dispatchEvent(new Event("change"));
-    this.#requestPersistence();
-    return { ...record, seq };
+    let added = false;
+    const entries = await this.#write(["entries"], async (transaction) => {
+      const store = transaction.objectStore("entries");
+      const queued: QueueEntry[] = [];
+      for (const { key, record } of records) {
+        const match =
+          key === undefined
+            ? null
+            : await store.index("client_id").openCursor(key);
+        if (match?.value.state === "pending") {
+          queued.push({ ...match.value, seq: match.primaryKey });
+          continue;
+        }
+        await match?.delete();
+        queued.push({ ...record, seq: await store.add(record) });
+        added = true;
+      }
+      return queued;
+    });
+    if (added) {
+      this.#events.dispatchEvent(new Event("change"));
+      this.#requestPersistence();
+    }
+    return entries;
   }
 
   /** Latest persistent-storage request; rejects if its result cannot be stored. */

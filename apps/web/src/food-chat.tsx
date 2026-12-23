@@ -1,0 +1,305 @@
+import { useQuery } from "@tanstack/react-query";
+import { useId, useState, useSyncExternalStore } from "react";
+import { ContinueButton } from "./agent-chat.tsx";
+import { EatingOutSwitch } from "./eating-out.tsx";
+import { eatingOutOverride } from "./eating-out-fields.ts";
+import type { FoodChoice, FoodMatch, foodMatchesQuery } from "./food-api.ts";
+import {
+  type CardRow,
+  canConfirm,
+  type FoodChat,
+  type FoodChatState,
+  rowServings,
+} from "./food-chat-api.ts";
+import { Button, Input, Textarea } from "./shared/ui/index.ts";
+import { displayNumber } from "./today-api.ts";
+
+const hint = "text-sm text-ink-2";
+
+/** The Search tab's saved search, handed in by the screen that owns it. */
+export type SavedSearch = {
+  query: (
+    term: string,
+  ) => ReturnType<typeof foodMatchesQuery> & { enabled: boolean };
+  choices: (found: FoodMatch[], term: string) => FoodChoice[];
+};
+
+type Actions = {
+  setDraft: (draft: string) => void;
+  send: (text: string) => void;
+  edit: FoodChat["edit"];
+  pick: FoodChat["pick"];
+  remove: (id: string) => void;
+  confirm: () => void;
+  enterManually: (row: CardRow) => void;
+};
+
+export function FoodChatPanel({
+  chat,
+  online,
+  search,
+  log,
+  logged,
+  enterManually,
+}: {
+  chat: FoodChat;
+  online: boolean;
+  search: SavedSearch;
+  log: Parameters<FoodChat["confirm"]>[0];
+  logged: (names: string[]) => void;
+  enterManually: (row: CardRow) => void;
+}) {
+  const state = useSyncExternalStore(chat.subscribe, chat.state, chat.state);
+  return (
+    <FoodChatView
+      state={state}
+      online={online}
+      search={search}
+      setDraft={(draft) => chat.setDraft(draft)}
+      send={(text) => void chat.send(text, online)}
+      edit={(id, patch) => chat.edit(id, patch)}
+      pick={(id, food) => chat.pick(id, food)}
+      remove={(id) => chat.remove(id)}
+      confirm={async () => {
+        const names = await chat.confirm(log);
+        if (names) logged(names);
+      }}
+      enterManually={enterManually}
+    />
+  );
+}
+
+export function FoodChatView({
+  state,
+  online,
+  search,
+  ...actions
+}: { state: FoodChatState; online: boolean; search: SavedSearch } & Actions) {
+  const { entries, draft, rows, turn, confirming, failed } = state;
+  const busy = !online || turn || confirming;
+  return (
+    <section aria-label="Food chat" className="grid gap-3">
+      <ul aria-label="Chat" className="m-0 grid list-none gap-2 p-0 text-sm">
+        {entries.map((entry) => (
+          <li
+            key={entry.id}
+            className={
+              entry.role === "user"
+                ? "justify-self-end rounded-(--radius) bg-bg-sunk px-3 py-2"
+                : entry.role === "note"
+                  ? "text-ink-2"
+                  : "px-1"
+            }
+          >
+            <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+              {entry.text}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {entries.at(-1)?.limit && (
+        <ContinueButton busy={busy} send={actions.send} />
+      )}
+      {rows.length > 0 && (
+        <div className="grid gap-2 rounded-(--radius) border border-border bg-surface p-4">
+          <ul aria-label="Foods to log" className="m-0 grid list-none p-0">
+            {rows.map((row) => (
+              <Row
+                key={row.id}
+                row={row}
+                locked={confirming}
+                online={online}
+                search={search}
+                {...actions}
+              />
+            ))}
+          </ul>
+          <p className={hint}>Logs as now</p>
+          <Button
+            type="button"
+            size="lg"
+            disabled={!canConfirm(state)}
+            onClick={actions.confirm}
+          >
+            Confirm
+          </Button>
+          {failed && <p role="alert">Couldn’t log food</p>}
+        </div>
+      )}
+      {!online && <p className={hint}>Needs a connection</p>}
+      <form
+        className="grid gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          actions.send(draft);
+        }}
+      >
+        <Textarea
+          aria-label="What you ate"
+          placeholder="What did you eat?"
+          value={draft}
+          maxLength={4000}
+          onChange={(event) => actions.setDraft(event.target.value)}
+        />
+        <Button
+          type="submit"
+          className="justify-self-start"
+          disabled={busy || !draft.trim()}
+        >
+          {turn ? "Sending..." : "Send"}
+        </Button>
+      </form>
+    </section>
+  );
+}
+
+function Row({
+  row,
+  locked,
+  online,
+  search,
+  edit,
+  pick,
+  remove,
+  enterManually,
+}: {
+  row: CardRow;
+  locked: boolean;
+  online: boolean;
+  search: SavedSearch;
+} & Pick<Actions, "edit" | "pick" | "remove" | "enterManually">) {
+  const id = useId();
+  const { food } = row;
+  const servings = rowServings(row);
+  return (
+    <li className="grid gap-2 border-b border-border py-3 first:pt-0 last:border-b-0">
+      <div className="min-w-0 [overflow-wrap:anywhere]">
+        <p className={`${hint} m-0`}>{row.words}</p>
+        {food && (
+          <>
+            <strong className="block font-medium">{food.name}</strong>
+            <p className={`${hint} m-0 mt-1`}>
+              {[food.brand, food.serving].filter(Boolean).join(" / ")}
+            </p>
+          </>
+        )}
+        {row.onHand && <p className={`${hint} m-0 mt-1`}>On hand</p>}
+      </div>
+      {food && (
+        <>
+          <div className="flex items-center gap-2">
+            <label htmlFor={id} className={hint}>
+              Servings
+            </label>
+            <Input
+              id={id}
+              type="number"
+              min="0.01"
+              step="any"
+              inputMode="decimal"
+              className="numeric w-20 text-center"
+              disabled={locked}
+              value={row.servings}
+              onChange={(event) =>
+                edit(row.id, { servings: event.target.value })
+              }
+            />
+            <span className={`${hint} numeric ml-auto`}>
+              {food.kcal === null
+                ? "Unknown kcal"
+                : servings !== null &&
+                  `${displayNumber(food.kcal * servings)} kcal`}
+            </span>
+          </div>
+          <EatingOutSwitch
+            checked={
+              eatingOutOverride(food, row.eatingOut) ?? food.eating_out_default
+            }
+            eligible={food.can_tag_eating_out}
+            disabled={locked}
+            onChange={(eatingOut) => edit(row.id, { eatingOut })}
+          />
+        </>
+      )}
+      {!food && !row.onHand && (
+        <PickFood
+          online={online}
+          search={search}
+          disabled={locked}
+          pick={(choice) => pick(row.id, choice)}
+          enterManually={() => enterManually(row)}
+        />
+      )}
+      <Button
+        type="button"
+        variant="ghost"
+        className="-mx-2 justify-self-start px-2"
+        aria-label={`Remove ${food?.name ?? row.words}`}
+        disabled={locked}
+        onClick={() => remove(row.id)}
+      >
+        Remove
+      </Button>
+    </li>
+  );
+}
+
+function PickFood({
+  online,
+  search,
+  disabled,
+  pick,
+  enterManually,
+}: {
+  online: boolean;
+  search: SavedSearch;
+  disabled: boolean;
+  pick: (food: FoodChoice) => void;
+  enterManually: () => void;
+}) {
+  const [name, setName] = useState("");
+  const term = name.trim();
+  const found = useQuery(search.query(term));
+  const foods = term ? search.choices(found.data ?? [], term) : [];
+  return (
+    <div className="grid gap-2">
+      <Input
+        type="search"
+        aria-label="Search saved foods"
+        placeholder="Search by name"
+        maxLength={200}
+        value={name}
+        disabled={disabled}
+        onChange={(event) => setName(event.target.value)}
+      />
+      {term && !online && (
+        <p className={hint}>Saved search unavailable offline</p>
+      )}
+      {found.isError && <p role="alert">Couldn’t search foods</p>}
+      {found.isSuccess && foods.length === 0 && (
+        <p className={hint}>No saved foods found</p>
+      )}
+      {foods.map((food) => (
+        <Button
+          key={`${food.reference.kind}-${food.reference.id}`}
+          type="button"
+          variant="secondary"
+          className="h-auto whitespace-normal [overflow-wrap:anywhere]"
+          disabled={disabled}
+          onClick={() => pick(food)}
+        >
+          {[food.name, food.brand, food.serving].filter(Boolean).join(" / ")}
+        </Button>
+      ))}
+      <Button
+        type="button"
+        variant="link"
+        className="justify-self-start px-0"
+        disabled={disabled}
+        onClick={enterManually}
+      >
+        Enter manually
+      </Button>
+    </div>
+  );
+}

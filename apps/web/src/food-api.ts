@@ -305,6 +305,30 @@ export function choiceTags(
   };
 }
 
+/** One food to queue, with the servings as typed. */
+export type FoodToLog = {
+  food: Pick<
+    FoodChoice,
+    "reference" | "eating_out_default" | "can_tag_eating_out"
+  >;
+  servings: string;
+  checked?: boolean | undefined;
+  key?: string | undefined;
+};
+
+function foodBody({ food, servings, checked }: FoodToLog) {
+  const value = Number(servings);
+  if (!servings.trim() || !Number.isFinite(value) || value <= 0)
+    throw new Error("Invalid servings");
+  const eating_out = eatingOutOverride(food, checked);
+  return {
+    [food.reference.kind === "food" ? "food_id" : "source_food_id"]:
+      food.reference.id,
+    servings: value,
+    ...(eating_out === undefined ? {} : { eating_out }),
+  };
+}
+
 export async function enqueueFood(
   replay: OutboxReplay,
   person: Session["user"],
@@ -313,20 +337,20 @@ export async function enqueueFood(
   checked?: boolean,
   key?: string,
 ) {
-  const value = Number(servings);
-  if (!servings.trim() || !Number.isFinite(value) || value <= 0)
-    throw new Error("Invalid servings");
-  const eating_out = eatingOutOverride(food, checked);
-  return replay.enqueue(
+  const fields = foodBody({ food, servings, checked });
+  return replay.enqueue("intake", fields, person, key);
+}
+
+/** Every food is queued or none is. */
+export async function enqueueFoods(
+  replay: OutboxReplay,
+  person: Session["user"],
+  items: FoodToLog[],
+) {
+  return replay.enqueueAll(
     "intake",
-    {
-      [food.reference.kind === "food" ? "food_id" : "source_food_id"]:
-        food.reference.id,
-      servings: value,
-      ...(eating_out === undefined ? {} : { eating_out }),
-    },
+    items.map((item) => ({ fields: foodBody(item), key: item.key })),
     person,
-    key,
   );
 }
 

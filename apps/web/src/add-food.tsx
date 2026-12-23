@@ -7,6 +7,7 @@ import { EatingOutSwitch, useFoodChoiceTag } from "./eating-out.tsx";
 import {
   attachFoodBarcode,
   enqueueFood,
+  enqueueFoods,
   enqueueNumbers,
   type FoodChoice,
   type FoodMatch,
@@ -19,6 +20,12 @@ import {
   todayFoods,
   usualFoodsQuery,
 } from "./food-api.ts";
+import { FoodChatPanel } from "./food-chat.tsx";
+import {
+  FoodChat,
+  foodChatProbeQuery,
+  savedFoodChatProbe,
+} from "./food-chat-api.ts";
 import {
   rememberFoodChoiceTags,
   useFoodChoiceTags,
@@ -51,7 +58,12 @@ const panel =
 const hint = "text-sm text-ink-2";
 
 export function AddFood({ person, replay, online }: Props) {
-  const [tab, setTab] = useState("search");
+  const [tab, setTab] = useState(() =>
+    online && savedFoodChatProbe(person.id) === true ? "chat" : "search",
+  );
+  const [chat] = useState(() => new FoodChat());
+  /** The chat row the manual form was opened for. */
+  const [manualRow, setManualRow] = useState<string>();
   const [name, setName] = useState("");
   const [manual, setManual] = useState<string | null>(null);
   const [manualBarcode, setManualBarcode] = useState<string>();
@@ -86,7 +98,15 @@ export function AddFood({ person, replay, online }: Props) {
   const scan = barcode.variables;
   const probe = useQuery({ ...photoProbeQuery(person.id), enabled: online });
   const photo = (probe.data ?? savedPhotoProbe(person.id)) !== false;
-  const shown = !photo && tab === "photo" ? "search" : tab;
+  const chatProbe = useQuery({
+    ...foodChatProbeQuery(person.id),
+    enabled: online,
+  });
+  const chatting = (chatProbe.data ?? savedFoodChatProbe(person.id)) !== false;
+  const shown =
+    (!photo && tab === "photo") || (!chatting && tab === "chat")
+      ? "search"
+      : tab;
   const searched = lookup.variables === term ? lookup : undefined;
   const recent = todayFoods(today.data?.entries ?? []);
   const refreshTags = useFoodChoiceTags(person.id);
@@ -101,8 +121,10 @@ export function AddFood({ person, replay, online }: Props) {
   const resetManual = () => {
     setManual(null);
     setManualBarcode(undefined);
+    setManualRow(undefined);
   };
   const openManual = (initialName: string, barcode?: string) => {
+    setManualRow(undefined);
     setManualBarcode(barcode);
     setManual(initialName);
   };
@@ -145,18 +167,51 @@ export function AddFood({ person, replay, online }: Props) {
           variant="line"
           className="w-full border-b border-border p-0 group-data-[orientation=horizontal]/tabs:h-auto"
         >
-          {["Search", "Scan", ...(photo ? ["Photo"] : []), "Quick add"].map(
-            (title) => (
-              <TabsTrigger
-                key={title}
-                value={title.toLowerCase().replace(" ", "-")}
-                className="min-h-11 py-2.5 duration-(--motion-tab) group-data-[orientation=horizontal]/tabs:after:bottom-[-1px] after:duration-(--motion-tab)"
-              >
-                {title}
-              </TabsTrigger>
-            ),
-          )}
+          {[
+            ...(chatting ? ["Chat"] : []),
+            "Search",
+            "Scan",
+            ...(photo ? ["Photo"] : []),
+            "Quick add",
+          ].map((title) => (
+            <TabsTrigger
+              key={title}
+              value={title.toLowerCase().replace(" ", "-")}
+              className="min-h-11 py-2.5 duration-(--motion-tab) group-data-[orientation=horizontal]/tabs:after:bottom-[-1px] after:duration-(--motion-tab)"
+            >
+              {title}
+            </TabsTrigger>
+          ))}
         </TabsList>
+        {chatting && (
+          <TabsContent
+            value="chat"
+            forceMount
+            className={cn(panel, "data-[state=inactive]:hidden")}
+          >
+            <FoodChatPanel
+              chat={chat}
+              online={online}
+              search={{
+                query: (term) => addFoodSearchQuery(person.id, term, online),
+                choices: (found, term) =>
+                  searchChoices(found, usualList ?? [], [], term),
+              }}
+              log={(items) => enqueueFoods(replay, person, items)}
+              logged={(names) =>
+                announceLogged(
+                  names.length === 1
+                    ? `Logged ${names[0]}`
+                    : `Logged ${names.length} foods`,
+                )
+              }
+              enterManually={(row) => {
+                openManual(row.words);
+                setManualRow(row.id);
+              }}
+            />
+          </TabsContent>
+        )}
         <TabsContent
           value="search"
           className={cn(panel, "gap-3 data-[state=active]:grid")}
@@ -307,19 +362,24 @@ export function AddFood({ person, replay, online }: Props) {
       </Tabs>
       {manual !== null && (
         <NumbersForm
-          key={manualBarcode ?? manual}
+          key={manualRow ?? manualBarcode ?? manual}
           barcode={manualBarcode}
           title="New food"
           initialName={manual}
           person={person}
           replay={replay}
-          done={onLogged}
+          note={manualRow === undefined ? undefined : "Logs one serving"}
+          done={(food) => {
+            if (manualRow === undefined) return onLogged(food);
+            chat.remove(manualRow);
+            announceLogged(`Logged ${food}`);
+          }}
         />
       )}
       <output aria-live="polite" className={cn(hint, "min-h-5")}>
         {logged}
       </output>
-      {!online && shown !== "photo" && (
+      {!online && shown !== "photo" && shown !== "chat" && (
         <p className={hint}>Logs send when you reconnect.</p>
       )}
     </section>
@@ -676,6 +736,7 @@ function NumbersForm({
   title,
   initialName,
   barcode,
+  note,
   required = [],
   person,
   replay,
@@ -684,6 +745,7 @@ function NumbersForm({
   title: string;
   initialName?: string;
   barcode?: string | undefined;
+  note?: string | undefined;
   required?: Nutrient[];
   person: Session["user"];
   replay: OutboxReplay;
@@ -744,6 +806,7 @@ function NumbersForm({
               {title}
             </legend>
             {barcode && <p className={hint}>Barcode {barcode}</p>}
+            {note && <p className={hint}>{note}</p>}
             <label
               htmlFor={`${prefix}-name`}
               className="grid gap-1.5 text-sm font-medium"

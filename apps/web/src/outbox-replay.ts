@@ -160,6 +160,11 @@ export class OutboxReplay {
     void this.wake();
     return entry;
   }
+  async enqueueAll(...args: Parameters<OutboxStore["enqueueAll"]>) {
+    const entries = await this.#options.store.enqueueAll(...args);
+    void this.wake();
+    return entries;
+  }
   edit(...args: Parameters<OutboxStore["edit"]>) {
     return this.#change(this.#options.store.edit(...args));
   }
