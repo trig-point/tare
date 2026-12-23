@@ -256,6 +256,9 @@
   gap: var(--spacing-2);
   padding-inline: 14px;
 }
+.guide-status:focus {
+  outline: none;
+}
 .guide-status:not(:empty) {
   padding-block: var(--spacing-1);
 }

@@ -191,7 +191,9 @@ export function GuideHeader({
           {strip}
         </div>
       </div>
-      <div className="guide-status">{children}</div>
+      <div className="guide-status" tabIndex={-1}>
+        {children}
+      </div>
     </header>
   );
 }

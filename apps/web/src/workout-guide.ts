@@ -505,6 +505,20 @@ export async function discardGuide(
   );
 }
 
+/** A failure line stands only while what failed is still undone, even if only the reply was lost. */
+export function standingFailures(
+  saved: SavedWorkout | null | undefined,
+  discard: { isError: boolean; variables?: SavedWorkout | null },
+  decideError: Error | null,
+) {
+  return {
+    discard:
+      discard.isError &&
+      (!discard.variables || discard.variables.id === saved?.id),
+    decide: saved?.proposal?.status === "pending" ? decideError : null,
+  };
+}
+
 export function closeStaleGuide(error: unknown, close: () => void) {
   if (
     !(

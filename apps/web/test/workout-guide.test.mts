@@ -39,6 +39,7 @@ import {
   type ScheduledWorkout,
   saveGuideSet,
   sessionLoadUnit,
+  standingFailures,
   undoGuideSet,
   withRir,
 } from "../src/workout-guide.ts";
@@ -797,4 +798,27 @@ test("the header says whether the Discard or the proposal failed", () => {
     lines(false, new ApiError(409, "proposal_stale")),
     />Plan changed</,
   );
+});
+
+test("a failure line ends once the Discard or decision has happened", () => {
+  const proposal = { status: "pending" as const, lines: [] };
+  const pending = { ...activity, proposal };
+  const error = new Error("offline");
+  const lost = { isError: true, variables: pending };
+  assert.deepEqual(standingFailures(pending, lost, error), {
+    discard: true,
+    decide: error,
+  });
+  const approved = {
+    ...activity,
+    proposal: { ...proposal, status: "approved" as const },
+  };
+  assert.equal(standingFailures(approved, lost, error).decide, null);
+  assert.deepEqual(standingFailures(null, lost, error), {
+    discard: false,
+    decide: null,
+  });
+  // A failed read before the confirm step deleted nothing.
+  const unread = { isError: true, variables: null };
+  assert.equal(standingFailures(null, unread, null).discard, true);
 });

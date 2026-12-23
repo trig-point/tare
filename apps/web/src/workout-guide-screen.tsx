@@ -54,6 +54,7 @@ import {
   type ScheduledWorkout,
   saveGuideSet,
   sessionLoadUnit,
+  standingFailures,
   undoGuideSet,
   withRir,
 } from "./workout-guide.ts";
@@ -385,6 +386,8 @@ function GuideSession({
         return;
       }
       client.setQueryData(queryKey, { ...current, proposal });
+      // A new proposal does not inherit the last one's failure.
+      decide.reset();
       setFinished(true);
     },
     onError: () => {
@@ -650,6 +653,13 @@ function GuideSession({
       className="guide-screen guide-scope"
       aria-describedby={undefined}
       showCloseButton={false}
+      // Not the title, which would be ringed after a reload; just past it, so Shift+Tab finds it.
+      onOpenAutoFocus={(event) => {
+        event.preventDefault();
+        (event.currentTarget as HTMLElement)
+          .querySelector<HTMLElement>(".guide-status")
+          ?.focus();
+      }}
     >
       <GuideHeader
         title={
@@ -672,7 +682,7 @@ function GuideSession({
           </Button>
         )}
         {message && <p role="alert">{message}</p>}
-        <GuideFailures discard={discard.isError} decide={decide.error} />
+        <GuideFailures {...standingFailures(saved, discard, decide.error)} />
         {failed && (
           <Button
             variant="outline"
@@ -747,7 +757,14 @@ function GuideSession({
           </Button>
         </footer>
       ) : (
-        <GuideNav pages={pages} index={index} turn={turn}>
+        <GuideNav
+          pages={pages}
+          index={index}
+          // Reaching an end disables the pressed arrow, so focus goes to the page.
+          turn={(to) =>
+            to === 0 || to === pages.length - 1 ? jump(to) : turn(to)
+          }
+        >
           <GuideList
             pages={pages}
             index={index}
