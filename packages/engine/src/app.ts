@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { createRemoteJWKSet } from "jose";
+import { foodTurnPath, mountFoodTurn } from "./agent/food-route.ts";
 import { agentTurnPath, mountAgentTurn } from "./agent/route.ts";
 import { createAccessVerifier } from "./auth/access.ts";
 import { type AuthEnv, accessAuth } from "./auth/middleware.ts";
@@ -89,6 +90,7 @@ export function createApp(
     labelPhotoPath,
     scanReportPath,
     agentTurnPath,
+    foodTurnPath,
   ])
     app.use(path, async (context, next) => {
       context.header("Cache-Control", "no-store");
@@ -153,6 +155,7 @@ export function createApp(
   mountPhotoExtraction(app, dependencies);
   mountScanReport(app, dependencies);
   mountAgentTurn(app, dependencies);
+  mountFoodTurn(app, dependencies);
   mountOperations(app, operations, dependencies);
   if (options.config.identity.mode === "access") mountMcp(app, dependencies);
   mountWeb(app, options.webRoot);

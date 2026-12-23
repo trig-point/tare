@@ -20,7 +20,10 @@ export interface AgentToolSet extends AgentToolSchemas {
   /** Runs before each tool; a status ends the turn without running it. */
   check?(): AgentLoopStatus | null;
   /** Ends the turn at its first call, unless it returns an error for the model to correct. */
-  terminal?: { name: string; run(input: unknown): object | null };
+  terminal?: {
+    name: string;
+    run(input: unknown, reply: string): object | null;
+  };
 }
 
 /** The deadline starts here, so work done before the first model call counts against it. */
@@ -98,7 +101,7 @@ export async function runAgentLoop(input: {
         toolCalls++;
         const { name } = wire.function;
         if (name === tools.terminal?.name) {
-          const error = tools.terminal.run(toolInput);
+          const error = tools.terminal.run(toolInput, result.reply);
           if (!error) return finish("ok", result.reply.trim());
           refused = true;
           conversation.push(toolMessage(wire.id, error));

@@ -1,0 +1,200 @@
+#!/usr/bin/env node
+import type { FoodTurnRow } from "../src/agent/food-contract.ts";
+// Real-provider gate for the food chat turn: set the three TARE_AGENT_MODEL settings and run it.
+import { runFoodTurn } from "../src/agent/food-turn.ts";
+import { loadConfig } from "../src/config.ts";
+import { openDatabase, writeTransaction } from "../src/db.ts";
+import {
+  mealKey,
+  mealNutritionKind,
+  mealNutritionKinds,
+} from "../src/meal-nutrition/index.ts";
+import type { OperationDependencies } from "../src/operations/registry.ts";
+import { createOrder } from "../src/orders/index.ts";
+import { insertAccount } from "../src/queries/insert-account.ts";
+import { insertFood } from "../src/queries/insert-food.ts";
+import { insertSourceFood } from "../src/queries/insert-source-food.ts";
+
+const passCount = 8;
+const config = loadConfig({ ...process.env, DATABASE_URL: ":memory:" });
+if (!config.agentModel) {
+  console.error(
+    "FAIL setup: set TARE_AGENT_MODEL_BASE_URL, TARE_AGENT_MODEL and TARE_AGENT_MODEL_API_KEY",
+  );
+  process.exit(1);
+}
+
+const { database, close } = openDatabase(":memory:");
+const clock = { now: () => new Date() };
+const now = clock.now().toISOString();
+const person = insertAccount(database, {
+  username: "example-person",
+  password_hash: "example-hash",
+  access_email: null,
+  timezone: "UTC",
+  is_admin: 0,
+  created_at: now,
+});
+if (!person) throw new Error("No account");
+const numbers = {
+  kcal: 100,
+  protein_g: 5,
+  carbs_g: 10,
+  fat_g: 3,
+  fiber_g: null,
+  provenance: "label" as const,
+};
+for (const [name, serving_size, serving_unit] of [
+  ["Example granola", 50, "g"],
+  ["Example egg", 1, "egg"],
+  ["Example rice", 100, "g"],
+  ["Example plain yogurt", 1, "cup"],
+  ["Example vanilla yogurt", 1, "cup"],
+] as const)
+  insertFood(database, {
+    ...numbers,
+    user_id: person.id,
+    name,
+    serving_size,
+    serving_unit,
+    kcal_low: null,
+    kcal_high: null,
+    source: null,
+    source_food_id: null,
+    restaurant: null,
+  });
+insertSourceFood(database, {
+  ...numbers,
+  source: "usda",
+  source_key: "1",
+  name: "Example oat drink",
+  brand: null,
+  serving_size: 1,
+  serving_unit: "cup",
+  fetched_at: now,
+});
+const meal = { service: "Example", name: "Example bowl", chef: null };
+writeTransaction(database, (scope) => {
+  createOrder(
+    scope,
+    person,
+    {
+      service: meal.service,
+      delivery_date: "2000-01-01",
+      status: "scheduled",
+      meals: [{ name: meal.name, chef: meal.chef, quantity: 2 }],
+    },
+    mealNutritionKinds,
+    now,
+  );
+  mealNutritionKind.apply(
+    scope,
+    { user_id: person.id, subject_ref: mealKey(meal) } as Parameters<
+      typeof mealNutritionKind.apply
+    >[1],
+    { kcal: 600, protein_g: 35, carbs_g: 60, fat_g: 20, source: "Label" },
+    mealNutritionKinds,
+  );
+});
+
+/** A food name (null for a row left empty) and its servings. */
+type Expected = [name: string | null, servings?: number | null];
+interface Case {
+  name: string;
+  said: string;
+  rows: Expected[];
+  /** A food already on the card, one serving of it. */
+  card?: string;
+  onHand?: boolean;
+}
+const cases: Case[] = [
+  {
+    name: "percent",
+    said: "I had 50% of a serving of example granola.",
+    rows: [["Example granola", 0.5]],
+  },
+  {
+    name: "half",
+    said: "Half a serving of example rice.",
+    rows: [["Example rice", 0.5]],
+  },
+  { name: "count", said: "Three example eggs.", rows: [["Example egg", 3]] },
+  {
+    name: "grams",
+    said: "125 g of example granola.",
+    rows: [["Example granola", 2.5]],
+  },
+  { name: "ambiguous", said: "A cup of example yogurt.", rows: [[null]] },
+  { name: "unknown", said: "A slice of dragon fruit pie.", rows: [[null]] },
+  {
+    name: "correction",
+    said: "Actually that was two servings.",
+    card: "Example rice",
+    rows: [["Example rice", 2]],
+  },
+  {
+    name: "cached only",
+    said: "One cup of example oat drink.",
+    rows: [["Example oat drink", 1]],
+  },
+  {
+    name: "meal on hand",
+    said: "I ate the example bowl.",
+    rows: [["Example bowl", 1]],
+    onHand: true,
+  },
+];
+
+const riceId = database
+  .prepare("SELECT id FROM foods WHERE name = 'Example rice'")
+  .pluck()
+  .get() as number;
+const deps = { database, clock, config } as OperationDependencies;
+const describe = (rows: Expected[]) =>
+  JSON.stringify(
+    rows
+      .map(([name, servings]) => [name, name === null ? null : servings])
+      .sort(),
+  );
+
+let passed = 0;
+for (const { name, said, rows, card, onHand } of cases) {
+  const result = await runFoodTurn({
+    deps,
+    identity: { person, credential: "session" },
+    call: {},
+    messages: card
+      ? [
+          { role: "user", content: `I had ${card}.` },
+          { role: "assistant", content: "Here are the rows." },
+          { role: "user", content: said },
+        ]
+      : [{ role: "user", content: said }],
+    rows: card
+      ? [
+          {
+            words: card,
+            reference: { kind: "food", id: riceId },
+            servings: 1,
+          },
+        ]
+      : [],
+  });
+  const got = result.rows.map(
+    ({ food, servings }: FoodTurnRow): Expected => [
+      food?.name ?? null,
+      servings,
+    ],
+  );
+  const ok =
+    result.status === "ok" &&
+    describe(got) === describe(rows) &&
+    (!onHand || result.rows.every((row) => row.on_hand !== null));
+  if (ok) passed++;
+  console.log(
+    `${ok ? "PASS" : "FAIL"} ${name}${ok ? "" : `: ${result.status} ${JSON.stringify(got)}`}`,
+  );
+}
+close();
+console.log(`${passed} of ${cases.length} passed; ${passCount} needed`);
+process.exit(passed >= passCount ? 0 : 1);

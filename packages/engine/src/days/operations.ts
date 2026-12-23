@@ -26,6 +26,9 @@ const shared = {
   callerClass: "browser_and_agent",
   admin: false,
 } as const;
+export const servingLabel = (size: number | null, unit: string | null) =>
+  size === null ? null : `${size} ${unit ?? ""}`.trim();
+
 export const dayReadOperations = [
   defineOperation({
     ...shared,
@@ -169,8 +172,6 @@ export const dayReadOperations = [
       const literal = (text: string) => text.replace(/[!%_]/g, "!$&");
       const phrase = literal(input.name);
       const words = JSON.stringify(input.name.split(/\s+/).map(literal));
-      const serving = (size: number | null, unit: string | null) =>
-        size === null ? null : `${size} ${unit ?? ""}`.trim();
       const person = operationPerson(context);
       const own = searchOwnFoods(context.database, {
         user_id: person.id,
@@ -182,7 +183,7 @@ export const dayReadOperations = [
         source: null,
         name: food.name,
         brand: null,
-        serving: serving(food.serving_size, food.serving_unit),
+        serving: servingLabel(food.serving_size, food.serving_unit),
         kcal: food.kcal,
         protein_g: food.protein_g,
       }));
@@ -193,7 +194,7 @@ export const dayReadOperations = [
           source: food.source,
           name: food.name,
           brand: food.brand,
-          serving: serving(food.serving_size, food.serving_unit),
+          serving: servingLabel(food.serving_size, food.serving_unit),
           kcal: food.kcal,
           protein_g: food.protein_g,
         }),

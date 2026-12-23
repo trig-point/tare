@@ -1,0 +1,114 @@
+import { z } from "zod";
+import { operationPerson } from "../operations/registry.ts";
+import { configuredEgressPredicate } from "../pantry/egress.ts";
+import {
+  type AgentMessage,
+  type AgentToolSchemas,
+  wireTools,
+} from "./client.ts";
+import {
+  type FoodTurnResult,
+  type FoodTurnRow,
+  foodRowCaps,
+  foodRowReference,
+} from "./food-contract.ts";
+import { type FoodToolContext, foodTools, readRow } from "./food-tools.ts";
+import { runAgentLoop, turnBudget } from "./loop.ts";
+
+const instructions = [
+  "You turn what the person ate into rows.",
+  "Search for each food; if a search finds nothing, try fewer words.",
+  "Use only references a search returned or the current rows carry.",
+  "Take a single own match (kind food), else a single cached match (kind source_food).",
+  "If no food matches, or several match and the person did not say which, use reference null.",
+  "A search result under meals is a meal on hand with no nutrition yet: use its reference.",
+  "Give servings in the food's own serving; use null when you cannot convert the portion.",
+  "Never invent nutrition.",
+  "Then call propose_entries once with every food.",
+  "When the person corrects the rows, propose the full list again.",
+  "This chat logs today only: when the person names another day, say so in text and propose no rows.",
+].join(" ");
+
+// Loose on purpose: the handlers enforce the bounds, so a miss does not fail the turn.
+export const foodToolSchemas: AgentToolSchemas = {
+  schemas: {
+    search_foods: z.object({ name: z.unknown() }),
+    propose_entries: z.object({ rows: z.unknown() }),
+  },
+  wire: wireTools({
+    search_foods: z.strictObject({ name: z.string() }),
+    propose_entries: z.strictObject({
+      rows: z
+        .array(
+          z.strictObject({
+            words: z.string(),
+            reference: foodRowReference.nullable(),
+            servings: z.number().nullable(),
+          }),
+        )
+        .max(foodRowCaps.rows),
+    }),
+  }),
+};
+
+export async function runFoodTurn(
+  input: FoodToolContext & {
+    messages: readonly AgentMessage[];
+    rows: readonly Pick<FoodTurnRow, "words" | "reference" | "servings">[];
+    fetcher?: typeof fetch;
+  },
+): Promise<FoodTurnResult> {
+  const { deps, identity } = input;
+  const { config, clock } = deps;
+  const finish = (
+    status: FoodTurnResult["status"],
+    reply = "",
+    limit: FoodTurnResult["limit"] = null,
+    rows: FoodTurnRow[] = [],
+  ): FoodTurnResult => ({ status, reply, limit, rows });
+  const { agentModel } = config;
+  if (!agentModel) return finish("no_agent_configured");
+
+  const budget = turnBudget(
+    clock,
+    input.call.signal ?? new AbortController().signal,
+  );
+  const unsafe = configuredEgressPredicate(config);
+  const person = operationPerson(identity);
+  const carried = input.rows.map((row) => readRow(deps, person, row));
+  const tools = foodTools(
+    { deps, identity, call: { signal: budget.signal, unsafeEgress: unsafe } },
+    carried,
+  );
+  const current = carried.map(({ words, reference, servings, food }) => ({
+    words,
+    reference,
+    servings,
+    name: food?.name ?? null,
+  }));
+  const result = await runAgentLoop({
+    model: agentModel,
+    tools: {
+      ...foodToolSchemas,
+      instructions: `${instructions} Current rows: ${JSON.stringify(current)}`,
+      execute: (_name, toolInput) => tools.search(toolInput as object),
+      terminal: {
+        name: "propose_entries",
+        run: (toolInput, text) => tools.propose(toolInput as object, text),
+      },
+    },
+    messages: input.messages,
+    unsafe,
+    budget,
+    fetcher: input.fetcher,
+  });
+  const answer = finish(
+    // Only the grocery tool set has a check, so the loop cannot report a changed batch here.
+    result.status as FoodTurnResult["status"],
+    result.reply,
+    result.limit,
+    result.status === "ok" ? tools.proposed() : [],
+  );
+  // The rows were read after the model's last request, so they are checked here.
+  return unsafe(JSON.stringify(answer)) ? finish("agent_failed") : answer;
+}
