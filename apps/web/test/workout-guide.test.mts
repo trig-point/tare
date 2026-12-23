@@ -16,10 +16,13 @@ import {
   closeStaleGuide,
   decideGuide,
   FINISH_PAGE,
+  filledSet,
   followSet,
   guideChoices,
   guidePages,
   guideRestAfterSave,
+  guideRounds,
+  isBodyweight,
   lastSetsText,
   movementBlocks,
   newGuideSet,
@@ -33,13 +36,15 @@ import {
   readGuideActivity,
   readScheduledWorkout,
   readSelectedWorkout,
-  restEnd,
+  restLength,
+  restOnSave,
   restSeconds,
   type SavedWorkout,
   type ScheduledWorkout,
   saveGuideSet,
   sessionLoadUnit,
   standingFailures,
+  stepped,
   undoGuideSet,
   withRir,
 } from "../src/workout-guide.ts";
@@ -239,13 +244,9 @@ test("Done uses the card rest or 90 seconds and opens short at three sessions", 
     [card, 45],
     [null, 90],
   ] as const) {
-    const end = restEnd({ ...movement, card: cue }, () => 1000);
+    assert.equal(restLength({ ...movement, card: cue }), seconds);
     assert.equal(
-      restSeconds(end, () => 1000),
-      seconds,
-    );
-    assert.equal(
-      restSeconds(end, () => end + 1000),
+      restSeconds(1000, () => 2000),
       0,
     );
   }
@@ -524,28 +525,190 @@ test("movementBlocks only joins adjacent movements with a key", () => {
   );
 });
 
-test("only a successful Done on the last movement starts rest", () => {
-  const solo = { ...movement, card: null };
-  const pair = { ...movement, superset: "example_pair" };
-  const blocks = movementBlocks([pair, { ...pair, name: "Example row" }, solo]);
-  const clock = () => 1000;
-  assert.deepEqual(
-    blocks.map((block) =>
-      block.map(({ movement, startsRest }) =>
-        guideRestAfterSave(true, { kind: "done", movement, startsRest }, clock),
-      ),
-    ),
-    [[null, 46_000], [91_000]],
+function supersetPage(first: number, second: number, solo = false) {
+  const lift = (name: string, sets: number, rest_seconds: number) => ({
+    ...movement,
+    name,
+    sets,
+    card: { ...card, rest_seconds },
+    superset: solo ? undefined : "pair",
+  });
+  const [page] = guidePages([lift("A", first, 30), lift("B", second, 60)], []);
+  assert.ok(page);
+  return page;
+}
+// Saved sets named by exercise, one letter each, in the order logged.
+function logged(letters: string) {
+  const sets = new Map<string, SavedWorkout["sets"]>();
+  for (const [index, exercise] of [...letters].entries()) {
+    const saved = setInput({
+      ...prescribedSet({ ...movement, name: exercise }),
+      reps: "8",
+    });
+    sets.set(exercise, [
+      ...(sets.get(exercise) ?? []),
+      {
+        ...(saved as SavedWorkout["sets"][number]),
+        client_set_id: `id-${index}`,
+      },
+    ]);
+  }
+  return sets;
+}
+const labels = (page: ReturnType<typeof supersetPage>, letters: string) => {
+  const rows = guideRounds(page, logged(letters)).flat();
+  const label = (row: (typeof rows)[number]) =>
+    `${row.exercise}${row.setIndex + 1}`;
+  return {
+    open: rows.filter((row) => row.state === "open").map(label),
+    ready: rows.filter((row) => row.ready && !row.marked).map(label),
+  };
+};
+
+test("the open row is the first next set in round order, past a finished or blocked partner", () => {
+  assert.deepEqual(labels(supersetPage(2, 3), ""), {
+    open: ["A1"],
+    ready: ["A1", "B1"],
+  });
+  assert.deepEqual(labels(supersetPage(2, 3), "AABB"), {
+    open: ["B3"],
+    ready: ["B3"],
+  });
+  assert.deepEqual(labels(supersetPage(2, 3), "AAB"), {
+    open: ["B2"],
+    ready: ["B2"],
+  });
+  assert.deepEqual(labels(supersetPage(3, 2), "AABB").open, ["A3"]);
+  // B's sets wait on an earlier page, so only A's can open.
+  const [, later] = guidePages(
+    [
+      { ...movement, name: "B" },
+      { ...movement, name: "A", superset: "pair" },
+      { ...movement, name: "B", superset: "pair" },
+    ],
+    [],
   );
-  assert.equal(guideRestAfterSave(true, { kind: "undo" }, clock), null);
+  assert.ok(later);
+  assert.deepEqual(labels(later, "").open, ["A1"]);
+  assert.deepEqual(labels(later, "AA").open, []);
+  const twice = guidePages(
+    [
+      { ...movement, name: "A", superset: "pair" },
+      { ...movement, name: "A", superset: "pair" },
+    ],
+    [],
+  )[0];
+  assert.ok(twice);
+  assert.equal(guideRounds(twice, logged("A")).flat().length, 4);
+  assert.deepEqual(labels(twice, "A").ready, ["A2"]);
+});
+
+test("a picked or failed row opens in place of the first ready one", () => {
+  const page = supersetPage(2, 2);
+  const [a1, b1, a2] = guideRounds(page, new Map()).flat();
+  const open = (picked: string | null, failed: string | null = null) =>
+    guideRounds(page, new Map(), picked, failed)
+      .flat()
+      .find((row) => row.state === "open")?.key;
+  assert.equal(open(b1?.key ?? null), b1?.key);
+  assert.equal(open(a2?.key ?? null), a1?.key);
+  assert.equal(open(b1?.key ?? null, a2?.key ?? null), a2?.key);
+});
+
+test("a save rests when it completes its round or is the round's last exercise", () => {
+  const rest = (
+    letters: string,
+    name: string,
+    round: number,
+    page = supersetPage(3, 2),
+  ) => {
+    const rounds = guideRounds(page, logged(letters));
+    const row = rounds[round]?.find(({ exercise }) => exercise === name);
+    assert.ok(row);
+    return restOnSave(rounds, row);
+  };
+  assert.equal(rest("", "A", 0), null);
+  assert.equal(rest("A", "B", 0), 60);
+  assert.equal(rest("AB", "A", 1), null);
+  assert.equal(rest("ABA", "B", 1), 60);
+  assert.equal(rest("ABAB", "A", 2), 30);
+  // B first, then A: A completes the round. The same after an undo of A.
+  assert.equal(rest("", "B", 0), 60);
+  assert.equal(rest("B", "A", 0), 60);
+  const solo = supersetPage(2, 1, true);
+  assert.equal(rest("", "A", 0, solo), 30);
+  const clock = () => 1000;
   assert.equal(
-    guideRestAfterSave(
-      false,
-      { kind: "done", movement, startsRest: true },
-      clock,
-    ),
+    guideRestAfterSave(true, { kind: "done", rest: 45 }, clock),
+    46_000,
+  );
+  assert.equal(
+    guideRestAfterSave(false, { kind: "done", rest: 45 }, clock),
     null,
   );
+  assert.equal(
+    guideRestAfterSave(true, { kind: "done", rest: null }, clock),
+    null,
+  );
+  assert.equal(guideRestAfterSave(true, { kind: "undo" }, clock), null);
+});
+
+test("the open row's reps follow the plan, the set before, last time, then the range", () => {
+  const reps = (plan: string, saved = "", last: (number | null)[] = []) => {
+    const [page] = guidePages(
+      [
+        {
+          ...movement,
+          name: "A",
+          reps: plan,
+          last: {
+            day: "2026-01-01",
+            sets: last.map((count) => ({
+              reps: count,
+              load: null,
+              load_unit: null,
+            })),
+          },
+        },
+      ],
+      [],
+    );
+    assert.ok(page);
+    const sets = logged(saved);
+    const row = guideRounds(page, sets)
+      .flat()
+      .find((candidate) => candidate.state === "open");
+    assert.ok(row);
+    return filledSet(row, sets.get("A") ?? [], "kg").reps;
+  };
+  assert.equal(reps("12", "", [9]), "12");
+  assert.equal(reps("12", "A"), "8");
+  assert.equal(reps("30 s", "A", [9, 9]), "");
+  assert.equal(reps("10-15", "A", [9, 9]), "8");
+  assert.equal(reps("10-15", "", [9]), "9");
+  assert.equal(reps("10-15", "", [null]), "10");
+  assert.equal(reps("10\u201315"), "10");
+  assert.equal(reps("10-15 each"), "");
+  assert.equal(reps("AMRAP"), "");
+});
+
+test("only a plain bodyweight load is left out, and steps follow the unit", () => {
+  assert.deepEqual(
+    [
+      "Bodyweight",
+      "BW",
+      "bodyweight + 25 lb",
+      "find in-session",
+      undefined,
+    ].map(isBodyweight),
+    [true, true, false, false, false],
+  );
+  assert.equal(stepped("9", "pin", 1), "10");
+  assert.equal(stepped("50", "lb", -1), "45");
+  assert.equal(stepped("", "kg", 1), "2.5");
+  assert.equal(stepped("1", "reps", -1), "0");
+  assert.equal(stepped("0", "reps", -1), "0");
+  assert.equal(stepped("1000", "lb", 1), "1000");
 });
 
 test("restores only the workout named in today's URL", () => {
@@ -742,6 +905,9 @@ test("a change to the saved guide keeps the other fields", () => {
     rest: 9,
     restTotal: 45,
   });
+  const started = { ...saved, restRow: "row" };
+  assert.equal(mergeGuideState(started, { cards: {} }).restRow, "row");
+  assert.equal(mergeGuideState(started, { rest: 9 }).restRow, undefined);
   const cleared = mergeGuideState(saved, { rest: null });
   assert.equal(cleared.page, "two");
   assert.equal(cleared.restTotal, undefined);

@@ -76,50 +76,9 @@
   max-height: 18rem;
   border-radius: var(--radius);
 }
-.guide-set {
-  max-width: none;
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) auto;
-  align-items: end;
-  gap: var(--spacing-2);
-  width: 100%;
-  font-size: var(--step--1);
-  /* A sideways drag over a set never turns the page. */
-  touch-action: pan-y pinch-zoom;
-}
-.guide-set span {
-  align-self: center;
-}
-.guide-set input {
-  min-width: 0;
-  padding-inline: var(--spacing-2);
-}
-.guide-set button,
 .guide-actions button,
 .guide-tile button {
   min-height: 44px;
-}
-.guide-set p {
-  grid-column: 1 / -1;
-}
-.guide-rir {
-  grid-column: 1 / -1;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--spacing-1);
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-.guide-rir span {
-  margin-inline-end: var(--spacing-1);
-}
-.guide-rir button {
-  flex: 1 0 44px;
-  min-width: 44px;
-  padding-inline: 0;
 }
 
 .guide-scope {
@@ -302,10 +261,6 @@
   line-height: 1.12;
   text-transform: uppercase;
 }
-.guide-rir button[aria-pressed="true"] {
-  background: var(--color-ink);
-  color: var(--color-surface);
-}
 .guide-close {
   padding: var(--spacing-2) var(--spacing-3)
     calc(var(--spacing-2) + env(safe-area-inset-bottom));
@@ -460,6 +415,353 @@
 .guide-proposal li span {
   display: block;
 }
+.guide-sets {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+.guide-row {
+  border-radius: 14px;
+  overflow-wrap: anywhere;
+}
+.guide-row + .guide-row {
+  margin-top: 5px;
+}
+/* The app styles every plain button as the main action; only one here is. */
+.guide-sets button {
+  width: auto;
+  min-height: 44px;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.guide-sets button:disabled {
+  cursor: default;
+}
+.guide-cells {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) minmax(0, 1fr) 64px;
+  align-items: center;
+  column-gap: 6px;
+  min-height: 48px;
+  padding: 0 8px;
+  text-align: center;
+  line-height: 1.15;
+}
+.guide-saved {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 58px;
+  background: var(--color-bg-sunk);
+}
+.guide-later .guide-cells {
+  grid-template-columns: 34px minmax(0, 1fr) minmax(0, 1fr) 64px 46px;
+  width: 100%;
+  padding-right: 0;
+  border-radius: 14px;
+  color: var(--color-ink-2);
+  box-shadow: inset 0 0 0 1.5px var(--color-border);
+}
+.guide-sets[data-several] .guide-cells {
+  grid-template-columns: 98px minmax(0, 1fr) minmax(0, 1fr) 54px;
+  column-gap: 4px;
+  padding-left: 10px;
+}
+.guide-sets[data-several] .guide-later .guide-cells {
+  grid-template-columns: 98px minmax(0, 1fr) minmax(0, 1fr) 54px 34px;
+}
+.guide-cell {
+  font-size: 14px;
+  font-weight: 600;
+}
+.guide-cell b,
+.guide-nth,
+.guide-stepper input,
+.guide-rir button,
+.guide-sets .guide-primary,
+.guide-chip i {
+  font-family: var(--font-guide-figure);
+  font-style: normal;
+  font-weight: 700;
+}
+.guide-cell b {
+  font-size: 25px;
+}
+.guide-later .guide-cell b {
+  font-weight: 700;
+  opacity: 0.85;
+}
+.guide-sets[data-several] .guide-cell b {
+  font-size: 22px;
+}
+.guide-words,
+.guide-name {
+  font-size: 14px;
+  line-height: 1.15;
+}
+.guide-name {
+  font-weight: 700;
+  text-align: left;
+}
+.guide-nth {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  font-size: 17px;
+}
+.guide-sets .guide-tick {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 1px;
+  min-height: 48px;
+  border-radius: 0 14px 14px 0;
+  font-size: 13px;
+  font-weight: 700;
+}
+.guide-tick svg {
+  width: 25px;
+  height: 25px;
+  padding: 4.5px;
+  stroke-width: 4;
+  border-radius: 50%;
+  background: var(--color-ink);
+  color: var(--color-bg-sunk);
+}
+.guide-ring {
+  justify-self: center;
+  width: 25px;
+  height: 25px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 2px var(--color-border-strong);
+}
+.guide-gap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 26px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.guide-gap::before,
+.guide-gap::after {
+  content: "";
+  flex: 1;
+  height: 1.5px;
+  background: var(--color-border);
+}
+.guide-gap[data-headed] {
+  min-height: 32px;
+  font-size: 15px;
+}
+.guide-gap[data-headed]::before {
+  order: 1;
+}
+.guide-gap[data-headed]::after {
+  display: none;
+}
+.guide-gap[data-headed] > :not(b) {
+  order: 2;
+}
+.guide-chip {
+  color: var(--color-ink-2);
+}
+.guide-chip[data-running] {
+  position: relative;
+  overflow: hidden;
+  min-width: 88px;
+  padding: 0 12px;
+  border-radius: 99px;
+  background: var(--color-surface);
+  box-shadow: inset 0 0 0 1.5px var(--color-border-strong);
+  color: var(--color-ink);
+  font-size: 22px;
+  line-height: 25px;
+  text-align: center;
+}
+.guide-chip[data-running]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--color-border);
+  transform: scaleX(var(--share));
+  transform-origin: left;
+  transition: transform 1s linear;
+}
+.guide-chip i {
+  position: relative;
+}
+.guide-over {
+  font-size: 15px;
+}
+/* A sideways drag that starts on the open set never turns the page. */
+.guide-open {
+  background: var(--color-surface);
+  box-shadow:
+    inset 0 0 0 2px var(--color-border-strong),
+    var(--lift, 0 8px 20px -10px rgb(0 0 0 / 0.45));
+  touch-action: pan-y pinch-zoom;
+}
+.guide-open form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  max-width: none;
+  padding: 8px 10px 10px;
+  border-radius: inherit;
+}
+.guide-open form[data-failed] {
+  box-shadow: inset 0 0 0 2.5px var(--color-needs-human);
+}
+.guide-lead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 18px;
+  line-height: 1.2;
+}
+.guide-lead .guide-nth {
+  flex: none;
+  background: var(--color-ink);
+  color: var(--color-surface);
+}
+.guide-lead b {
+  min-width: 0;
+  font-weight: 700;
+}
+.guide-last {
+  flex: none;
+  margin-left: auto;
+  color: var(--color-ink-2);
+  font-size: 15px;
+  font-weight: 600;
+}
+.guide-steppers {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.guide-stepper {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) 52px;
+  grid-template-rows: 58px;
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--color-well);
+}
+.guide-sets .guide-stepper button {
+  display: grid;
+  place-items: center;
+}
+.guide-stepper svg {
+  width: 26px;
+  height: 26px;
+  stroke-width: 2.75;
+}
+.guide-stepper label {
+  position: relative;
+  margin: 0;
+  background: var(--color-surface);
+  box-shadow: inset 0 0 0 1.5px var(--color-well);
+}
+.guide-stepper input {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  padding: 0 0 17px;
+  border: 0;
+  border-radius: 0;
+  color: inherit;
+  background: none;
+  font-size: 35px;
+  text-align: center;
+  appearance: textfield;
+}
+.guide-stepper input::-webkit-inner-spin-button {
+  appearance: none;
+}
+.guide-stepper label span {
+  position: absolute;
+  inset: auto 0 4px;
+  color: var(--color-ink-2);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+  pointer-events: none;
+}
+.guide-rir {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+}
+.guide-rir [role="radiogroup"] {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+.guide-sets .guide-rir button {
+  min-height: 46px;
+  border-radius: 10px;
+  background: var(--color-well);
+  font-size: 26px;
+}
+.guide-sets .guide-rir button[aria-checked="true"] {
+  background: var(--color-ink);
+  color: var(--color-surface);
+}
+.guide-sets .guide-primary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--spacing-2);
+  width: 100%;
+  min-height: 56px;
+  border-radius: 10px;
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  font-size: 26px;
+}
+.guide-primary svg {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  stroke-width: 3;
+}
+.guide-finished {
+  margin-top: 10px;
+}
+.guide-finished .guide-primary span {
+  flex: 1;
+  min-width: 0;
+  padding-left: 16px;
+  font-size: 23px;
+  line-height: 1.15;
+  text-align: left;
+}
+.guide-finished .guide-primary small {
+  display: block;
+  font-family: "Barlow", Arial, sans-serif;
+  font-size: 14px;
+  font-weight: 600;
+}
+.guide-finished .guide-primary svg {
+  margin-right: 12px;
+}
 @media (prefers-reduced-motion: reduce) {
   .guide-screen,
   .guide-list,
@@ -467,7 +769,8 @@
   [data-slot="dialog-overlay"]:has(+ .guide-list) {
     animation: none;
   }
-  .guide-bar .guide-lit {
+  .guide-bar .guide-lit,
+  .guide-chip[data-running]::before {
     transition: none;
   }
 }
