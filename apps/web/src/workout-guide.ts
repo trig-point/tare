@@ -286,6 +286,8 @@ export function restEnd(movement: PlannedMovement, clock: () => number) {
   return clock() + (movement.card?.rest_seconds ?? DEFAULT_REST_SECONDS) * 1000;
 }
 
+// A hung request on weak Wi-Fi must not hold back every later rest update.
+const REST_SEND_LIMIT_MS = 10_000;
 let restSent = Promise.resolve();
 
 /** Tells Home Assistant when the screen's rest ends; best effort, so it never rejects. */
@@ -299,6 +301,7 @@ export function publishRest(end: number | null, clock = Date.now) {
           seconds: end === null ? null : restSeconds(end, clock),
         }),
         keepalive: true,
+        signal: AbortSignal.timeout(REST_SEND_LIMIT_MS),
       });
     })
     .catch(() => {});

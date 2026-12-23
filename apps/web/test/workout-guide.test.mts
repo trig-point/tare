@@ -710,10 +710,14 @@ test("rest ends are sent one at a time and a failed send stays quiet", async (co
   first.reject(new TypeError("offline"));
   await Promise.all([start, clear]);
   assert.deepEqual(
-    sent.map(({ body, keepalive }) => [body, keepalive]),
+    sent.map(({ body, keepalive, signal }) => [
+      body,
+      keepalive,
+      signal instanceof AbortSignal,
+    ]),
     [
-      ['{"seconds":90}', true],
-      ['{"seconds":null}', true],
+      ['{"seconds":90}', true, true],
+      ['{"seconds":null}', true, true],
     ],
   );
 });
