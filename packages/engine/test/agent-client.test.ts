@@ -133,6 +133,26 @@ import { test } from "./support/hang-ceiling.ts";
     assert.throws(() => load({ ...settings, TARE_AGENT_MODEL_BASE_URL: "file:///tmp/example" }),
       /TARE_AGENT_MODEL_BASE_URL must be an HTTP or HTTPS URL/);
   });
+  test("10: the reasoning effort is sent only when set", async () => {
+    for (const [value, sent] of [["low", "low"], [" high ", "high"], ["  ", undefined], [undefined, undefined]] as const) {
+      const provider = load({ ...settings, TARE_AGENT_MODEL_REASONING_EFFORT: value }).agentModel;
+      assert.ok(provider);
+      let body: Record<string, unknown> = {};
+      await send(provider, async (_url, init) => {
+        body = await new Response(init?.body).json();
+        return text();
+      });
+      assert.equal(body.model, "fixture-model");
+      assert.equal(body.reasoning_effort, sent);
+      assert.equal("reasoning_effort" in body, sent !== undefined);
+    }
+  });
+  test("10b: a bad reasoning effort, or one without a model, stops startup", () => {
+    assert.throws(() => load({ ...settings, TARE_AGENT_MODEL_REASONING_EFFORT: "extreme" }),
+      /TARE_AGENT_MODEL_REASONING_EFFORT must be none, minimal, low, medium or high/);
+    assert.throws(() => load({ TARE_AGENT_MODEL_REASONING_EFFORT: "low" }),
+      /TARE_AGENT_MODEL_REASONING_EFFORT requires TARE_AGENT_MODEL_BASE_URL/);
+  });
   test("11: the model tool list is fixed and MCP keeps its existing operations", () => {
     assert.equal(agentTools.map((tool) => tool.function.name).join(" "),
       "find_food grocy_lookup lookup_barcode search_food_candidates search_online update_line");
