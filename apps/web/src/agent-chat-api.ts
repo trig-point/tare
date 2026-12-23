@@ -45,7 +45,7 @@ export function showBatch(state: ChatState, batchId: number | null) {
     : { batchId, entries: [], line: "", draft: "" };
 }
 /** Above the route's own turn deadline, so the route reports its limit first. */
-const turnTimeoutMs = agentLimits.turnMs + 15_000;
+export const turnTimeoutMs = agentLimits.turnMs + 15_000;
 const path = "/api/pantry/groceries/agent/turn";
 
 const limitMessages = {
@@ -87,7 +87,9 @@ export function turnHistory(entries: readonly ChatEntry[]) {
 }
 
 /** The entry that answers a finished turn. */
-export function turnEntry(result: AgentTurnResult): ChatEntry {
+export function turnEntry(
+  result: Pick<AgentTurnResult, "status" | "reply" | "limit">,
+): ChatEntry {
   if (result.status === "ok") return { role: "assistant", text: result.reply };
   if (result.status === "limit_reached" && result.limit)
     return { role: "note", text: limitMessages[result.limit], limit: true };

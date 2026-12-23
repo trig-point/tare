@@ -1,0 +1,288 @@
+import { z } from "zod";
+import {
+  type FoodTurnResult,
+  type FoodTurnRow,
+  foodTurnResult,
+} from "../../../packages/engine/src/agent/food-contract.ts";
+import {
+  type ChatEntry,
+  type ChatLine,
+  turnEntry,
+  turnHistory,
+  turnTimeoutMs,
+} from "./agent-chat-api.ts";
+import { ApiError, request } from "./api.ts";
+import type { FoodChoice, FoodToLog } from "./food-api.ts";
+import { clientId } from "./outbox-store.ts";
+
+const path = "/api/food/agent/turn";
+const probeBody = z.object({
+  status: z.string().optional(),
+  error: z.object({ code: z.string() }).optional(),
+});
+
+/** An empty POST says whether a model is configured, without calling it. */
+export async function probeFoodChat(signal?: AbortSignal) {
+  const response = await request(path, { method: "POST", signal });
+  const body = probeBody.safeParse(
+    await response.json().catch(() => null),
+  ).data;
+  if (body?.status === "no_agent_configured") return false;
+  if (body?.error?.code === "invalid_request") return true;
+  throw new ApiError(response.status, body?.error?.code);
+}
+
+const probeStorageKey = (person: number) =>
+  `tare:food-chat-available:${person}`;
+
+export function foodChatProbeQuery(person: number) {
+  return {
+    queryKey: ["food_chat_probe", person] as const,
+    queryFn: async ({ signal }: { signal: AbortSignal }) => {
+      const available = await probeFoodChat(signal);
+      try {
+        localStorage.setItem(probeStorageKey(person), String(available));
+      } catch {
+        // Blocked storage loses only the remembered answer.
+      }
+      return available;
+    },
+    staleTime: 5 * 60_000,
+    retry: 0,
+  };
+}
+
+export function savedFoodChatProbe(person: number): boolean | undefined {
+  try {
+    const saved = localStorage.getItem(probeStorageKey(person));
+    return saved === "true" ? true : saved === "false" ? false : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export type CardRow = {
+  /** Also the client id the row is queued under. */
+  id: string;
+  words: string;
+  reference: FoodTurnRow["reference"];
+  servings: string;
+  food: FoodTurnRow["food"];
+  onHand: boolean;
+  eatingOut?: boolean | undefined;
+};
+
+export type FoodChatState = {
+  entries: ChatLine[];
+  draft: string;
+  rows: CardRow[];
+  turn: boolean;
+  confirming: boolean;
+  failed: boolean;
+  /** The first entry the model still sees. */
+  since: number;
+};
+
+export function cardRow(row: FoodTurnRow): CardRow {
+  return {
+    id: clientId(crypto),
+    words: row.words,
+    reference: row.reference,
+    servings: row.servings === null ? "" : String(row.servings),
+    food: row.food,
+    onHand: row.on_hand !== null,
+  };
+}
+
+/** The row's servings, or null while the field is not a positive number. */
+export function rowServings(row: CardRow) {
+  const value = Number(row.servings);
+  return row.servings.trim() && Number.isFinite(value) && value > 0
+    ? value
+    : null;
+}
+
+const toLog = (rows: CardRow[]) => rows.filter((row) => !row.onHand);
+
+export function canConfirm({ rows, turn, confirming }: FoodChatState) {
+  const waiting = toLog(rows);
+  return (
+    !turn &&
+    !confirming &&
+    waiting.length > 0 &&
+    waiting.every((row) => row.food !== null && rowServings(row) !== null)
+  );
+}
+
+export async function sendFoodTurn(
+  entries: readonly ChatEntry[],
+  rows: readonly CardRow[],
+): Promise<FoodTurnResult> {
+  const response = await request(path, {
+    method: "POST",
+    signal: AbortSignal.timeout(turnTimeoutMs),
+    body: JSON.stringify({
+      messages: turnHistory(entries),
+      rows: rows.map((row) => ({
+        words: row.words,
+        reference: row.reference,
+        servings: rowServings(row),
+      })),
+    }),
+  });
+  const parsed = foodTurnResult.safeParse(
+    await response.json().catch(() => null),
+  );
+  if (!parsed.success) throw new ApiError(response.status);
+  return parsed.data;
+}
+
+/** The chat and its card, in memory only. Changes apply at once, so a second tap sees the first. */
+export class FoodChat {
+  #state: FoodChatState = {
+    entries: [],
+    draft: "",
+    rows: [],
+    turn: false,
+    confirming: false,
+    failed: false,
+    since: 0,
+  };
+  #listeners = new Set<() => void>();
+  #lastId = 0;
+  /** Counts cleared cards, so a reply for one of them is dropped. */
+  #card = 0;
+
+  state = () => this.#state;
+
+  subscribe = (listener: () => void) => {
+    this.#listeners.add(listener);
+    return () => {
+      this.#listeners.delete(listener);
+    };
+  };
+
+  #set(patch: Partial<FoodChatState>) {
+    this.#state = { ...this.#state, ...patch };
+    for (const listener of this.#listeners) listener();
+  }
+
+  #add(entry: ChatEntry) {
+    this.#set({
+      entries: [...this.#state.entries, { ...entry, id: ++this.#lastId }],
+    });
+  }
+
+  setDraft(draft: string) {
+    this.#set({ draft });
+  }
+
+  async send(text: string, online: boolean) {
+    const message = text.trim();
+    const { turn, confirming, rows } = this.#state;
+    if (!message || !online || turn || confirming) return;
+    this.#add({ role: "user", text: message });
+    this.#set({ turn: true, draft: "" });
+    const card = this.#card;
+    try {
+      const result = await sendFoodTurn(
+        this.#state.entries.slice(this.#state.since),
+        rows,
+      );
+      if (card !== this.#card) return;
+      if (result.status !== "ok" || result.reply.trim())
+        this.#add(turnEntry(result));
+      if (result.status === "ok" && result.rows.length > 0)
+        this.#set({ rows: result.rows.map(cardRow), failed: false });
+    } catch {
+      if (card === this.#card)
+        this.#add({ role: "note", text: "Agent failed. Try again" });
+    } finally {
+      this.#set({ turn: false });
+    }
+  }
+
+  edit(id: string, patch: Pick<Partial<CardRow>, "servings" | "eatingOut">) {
+    this.#change(id, patch);
+  }
+
+  pick(id: string, food: FoodChoice) {
+    this.#change(id, {
+      reference: food.reference,
+      food: {
+        name: food.name,
+        brand: food.brand,
+        serving: food.serving,
+        kcal: food.kcal,
+        eating_out_default: food.eating_out_default ?? false,
+        can_tag_eating_out: food.can_tag_eating_out ?? false,
+      },
+      eatingOut: undefined,
+    });
+  }
+
+  #change(id: string, patch: Partial<CardRow>) {
+    if (this.#locked()) return;
+    this.#set({
+      failed: false,
+      rows: this.#state.rows.map((row) =>
+        row.id === id ? { ...row, ...patch } : row,
+      ),
+    });
+  }
+
+  /** A reply replaces the rows, so a change made while waiting for it would be lost. */
+  #locked() {
+    return this.#state.turn || this.#state.confirming;
+  }
+
+  remove(id: string) {
+    if (!this.#locked()) this.#drop(id);
+  }
+
+  /** Drops a row logged elsewhere and the history that names it, so it is not proposed again. */
+  queued(id: string) {
+    this.#drop(id);
+    this.#set({ since: this.#state.entries.length });
+  }
+
+  #drop(id: string) {
+    const rows = this.#state.rows.filter((row) => row.id !== id);
+    if (rows.length === 0 && this.#state.rows.length > 0) this.#card++;
+    this.#set({ rows, failed: false });
+  }
+
+  /** Queues every row that is not on hand; returns the logged names, or null if nothing was. */
+  async confirm(log: (items: FoodToLog[]) => Promise<unknown>) {
+    if (!canConfirm(this.#state)) return null;
+    const waiting = toLog(this.#state.rows);
+    this.#set({ confirming: true, failed: false });
+    try {
+      await log(
+        waiting.map((row) => {
+          if (!row.food || !row.reference || row.reference.kind === "meal")
+            throw new Error("Incomplete row");
+          return {
+            food: {
+              ...row.food,
+              reference: { kind: row.reference.kind, id: row.reference.id },
+            },
+            servings: row.servings,
+            checked: row.eatingOut,
+            key: row.id,
+          };
+        }),
+      );
+    } catch {
+      this.#set({ confirming: false, failed: true });
+      return null;
+    }
+    this.#card++;
+    this.#set({
+      since: this.#state.entries.length,
+      confirming: false,
+      rows: this.#state.rows.filter((row) => row.onHand),
+    });
+    return waiting.map((row) => row.food?.name ?? row.words);
+  }
+}
