@@ -24,18 +24,21 @@ import { scheduledWorkoutKey } from "./today-api.ts";
 import {
   type CoachProposal,
   closeStaleGuide,
-  DEFAULT_REST_SECONDS,
   decideGuide,
   discardGuide,
+  FINISH_PAGE,
   followSet,
+  type GuidePage,
   guideChoices,
   guideClientId,
+  guidePages,
   guideRestAfterSave,
   lastSetsText,
-  movementBlocks,
   newGuideSet,
+  openingPage,
   opensShort,
   type PlannedMovement,
+  pageTitle,
   pendingGuideAction,
   prescribedSet,
   proposalChange,
@@ -44,25 +47,37 @@ import {
   readGuideActivity,
   readScheduledWorkout,
   readSelectedWorkout,
-  restSeconds,
+  restLength,
+  restText,
   rirLabel,
   type SavedWorkout,
   type ScheduledWorkout,
   saveGuideSet,
   sessionLoadUnit,
+  standingFailures,
   undoGuideSet,
   withRir,
 } from "./workout-guide.ts";
+import {
+  GuideFailures,
+  GuideHeader,
+  GuideList,
+  GuideNav,
+  GuidePager,
+  turnTo,
+} from "./workout-guide-pages.tsx";
 import {
   clearPastGuideStates,
   type GuideState,
   guideNavigation,
   guideSearchKey,
   guideStateKey,
+  mergeGuideState,
   readGuideState,
   sessionFromGuideSearch,
   writeGuideState,
 } from "./workout-guide-state.ts";
+import "./workout-guide.css";
 
 type GuideEntryProps = {
   person: number;
@@ -274,7 +289,11 @@ function GuideSession({
     close();
   };
   const [confirm, setConfirm] = useState<SavedWorkout | null>(null);
-  type Action = { row: string; activity: SavedWorkout | null } & (
+  type Action = {
+    row: string;
+    page: string;
+    activity: SavedWorkout | null;
+  } & (
     | {
         kind: "done";
         change: ReturnType<typeof newGuideSet>;
@@ -309,7 +328,11 @@ function GuideSession({
       setFailed(null);
       setMessage(result.saved ? null : "Not saved");
       const rest = guideRestAfterSave(result.saved, action, Date.now);
-      setGuide((current) => ({ rest, cards: current?.cards ?? {} }));
+      const restTotal =
+        rest !== null && action.kind === "done"
+          ? restLength(action.movement)
+          : undefined;
+      setGuide((current) => mergeGuideState(current, { rest, restTotal }));
     },
     onError: (error, action) => {
       if (closeStaleGuide(error, settle)) return;
@@ -322,7 +345,10 @@ function GuideSession({
         setMessage(
           error.code === "too_many_sets" ? "Set limit reached" : "Not saved",
         );
-      } else setFailed(action);
+      } else {
+        setMessage(null);
+        setFailed(action);
+      }
       if (online) void refetch({ cancelRefetch: false });
     },
   });
@@ -360,6 +386,8 @@ function GuideSession({
         return;
       }
       client.setQueryData(queryKey, { ...current, proposal });
+      // A new proposal does not inherit the last one's failure.
+      decide.reset();
       setFinished(true);
     },
     onError: () => {
@@ -408,7 +436,6 @@ function GuideSession({
     activity.isError ||
     saved === undefined;
   const fallbackUnit = sessionLoadUnit(workout, weightUnit(units));
-  const occurrences = new Map<string, number>();
   const setsByExercise = new Map<string, SavedWorkout["sets"]>();
   for (const set of saved?.sets ?? []) {
     if (!set.client_set_id) continue;
@@ -416,22 +443,98 @@ function GuideSession({
     group.push(set);
     setsByExercise.set(set.exercise, group);
   }
-  const renderMovement = (movement: PlannedMovement, startsRest: boolean) => {
-    const exercise = prescribedSet(movement).exercise;
-    const offset = occurrences.get(exercise) ?? 0;
-    occurrences.set(exercise, offset + movement.sets);
+  const pages = guidePages(workout.movements, saved?.sets ?? []);
+  // null until a saved page, the person or the first activity read picks one.
+  const [page, setPage] = useState<string | null>(() =>
+    pages.some(({ key }) => key === guide?.page) ? (guide?.page ?? null) : null,
+  );
+  const index = Math.max(
+    0,
+    pages.findIndex(({ key }) => key === page),
+  );
+  const current = pages[index]?.key ?? FINISH_PAGE;
+  const pager = useRef<HTMLDivElement>(null);
+  const moved = useRef(false);
+  const target = useRef<{ page: string; row?: string } | null>(null);
+  const choose = useRef(() => {});
+  choose.current = () => {
+    if (page !== null || moved.current || saved === undefined) return;
+    moved.current = true;
+    const key = openingPage(pages, saved?.proposal?.status === "pending");
+    setPage(key);
+    setGuide((state) => mergeGuideState(state, { page: key }));
+    turnTo(
+      pager.current,
+      pages.findIndex((candidate) => candidate.key === key),
+      "auto",
+    );
+  };
+  const read = saved !== undefined;
+  useEffect(() => {
+    if (read) choose.current();
+  }, [read]);
+  const land = useCallback((to: { page: string; row?: string }) => {
+    const node = Array.from(pager.current?.children ?? []).find(
+      (child) => child.getAttribute("data-page") === to.page,
+    );
+    if (!(node instanceof HTMLElement)) return;
+    const row = Array.from(node.querySelectorAll<HTMLElement>("[data-row]"));
+    const set = row.find((element) => element.dataset.row === to.row);
+    set?.scrollIntoView({ block: "nearest" });
+    (set ?? node).focus({ preventScroll: true });
+  }, []);
+  useEffect(() => {
+    const to = target.current;
+    target.current = null;
+    if (to?.page === current) land(to);
+  }, [current, land]);
+  const turn = (to: number) => {
+    moved.current = true;
+    turnTo(
+      pager.current,
+      to,
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        ? "auto"
+        : "smooth",
+    );
+  };
+  const jump = (to: number, row?: string) => {
+    const key = pages[to]?.key;
+    if (key === undefined) return;
+    if (key === current) return land({ page: key, row });
+    target.current = { page: key, row };
+    turn(to);
+  };
+  const settleOn = (to: number) => {
+    const key = pages[to]?.key;
+    if (key === undefined) return;
+    setPage(key);
+    setGuide((state) => mergeGuideState(state, { page: key }));
+  };
+  const after = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (finished) after.current?.focus();
+  }, [finished]);
+  const renderMovement = (
+    pageKey: string,
+    {
+      movement,
+      startsRest,
+      exercise,
+      offset,
+      cardKey,
+    }: GuidePage["movements"][number],
+  ) => {
     const sets = setsByExercise.get(exercise) ?? [];
-    const cardKey = JSON.stringify([exercise, offset]);
     const full = guide?.cards[cardKey] ?? !opensShort(movement);
     return (
       <Movement
         key={cardKey}
         full={full}
         toggle={() =>
-          setGuide((current) => ({
-            rest: current?.rest ?? null,
-            cards: { ...current?.cards, [cardKey]: !full },
-          }))
+          setGuide((state) =>
+            mergeGuideState(state, { cards: { [cardKey]: !full } }),
+          )
         }
         movement={movement}
         showRest={startsRest}
@@ -443,6 +546,7 @@ function GuideSession({
           return (
             <GuideSet
               key={marked?.client_set_id ?? row}
+              row={row}
               number={setIndex + 1}
               movement={movement}
               fallbackUnit={fallbackUnit}
@@ -462,6 +566,7 @@ function GuideSession({
                 save.mutate({
                   kind: "done",
                   row,
+                  page: pageKey,
                   activity: saved ?? null,
                   change: newGuideSet(setInput(input)),
                   movement,
@@ -473,6 +578,7 @@ function GuideSession({
                   save.mutate({
                     kind: "undo",
                     row,
+                    page: pageKey,
                     activity: saved,
                     id: marked.client_set_id,
                   });
@@ -483,65 +589,163 @@ function GuideSession({
       </Movement>
     );
   };
+  const proposal = saved?.proposal && (
+    <ProposalView
+      proposal={saved.proposal}
+      busy={busy || !online}
+      decide={(approve) => decide.mutate({ current: saved, approve })}
+    />
+  );
+  const ends = (
+    <div className="guide-actions">
+      {confirm !== null ? (
+        <>
+          <p className="body-note">Delete saved workout?</p>
+          <Button
+            variant="outline"
+            disabled={busy}
+            onClick={() => {
+              discard.reset();
+              setConfirm(null);
+            }}
+          >
+            Cancel
+          </Button>
+          <Button
+            disabled={blocked || !online || !saved}
+            onClick={() => {
+              discard.mutate(confirm);
+            }}
+          >
+            Delete
+          </Button>
+        </>
+      ) : (
+        <>
+          <Button
+            variant="outline"
+            disabled={blocked}
+            onClick={() => {
+              if (saved || failed) discard.mutate(null);
+              else finish();
+            }}
+          >
+            Discard
+          </Button>
+          <Button
+            disabled={busy || failed !== null}
+            onClick={() => {
+              if (online && saved?.sets.length) propose.mutate(saved);
+              else {
+                finish();
+                void refresh();
+              }
+            }}
+          >
+            Finish
+          </Button>
+        </>
+      )}
+    </div>
+  );
   return (
     <DialogContent
-      className="guide-screen"
+      className="guide-screen guide-scope"
       aria-describedby={undefined}
       showCloseButton={false}
+      // Not the title, which would be ringed after a reload; just past it, so Shift+Tab finds it.
+      onOpenAutoFocus={(event) => {
+        event.preventDefault();
+        (event.currentTarget as HTMLElement)
+          .querySelector<HTMLElement>(".guide-status")
+          ?.focus();
+      }}
     >
-      <header className="body-head">
-        <div>
-          <DialogTitle>{workout.name}</DialogTitle>
-          {workout.training_week && (
-            <p className="body-note">{workout.training_week}</p>
-          )}
-        </div>
-        {guide?.rest != null && <RestTimer key={guide.rest} end={guide.rest} />}
-      </header>
-      <div className="guide-movements">
-        {saved?.proposal && (
-          <ProposalView
-            proposal={saved.proposal}
-            busy={busy || !online}
-            notice={
-              decide.error instanceof ApiError &&
-              decide.error.code === "proposal_stale"
-                ? "Plan changed"
-                : decide.isError
-                  ? "Not saved"
-                  : null
-            }
-            decide={(approve) => decide.mutate({ current: saved, approve })}
-          />
-        )}
+      <GuideHeader
+        title={
+          // Focusable so the dialog's focus trap has a first control that is never inert.
+          <DialogTitle className="guide-session" tabIndex={0}>
+            {workout.name}
+          </DialogTitle>
+        }
+        name={workout.name}
+        week={workout.training_week}
+        pages={pages}
+        current={current}
+        rest={guide?.rest ?? null}
+        restTotal={guide?.restTotal}
+      >
+        {!online && <p>Offline</p>}
         {online && activity.isError && (
           <Button variant="outline" onClick={() => void refetch()}>
             Retry loading workout
           </Button>
         )}
-        {!online && <p className="body-note">Offline</p>}
         {message && <p role="alert">{message}</p>}
-        {!finished &&
-          movementBlocks(workout.movements).map((block) => {
-            const movements = block.map(({ movement, startsRest }) =>
-              renderMovement(movement, startsRest),
+        <GuideFailures {...standingFailures(saved, discard, decide.error)} />
+        {failed && (
+          <Button
+            variant="outline"
+            disabled={finished}
+            onClick={() =>
+              jump(
+                pages.findIndex(({ key }) => key === failed.page),
+                failed.row,
+              )
+            }
+          >
+            <span role="alert">Not saved</span>
+          </Button>
+        )}
+      </GuideHeader>
+      {finished ? (
+        <div className="guide-after" ref={after} tabIndex={-1}>
+          {proposal}
+        </div>
+      ) : (
+        <GuidePager
+          pager={pager}
+          opening={index}
+          scrolled={() => {
+            moved.current = true;
+          }}
+          settle={settleOn}
+        >
+          {pages.map((shown) => {
+            const movements = shown.movements.map((placed) =>
+              renderMovement(shown.key, placed),
             );
-            return movements.length > 1 ? (
+            return (
               <section
-                key={movements[0]?.key}
-                className="guide-superset"
-                aria-label={`Superset: ${block.map(({ movement }) => movement.name).join(" + ")}`}
+                key={shown.key}
+                className="guide-page"
+                data-page={shown.key}
+                aria-label={pageTitle(shown)}
+                tabIndex={-1}
+                inert={shown.key !== current}
               >
-                {movements}
+                {shown.key === FINISH_PAGE ? (
+                  <>
+                    {proposal}
+                    {ends}
+                  </>
+                ) : movements.length > 1 ? (
+                  <section
+                    className="guide-superset"
+                    aria-label={`Superset: ${pageTitle(shown)}`}
+                  >
+                    {movements}
+                  </section>
+                ) : (
+                  movements
+                )}
               </section>
-            ) : (
-              movements[0]
             );
           })}
-      </div>
-      <footer className="guide-actions">
-        {discard.isError && <p role="alert">Couldn’t discard workout</p>}
-        {finished ? (
+        </GuidePager>
+      )}
+      {finished ? (
+        <footer className="guide-actions guide-close">
           <Button
             disabled={busy}
             onClick={() => {
@@ -551,67 +755,34 @@ function GuideSession({
           >
             Close
           </Button>
-        ) : confirm !== null ? (
-          <>
-            <p className="body-note">Delete saved workout?</p>
-            <Button
-              variant="outline"
-              disabled={busy}
-              onClick={() => {
-                discard.reset();
-                setConfirm(null);
-              }}
-            >
-              Cancel
-            </Button>
-            <Button
-              disabled={blocked || !online || !saved}
-              onClick={() => {
-                discard.mutate(confirm);
-              }}
-            >
-              Delete
-            </Button>
-          </>
-        ) : (
-          <>
-            <Button
-              variant="outline"
-              disabled={blocked}
-              onClick={() => {
-                if (saved || failed) discard.mutate(null);
-                else finish();
-              }}
-            >
-              Discard
-            </Button>
-            <Button
-              disabled={busy || failed !== null}
-              onClick={() => {
-                if (online && saved?.sets.length) propose.mutate(saved);
-                else {
-                  finish();
-                  void refresh();
-                }
-              }}
-            >
-              Finish
-            </Button>
-          </>
-        )}
-      </footer>
+        </footer>
+      ) : (
+        <GuideNav
+          pages={pages}
+          index={index}
+          // Reaching an end disables the pressed arrow, so focus goes to the page.
+          turn={(to) =>
+            to === 0 || to === pages.length - 1 ? jump(to) : turn(to)
+          }
+        >
+          <GuideList
+            pages={pages}
+            index={index}
+            failed={failed?.page ?? null}
+            choose={jump}
+          />
+        </GuideNav>
+      )}
     </DialogContent>
   );
 }
 export function ProposalView({
   proposal,
   busy,
-  notice,
   decide,
 }: {
   proposal: CoachProposal;
   busy: boolean;
-  notice: string | null;
   decide: (approve: boolean) => void;
 }) {
   return (
@@ -630,7 +801,6 @@ export function ProposalView({
       </ul>
       {proposal.status === "pending" ? (
         <div className="guide-actions">
-          {notice && <p role="alert">{notice}</p>}
           <Button
             variant="outline"
             disabled={busy}
@@ -651,36 +821,6 @@ export function ProposalView({
   );
 }
 
-function RestTimer({ end }: { end: number }) {
-  const [remaining, setRemaining] = useState(() => restSeconds(end, Date.now));
-  const done = remaining === 0;
-  const running = useRef(!done);
-  useEffect(() => {
-    if (done) return;
-    const update = () => {
-      const seconds = restSeconds(end, Date.now);
-      setRemaining(seconds);
-      if (seconds === 0 && running.current) {
-        running.current = false;
-        if (document.visibilityState === "visible") navigator.vibrate?.(200);
-      }
-    };
-    const interval = window.setInterval(update, 200);
-    document.addEventListener("visibilitychange", update);
-    return () => {
-      window.clearInterval(interval);
-      document.removeEventListener("visibilitychange", update);
-    };
-  }, [end, done]);
-  return (
-    <span className="guide-rest" role="timer">
-      {remaining === 0
-        ? "Rest done"
-        : `Rest ${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, "0")}`}
-    </span>
-  );
-}
-
 function Movement({
   movement,
   showRest,
@@ -695,7 +835,7 @@ function Movement({
   children: ReactNode;
 }) {
   const card = movement.card;
-  const rest = card?.rest_seconds ?? DEFAULT_REST_SECONDS;
+  const rest = restLength(movement);
   const lastText = lastSetsText(movement);
   return (
     <section className="guide-movement">
@@ -711,8 +851,7 @@ function Movement({
             <p className="body-note">
               {card.equipment}
               {card.equipment && showRest && " · "}
-              {showRest &&
-                `Rest ${Math.floor(rest / 60)}:${String(rest % 60).padStart(2, "0")}`}
+              {showRest && `Rest ${restText(rest)}`}
             </p>
           )}
           {full && (
@@ -759,6 +898,7 @@ function Movement({
 }
 
 function GuideSet({
+  row: rowKey,
   number,
   movement,
   fallbackUnit,
@@ -771,6 +911,7 @@ function GuideSet({
   done,
   undo,
 }: {
+  row: string;
   number: number;
   movement: PlannedMovement;
   fallbackUnit: LoadUnit;
@@ -797,6 +938,8 @@ function GuideSet({
   return (
     <form
       className="guide-set"
+      data-row={rowKey}
+      tabIndex={-1}
       aria-label={`${movement.name} set ${number}`}
       onSubmit={(event) => {
         event.preventDefault();
@@ -876,7 +1019,6 @@ function GuideSet({
           ))}
         </fieldset>
       )}
-      {failed && <p role="alert">Not saved</p>}
     </form>
   );
 }

@@ -15,14 +15,18 @@ import { scheduledWorkoutKey } from "../src/today-api.ts";
 import {
   closeStaleGuide,
   decideGuide,
+  FINISH_PAGE,
   followSet,
   guideChoices,
+  guidePages,
   guideRestAfterSave,
   lastSetsText,
   movementBlocks,
   newGuideSet,
   openGuideChoice,
+  openingPage,
   opensShort,
+  pageTitle,
   pendingGuideAction,
   prescribedSet,
   proposeGuide,
@@ -35,6 +39,7 @@ import {
   type ScheduledWorkout,
   saveGuideSet,
   sessionLoadUnit,
+  standingFailures,
   undoGuideSet,
   withRir,
 } from "../src/workout-guide.ts";
@@ -43,6 +48,7 @@ import {
   guideNavigation,
   guideSearchKey,
   guideStateKey,
+  mergeGuideState,
   readGuideState,
   sessionFromGuideSearch,
   writeGuideState,
@@ -51,6 +57,9 @@ import "./tsx.mts";
 
 const { GuideTile, ProposalView, WorkoutGuideEntry } = await import(
   "../src/workout-guide-screen.tsx"
+);
+const { GuideFailures, GuideHeader, GuideListRows } = await import(
+  "../src/workout-guide-pages.tsx"
 );
 
 const card = {
@@ -671,7 +680,6 @@ test("the finish view and the reopened guide share one proposal that Approve set
       createElement(ProposalView, {
         proposal: shown,
         busy: false,
-        notice: null,
         decide: () => {},
       }),
     ).replaceAll("<!-- -->", "");
@@ -688,4 +696,129 @@ test("the finish view and the reopened guide share one proposal that Approve set
     newGuideSet(topSet),
   );
   assert.equal(later.activity.proposal?.status, "approved");
+});
+
+const repeated = guidePages(
+  [
+    movement,
+    { ...movement, name: "Row", superset: "pair" },
+    { ...movement, name: "Press", superset: "pair" },
+    movement,
+  ],
+  ["Step up", "Step up", "Row", "Step up"].map((exercise, index) => ({
+    exercise,
+    client_set_id: `set-${index}`,
+  })),
+);
+
+test("a page counts its own sets of a repeated exercise and a superset", () => {
+  assert.deepEqual(
+    repeated.map((page) => [pageTitle(page), page.done, page.planned]),
+    [
+      ["Step up", 2, 2],
+      ["Row + Press", 1, 4],
+      ["Step up", 1, 2],
+      ["Finish", 0, 0],
+    ],
+  );
+  assert.equal(repeated[2]?.key, JSON.stringify(["Step up", 2]));
+});
+
+test("the guide opens on the first unfinished page, or Finish", () => {
+  assert.equal(openingPage(repeated, false), repeated[1]?.key);
+  assert.equal(openingPage(repeated, true), FINISH_PAGE);
+  const done = repeated.map((page) => ({ ...page, done: page.planned }));
+  assert.equal(openingPage(done, false), FINISH_PAGE);
+});
+
+test("a change to the saved guide keeps the other fields", () => {
+  const saved = { rest: 5, restTotal: 90, cards: { a: true }, page: "two" };
+  assert.deepEqual(mergeGuideState(saved, { cards: { b: false } }), {
+    ...saved,
+    cards: { a: true, b: false },
+  });
+  assert.deepEqual(mergeGuideState(saved, { rest: 9, restTotal: 45 }), {
+    ...saved,
+    rest: 9,
+    restTotal: 45,
+  });
+  const cleared = mergeGuideState(saved, { rest: null });
+  assert.equal(cleared.page, "two");
+  assert.equal(cleared.restTotal, undefined);
+});
+
+test("state saved before the pager keeps its rest", (context) => {
+  const old = { rest: 5, cards: { a: true } };
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: { getItem: () => JSON.stringify(old) },
+  });
+  context.after(() => Reflect.deleteProperty(globalThis, "localStorage"));
+  assert.deepEqual(readGuideState("key"), old);
+});
+
+test("the header fills by the rest left and the list marks a failure", (context) => {
+  context.mock.timers.enable({ apis: ["Date"], now: 1_000 });
+  const header = (rest: number | null, restTotal?: number) =>
+    renderToStaticMarkup(
+      createElement(GuideHeader, {
+        title: "Upper A",
+        name: "Upper A",
+        week: null,
+        pages: repeated,
+        current: FINISH_PAGE,
+        rest,
+        restTotal,
+      }),
+    );
+  assert.match(header(46_000, 90), /--share:0\.5.*role="timer".*0:45/);
+  assert.match(header(46_000), /--share:0".*0:45/);
+  assert.match(header(1_000, 0), /data-rest="done".*Rest done/);
+  assert.equal(header(null).match(/<i /g)?.length, repeated.length * 2);
+  const list = renderToStaticMarkup(
+    createElement(GuideListRows, {
+      pages: repeated,
+      index: 1,
+      failed: repeated[2]?.key ?? null,
+      choose: () => {},
+    }),
+  );
+  assert.equal(list.match(/<li>/g)?.length, 3);
+  assert.match(list, /aria-current="true".*Row \+ Press.*Not saved.*1\/2/);
+  assert.match(list, /Discard.*Finish/);
+});
+
+test("the header says whether the Discard or the proposal failed", () => {
+  const lines = (discard: boolean, decide: Error | null) =>
+    renderToStaticMarkup(createElement(GuideFailures, { discard, decide }));
+  assert.equal(lines(false, null), "");
+  assert.match(lines(true, null), /discard workout<\/p>$/);
+  assert.match(lines(false, new Error("offline")), />Proposal not saved</);
+  assert.match(
+    lines(false, new ApiError(409, "proposal_stale")),
+    />Plan changed</,
+  );
+});
+
+test("a failure line ends once the Discard or decision has happened", () => {
+  const proposal = { status: "pending" as const, lines: [] };
+  const pending = { ...activity, proposal };
+  const error = new Error("offline");
+  const lost = { isError: true, variables: pending };
+  assert.deepEqual(standingFailures(pending, lost, error), {
+    discard: true,
+    decide: error,
+  });
+  const approved = {
+    ...activity,
+    proposal: { ...proposal, status: "approved" as const },
+  };
+  assert.equal(standingFailures(approved, lost, error).decide, null);
+  assert.deepEqual(standingFailures(null, lost, error), {
+    discard: false,
+    decide: null,
+  });
+  // A failed read before the confirm step deleted nothing.
+  const unread = { isError: true, variables: null };
+  assert.equal(standingFailures(null, unread, null).discard, true);
 });

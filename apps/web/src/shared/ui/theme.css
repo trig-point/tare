@@ -14,7 +14,8 @@
   }
 }
 
-:root {
+:root,
+.guide-scope {
   --background: var(--color-bg);
   --foreground: var(--color-ink);
   --card: var(--color-surface);
@@ -22,18 +23,87 @@
   --popover: var(--color-surface);
   --popover-foreground: var(--color-ink);
   --primary: var(--color-accent);
-  --primary-foreground: var(--color-surface);
+  --primary-foreground: var(--color-on-accent);
   --secondary: var(--color-bg-sunk);
   --secondary-foreground: var(--color-ink);
   --muted: var(--color-bg-sunk);
   --muted-foreground: var(--color-ink-2);
   --accent: var(--color-accent);
-  --accent-foreground: var(--color-surface);
+  --accent-foreground: var(--color-on-accent);
   --destructive: var(--color-needs-human);
   --destructive-foreground: var(--color-surface);
   --border: var(--color-border);
   --input: var(--color-border-strong);
   --ring: var(--color-accent);
+}
+
+/* The workout guide's own values of the app tokens ("Warm stone"). */
+.guide-scope {
+  color-scheme: light;
+  --color-bg: #d5cdc0;
+  --color-bg-2: #e2dbcf;
+  --color-bg-sunk: #c6bdae;
+  --color-surface: #f7f3ec;
+  --color-well: #e5ded2;
+  --color-chrome: #f7f3ec;
+  --color-border: #b5ab9a;
+  --color-border-strong: #83796a;
+  --color-ink: #1f1a16;
+  --color-ink-2: #4a4238;
+  --color-ink-3: #4a4238;
+  --color-accent: #e8622f;
+  --color-on-accent: #1a110c;
+  --color-ok: #1f1a16;
+  --color-on-ok: #f7f3ec;
+  --color-caution: #73400a;
+  --color-needs-human: #9c2a19;
+  --field-bg: transparent;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .guide-scope {
+    color-scheme: dark;
+    --color-bg: #0d0b0a;
+    --color-bg-2: #141110;
+    --color-bg-sunk: #1f1b19;
+    --color-surface: #26211e;
+    --color-well: #37302b;
+    --color-chrome: #0d0b0a;
+    --color-border: #3a342f;
+    --color-border-strong: #6b6259;
+    --color-ink: #f5efe7;
+    --color-ink-2: #b8aea3;
+    --color-ink-3: #b8aea3;
+    --color-accent: #ee6a36;
+    --color-on-accent: #180e08;
+    --color-ok: #f5efe7;
+    --color-on-ok: #180e08;
+    --color-caution: #dcb27c;
+    --color-needs-human: #f08a74;
+    --field-bg: color-mix(in srgb, var(--color-border-strong) 30%, transparent);
+  }
+}
+
+:root[data-theme="dark"] .guide-scope {
+  color-scheme: dark;
+  --color-bg: #0d0b0a;
+  --color-bg-2: #141110;
+  --color-bg-sunk: #1f1b19;
+  --color-surface: #26211e;
+  --color-well: #37302b;
+  --color-chrome: #0d0b0a;
+  --color-border: #3a342f;
+  --color-border-strong: #6b6259;
+  --color-ink: #f5efe7;
+  --color-ink-2: #b8aea3;
+  --color-ink-3: #b8aea3;
+  --color-accent: #ee6a36;
+  --color-on-accent: #180e08;
+  --color-ok: #f5efe7;
+  --color-on-ok: #180e08;
+  --color-caution: #dcb27c;
+  --color-needs-human: #f08a74;
+  --field-bg: color-mix(in srgb, var(--color-border-strong) 30%, transparent);
 }
 
 /* `accent` and `border` are already app theme colors with the same meaning. */
