@@ -6,14 +6,39 @@ on:
 permissions:
   contents: read
 jobs:
-  check:
+  test-engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      # Catches missing source files.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # Catches package-manager drift using packageManager from package.json.
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      # Catches runtime drift by installing the supported Node version.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      # Catches dependency manifests that disagree with the lockfile.
+      - run: pnpm install --frozen-lockfile
+      # Catches health, configuration and migration regressions in one third of the engine tests.
+      # Node ignores --test-shard when pnpm appends it after the script's file list.
+      - run: pnpm --filter @tare/engine --fail-if-no-match test
+        env:
+          NODE_OPTIONS: --test-shard=${{ matrix.shard }}/3
+  verify:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      # Catches missing source files and supplies history for the secret scan.
+      # Catches missing source files.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          fetch-depth: 0
           persist-credentials: false
       # Catches package-manager drift using packageManager from package.json.
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
@@ -28,10 +53,19 @@ jobs:
       - run: pnpm lint
       # Catches TypeScript type errors across workspaces.
       - run: pnpm typecheck
-      # Catches health, configuration and migration regressions.
-      - run: pnpm test
+      # Catches regressions in every package except the engine.
+      - run: pnpm -r --filter '!@tare/engine' test
       # Catches stale and untracked generated query files.
       - run: pnpm generate && git add -N packages/engine/src/queries && git diff --exit-code HEAD -- packages/engine/src/queries
+  secrets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Catches missing source files and supplies history for the secret scan.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       # Catches missing custom rules outside secretless runs.
       - name: Check gitleaks configuration
         env:
@@ -94,3 +128,16 @@ jobs:
             echo "::error::gitleaks failed; run it locally with the config to see why."
           fi
           exit "$scan_status"
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [test-engine, verify, secrets]
+    if: always()
+    steps:
+      # Catches a failed, cancelled or skipped job; the merge script reads this check by name.
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          [ -n "$RESULTS" ]
+          for result in $RESULTS; do [ "$result" = success ] || exit 1; done
