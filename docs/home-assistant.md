@@ -243,7 +243,7 @@ Tare ignores the button once the dose is no longer due or late. Changing which d
 
 ## Workout rest alerts
 
-This example shows a silent countdown while a rest runs and alerts once when it ends. Every change to the sensor, such as a new rest or a cleared one, first removes both notifications. Tapping either one opens the running workout: replace `https://tare.example.com` with your Tare address. The countdown (`chronometer` and `when`) needs the Android app.
+This example shows a silent countdown while a rest runs and alerts once when it ends. A new or cleared rest first removes both notifications, and the sensor going unavailable is ignored. Tapping either one opens the running workout: replace `https://tare.example.com` with your Tare address. The countdown (`chronometer` and `when`) needs the Android app.
 
 ```yaml
 alias: Tare rest alert
@@ -251,6 +251,14 @@ mode: restart
 triggers:
   - trigger: state
     entity_id: sensor.tare_example_workout_rest
+conditions:
+  # Unavailable, or a past end repeated or coming back from it, must not restart the run.
+  - condition: template
+    value_template: >
+      {% set before = trigger.from_state.state if trigger.from_state else 'none' %}
+      {% set after = trigger.to_state.state %}
+      {{ after != 'unavailable' and (after == 'unknown'
+         or as_timestamp(after, 0) > as_timestamp(now()) or before not in ['unavailable', after]) }}
 actions:
   - action: notify.mobile_app_example
     data:
@@ -276,20 +284,30 @@ actions:
         tag: tare_rest_countdown
         channel: Tare rest countdown
         importance: low
+        priority: high
+        ttl: 0
         chronometer: true
         when: "{{ ends }}"
         clickAction: "{{ link }}"
         url: "{{ link }}"
+  # The sensor drops fractions of a second, so wait one more to never alert early.
   - delay:
-      seconds: "{{ max(0, ends - as_timestamp(now())) }}"
+      seconds: "{{ max(0, ends - as_timestamp(now())) + 1 }}"
   - action: notify.mobile_app_example
     data:
       title: Rest over
       message: Start the next set
       data:
         tag: tare_rest_over
+        priority: high
+        ttl: 0
         clickAction: "{{ link }}"
         url: "{{ link }}"
+  - action: notify.mobile_app_example
+    data:
+      message: clear_notification
+      data:
+        tag: tare_rest_countdown
 ```
 
 ## Replay and copies
