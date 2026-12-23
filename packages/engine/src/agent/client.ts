@@ -29,14 +29,21 @@ export type AgentToolName = keyof typeof schemas;
 export type AgentToolInput<Name extends AgentToolName> = z.output<
   (typeof schemas)[Name]
 >;
-const names = z.enum(Object.keys(schemas) as AgentToolName[]);
-export const agentTools = names.options.map((name) => ({
-  type: "function",
-  function: {
-    name,
-    parameters: z.toJSONSchema(schemas[name], { io: "input" }),
-  },
-}));
+/** What the provider is offered (`wire`) and what its arguments must parse against (`schemas`). */
+export interface AgentToolSchemas {
+  schemas: Record<string, z.ZodType>;
+  wire: readonly unknown[];
+}
+export const wireTools = (parameters: Record<string, z.ZodType>) =>
+  Object.entries(parameters).map(([name, schema]) => ({
+    type: "function",
+    function: { name, parameters: z.toJSONSchema(schema, { io: "input" }) },
+  }));
+export const agentTools = wireTools(schemas);
+export const groceryToolSchemas: AgentToolSchemas = {
+  schemas,
+  wire: agentTools,
+};
 // Gemini 3 and later reject the next request unless its tool calls carry this back.
 const extraContent = z
   .object({
@@ -48,7 +55,7 @@ const extraContent = z
 const callSchema = z.object({
   id: z.string().min(1),
   type: z.literal("function"),
-  function: z.object({ name: names, arguments: z.string() }),
+  function: z.object({ name: z.string(), arguments: z.string() }),
   extra_content: extraContent,
 });
 const envelope = z.object({
@@ -63,10 +70,7 @@ export type AgentMessage = { role: "user" | "assistant"; content: string };
 type ToolCall = Omit<z.infer<typeof callSchema>, "extra_content"> & {
   extra_content?: { google: { thought_signature: string } };
 };
-export type AgentCall = {
-  wire: ToolCall;
-  input: AgentToolInput<AgentToolName>;
-};
+export type AgentCall = { wire: ToolCall; input: unknown };
 
 export const assistantMessage = (
   reply: string,
@@ -89,6 +93,7 @@ export type ClientFailure =
 
 export async function agentCompletion(
   config: NonNullable<Config["agentModel"]>,
+  tools: AgentToolSchemas,
   messages: readonly unknown[],
   unsafe: (text: string) => boolean,
   signal: AbortSignal,
@@ -104,7 +109,7 @@ export async function agentCompletion(
     model: config.model,
     stream: false,
     messages,
-    tools: agentTools,
+    tools: tools.wire,
   });
   if (unsafeVendorUrl(url, unsafe) || unsafe(body))
     return { status: "agent_failed" };
@@ -183,7 +188,9 @@ export async function agentCompletion(
       if (unsafeField) return { status: "agent_failed" };
       if (ids.has(id)) return { status: "agent_invalid_response" };
       ids.add(id);
-      const input = schemas[name].parse(args);
+      const schema = Object.hasOwn(tools.schemas, name) && tools.schemas[name];
+      if (!schema) return { status: "agent_invalid_response" };
+      const input = schema.parse(args);
       const signature = extra_content?.google?.thought_signature;
       const wire: ToolCall = {
         id,

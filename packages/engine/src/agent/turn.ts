@@ -7,9 +7,14 @@ import type {
 } from "../operations/registry.ts";
 import { configuredEgressPredicate } from "../pantry/egress.ts";
 import { budgetAdapters } from "./budget.ts";
-import type { AgentMessage } from "./client.ts";
-import { agentCompletion, assistantMessage, toolMessage } from "./client.ts";
-import { type AgentTurnResult, agentLimits } from "./contract.ts";
+import {
+  type AgentMessage,
+  type AgentToolInput,
+  type AgentToolName,
+  groceryToolSchemas,
+} from "./client.ts";
+import type { AgentTurnResult } from "./contract.ts";
+import { runAgentLoop, turnBudget } from "./loop.ts";
 import { runTool, type ToolContext } from "./tools.ts";
 
 const instructions =
@@ -47,16 +52,14 @@ export async function runAgentTurn(
   const { agentModel } = config;
   if (!agentModel) return finish("no_agent_configured");
 
-  const deadline = clock.now().getTime() + agentLimits.turnMs;
-  const timeout = AbortSignal.timeout(agentLimits.turnMs);
-  const signal = AbortSignal.any([callerSignal, timeout]);
+  const budget = turnBudget(clock, callerSignal);
   const unsafe = configuredEgressPredicate(config);
   const context: ToolContext = {
     deps: deps.lookup ? { ...deps, lookup: budgetAdapters(deps.lookup) } : deps,
     identity: input.identity,
     owner: input.owner,
     grocery: input.grocery,
-    call: { signal, vendorCalls: {}, unsafeEgress: unsafe },
+    call: { signal: budget.signal, vendorCalls: {}, unsafeEgress: unsafe },
     progress,
   };
   const readBatch = () =>
@@ -72,62 +75,25 @@ export async function runAgentTurn(
     name: draft.name ?? null,
     state: lifecycle,
   }));
-  const conversation: unknown[] = [
-    {
-      role: "system",
-      content: `${instructions} Lines: ${JSON.stringify(lines)}`,
+  const { status, reply, limit } = await runAgentLoop({
+    model: agentModel,
+    tools: {
+      ...groceryToolSchemas,
+      instructions: `${instructions} Lines: ${JSON.stringify(lines)}`,
+      execute: (name, toolInput) =>
+        runTool(
+          context,
+          name as AgentToolName,
+          toolInput as AgentToolInput<AgentToolName>,
+        ),
+      // Same tick as the tool's own read, so another tab cannot swap the batch between them.
+      check: () =>
+        (readBatch()?.id ?? null) === input.batchId ? null : "batch_changed",
     },
-    ...input.messages,
-  ];
-  const stopped = () =>
-    callerSignal.aborted
-      ? finish("aborted")
-      : finish("limit_reached", "", "turn_time");
-  let modelCalls = 0;
-  let toolCalls = 0;
-  try {
-    while (true) {
-      if (signal.aborted) return stopped();
-      const remaining = deadline - clock.now().getTime();
-      if (remaining <= 0) return finish("limit_reached", "", "turn_time");
-      if (modelCalls >= agentLimits.modelCalls)
-        return finish("limit_reached", "", "model_calls");
-      modelCalls++;
-      const result = await agentCompletion(
-        agentModel,
-        conversation,
-        unsafe,
-        signal,
-        remaining,
-        input.fetcher,
-      );
-      if (signal.aborted) return stopped();
-      if (result.status !== "ok") return finish(result.status);
-      if (result.calls.length === 0) {
-        const reply = result.reply.trim();
-        return reply ? finish("ok", reply) : finish("agent_invalid_response");
-      }
-      conversation.push(assistantMessage(result.reply, result.calls));
-      for (const { wire, input: toolInput } of result.calls) {
-        if (signal.aborted) return stopped();
-        if (toolCalls >= agentLimits.toolCalls)
-          return finish("limit_reached", "", "tool_calls");
-        if (deadline <= clock.now().getTime())
-          return finish("limit_reached", "", "turn_time");
-        // Same tick as the tool's own read, so another tab cannot swap the batch between them.
-        if ((readBatch()?.id ?? null) !== input.batchId)
-          return finish("batch_changed");
-        toolCalls++;
-        conversation.push(
-          toolMessage(
-            wire.id,
-            await runTool(context, wire.function.name, toolInput),
-          ),
-        );
-      }
-    }
-  } catch (error) {
-    if (signal.aborted) return stopped();
-    throw error;
-  }
+    messages: input.messages,
+    unsafe,
+    budget,
+    fetcher: input.fetcher,
+  });
+  return finish(status, reply, limit);
 }
