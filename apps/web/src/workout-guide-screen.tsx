@@ -39,6 +39,7 @@ import {
   pendingGuideAction,
   proposalChange,
   proposeGuide,
+  publishRest,
   readGuideActivity,
   readScheduledWorkout,
   readSelectedWorkout,
@@ -278,9 +279,17 @@ function GuideSession({
   }, [storageKey, guide]);
   const finish = () => {
     writeGuideState(storageKey, null);
+    publishRest(id, null);
     close();
   };
   const [confirm, setConfirm] = useState<SavedWorkout | null>(null);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   type Action = {
     row: string;
     page: string;
@@ -325,6 +334,8 @@ function GuideSession({
           ? { restTotal: action.rest ?? undefined, restRow: action.row }
           : { restTotal: undefined, restRow: undefined };
       setGuide((current) => mergeGuideState(current, { rest, ...started }));
+      // A save that lands after the guide closed must not restart a cleared rest.
+      if (rest === null || mounted.current) publishRest(id, rest);
     },
     onError: (error, action) => {
       if (closeStaleGuide(error, settle)) return;
@@ -611,6 +622,7 @@ function GuideSession({
           <Button
             disabled={busy || failed !== null}
             onClick={() => {
+              publishRest(id, null);
               if (online && saved?.sets.length) propose.mutate(saved);
               else {
                 finish();

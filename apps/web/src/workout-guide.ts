@@ -427,6 +427,38 @@ export function restText(seconds: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
+// A hung request on weak Wi-Fi must not hold back every later rest update.
+const REST_SEND_LIMIT_MS = 10_000;
+let restSent = Promise.resolve();
+let restOwner: string | undefined;
+
+/** Tells Home Assistant when the screen's rest ends; best effort, so it never rejects. */
+export function publishRest(
+  workout: string,
+  end: number | null,
+  clock = Date.now,
+) {
+  // One at a time, so a clear cannot arrive before the start it follows.
+  restSent = restSent
+    .then(async () => {
+      // A late reply from a closed workout must not clear another workout's rest.
+      if (end === null && restOwner !== undefined && restOwner !== workout)
+        return;
+      await api("/api/workout-rest", {
+        method: "POST",
+        body: JSON.stringify({
+          seconds: end === null ? null : restSeconds(end, clock),
+        }),
+        keepalive: true,
+        signal: AbortSignal.timeout(REST_SEND_LIMIT_MS),
+      });
+      // Only a delivered start makes the rest this workout's.
+      restOwner = end === null ? undefined : workout;
+    })
+    .catch(() => {});
+  return restSent;
+}
+
 export function guideRestAfterSave(
   saved: boolean,
   action: { kind: "done"; rest: number | null } | { kind: "undo" },

@@ -2,10 +2,14 @@ import type { Database } from "better-sqlite3";
 import { localDay } from "../logging/day.ts";
 import { selectInstallId } from "../queries/home-assistant/select-install-id.ts";
 import { readSchedule, resolveScheduledDay } from "../workout/operations.ts";
+import { restEndsAt } from "../workout/rest.ts";
 import type { Provider } from "./discovery.ts";
 
 export const workoutTopic = (install: string, userId: number) =>
   `tare/${install}/${userId}/workout`;
+
+export const workoutRestTopic = (install: string, userId: number) =>
+  `tare/${install}/${userId}/workout_rest`;
 
 // Midnight republish comes from the publisher's per-person day-end timer.
 export function workoutProvider(
@@ -16,6 +20,7 @@ export function workoutProvider(
   if (!install) throw new Error("Install id missing");
   return (person) => {
     const topic = workoutTopic(install, person.id);
+    const restTopic = workoutRestTopic(install, person.id);
     const schedule = readSchedule(database, person.id);
     const today = schedule
       ? resolveScheduledDay(
@@ -44,8 +49,21 @@ export function workoutProvider(
               "{{ {'today': value_json.today, 'week': value_json.week, 'training_week': value_json.today.get('training_week') if value_json.today else none} | tojson }}",
           },
         },
+        {
+          component: "sensor",
+          key: "workout_rest",
+          config: {
+            name: "Workout rest",
+            device_class: "timestamp",
+            state_topic: restTopic,
+            value_template: "{{ value_json.ends_at }}",
+          },
+        },
       ],
       state: {
+        [restTopic]: JSON.stringify({
+          ends_at: restEndsAt(database, person.id),
+        }),
         [topic]: JSON.stringify({
           state: today?.name ?? "No schedule",
           today,
