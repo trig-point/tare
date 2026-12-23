@@ -308,6 +308,17 @@
   background: var(--color-chrome);
   box-shadow: 0 -1px 0 var(--color-border);
 }
+/* The app styles every plain button as the main action; these are not. */
+.guide-turn,
+.guide-where,
+.guide-jump {
+  width: auto;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
 .guide-turn {
   display: flex;
   align-items: center;
