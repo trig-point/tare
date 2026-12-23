@@ -276,6 +276,13 @@ function GuideSession({
     close();
   };
   const [confirm, setConfirm] = useState<SavedWorkout | null>(null);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   type Action = { row: string; activity: SavedWorkout | null } & (
     | {
         kind: "done";
@@ -312,7 +319,8 @@ function GuideSession({
       setMessage(result.saved ? null : "Not saved");
       const rest = guideRestAfterSave(result.saved, action, Date.now);
       setGuide((current) => ({ rest, cards: current?.cards ?? {} }));
-      publishRest(rest);
+      // A save that lands after the guide closed must not undo a later clear.
+      if (mounted.current) publishRest(rest);
     },
     onError: (error, action) => {
       if (closeStaleGuide(error, settle)) return;

@@ -704,11 +704,14 @@ test("rest ends are sent one at a time and a failed send stays quiet", async (co
         : new Response(null, { status: 204 }),
   );
   const start = publishRest(90_000, () => 500);
+  let now = 500;
+  const next = publishRest(200_000, () => now);
   const clear = publishRest(null);
   await setImmediate();
   assert.equal(sent.length, 1);
+  now = 100_000;
   first.reject(new TypeError("offline"));
-  await Promise.all([start, clear]);
+  await Promise.all([start, next, clear]);
   assert.deepEqual(
     sent.map(({ body, keepalive, signal }) => [
       body,
@@ -717,6 +720,7 @@ test("rest ends are sent one at a time and a failed send stays quiet", async (co
     ]),
     [
       ['{"seconds":90}', true, true],
+      ['{"seconds":100}', true, true],
       ['{"seconds":null}', true, true],
     ],
   );
