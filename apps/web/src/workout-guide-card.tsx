@@ -39,13 +39,15 @@ export function GuideCard({
           className="guide-neck"
           onClick={() => {
             setChosen("safety");
-            safety.current?.focus();
+            if (safety.current) reveal(safety.current);
           }}
         >
           <ShieldAlert aria-hidden="true" />
           <span>
             <b>{headline ?? neck}</b>
-            {detail && <small>{detail}</small>}
+            {detail && (
+              <small>{detail.charAt(0).toUpperCase() + detail.slice(1)}</small>
+            )}
           </span>
           <ChevronRight aria-hidden="true" />
         </button>
@@ -91,6 +93,24 @@ export function GuideCard({
   );
 }
 
+/** Scrolls only the page, never the pager: the tabs' bottom comes into view, or their top if they are taller. */
+function reveal(tab: HTMLElement) {
+  tab.focus({ preventScroll: true });
+  const page = tab.closest(".guide-page");
+  const tabs = tab.closest(".guide-tabs");
+  if (!page || !tabs) return;
+  const view = page.getBoundingClientRect();
+  const box = tabs.getBoundingClientRect();
+  const top = Math.min(box.bottom - view.bottom, box.top - view.top);
+  if (top > 0)
+    page.scrollBy({
+      top,
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        ? "auto"
+        : "smooth",
+    });
+}
+
 export function GuidePicture({ shown }: { shown: Shown[] }) {
   const several = shown.length > 1;
   const next = nextInBlock(
@@ -109,7 +129,9 @@ export function GuidePicture({ shown }: { shown: Shown[] }) {
       {several && (
         <p className="guide-count guide-round">
           <b>{count}</b>
-          <span>Rest {rest} after both</span>
+          <span>
+            Rest {rest} after {shown.length > 2 ? "all" : "both"}
+          </span>
         </p>
       )}
       {shown.map(({ movement }, index) => {
