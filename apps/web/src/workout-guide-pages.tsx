@@ -13,6 +13,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { ApiError } from "./api.ts";
 import {
@@ -87,29 +88,43 @@ export function GuidePager({
   );
 }
 
-/** Seconds left, or null without a rest. Vibrates once when a running rest ends. */
-function useRest(end: number | null) {
-  const [, setShown] = useState<number>();
+const ticking = new Set<() => void>();
+let ticker: number | undefined;
+const tick = () => {
+  for (const listener of ticking) listener();
+};
+// One interval for every countdown, so the header and the gap turn over together.
+function subscribeTick(listener: () => void) {
+  if (!ticking.size) {
+    ticker = window.setInterval(tick, 200);
+    document.addEventListener("visibilitychange", tick);
+  }
+  ticking.add(listener);
+  return () => {
+    ticking.delete(listener);
+    if (ticking.size) return;
+    window.clearInterval(ticker);
+    document.removeEventListener("visibilitychange", tick);
+  };
+}
+const still = () => () => {};
+
+/** Seconds left, or null without a rest. */
+export function useRemaining(end: number | null) {
+  const read = () => (end === null ? null : restSeconds(end, Date.now));
+  return useSyncExternalStore(read() ? subscribeTick : still, read, read);
+}
+
+/** Vibrates once when a running rest ends on a visible page. */
+function useRestBuzz(end: number | null, remaining: number | null) {
+  const running = useRef<number | null>(null);
   useEffect(() => {
-    if (end === null || restSeconds(end, Date.now) === 0) return;
-    let running = true;
-    const update = () => {
-      const seconds = restSeconds(end, Date.now);
-      setShown(seconds);
-      if (seconds === 0 && running) {
-        running = false;
-        window.clearInterval(interval);
-        if (document.visibilityState === "visible") navigator.vibrate?.(200);
-      }
-    };
-    const interval = window.setInterval(update, 200);
-    document.addEventListener("visibilitychange", update);
-    return () => {
-      window.clearInterval(interval);
-      document.removeEventListener("visibilitychange", update);
-    };
-  }, [end]);
-  return end === null ? null : restSeconds(end, Date.now);
+    if (remaining) running.current = end;
+    else if (remaining === 0 && running.current === end) {
+      running.current = null;
+      if (document.visibilityState === "visible") navigator.vibrate?.(200);
+    }
+  }, [end, remaining]);
 }
 
 export function GuideHeader({
@@ -131,7 +146,8 @@ export function GuideHeader({
   restTotal: number | undefined;
   children?: ReactNode;
 }) {
-  const remaining = useRest(rest);
+  const remaining = useRemaining(rest);
+  useRestBuzz(rest, remaining);
   const done = remaining === 0;
   const share =
     remaining === null || restTotal === undefined

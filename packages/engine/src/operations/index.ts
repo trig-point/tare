@@ -40,6 +40,7 @@ import { trendOperations } from "../trend/operations.ts";
 import { coachOperations } from "../workout/coach-operations.ts";
 import { movementOperations } from "../workout/movements.ts";
 import { workoutOperations } from "../workout/operations.ts";
+import { restOperations } from "../workout/rest.ts";
 import { trainingOperations } from "../workout/training-context.ts";
 import type { Operation } from "./registry.ts";
 
@@ -85,6 +86,7 @@ export const operations: Operation[] = [
   ...mappingOperations,
   ...workoutOperations,
   ...coachOperations,
+  ...restOperations,
   ...movementOperations,
   ...trainingOperations,
   ...medicationOperations,

@@ -10,6 +10,6 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test test/*.test.ts"
+    "test": "node --test --test-force-exit test/*.test.ts"
   }
 }
