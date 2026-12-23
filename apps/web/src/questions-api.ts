@@ -6,7 +6,7 @@ import { dayName } from "./goals-api.ts";
 import { clientId } from "./outbox-store.ts";
 import { planKey } from "./plan-api.ts";
 import { historyKey } from "./profile-api.ts";
-import { todayKey } from "./today-api.ts";
+import { displayNumber, todayKey } from "./today-api.ts";
 
 export const questionSchema = z.object({
   id: z.number(),
@@ -144,8 +144,64 @@ export function dollarsToCents(text: string) {
 }
 
 const cents = z.number().int().nonnegative();
+const measure = z.number().nonnegative().nullable();
+const restaurantMeal = z.object({
+  name: z.string(),
+  item: z.string(),
+  nutrition: z
+    .object({
+      kcal: z.number().nonnegative(),
+      kcal_low: measure,
+      kcal_high: measure,
+      protein_g: measure,
+      carbs_g: measure,
+      fat_g: measure,
+      provenance: z.enum(["measured", "published", "estimated"]),
+    })
+    .nullable(),
+});
+const provenanceLabels = {
+  measured: "Measured",
+  published: "Published",
+  estimated: "Estimated",
+};
+
+/** One nutrition line: the total for several of a single line, else one serving. */
+function mealNutrition(
+  { item, nutrition }: z.infer<typeof restaurantMeal>,
+  lines: readonly { quantity: string }[],
+) {
+  if (nutrition === null) return "Nutrition unknown";
+  const [first] = lines;
+  const several = lines.length > 1;
+  const quantity = first?.quantity.trim() ?? "";
+  const count = !several && /^\d+$/.test(quantity) ? Number(quantity) : 1;
+  const times = Math.max(count, 1);
+  const amount = (value: number) => displayNumber(value * times);
+  const { kcal, kcal_low, kcal_high, protein_g, carbs_g, fat_g } = nutrition;
+  const range =
+    kcal_low === null || kcal_high === null
+      ? ""
+      : ` (${amount(kcal_low)} to ${amount(kcal_high)})`;
+  const macros = (
+    [
+      [protein_g, "protein"],
+      [carbs_g, "carbs"],
+      [fat_g, "fat"],
+    ] as const
+  ).flatMap(([value, label]) =>
+    value === null ? [] : [`${amount(value)} g ${label}`],
+  );
+  const values = [`${amount(kcal)} kcal${range}`, ...macros].join(", ");
+  const scope = several ? " each" : times > 1 ? ` for ${times}` : "";
+  const subject = several ? `${item}: ` : "";
+  return `${subject}${values}${scope}. ${provenanceLabels[nutrition.provenance]}`;
+}
+
 const orderBase = {
   intent_id: z.number().int(),
+  // Absent for a cart with no restaurant item and on a question stored before it was sent.
+  restaurant: restaurantMeal.optional(),
   purpose: z.enum(["lunch", "groceries"]),
   delivery: z.string(),
   cart: z.object({
@@ -208,6 +264,10 @@ export function orderView(question: Question) {
       facts.push(`Over by ${formatCents(overage_cents)}`);
   }
   return {
+    restaurant: extras.restaurant?.name ?? null,
+    nutrition: extras.restaurant
+      ? mealNutrition(extras.restaurant, cart.items)
+      : null,
     lines: cart.items.map(
       (item) =>
         `${item.quantity} x ${item.name}, ${formatCents(item.price_cents)}`,

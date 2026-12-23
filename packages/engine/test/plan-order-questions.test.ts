@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import type { Database } from "better-sqlite3";
 import { createOrderQuestionKinds } from "../src/inbound/questions.ts";
 import { createOrderWindowCloseJob } from "../src/plan/order-window-close.ts";
+import { selectCartRestaurant } from "../src/queries/plan-orders/select-cart-restaurant.ts";
 import { test } from "./support/hang-ceiling.ts";
 import {
   call,
@@ -590,4 +591,31 @@ test("an agent cannot answer an uncertain-order question and another person cann
   );
   assert.deepEqual((await memberAgent("list_questions", {})).questions, []);
   assert.equal(stateOf(database, groceryId), "uncertain");
+});
+
+test("a restaurant cart's question carries the meal, and only its owner can read it", async (context) => {
+  const { database, admin, member, setNow, agent, lunchId } =
+    await withIntents(context);
+  database.exec(`
+    INSERT INTO restaurants (id, user_id, source, source_id, name)
+      VALUES (1, ${admin.user.id}, 'example', 'r1', 'Example Grill');
+    INSERT INTO restaurant_items (id, user_id, restaurant_id, source_id, name, first_seen, last_seen)
+      VALUES (1, ${admin.user.id}, 1, 'i1', 'Bowl', '${lunchTime}', '${lunchTime}');
+    INSERT INTO restaurant_item_variants (user_id, item_id, variant)
+      VALUES (${admin.user.id}, 1, '');
+  `);
+  setNow(lunchTime);
+  const reference = { restaurant_item_id: 1, restaurant_variant: "" };
+  await agent("report_order_cart", {
+    intent_id: lunchId,
+    ...lunchCart(reference),
+  });
+  const question = firstQuestion(database, lunchId);
+  assert.equal(question.prompt, "Place this Example Grill order for $21.00?");
+  const expected = { name: "Example Grill", item: "Bowl", nutrition: null };
+  assert.deepEqual(question.schema.restaurant, expected);
+  const cart_id = question.schema.cart_id as number;
+  const read = (user_id: number) =>
+    selectCartRestaurant(database, { user_id, cart_id }).length;
+  assert.deepEqual([read(admin.user.id), read(member.user.id)], [1, 0]);
 });

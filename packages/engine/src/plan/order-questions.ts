@@ -1,6 +1,7 @@
 import type { Database } from "better-sqlite3";
 import { z as zod } from "zod";
 import { scopeDatabase } from "../db.ts";
+import { selectCartRestaurant } from "../queries/plan-orders/select-cart-restaurant.ts";
 import { selectLatestClaim } from "../queries/plan-orders/select-latest-claim.ts";
 import { selectOrderIntent } from "../queries/plan-orders/select-order-intent.ts";
 import { setCartAllowance } from "../queries/plan-orders/set-cart-allowance.ts";
@@ -80,6 +81,21 @@ const reasonAsks: Record<CartReason, OrderAsk> = {
 const dollars = (cents: number) =>
   `$${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, "0")}`;
 
+/** The cart's restaurant meal for one serving, or undefined when it names no restaurant item. */
+function cartRestaurant(database: Database, userId: number, cartId: number) {
+  const [row] = selectCartRestaurant(database, {
+    user_id: userId,
+    cart_id: cartId,
+  });
+  if (!row) return undefined;
+  const { restaurant_name, item_name, ...nutrition } = row;
+  return {
+    name: restaurant_name,
+    item: item_name,
+    nutrition: nutrition.kcal === null ? null : nutrition,
+  };
+}
+
 /** What the intent's current cart costs the person now, and whether the limits allow it. */
 function currentAmount(
   database: Database,
@@ -141,6 +157,8 @@ export function askAboutOrder(
     throw new Error("Order intent has no current cart");
   const { payer, shortfall } = currentAmount(database, intent, cart);
   const overLimit = ask === "order_over_limit";
+  const restaurant = cartRestaurant(database, intent.user_id, cart.id);
+  const named = restaurant ? `${restaurant.name} ` : "";
   return createQuestion(
     database,
     {
@@ -148,8 +166,8 @@ export function askAboutOrder(
       kind: ask,
       subjectRef: orderQuestionSubject(intent.id),
       prompt: overLimit
-        ? `This order needs ${dollars(shortfall)} of your own money.`
-        : `Place this order for ${dollars(cart.total_cents)}?`,
+        ? `This ${named}order needs ${dollars(shortfall)} of your own money.`
+        : `Place this ${named}order for ${dollars(cart.total_cents)}?`,
       answerSchema: {
         ...zod.toJSONSchema(answerSchemas[ask], {
           target: "draft-7",
@@ -160,6 +178,7 @@ export function askAboutOrder(
         delivery: payer.delivery,
         cart: cartView(database, intent.user_id, cart.id),
         cart_id: cart.id,
+        ...(restaurant ? { restaurant } : {}),
         ...(overLimit ? { out_of_pocket_cents: shortfall } : {}),
       },
     },
@@ -199,13 +218,15 @@ export function askAboutUncertainOrder(
   });
   if (!claim) throw new Error("Uncertain intent has no claim");
   const cart = cartView(database, intent.user_id, claim.cart_id);
+  const restaurant = cartRestaurant(database, intent.user_id, claim.cart_id);
+  const named = restaurant ? `${restaurant.name} ` : "";
   return createQuestion(
     database,
     {
       userId: intent.user_id,
       kind: "order_uncertain",
       subjectRef: orderQuestionSubject(intent.id),
-      prompt: `Did the ${dollars(claim.result_total_cents ?? cart.total_cents)} order go through?`,
+      prompt: `Did the ${dollars(claim.result_total_cents ?? cart.total_cents)} ${named}order go through?`,
       answerSchema: {
         ...zod.toJSONSchema(uncertainAnswer, {
           target: "draft-7",
@@ -215,6 +236,7 @@ export function askAboutUncertainOrder(
         purpose: intent.purpose,
         delivery: claim.delivery_label,
         cart,
+        ...(restaurant ? { restaurant } : {}),
         placed_total_cents: claim.result_total_cents,
         overage_cents: claim.overage_cents,
       },

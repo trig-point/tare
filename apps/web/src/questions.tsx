@@ -591,12 +591,18 @@ function OrderForm({
     <>
       {view ? (
         <>
+          {view.restaurant !== null && (
+            <p className="question-details">{view.restaurant}</p>
+          )}
           <ul className="question-details">
             {view.lines.map((line, index) => (
               // biome-ignore lint/suspicious/noArrayIndexKey: lines are plain text and can repeat
               <li key={index}>{line}</li>
             ))}
           </ul>
+          {view.nutrition !== null && (
+            <p className="question-details">{view.nutrition}</p>
+          )}
           {view.facts.map((fact) => (
             <p key={fact} className="question-hint">
               {fact}
