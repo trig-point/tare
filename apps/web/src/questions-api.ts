@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import { ApiError, api } from "./api.ts";
+import { refreshDays } from "./days-api.ts";
 import { dayName } from "./goals-api.ts";
 import { clientId } from "./outbox-store.ts";
 import { planKey } from "./plan-api.ts";
@@ -248,6 +249,7 @@ export const answerSuperseded = (question: Question, error: unknown) =>
 const noticeKinds = [
   "order_lunch_today",
   "freeze_container",
+  "sign_off_day",
   ...Object.keys(orderExtras),
 ];
 
@@ -264,7 +266,9 @@ export function answerNotice(question: Question, error: unknown) {
       ? "Plan kept"
       : question.kind === "freeze_container"
         ? "No longer needed"
-        : "Order changed";
+        : question.kind === "sign_off_day"
+          ? "Day changed"
+          : "Order changed";
   if (error.code === "already_answered") return "Question closed";
   return null;
 }
@@ -288,11 +292,13 @@ export async function refreshAnswered(
   client: QueryClient,
   person: number,
   diaryChanged = false,
+  daysChanged = false,
 ) {
   await Promise.all([
     client.invalidateQueries({ queryKey: questionsKey(person) }),
     client.invalidateQueries({ queryKey: ["search_foods", person] }),
     client.invalidateQueries({ queryKey: planKey(person) }),
+    ...(daysChanged ? [refreshDays(client, person)] : []),
     ...(diaryChanged
       ? [
           client.invalidateQueries({ queryKey: todayKey(person) }),

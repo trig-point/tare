@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Questions queue
-The system SHALL keep a queue of questions it could not answer itself, each tied to a subject and to a person, or to the administrators when no person can be determined (such as a reading from an unmapped scale user). The owner or their agent SHALL be able to answer through the app and over MCP.
+The system SHALL keep a queue of questions it could not answer itself, each tied to a subject and to a person, or to the administrators when no person can be determined (such as a reading from an unmapped scale user). The owner or their agent SHALL be able to answer through the app and over MCP, except for kinds that only a person may answer.
 
 #### Scenario: Answer a question
 - **WHEN** a person answers a question

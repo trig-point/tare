@@ -102,6 +102,7 @@ export function Questions({
 const kindLabels: Record<string, string> = {
   meal_nutrition: "Meal label",
   entry_nutrition: "Entry label",
+  sign_off_day: "Day sign-off",
   held_order_email: "Order email",
   order_late_list: "Late order",
   order_delivery_date: "Delivery date",
@@ -407,6 +408,7 @@ function useAnswer(
         client,
         person,
         weight_logged || question.kind === "entry_nutrition",
+        question.kind === "sign_off_day",
       );
     },
     // Someone else may have answered, or the save landed and its reply was lost.
@@ -424,6 +426,7 @@ function useAnswer(
           person,
           question.kind === "scale_implausible" ||
             question.kind === "entry_nutrition",
+          question.kind === "sign_off_day",
         );
     },
   });
@@ -504,6 +507,18 @@ function QuestionForm({
             choices={[
               ["Keep", { action: "keep" }],
               ["Drop", { action: "drop" }],
+            ]}
+            answer={answer}
+          />
+        </>
+      ) : question.kind === "sign_off_day" ? (
+        <>
+          <RecipeDetails question={question} />
+          <Choices
+            disabled={disabled}
+            choices={[
+              ["Sign off", { action: "sign_off" }],
+              ["Not yet", { action: "not_yet" }],
             ]}
             answer={answer}
           />

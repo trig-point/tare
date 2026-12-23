@@ -1,5 +1,6 @@
 import { z as zod } from "zod";
 import type { Config } from "../config.ts";
+import { signOffDayKind } from "../days/sign-off-request.ts";
 import { scopeDatabase } from "../db.ts";
 import { mealNutritionKinds } from "../meal-nutrition/index.ts";
 import { OperationError } from "../operations/registry.ts";
@@ -68,6 +69,7 @@ export function createOrderQuestionKinds({
   return new Map([
     ...mealNutritionKinds,
     ["entry_nutrition", entryNutritionKind(clock)],
+    ["sign_off_day", signOffDayKind(clock)],
     ...scaleQuestionKinds(clock),
     ...recipeQuestionKinds(clock),
     ...weekQuestionKinds(clock),
