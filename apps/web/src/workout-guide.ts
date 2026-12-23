@@ -452,6 +452,7 @@ export function publishRest(
   workout: string,
   end: number | null,
   clock = Date.now,
+  searchKey?: string,
 ) {
   // One at a time, so a clear cannot arrive before the start it follows.
   restSent = restSent
@@ -465,6 +466,7 @@ export function publishRest(
         method: "POST",
         body: JSON.stringify({
           seconds: end === null ? null : restSeconds(end, clock),
+          workout: end === null ? undefined : searchKey,
         }),
         keepalive: true,
         signal: AbortSignal.timeout(REST_SEND_LIMIT_MS),

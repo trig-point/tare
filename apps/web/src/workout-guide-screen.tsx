@@ -335,7 +335,8 @@ function GuideSession({
           : { restTotal: undefined, restRow: undefined };
       setGuide((current) => mergeGuideState(current, { rest, ...started }));
       // A save that lands after the guide closed must not restart a cleared rest.
-      if (rest === null || mounted.current) publishRest(id, rest);
+      if (rest === null || mounted.current)
+        publishRest(id, rest, Date.now, guideSearchKey(workout));
     },
     onError: (error, action) => {
       if (closeStaleGuide(error, settle)) return;

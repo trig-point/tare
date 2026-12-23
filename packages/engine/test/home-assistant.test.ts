@@ -518,25 +518,35 @@ test("the rest sensor follows one person's start, replace and clear", async (con
   publisher.addProvider(workoutProvider(database, clock));
   const mine = workoutRestTopic(install, admin.user.id);
   const theirs = workoutRestTopic(install, member.user.id);
-  const unset = JSON.stringify({ ends_at: null });
+  const unset = JSON.stringify({ ends_at: null, workout: null });
+  const post = (body: object) =>
+    admin.request("/api/workout-rest", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
   await harness.settle(
     (now) => now.get(mine) === unset && now.get(theirs) === unset,
   );
-  for (const [seconds, endsAt] of [
-    [90, "2026-01-01T00:01:30.000Z"],
-    [30, "2026-01-01T00:00:30.000Z"],
-    [null, null],
+  const longest = `2026-01-01:${"a".repeat(40)}`;
+  assert.equal(
+    (await post({ seconds: 5, workout: `${longest}a` })).status,
+    400,
+  );
+  for (const [seconds, workout, endsAt] of [
+    [90, longest, "2026-01-01T00:01:30.000Z"],
+    [30, "2026-01-01:upper_a", "2026-01-01T00:00:30.000Z"],
+    [45, undefined, "2026-01-01T00:00:45.000Z"],
+    [null, undefined, null],
   ] as const) {
-    const response = await admin.request("/api/workout-rest", {
-      method: "POST",
-      body: JSON.stringify({ seconds }),
-    });
-    assert.equal(response.status, 204);
-    await harness.settle(
-      (now) => now.get(mine) === JSON.stringify({ ends_at: endsAt }),
-    );
+    assert.equal((await post({ seconds, workout })).status, 204);
+    const state = { ends_at: endsAt, workout: workout ?? null };
+    await harness.settle((now) => now.get(mine) === JSON.stringify(state));
     assert.equal((await harness.retained()).get(theirs), unset);
   }
+  const config = [...(await harness.retained())].find(([topic]) =>
+    topic.endsWith("workout_rest/config"),
+  );
+  assert.match(`${config?.[1]}`, /'workout': value_json\.workout/);
 });
 
 test("a recompute that changes a target fires one event and sets the TDEE sensor, per person", async (context) => {

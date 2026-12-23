@@ -881,7 +881,7 @@ test("rest ends are sent one at a time and a failed send stays quiet", async (co
         ? first.promise
         : new Response(null, { status: 204 }),
   );
-  const start = publishRest("a", 90_000, () => 500);
+  const start = publishRest("a", 90_000, () => 500, "2026-01-05:upper_a");
   let now = 500;
   const next = publishRest("a", 200_000, () => now);
   const clear = publishRest("a", null);
@@ -897,7 +897,7 @@ test("rest ends are sent one at a time and a failed send stays quiet", async (co
       signal instanceof AbortSignal,
     ]),
     [
-      ['{"seconds":90}', true, true],
+      ['{"seconds":90,"workout":"2026-01-05:upper_a"}', true, true],
       ['{"seconds":100}', true, true],
       ['{"seconds":null}', true, true],
     ],
