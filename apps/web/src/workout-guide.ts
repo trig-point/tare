@@ -82,6 +82,48 @@ export function movementBlocks(movements: PlannedMovement[]) {
   );
 }
 
+export const FINISH_PAGE = "finish";
+
+/** One pager page per movement block, then the Finish page. Offsets number the sets of a repeated exercise. */
+export function guidePages(
+  movements: PlannedMovement[],
+  sets: { exercise: string; client_set_id?: string | null }[],
+) {
+  const logged = new Map<string, number>();
+  for (const set of sets)
+    if (set.client_set_id)
+      logged.set(set.exercise, (logged.get(set.exercise) ?? 0) + 1);
+  const offsets = new Map<string, number>();
+  const pages = movementBlocks(movements).map((block) => {
+    let done = 0;
+    let planned = 0;
+    const placed = block.map(({ movement, startsRest }) => {
+      const exercise = prescribedSet(movement).exercise;
+      const offset = offsets.get(exercise) ?? 0;
+      offsets.set(exercise, offset + movement.sets);
+      const marked = (logged.get(exercise) ?? 0) - offset;
+      done += Math.min(Math.max(marked, 0), movement.sets);
+      planned += movement.sets;
+      const cardKey = JSON.stringify([exercise, offset]);
+      return { movement, startsRest, exercise, offset, cardKey };
+    });
+    return { key: placed[0]?.cardKey ?? "", movements: placed, done, planned };
+  });
+  return [...pages, { key: FINISH_PAGE, movements: [], done: 0, planned: 0 }];
+}
+export type GuidePage = ReturnType<typeof guidePages>[number];
+
+export function pageTitle(page: GuidePage) {
+  return (
+    page.movements.map(({ movement }) => movement.name).join(" + ") || "Finish"
+  );
+}
+
+export function openingPage(pages: GuidePage[], proposalPending: boolean) {
+  const unfinished = pages.find((page) => page.done < page.planned);
+  return proposalPending || !unfinished ? FINISH_PAGE : unfinished.key;
+}
+
 export async function readScheduledWorkout(
   signal?: AbortSignal,
   session?: string,
@@ -282,8 +324,16 @@ export function guideClientId(workout: ScheduledWorkout) {
   return `guide:${workout.day}:${workout.session ?? workout.name}`;
 }
 
+export function restLength(movement: PlannedMovement) {
+  return movement.card?.rest_seconds ?? DEFAULT_REST_SECONDS;
+}
+
 export function restEnd(movement: PlannedMovement, clock: () => number) {
-  return clock() + (movement.card?.rest_seconds ?? DEFAULT_REST_SECONDS) * 1000;
+  return clock() + restLength(movement) * 1000;
+}
+
+export function restText(seconds: number) {
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
 // A hung request on weak Wi-Fi must not hold back every later rest update.
@@ -484,6 +534,20 @@ export async function discardGuide(
       client_id: guideClientId(workout),
     }),
   );
+}
+
+/** A failure line stands only while what failed is still undone, even if only the reply was lost. */
+export function standingFailures(
+  saved: SavedWorkout | null | undefined,
+  discard: { isError: boolean; variables?: SavedWorkout | null },
+  decideError: Error | null,
+) {
+  return {
+    discard:
+      discard.isError &&
+      (!discard.variables || discard.variables.id === saved?.id),
+    decide: saved?.proposal?.status === "pending" ? decideError : null,
+  };
 }
 
 export function closeStaleGuide(error: unknown, close: () => void) {
