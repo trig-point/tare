@@ -209,24 +209,27 @@ export function WorkoutColorSetting({
   const client = useQueryClient();
   const save = useMutation({
     // One at a time, so the last choice is the one stored.
-    scope: { id: "workout-color" },
-    mutationFn: saveWorkoutColor,
-    onSuccess: async (saved) => {
-      const queryKey = workoutColorKey(person);
+    scope: { id: `workout-color:${person}` },
+    // The person travels with each save: a queued one can run after someone else signs in.
+    mutationFn: (next: { person: number; color: string | null }) =>
+      saveWorkoutColor(next.person, next.color),
+    onSuccess: async (saved, next) => {
+      const queryKey = workoutColorKey(next.person);
       await client.cancelQueries({ queryKey, exact: true });
       client.setQueryData(queryKey, saved);
     },
   });
-  const chosen = save.isPending ? save.variables : color;
+  const chosen = save.isPending ? save.variables.color : color;
+  const isCustom = !readyColors.some(({ value }) => value === chosen);
   const custom = useRef<HTMLInputElement>(null);
   const { mutate } = save;
   // React's onChange fires on every drag step; the native change event only on the final choice.
   useEffect(() => {
     const input = custom.current;
-    const commit = () => input && mutate(input.value);
+    const commit = () => input && mutate({ person, color: input.value });
     input?.addEventListener("change", commit);
     return () => input?.removeEventListener("change", commit);
-  }, [mutate]);
+  }, [mutate, person]);
   useEffect(() => {
     if (custom.current)
       custom.current.value = chosen ?? readyColors[0]?.swatch ?? "";
@@ -240,23 +243,35 @@ export function WorkoutColorSetting({
             <input
               type="radio"
               name="workout-color"
-              className="m-0"
+              className="m-0 size-4 w-4 shrink-0"
               checked={chosen === value}
-              onChange={() => save.mutate(value)}
+              onChange={() => save.mutate({ person, color: value })}
             />
             <span
               aria-hidden="true"
-              className="size-5 rounded-full border border-border-strong"
+              className="size-5 shrink-0 rounded-full border border-border-strong"
               style={{ background: swatch }}
             />
             {name}
           </label>
         ))}
       </div>
-      <label className="flex min-h-11 items-center gap-3">
-        Custom color
-        <input ref={custom} type="color" className="m-0 h-11 w-16 p-1" />
-      </label>
+      <div className="flex min-h-11 items-center gap-3">
+        {isCustom && (
+          <input
+            type="radio"
+            name="workout-color"
+            aria-label="Custom color"
+            className="m-0 size-4 w-4 shrink-0"
+            checked
+            readOnly
+          />
+        )}
+        <label className="flex items-center gap-3">
+          Custom color
+          <input ref={custom} type="color" className="m-0 h-11 w-16 p-1" />
+        </label>
+      </div>
       {save.isSuccess && <output className="text-sm text-ok">Saved</output>}
       {save.isError && <output className="text-sm">Not saved</output>}
     </fieldset>

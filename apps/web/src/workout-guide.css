@@ -490,3 +490,8 @@
   background: var(--color-on-accent);
   transition: left 1s linear;
 }
+@media (prefers-reduced-motion: reduce) {
+  :root[data-workout-color] .guide-bar[data-rest="running"] .guide-lit::after {
+    transition: none;
+  }
+}

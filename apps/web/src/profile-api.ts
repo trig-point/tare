@@ -71,10 +71,11 @@ export async function readWorkoutColor(signal: AbortSignal) {
     await api("/api/profile/workout-color", { signal }),
   ).color;
 }
-export async function saveWorkoutColor(color: string | null) {
+export async function saveWorkoutColor(person: number, color: string | null) {
   return workoutColorSchema.parse(
     await api("/api/profile/workout-color", {
       method: "POST",
+      headers: { "X-Tare-Person": String(person) },
       body: JSON.stringify({ color }),
     }),
   ).color;
