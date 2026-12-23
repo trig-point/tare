@@ -199,6 +199,14 @@ function mealMatches(
   });
 }
 
+/** One row is one meal: whole meals first, then what is left over. */
+function mealShares(servings: number) {
+  // Rounded so float noise never adds a row for a sliver of a meal.
+  const total = Math.round(servings * 1000) / 1000;
+  const whole = Math.ceil(total) - 1;
+  return [whole, Math.round((total - whole) * 1000) / 1000] as const;
+}
+
 /** The two food tools for one turn, holding which references this turn has returned. */
 export function foodTools(
   context: FoodToolContext,
@@ -230,11 +238,6 @@ export function foodTools(
       foods.filter((food) => food.reference.kind === kind);
     const own = of("food");
     const cached = of("source_food");
-    const due = new Set(
-      dueMeals(deps, person).flatMap(({ nutrition }) =>
-        nutrition.status === "known" ? [nutrition.food_id] : [],
-      ),
-    );
     const shown = [
       ...own.slice(0, searchCap),
       ...cached.slice(0, searchCap),
@@ -244,9 +247,6 @@ export function foodTools(
       brand,
       serving,
       kcal,
-      ...(reference.kind === "food" && due.has(reference.id)
-        ? { on_hand: true }
-        : {}),
     }));
     const meals = mealMatches(deps, person, foldName(name).split(/\s+/));
     const shownMeals = meals.slice(0, searchCap);
@@ -272,6 +272,7 @@ export function foodTools(
       return { error: "no_rows_answer_in_text" };
     const read: FoodTurnRow[] = [];
     const claims = noClaims();
+    let spare = foodRowCaps.rows - rows.length;
     for (const row of rows) {
       const { words, reference, servings } = Object(row);
       const text =
@@ -280,26 +281,31 @@ export function foodTools(
           : "";
       if (!text) return { error: "row_words_required" };
       const parsed = foodRowReference.safeParse(reference);
-      read.push(
-        readRow(
-          deps,
-          person,
-          {
-            words: text,
-            reference:
-              parsed.success && returned.has(referenceKey(parsed.data))
-                ? parsed.data
-                : null,
-            servings:
-              typeof servings === "number" &&
-              Number.isFinite(servings) &&
-              servings > 0
-                ? servings
-                : null,
-          },
-          claims,
-        ),
-      );
+      const sent = {
+        words: text,
+        reference:
+          parsed.success && returned.has(referenceKey(parsed.data))
+            ? parsed.data
+            : null,
+        servings:
+          typeof servings === "number" &&
+          Number.isFinite(servings) &&
+          servings > 0
+            ? servings
+            : null,
+      };
+      const [whole, rest] = mealShares(sent.servings ?? 0);
+      // Looked up without taking a unit: each row below takes its own.
+      const split =
+        whole > 0 &&
+        whole <= spare &&
+        readRow(deps, person, sent, noClaims()).on_hand !== null;
+      if (split) spare -= whole;
+      const shares = split
+        ? [...Array<number>(whole).fill(1), rest]
+        : [sent.servings];
+      for (const share of shares)
+        read.push(readRow(deps, person, { ...sent, servings: share }, claims));
     }
     proposed = read;
     return null;

@@ -459,3 +459,27 @@ test("each row takes one unit, from the planned delivery first", async (context)
   );
   assert.equal(fake.changes(), before);
 });
+
+test("a meal row above 1 becomes one row per meal, within the row limit", async (context) => {
+  const fake = await setup(context);
+  const { admin, database } = fake;
+  await orderMeal(database, admin, "2025-12-28", 3, now);
+  const bowl = database
+    .prepare("SELECT id FROM foods WHERE name = 'Example bowl'")
+    .pluck()
+    .get() as number;
+  const plain = fake.food(admin.user.id, "Example oats");
+  const proposed = async (...rows: ReturnType<typeof row>[]) => {
+    fake.script.push(completion(null, propose(...rows)));
+    const { body } = await fake.turn([row("bowl", bowl), row("oats", plain)]);
+    return body.rows.map((read: { servings: number }) => read.servings);
+  };
+  const meals = (servings: number) => row("bowl", bowl, "food", servings);
+  const oats = row("oats", plain, "food", 2);
+  assert.deepEqual(await proposed(meals(2)), [1, 1]);
+  assert.deepEqual(await proposed(meals(1.5), oats), [1, 0.5, 2]);
+  assert.deepEqual(await proposed(meals(2.0000000000000004)), [1, 1]);
+  const eleven = Array.from({ length: 11 }, () => oats);
+  assert.deepEqual((await proposed(meals(2), ...eleven.slice(1))).length, 12);
+  assert.deepEqual((await proposed(meals(2), ...eleven))[0], 2);
+});

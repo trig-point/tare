@@ -29,7 +29,6 @@ const instructions = [
   "If a search returns several foods of that kind, use one only when the person's words name it and rule out the others; otherwise use reference null, even when one seems likely. The person then picks.",
   "A search result under meals is a meal on hand with no nutrition yet: use its reference.",
   "Give servings in the food's own serving; use null when you cannot convert the portion.",
-  "A food marked on_hand, or a result under meals, is a meal on hand: give one row for each meal eaten, each with servings of at most 1.",
   "Never invent nutrition.",
   "Then call propose_entries once with every food.",
   "When the person corrects the rows, propose the full list again.",
