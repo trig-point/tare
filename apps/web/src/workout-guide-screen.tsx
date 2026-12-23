@@ -30,11 +30,8 @@ import {
   guideClientId,
   guidePages,
   guideRestAfterSave,
-  lastSetsText,
   newGuideSet,
   openingPage,
-  opensShort,
-  type PlannedMovement,
   pageTitle,
   pendingGuideAction,
   proposalChange,
@@ -50,6 +47,7 @@ import {
   standingFailures,
   undoGuideSet,
 } from "./workout-guide.ts";
+import { GuideCard } from "./workout-guide-card.tsx";
 import {
   GuideFailures,
   GuideHeader,
@@ -58,7 +56,6 @@ import {
   GuidePager,
   turnTo,
 } from "./workout-guide-pages.tsx";
-import { GuideSets } from "./workout-guide-sets.tsx";
 import {
   clearPastGuideStates,
   type GuideState,
@@ -518,26 +515,9 @@ function GuideSession({
   useEffect(() => {
     if (finished) after.current?.focus();
   }, [finished]);
-  const renderMovement = ({
-    movement,
-    cardKey,
-  }: GuidePage["movements"][number]) => {
-    const full = guide?.cards[cardKey] ?? !opensShort(movement);
-    return (
-      <Movement
-        key={cardKey}
-        full={full}
-        toggle={() =>
-          setGuide((state) =>
-            mergeGuideState(state, { cards: { [cardKey]: !full } }),
-          )
-        }
-        movement={movement}
-      />
-    );
-  };
-  const renderSets = (shown: GuidePage, position: number) => (
-    <GuideSets
+  const renderExercise = (shown: GuidePage, position: number) => (
+    <GuideCard
+      session={workout.movements}
       page={shown}
       next={pages[position + 1]}
       sets={setsByExercise}
@@ -699,40 +679,25 @@ function GuideSession({
           }}
           settle={settleOn}
         >
-          {pages.map((shown, position) => {
-            const movements = shown.movements.map(renderMovement);
-            return (
-              <section
-                key={shown.key}
-                className="guide-page"
-                data-page={shown.key}
-                aria-label={pageTitle(shown)}
-                tabIndex={-1}
-                inert={shown.key !== current}
-              >
-                {shown.key === FINISH_PAGE ? (
-                  <>
-                    {proposal}
-                    {ends}
-                  </>
-                ) : (
-                  <>
-                    {movements.length > 1 ? (
-                      <section
-                        className="guide-superset"
-                        aria-label={`Superset: ${pageTitle(shown)}`}
-                      >
-                        {movements}
-                      </section>
-                    ) : (
-                      movements
-                    )}
-                    {renderSets(shown, position)}
-                  </>
-                )}
-              </section>
-            );
-          })}
+          {pages.map((shown, position) => (
+            <section
+              key={shown.key}
+              className="guide-page"
+              data-page={shown.key}
+              aria-label={pageTitle(shown)}
+              tabIndex={-1}
+              inert={shown.key !== current}
+            >
+              {shown.key === FINISH_PAGE ? (
+                <>
+                  {proposal}
+                  {ends}
+                </>
+              ) : (
+                renderExercise(shown, position)
+              )}
+            </section>
+          ))}
         </GuidePager>
       )}
       {finished ? (
@@ -807,70 +772,6 @@ export function ProposalView({
         <p className="body-note">
           {proposal.status === "approved" ? "Approved" : "Dismissed"}
         </p>
-      )}
-    </section>
-  );
-}
-
-function Movement({
-  movement,
-  full,
-  toggle,
-}: {
-  movement: PlannedMovement;
-  full: boolean;
-  toggle: () => void;
-}) {
-  const card = movement.card;
-  const lastText = lastSetsText(movement);
-  return (
-    <section className="guide-movement">
-      <h3>{movement.name}</h3>
-      <p className="body-note">
-        {movement.sets} × {movement.reps}
-        {movement.load && ` · ${movement.load}`}
-      </p>
-      {lastText && <p className="body-note">{lastText}</p>}
-      {card && (
-        <>
-          {card.equipment && <p className="body-note">{card.equipment}</p>}
-          {full && (
-            <>
-              {(
-                [
-                  ["Setup", card.setup],
-                  ["Cues", card.cues],
-                  ["Common mistakes", card.mistakes],
-                  ["Safety", card.safety],
-                ] as const
-              ).map(
-                ([label, items]) =>
-                  items.length > 0 && (
-                    <div key={label}>
-                      <h4>{label}</h4>
-                      <ul>
-                        {Array.from(new Set(items), (item) => (
-                          <li key={item}>{item}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  ),
-              )}
-              {Array.from(new Set(card.pictures), (url, index) => (
-                <img
-                  key={url}
-                  src={url}
-                  alt={`${movement.name} reference ${index + 1}`}
-                  loading="lazy"
-                  referrerPolicy="no-referrer"
-                />
-              ))}
-            </>
-          )}
-          <Button variant="outline" aria-expanded={full} onClick={toggle}>
-            {full ? "Show short card" : "Show full card"}
-          </Button>
-        </>
       )}
     </section>
   );

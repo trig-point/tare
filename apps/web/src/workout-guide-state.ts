@@ -3,7 +3,6 @@ import { guideClientId, type ScheduledWorkout } from "./workout-guide.ts";
 
 const guideState = z.object({
   rest: z.number().int().nonnegative().nullable(),
-  cards: z.record(z.string(), z.boolean()),
   // Optional, so state saved before the pager still parses.
   page: z.string().optional(),
   restTotal: z.number().int().nonnegative().optional(),
@@ -17,12 +16,7 @@ export function mergeGuideState(
   current: GuideState | null,
   change: Partial<GuideState>,
 ): GuideState {
-  const next = {
-    rest: null,
-    ...current,
-    ...change,
-    cards: { ...current?.cards, ...change.cards },
-  };
+  const next = { rest: null, ...current, ...change };
   // The length and the row belong to one end time, so all change together.
   if (change.rest !== undefined) {
     next.restTotal = change.restTotal;

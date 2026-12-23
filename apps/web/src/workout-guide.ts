@@ -13,7 +13,6 @@ import {
 
 import { clientId as newClientId } from "./outbox-store.ts";
 
-export const SHORT_CARD_SESSIONS = 3;
 export const DEFAULT_REST_SECONDS = 90;
 
 const card = z.object({
@@ -181,6 +180,65 @@ export function openingPage(pages: GuidePage[], proposalPending: boolean) {
   return proposalPending || !unfinished ? FINISH_PAGE : unfinished.key;
 }
 
+/** A card's safety lines, with those every card in the session repeats last. */
+function safetyLines(session: PlannedMovement[], movement: PlannedMovement) {
+  const cards = session.flatMap(({ card }) => (card ? [card] : []));
+  const shared = (line: string) =>
+    cards.length > 1 && cards.every(({ safety }) => safety.includes(line));
+  const lines = [...new Set(movement.card?.safety)];
+  return [
+    ...lines.filter((line) => !shared(line)),
+    ...lines.filter((line) => shared(line)),
+  ];
+}
+
+export function neckLine(session: PlannedMovement[], shown: PlannedMovement[]) {
+  const lines = shown.flatMap((movement) => safetyLines(session, movement));
+  // Across a superset the repeated lines still come after every exercise's own.
+  const repeated = (line: string) =>
+    session.every(({ card }) => !card || card.safety.includes(line));
+  const ordered = [
+    ...lines.filter((line) => !repeated(line)),
+    ...lines.filter(repeated),
+  ];
+  return (
+    ordered.find((line) => /\b(neck|head)\b/i.test(line)) ?? ordered[0] ?? null
+  );
+}
+
+const GUIDE_TABS = [
+  ["setup", "Setup"],
+  ["cues", "Cues"],
+  ["mistakes", "Mistakes"],
+  ["safety", "Safety"],
+  ["equipment", "Equipment"],
+] as const;
+
+/** The tabs that have something to say, each grouped by exercise. */
+export function guideTabs(
+  session: PlannedMovement[],
+  shown: PlannedMovement[],
+) {
+  return GUIDE_TABS.flatMap(([key, label]) => {
+    // An exercise placed twice in a block says its lines once.
+    const once = new Map(shown.map((movement) => [movement.name, movement]));
+    const groups = [...once.values()].flatMap((movement) => {
+      const { card } = movement;
+      if (!card) return [];
+      const lines =
+        key === "safety"
+          ? safetyLines(session, movement)
+          : key === "equipment"
+            ? card.equipment
+              ? [card.equipment]
+              : []
+            : [...new Set(card[key])];
+      return lines.length ? [{ name: movement.name, lines }] : [];
+    });
+    return groups.length ? [{ key, label, groups }] : [];
+  });
+}
+
 export async function readScheduledWorkout(
   signal?: AbortSignal,
   session?: string,
@@ -225,10 +283,6 @@ export async function openGuideChoice(workout: ScheduledWorkout, key: string) {
   return chosen;
 }
 
-export function opensShort(movement: PlannedMovement) {
-  return (movement.card?.sessions ?? 0) >= SHORT_CARD_SESSIONS;
-}
-
 const amount = String.raw`\d+(?:\.\d+)?`;
 const perPerson = String.raw`(?:per\s+(?:hand|side)|each(?:\s+hand)?|\/\s*hand)`;
 const plannedLoad = new RegExp(
@@ -270,26 +324,6 @@ function isPlaceholderLoad(text: string | undefined) {
 function loggedLoad(movement: PlannedMovement) {
   const logged = movement.last?.sets.findLast((set) => set.load !== null);
   return logged ? { load: String(logged.load), unit: logged.load_unit } : null;
-}
-
-export function lastSetsText(movement: PlannedMovement) {
-  const { last } = movement;
-  const parts = (last?.sets ?? []).flatMap((set) => {
-    const load =
-      set.load === null
-        ? ""
-        : ` @ ${set.load}${set.load_unit === "pin" || set.load_unit === null ? "" : ` ${set.load_unit}`}`;
-    return set.reps === null && load === ""
-      ? []
-      : [`${set.reps ?? "?"}${load}`];
-  });
-  if (!last || !parts.length) return null;
-  const date = new Date(`${last.day}T00:00:00Z`).toLocaleDateString([], {
-    month: "short",
-    day: "numeric",
-    timeZone: "UTC",
-  });
-  return `Last: ${parts.join(", ")} (${date})`;
 }
 
 export function sessionLoadUnit(

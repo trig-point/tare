@@ -23,14 +23,14 @@ import {
   guidePages,
   guideRestAfterSave,
   guideRounds,
+  guideTabs,
   isBodyweight,
-  lastSetsText,
   movementBlocks,
+  neckLine,
   newGuideSet,
   openGuideChoice,
   openingPage,
   openLoad,
-  opensShort,
   pageTitle,
   pendingGuideAction,
   prescribedSet,
@@ -66,6 +66,7 @@ import "./tsx.mts";
 const { GuideTile, ProposalView, WorkoutGuideEntry } = await import(
   "../src/workout-guide-screen.tsx"
 );
+const { GuidePicture } = await import("../src/workout-guide-card.tsx");
 const { GuideFailures, GuideHeader, GuideListRows } = await import(
   "../src/workout-guide-pages.tsx"
 );
@@ -180,14 +181,6 @@ const last = {
   ],
 };
 
-test("the card lists the last logged sets, and nothing without history", () => {
-  assert.equal(
-    lastSetsText({ ...movement, last }),
-    "Last: 12 @ 2, 13 @ 5 (Nov 30)",
-  );
-  assert.equal(lastSetsText(movement), null);
-});
-
 test("only a placeholder load opens from the last logged load and unit", () => {
   for (const load of ["pin, find in-session", "find in-session", "Pin"]) {
     const row = prescribedSet({ ...movement, load, last }, "lb");
@@ -242,7 +235,7 @@ test("a load with a number is not a placeholder, whatever else it says", () => {
   );
 });
 
-test("Done uses the card rest or 90 seconds and opens short at three sessions", () => {
+test("Done uses the card rest or 90 seconds", () => {
   for (const [cue, seconds] of [
     [card, 45],
     [null, 90],
@@ -253,12 +246,6 @@ test("Done uses the card rest or 90 seconds and opens short at three sessions", 
       0,
     );
   }
-  assert.deepEqual(
-    [2, 3, 4].map((sessions) =>
-      opensShort({ ...movement, card: { ...card, sessions } }),
-    ),
-    [false, true, true],
-  );
 });
 
 test("Done mints a fresh ID, retries the same add and uses the server response", async (context) => {
@@ -748,7 +735,7 @@ test("restores cards and the original rest deadline, then clears finished and pa
   assert.equal(readGuideState(key), null);
   entries.set(key, "{");
   assert.equal(readGuideState(key), null);
-  const state = { rest: 10_000, cards: { "Step up": true } };
+  const state = { rest: 10_000, page: "two" };
   for (const entry of [key, otherPerson, alternate])
     writeGuideState(entry, state);
   assert.deepEqual(readGuideState(key), state);
@@ -778,7 +765,7 @@ test("workout storage can be unavailable", (context) => {
   context.after(() => Reflect.deleteProperty(globalThis, "localStorage"));
   const key = guideStateKey(1, workout);
   assert.equal(readGuideState(key), null);
-  writeGuideState(key, { rest: null, cards: {} });
+  writeGuideState(key, { rest: null });
   writeGuideState(key, null);
   clearPastGuideStates(1, workout.day);
 });
@@ -976,32 +963,28 @@ test("the guide opens on the first unfinished page, or Finish", () => {
 });
 
 test("a change to the saved guide keeps the other fields", () => {
-  const saved = { rest: 5, restTotal: 90, cards: { a: true }, page: "two" };
-  assert.deepEqual(mergeGuideState(saved, { cards: { b: false } }), {
-    ...saved,
-    cards: { a: true, b: false },
-  });
+  const saved = { rest: 5, restTotal: 90, page: "two" };
   assert.deepEqual(mergeGuideState(saved, { rest: 9, restTotal: 45 }), {
     ...saved,
     rest: 9,
     restTotal: 45,
   });
   const started = { ...saved, restRow: "row" };
-  assert.equal(mergeGuideState(started, { cards: {} }).restRow, "row");
+  assert.equal(mergeGuideState(started, { page: "three" }).restRow, "row");
   assert.equal(mergeGuideState(started, { rest: 9 }).restRow, undefined);
   const cleared = mergeGuideState(saved, { rest: null });
   assert.equal(cleared.page, "two");
   assert.equal(cleared.restTotal, undefined);
 });
 
-test("state saved before the pager keeps its rest", (context) => {
-  const old = { rest: 5, cards: { a: true } };
+test("state saved with the short card toggle keeps its rest and page", (context) => {
+  const old = { rest: 5, page: "two", cards: { a: true } };
   Object.defineProperty(globalThis, "localStorage", {
     configurable: true,
     value: { getItem: () => JSON.stringify(old) },
   });
   context.after(() => Reflect.deleteProperty(globalThis, "localStorage"));
-  assert.deepEqual(readGuideState("key"), old);
+  assert.deepEqual(readGuideState("key"), { rest: 5, page: "two" });
 });
 
 test("the header fills by the rest left and the list marks a failure", (context) => {
@@ -1068,4 +1051,43 @@ test("a failure line ends once the Discard or decision has happened", () => {
   // A failed read before the confirm step deleted nothing.
   const unread = { isError: true, variables: null };
   assert.equal(standingFailures(null, unread, null).discard, true);
+});
+
+test("an exercise with no card or picture still shows its numbers", () => {
+  const [page] = guidePages([{ ...movement, load: "20 kg", card: null }], []);
+  assert.ok(page);
+  const rounds = guideRounds(
+    page,
+    new Map([["Step up", logged("A").get("A") ?? []]]),
+  );
+  const html = renderToStaticMarkup(
+    createElement(GuidePicture, { page, rounds }),
+  );
+  assert.match(html, /Set 2 of 2.*Step up.*2 <i>×<\/i> 8.*20<small> kg/);
+  assert.doesNotMatch(html, /<img/);
+});
+
+test("the neck line prefers neck or head, and repeated lines come last", () => {
+  const safe = (...safety: string[]) => ({
+    ...movement,
+    card: { ...card, safety },
+  });
+  const first = safe("Brace the neck", "Plant both feet", "Rest the head");
+  const second = safe("Brace the neck", "Soft knees");
+  const session = [first, second];
+  assert.equal(neckLine(session, [first]), "Rest the head");
+  assert.equal(neckLine(session, [second]), "Brace the neck");
+  assert.equal(
+    neckLine([safe("Soft knees")], [safe("Soft knees")]),
+    "Soft knees",
+  );
+  assert.equal(neckLine(session, [movement]), null);
+});
+
+test("a tab with nothing in it is absent, and no card means no tabs", () => {
+  const cued = { ...movement, card: { ...card, cues: ["Drive up"] } };
+  const keys = (shown: typeof cued) =>
+    guideTabs([shown], [shown]).map(({ key }) => key);
+  assert.deepEqual(keys(cued), ["cues"]);
+  assert.deepEqual(guideTabs([movement], [{ ...movement, card: null }]), []);
 });

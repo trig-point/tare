@@ -7,7 +7,6 @@ import {
   filledSet,
   type GuidePage,
   type GuideRow,
-  guideRounds,
   isBodyweight,
   MAX_SET_VALUE,
   openLoad,
@@ -30,6 +29,9 @@ export type GuideSetsProps = {
   page: GuidePage;
   next: GuidePage | undefined;
   sets: ReadonlyMap<string, SavedWorkout["sets"]>;
+  /** The page's rows from guideRounds, read once for these and the picture. */
+  rounds: GuideRow[][];
+  pick: (row: string) => void;
   fallbackUnit: LoadUnit;
   failed:
     | { kind: "done"; row: string }
@@ -49,6 +51,8 @@ export function GuideSets({
   page,
   next,
   sets,
+  rounds,
+  pick,
   fallbackUnit,
   failed,
   locked,
@@ -59,13 +63,6 @@ export function GuideSets({
   retry,
   forward,
 }: GuideSetsProps) {
-  const [picked, setPicked] = useState<string | null>(null);
-  const rounds = guideRounds(
-    page,
-    sets,
-    picked,
-    failed?.kind === "done" ? failed.row : null,
-  );
   const several = page.movements.length > 1;
   const resting = rest
     ? rounds.findIndex((round) => round.some((row) => row.key === rest.row))
@@ -109,7 +106,7 @@ export function GuideSets({
           fallbackUnit={fallbackUnit}
           locked={retrying ? retryLocked : locked}
           failed={retrying}
-          pick={() => setPicked(row.key)}
+          pick={() => pick(row.key)}
           done={(input) => done(row.key, input, restOnSave(rounds, row))}
           undo={(id) => undo(row.key, id)}
           retry={retry}
