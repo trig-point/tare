@@ -447,6 +447,34 @@ test("an order_uncertain question prefills only a reported total and sends no to
   assert.match(unreported, /placeholder="36\.00" value=""/);
 });
 
+test("the card names the restaurant and states the meal's nutrition without inventing zeros", () => {
+  const confirm = orderFixture("confirm_order", 1);
+  const known = {
+    ...{ kcal: 610, kcal_low: 550, kcal_high: 700, provenance: "estimated" },
+    ...{ protein_g: 45, carbs_g: null, fat_g: 18 },
+  };
+  const card = (nutrition: object | null, ...quantities: string[]) => {
+    const items = quantities.map((quantity) => ({
+      ...confirm.answer_schema.cart.items[0],
+      quantity,
+    }));
+    const restaurant = { name: "Example Grill", item: "Bowl", nutrition };
+    const cart = { ...confirm.answer_schema.cart, items };
+    const answer_schema = { ...confirm.answer_schema, cart, restaurant };
+    return deck([{ ...confirm, answer_schema }], 1);
+  };
+  assert.match(
+    card(known, "1"),
+    />Example Grill<.*>1 x Example bowl.*>610 kcal \(550 to 700\), 45 g protein, 18 g fat\. Estimated<.*>Total /,
+  );
+  assert.match(card(null, "1"), />Nutrition unknown</);
+  assert.match(
+    card(known, "2"),
+    />1,220 kcal \(1,100 to 1,400\).*36 g fat for 2\./,
+  );
+  assert.match(card(known, "2", "1"), />Bowl: 610 kcal.*18 g fat each\./);
+});
+
 test("spending controls are withheld when the cart cannot be shown", () => {
   const markup = deck([withoutCart(orderFixture("confirm_order", 1))], 1);
   assert.match(markup, />Reload to see the cart\.</);
