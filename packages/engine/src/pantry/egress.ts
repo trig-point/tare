@@ -87,6 +87,7 @@ const stockOperations = [
   "edit_intake",
   "delete_intake",
   "eat_meal",
+  "link_meal_entry",
   "planned_item_action",
   "plan_slot",
   "mark_batch_prepped",
@@ -101,6 +102,7 @@ const isGuardedPath = (path: string) =>
   [
     "/api/regular-meals/log",
     "/api/meals/eat",
+    "/api/meals/link",
     "/api/plan/items/action",
     "/api/plan/slot",
     "/api/plan/batch/prepped",

@@ -97,6 +97,7 @@ test("registry constrains public and administrator operations and inventories ev
       "delete_activity",
       "read_activities",
       "eat_meal",
+      "link_meal_entry",
       "mark_delivery",
       "record_order",
       "list_meals_on_hand",

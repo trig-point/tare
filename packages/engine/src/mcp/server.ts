@@ -62,7 +62,7 @@ export function mountMcp(app: Hono<AuthEnv>, deps: OperationDependencies) {
       { name: "tare", version: "1.0.0" },
       {
         instructions:
-          "Log meal kits from their order meal with eat_meal. Ask the owner through ask_entry_nutrition or the meal_nutrition question when label values are missing. Never estimate nutrition.",
+          "Log meal kits from their order meal with eat_meal. Ask the owner through ask_entry_nutrition or the meal_nutrition question when label values are missing. Never estimate nutrition. If a meal-kit meal is already logged, use link_meal_entry instead.",
       },
     );
     const transport = new StreamableHTTPTransport({

@@ -13,7 +13,13 @@ import { insertAgentOrder } from "../queries/orders/insert-agent-order.ts";
 import { selectOrder } from "../queries/orders/select-order.ts";
 import { selectInboundEmail } from "../queries/select-inbound-email.ts";
 import { selectReconcileEmail } from "../queries/select-reconcile-email.ts";
-import { eatMealInput, eatMealOutput, eatOrderMeal } from "./eat.ts";
+import {
+  eatMealInput,
+  eatMealOutput,
+  eatOrderMeal,
+  linkMealEntry,
+  linkMealEntryInput,
+} from "./eat.ts";
 import { listMealsOnHand, recordDelivery } from "./index.ts";
 
 const shared = {
@@ -53,6 +59,29 @@ export const orderOperations = [
       return writeTransaction(context.database, (scope) => ({
         status: 200,
         body: eatOrderMeal(
+          scope,
+          person,
+          input,
+          context.clock.now().toISOString(),
+        ),
+      }));
+    },
+  }),
+  defineOperation({
+    ...shared,
+    name: "link_meal_entry",
+    description:
+      "Link an already logged entry to the meal-kit meal it was, so that meal is not eaten again. Take meal_id and revision from list_meals_on_hand. One meal is used up and the entry stays as it is. Link one entry per meal eaten. A planned item for that meal stays open and should be skipped. Delete the entry to undo a wrong link.",
+    method: "POST",
+    path: "/api/meals/link",
+    bodyLimit: 8192,
+    input: linkMealEntryInput,
+    output: eatMealOutput,
+    handler(input, context) {
+      const person = operationPerson(context);
+      return writeTransaction(context.database, (scope) => ({
+        status: 200,
+        body: linkMealEntry(
           scope,
           person,
           input,
