@@ -1,6 +1,10 @@
 import { z as zod } from "zod";
 
 export const bodyUnits = zod.enum(["metric", "imperial"]);
+export const workoutColor = zod
+  .string()
+  .regex(/^#[0-9a-f]{6}$/)
+  .nullable();
 
 export const profileInput = zod.strictObject({
   height_cm: zod.number().min(100).max(250),

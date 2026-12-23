@@ -10,7 +10,9 @@ import {
 } from "../operations/registry.ts";
 import { selectBodyUnits } from "../queries/select-body-units.ts";
 import { selectProfile } from "../queries/select-profile.ts";
+import { selectWorkoutColor } from "../queries/select-workout-color.ts";
 import { updateBodyUnits } from "../queries/update-body-units.ts";
+import { updateWorkoutColor } from "../queries/update-workout-color.ts";
 import { upsertProfile } from "../queries/upsert-profile.ts";
 import { ageYears } from "../target/formula.ts";
 import { recomputeTarget } from "../target/recompute.ts";
@@ -19,6 +21,7 @@ import {
   profileInput,
   profilePatch,
   profileSchema,
+  workoutColor,
 } from "./schema.ts";
 
 const shared = {
@@ -151,6 +154,47 @@ export const profileOperations = [
       );
       if (!row) throw new Error("Units save returned no row");
       return { status: 200, body: { units: bodyUnits.parse(row.body_units) } };
+    },
+  }),
+  defineOperation({
+    ...shared,
+    callerClass: "browser",
+    name: "read_workout_color",
+    method: "GET",
+    path: "/api/profile/workout-color",
+    input: zod.strictObject({}),
+    output: zod.strictObject({ color: workoutColor }),
+    handler(_input, context) {
+      const [row] = selectWorkoutColor(context.database, {
+        user_id: operationPerson(context).id,
+      });
+      if (!row) throw new Error("Workout color read returned no row");
+      return {
+        status: 200,
+        body: { color: workoutColor.parse(row.workout_color ?? null) },
+      };
+    },
+  }),
+  defineOperation({
+    ...shared,
+    callerClass: "browser",
+    name: "save_workout_color",
+    method: "POST",
+    path: "/api/profile/workout-color",
+    bodyLimit: 1024,
+    input: zod.strictObject({ color: workoutColor }),
+    output: zod.strictObject({ color: workoutColor }),
+    handler(input, context) {
+      const [row] = updateWorkoutColor(
+        context.database,
+        { workout_color: input.color },
+        { user_id: operationPerson(context).id },
+      );
+      if (!row) throw new Error("Workout color save returned no row");
+      return {
+        status: 200,
+        body: { color: workoutColor.parse(row.workout_color ?? null) },
+      };
     },
   }),
 ];

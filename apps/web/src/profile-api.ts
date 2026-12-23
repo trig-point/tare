@@ -58,6 +58,88 @@ export function cacheBodyUnits(person: number, units: BodyUnits) {
   }
 }
 
+const workoutColorSchema = z.object({
+  color: z
+    .string()
+    .regex(/^#[0-9a-f]{6}$/)
+    .nullable(),
+});
+export const workoutColorKey = (person: number) =>
+  ["workout-color", person] as const;
+export async function readWorkoutColor(signal: AbortSignal) {
+  return workoutColorSchema.parse(
+    await api("/api/profile/workout-color", { signal }),
+  ).color;
+}
+export async function saveWorkoutColor(color: string | null) {
+  return workoutColorSchema.parse(
+    await api("/api/profile/workout-color", {
+      method: "POST",
+      body: JSON.stringify({ color }),
+    }),
+  ).color;
+}
+
+const colorStorageKey = (person: number) => `tare:workout-color:${person}`;
+
+export function cachedWorkoutColor(person: number): string | null {
+  try {
+    return workoutColorSchema.parse({
+      color: localStorage.getItem(colorStorageKey(person)),
+    }).color;
+  } catch {
+    return null;
+  }
+}
+
+export function cacheWorkoutColor(person: number, color: string | null) {
+  try {
+    if (color === null) localStorage.removeItem(colorStorageKey(person));
+    else localStorage.setItem(colorStorageKey(person), color);
+  } catch {
+    return;
+  }
+}
+
+const darkestInk = "#180e08";
+const lightestInk = "#f7f3ec";
+
+/** WCAG relative luminance of a six-digit hex color. */
+function luminance(color: string) {
+  const [red = 0, green = 0, blue = 0] = [1, 3, 5].map((start) => {
+    const channel = Number.parseInt(color.slice(start, start + 2), 16) / 255;
+    return channel <= 0.04045
+      ? channel / 12.92
+      : ((channel + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+}
+
+const contrast = (first: string, second: string) => {
+  const [low = 0, high = 0] = [luminance(first), luminance(second)].sort(
+    (left, right) => left - right,
+  );
+  return (high + 0.05) / (low + 0.05);
+};
+
+export const inkOn = (color: string) =>
+  contrast(color, darkestInk) >= contrast(color, lightestInk)
+    ? darkestInk
+    : lightestInk;
+
+/** Marks the root with the chosen color; null leaves the workout theme's own orange. */
+export function applyWorkoutColor(root: HTMLElement, color: string | null) {
+  if (color === null) {
+    delete root.dataset.workoutColor;
+    root.style.removeProperty("--workout-accent");
+    root.style.removeProperty("--workout-on-accent");
+  } else {
+    root.dataset.workoutColor = color;
+    root.style.setProperty("--workout-accent", color);
+    root.style.setProperty("--workout-on-accent", inkOn(color));
+  }
+}
+
 export const profileKey = (person: number) => ["profile", person] as const;
 export async function readProfile(signal: AbortSignal) {
   return z

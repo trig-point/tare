@@ -14,6 +14,7 @@ import {
 import {
   chartData,
   historyKey,
+  inkOn,
   profileKey,
   profileValues,
   readBodyUnits,
@@ -348,4 +349,10 @@ test("stored weight round-trips within half the display increment", () => {
       Math.abs(weightToKg(displayed, "imperial") - kg) <= 0.05 * 0.45359237,
     );
   }
+});
+
+test("text on a workout color takes whichever ink reads better", () => {
+  assert.equal(inkOn("#fdfbe0"), "#180e08");
+  assert.equal(inkOn("#10142a"), "#f7f3ec");
+  assert.equal(inkOn("#e8622f"), "#180e08");
 });

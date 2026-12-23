@@ -24,6 +24,7 @@ import {
   type FormEvent,
   useContext,
   useEffect,
+  useLayoutEffect,
   useState,
 } from "react";
 import { createPortal } from "react-dom";
@@ -45,12 +46,18 @@ import {
   ProfileSection,
   WeightChart,
   WeightForm,
+  WorkoutColorSetting,
 } from "./profile.tsx";
 import {
+  applyWorkoutColor,
   bodyUnitsKey,
   cacheBodyUnits,
   cachedBodyUnits,
+  cachedWorkoutColor,
+  cacheWorkoutColor,
   readBodyUnits,
+  readWorkoutColor,
+  workoutColorKey,
 } from "./profile-api.ts";
 import { Questions } from "./questions.tsx";
 import { questionsKey, readQuestions } from "./questions-api.ts";
@@ -90,6 +97,7 @@ type App = {
   records: QueueEntry[];
   online: boolean;
   units: BodyUnits;
+  workoutColor: string | null;
 };
 const appContext = createContext<App | null>(null);
 function useApp() {
@@ -228,6 +236,28 @@ function SessionHome({
     if (person !== undefined && savedUnits !== undefined)
       cacheBodyUnits(person, savedUnits);
   }, [person, savedUnits]);
+  const savedColor = useQuery({
+    queryKey: workoutColorKey(person ?? 0),
+    queryFn: ({ signal }) => readWorkoutColor(signal),
+    enabled: online && person !== undefined,
+  }).data;
+  // Null is a saved choice (orange), so only an unread value falls back to this device's copy.
+  const workoutColor =
+    savedColor !== undefined
+      ? savedColor
+      : person === undefined
+        ? null
+        : cachedWorkoutColor(person);
+  useEffect(() => {
+    if (person !== undefined && savedColor !== undefined)
+      cacheWorkoutColor(person, savedColor);
+  }, [person, savedColor]);
+  // Before paint, so a workout restored on reload never flashes orange.
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    applyWorkoutColor(root, workoutColor);
+    return () => applyWorkoutColor(root, null);
+  }, [workoutColor]);
   const status = (
     <output className="queue-status">
       {view.status === "Synced" ? (
@@ -286,6 +316,7 @@ function SessionHome({
             records: view.records,
             online,
             units,
+            workoutColor,
           }}
         >
           <TabShell />
@@ -399,7 +430,7 @@ function YouScreen() {
   );
 }
 function SettingsScreen() {
-  const { runtime, session, online, units } = useApp();
+  const { runtime, session, online, units, workoutColor } = useApp();
   const navigate = useNavigate();
   const signOut = useMutation({
     mutationFn: () => runtime.sessions.signOut(session),
@@ -424,6 +455,11 @@ function SettingsScreen() {
               person={session.user.id}
               online={online}
               units={units}
+            />
+            <WorkoutColorSetting
+              person={session.user.id}
+              online={online}
+              color={workoutColor}
             />
             <ProfileSection
               person={session.user.id}
