@@ -23,6 +23,7 @@ import { selectMealAction } from "../queries/orders/select-meal-action.ts";
 import { selectMealActionByEntry } from "../queries/orders/select-meal-action-by-entry.ts";
 import { selectOrder } from "../queries/orders/select-order.ts";
 import { selectOrderMeal } from "../queries/orders/select-order-meal.ts";
+import { listReservedEntries } from "../queries/prep/list-reserved-entries.ts";
 import { selectIntakeByClient } from "../queries/select-intake-by-client.ts";
 import { selectIntakeEntry } from "../queries/select-intake-entry.ts";
 import { selectPlannedItem } from "../queries/select-planned-item.ts";
@@ -33,6 +34,11 @@ export const eatMealInput = zod.strictObject({
   revision: zod.number().int().positive(),
   action: zod.enum(["ate", "ate_three_quarters"]),
   mutation_id: zod.string().trim().min(1).max(100),
+});
+export const linkMealEntryInput = zod.strictObject({
+  entry_id: zod.number().int().positive(),
+  meal_id: eatMealInput.shape.meal_id,
+  revision: eatMealInput.shape.revision,
 });
 const mealResult = zod.strictObject({
   id: zod.number().int().positive(),
@@ -95,10 +101,93 @@ export function actOnPlannedItem(
   );
 }
 
-function readMealAction(
+/** Counts an entry that is already logged as one eaten meal, leaving the entry as it is. */
+export function linkMealEntry(
   scope: WriteScope,
-  result: ReturnType<typeof applyMealAction>,
+  person: Person,
+  input: zod.infer<typeof linkMealEntryInput>,
+  now: string,
+): zod.infer<typeof eatMealOutput> {
+  const database = scopeDatabase(scope);
+  const entry = selectIntakeEntry(database, {
+    user_id: person.id,
+    id: input.entry_id,
+  });
+  if (!entry) throw new OperationError(404, "not_found");
+  const meal = selectOrderMeal(database, {
+    user_id: person.id,
+    id: input.meal_id,
+  });
+  if (!meal) throw new OperationError(404, "meal_not_found");
+  const receipt = selectMealAction(database, {
+    user_id: person.id,
+    mutation_id: entry.client_id,
+  });
+  if (receipt) {
+    // Decided before parsing: a planned item's receipt has another shape.
+    if (
+      receipt.intake_entry_id !== entry.id ||
+      receipt.planned_item_id !== null ||
+      receipt.order_meal_id !== meal.id
+    )
+      throw new OperationError(409, "entry_already_linked");
+    const saved = eatMealReceipt.parse(JSON.parse(receipt.result));
+    return eatMealOutput.parse(readMealAction(scope, saved));
+  }
+  const reserved = listReservedEntries(database, {
+    user_id: person.id,
+    day: entry.day,
+  });
+  if (reserved.some(({ client_id }) => client_id === entry.client_id))
+    throw new OperationError(409, "entry_already_linked");
+  // The receipt is keyed by the client id, which log_food does not limit.
+  if (!eatMealInput.shape.mutation_id.safeParse(entry.client_id).success)
+    throw new OperationError(409, "entry_client_id_too_long");
+  if (meal.revision !== input.revision)
+    throw new OperationError(409, "stale_revision");
+  if (meal.quantity < 1) throw new OperationError(409, "meal_out_of_stock");
+  const order = selectOrder(database, {
+    user_id: person.id,
+    id: meal.order_id,
+  });
+  if (!order) throw new Error("Meal order is missing");
+  if (!isDue(order, person, now)) throw new OperationError(409, "meal_not_due");
+  const result = eatMealReceipt.parse({
+    entry,
+    meal: consumeMeal(database, person, meal, now),
+  });
+  const inserted = insertMealAction(database, {
+    user_id: person.id,
+    mutation_id: entry.client_id,
+    order_meal_id: meal.id,
+    planned_item_id: null,
+    action: "ate",
+    intake_entry_id: entry.id,
+    result: JSON.stringify(result),
+    created_at: now,
+  });
+  if (inserted.changes !== 1) throw new Error("Meal action insert failed");
+  return eatMealOutput.parse(readMealAction(scope, result));
+}
+
+function consumeMeal(
+  database: ReturnType<typeof scopeDatabase>,
+  person: Person,
+  meal: { id: number; revision: number },
+  now: string,
 ) {
+  const changed = consumeOrderMeal(
+    database,
+    { updated_at: now },
+    { user_id: person.id, id: meal.id, revision: meal.revision },
+  );
+  if (changed.length !== 1) throw new Error("Meal update returned no row");
+  return mealResult.parse(changed[0]);
+}
+
+function readMealAction<
+  Result extends { entry: zod.infer<typeof intakeRow> | null },
+>(scope: WriteScope, result: Result) {
   return {
     ...result,
     entry: result.entry && intakeRead(scopeDatabase(scope), result.entry),
@@ -224,19 +313,7 @@ function applyMealAction(
       entry = written.entry;
       outcome = written.stock;
     }
-    if (meal) {
-      const changed = consumeOrderMeal(
-        database,
-        { updated_at: now },
-        {
-          user_id: person.id,
-          id: meal.id,
-          revision: meal.revision,
-        },
-      );
-      if (changed.length !== 1) throw new Error("Meal update returned no row");
-      consumed = mealResult.parse(changed[0]);
-    }
+    if (meal) consumed = consumeMeal(database, person, meal, now);
   }
   const marked = item
     ? markPlannedItem(
