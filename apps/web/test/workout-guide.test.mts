@@ -703,10 +703,10 @@ test("rest ends are sent one at a time and a failed send stays quiet", async (co
         ? first.promise
         : new Response(null, { status: 204 }),
   );
-  const start = publishRest(90_000, () => 500);
+  const start = publishRest("a", 90_000, () => 500);
   let now = 500;
-  const next = publishRest(200_000, () => now);
-  const clear = publishRest(null);
+  const next = publishRest("a", 200_000, () => now);
+  const clear = publishRest("a", null);
   await setImmediate();
   assert.equal(sent.length, 1);
   now = 100_000;
@@ -724,4 +724,25 @@ test("rest ends are sent one at a time and a failed send stays quiet", async (co
       ['{"seconds":null}', true, true],
     ],
   );
+});
+
+test("a rest clear is dropped only when another workout owns the rest", async (context) => {
+  const sent: unknown[] = [];
+  context.mock.method(
+    globalThis,
+    "fetch",
+    async (_path: string, init: RequestInit) => {
+      sent.push(init.body);
+      return new Response(null, { status: 204 });
+    },
+  );
+  await publishRest("a", null);
+  await publishRest("b", 90_000, () => 0);
+  await publishRest("a", null);
+  await publishRest("b", null);
+  assert.deepEqual(sent, [
+    '{"seconds":null}',
+    '{"seconds":90}',
+    '{"seconds":null}',
+  ]);
 });

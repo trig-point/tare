@@ -272,7 +272,7 @@ function GuideSession({
   }, [storageKey, guide]);
   const finish = () => {
     writeGuideState(storageKey, null);
-    publishRest(null);
+    publishRest(id, null);
     close();
   };
   const [confirm, setConfirm] = useState<SavedWorkout | null>(null);
@@ -319,8 +319,8 @@ function GuideSession({
       setMessage(result.saved ? null : "Not saved");
       const rest = guideRestAfterSave(result.saved, action, Date.now);
       setGuide((current) => ({ rest, cards: current?.cards ?? {} }));
-      // A save that lands after the guide closed must not undo a later clear.
-      if (mounted.current) publishRest(rest);
+      // A save that lands after the guide closed must not restart a cleared rest.
+      if (rest === null || mounted.current) publishRest(id, rest);
     },
     onError: (error, action) => {
       if (closeStaleGuide(error, settle)) return;
@@ -599,7 +599,7 @@ function GuideSession({
             <Button
               disabled={busy || failed !== null}
               onClick={() => {
-                publishRest(null);
+                publishRest(id, null);
                 if (online && saved?.sets.length) propose.mutate(saved);
                 else {
                   finish();

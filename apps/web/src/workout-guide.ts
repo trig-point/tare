@@ -289,9 +289,18 @@ export function restEnd(movement: PlannedMovement, clock: () => number) {
 // A hung request on weak Wi-Fi must not hold back every later rest update.
 const REST_SEND_LIMIT_MS = 10_000;
 let restSent = Promise.resolve();
+let restOwner: string | undefined;
 
 /** Tells Home Assistant when the screen's rest ends; best effort, so it never rejects. */
-export function publishRest(end: number | null, clock = Date.now) {
+export function publishRest(
+  workout: string,
+  end: number | null,
+  clock = Date.now,
+) {
+  // A late reply from a closed workout must not clear another workout's rest.
+  if (end === null && restOwner !== undefined && restOwner !== workout)
+    return restSent;
+  restOwner = end === null ? undefined : workout;
   // One at a time, so a clear cannot arrive before the start it follows.
   restSent = restSent
     .then(async () => {
