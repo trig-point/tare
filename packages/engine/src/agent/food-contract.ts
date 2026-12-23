@@ -62,6 +62,7 @@ export type FoodTurnRow = z.output<typeof foodTurnRow>;
 export const foodTurnStatuses = agentStatuses.filter(
   (status) => status !== "batch_changed",
 );
+/** `ok` with no rows is a text-only reply: the card keeps its rows, never clears. */
 export const foodTurnResult = z
   .strictObject({
     status: z.enum(foodTurnStatuses),
