@@ -857,6 +857,34 @@ test("versions that share a place read differently, the lighter week included", 
   );
 });
 
+test("a lighter week with no other version says so on its one start row", () => {
+  const markup = renderToStaticMarkup(
+    createElement(GuideTile, {
+      scheduled: {
+        day: "2026-01-01",
+        kind: "lift",
+        name: "Pull A",
+        session: "pull_a_deload",
+        rotation_entry: null,
+        training_week: null,
+        where: "example gym",
+        alternates: [],
+        movements: [],
+      },
+      active: null,
+      online: true,
+      pending: false,
+      failed: false,
+      open: () => {},
+      choose: () => {},
+    }),
+  );
+  assert.match(
+    markup.replace(/<[^>]*>/g, ""),
+    /Lighter week example gym Start/,
+  );
+});
+
 const line = (movement: string, action: "add" | "hold" | "fill") => ({
   movement,
   action,
@@ -882,6 +910,14 @@ test("the proposal lists added, then filled, then held lines with their loads", 
       ["First held", "Same", null, "20 kg"],
       ["Unloaded", "Same", null, "No load"],
     ],
+  );
+  const twice = { ...line("Twice", "hold"), from: null };
+  assert.equal(
+    proposalCards(
+      [twice],
+      ["20 kg", "15 kg"].map((load) => ({ ...movement, name: "Twice", load })),
+    )[0]?.load,
+    "20 kg / 15 kg",
   );
 });
 

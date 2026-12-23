@@ -153,6 +153,13 @@ export async function readSelectedWorkout(
   }
 }
 
+export function versionLabel(key: string, where: string) {
+  // The engine's isDeload reads the key the same way.
+  return key.split("_").includes("deload")
+    ? { label: "Lighter week", details: [where] }
+    : { label: where, details: [] };
+}
+
 export function guideChoices(workout: ScheduledWorkout) {
   if (!workout.session || !workout.alternates.length) return [];
   const versions = [
@@ -162,16 +169,11 @@ export function guideChoices(workout: ScheduledWorkout) {
       where: workout.where ?? workout.name,
     },
     ...workout.alternates,
-  ].map(({ key, name, where }) => {
-    // The engine's isDeload reads the key the same way.
-    const lighter = key.split("_").includes("deload");
-    return {
-      key,
-      name,
-      label: lighter ? "Lighter week" : where,
-      details: lighter ? [where] : [],
-    };
-  });
+  ].map(({ key, name, where }) => ({
+    key,
+    name,
+    ...versionLabel(key, where),
+  }));
   const text = (version: (typeof versions)[number]) =>
     JSON.stringify([version.label, ...version.details]);
   return versions.map((version) => ({
@@ -496,7 +498,10 @@ export async function decideGuide(
 const PROPOSAL_TAGS = { add: "Up", fill: "New", hold: "Same" } as const;
 const PROPOSAL_ORDER = Object.keys(PROPOSAL_TAGS);
 
-export function proposalCards(lines: CoachProposal["lines"]) {
+export function proposalCards(
+  lines: CoachProposal["lines"],
+  movements: PlannedMovement[] = [],
+) {
   return lines
     .toSorted(
       (one, other) =>
@@ -504,7 +509,11 @@ export function proposalCards(lines: CoachProposal["lines"]) {
         PROPOSAL_ORDER.indexOf(other.action),
     )
     .map(({ movement, action, from, to, reason, rir }) => {
-      const load = to ?? from;
+      // A movement listed twice is held with no load, so the schedule's are shown.
+      const planned = movements
+        .filter((each) => each.name.trim() === movement)
+        .flatMap((each) => each.load?.trim() || []);
+      const load = to ?? from ?? ([...new Set(planned)].join(" / ") || null);
       return {
         movement,
         action,

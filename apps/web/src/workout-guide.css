@@ -240,7 +240,9 @@
 /* After Finish the bar sits at the foot of the screen, however few the cards. */
 .guide-after .guide-proposal {
   grid-template-rows: auto 1fr auto;
-  min-height: 100%;
+}
+.guide-after .guide-proposal ul {
+  align-content: start;
 }
 .guide-after .guide-answer {
   margin-bottom: calc(-1 * var(--spacing-3));
@@ -278,7 +280,7 @@
   flex-direction: column;
   align-items: stretch;
 }
-.guide-ending button {
+.guide-actions.guide-ending button {
   width: 100%;
   height: auto;
   min-height: 62px;
@@ -525,6 +527,9 @@
   overflow: hidden auto;
   overscroll-behavior-y: contain;
   padding: var(--spacing-3);
+}
+.guide-after {
+  align-content: stretch;
 }
 .guide-page {
   flex: 0 0 100%;

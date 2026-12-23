@@ -56,6 +56,7 @@ import {
   sessionLoadUnit,
   standingFailures,
   undoGuideSet,
+  versionLabel,
   withRir,
 } from "./workout-guide.ts";
 import {
@@ -254,7 +255,12 @@ export function GuideTile({
           ) : (
             <DialogTrigger asChild>
               <Button className="guide-start guide-filled">
-                <StartRow label={workout.where ?? workout.name} details={[]} />
+                <StartRow
+                  {...versionLabel(
+                    workout.session ?? "",
+                    workout.where ?? workout.name,
+                  )}
+                />
               </Button>
             </DialogTrigger>
           )}
@@ -664,17 +670,6 @@ function GuideSession({
       ) : (
         <>
           <Button
-            className="guide-outlined"
-            variant="outline"
-            disabled={blocked}
-            onClick={() => {
-              if (saved || failed) discard.mutate(null);
-              else finish();
-            }}
-          >
-            Discard
-          </Button>
-          <Button
             disabled={busy || failed !== null}
             onClick={() => {
               if (online && saved?.sets.length) propose.mutate(saved);
@@ -685,6 +680,17 @@ function GuideSession({
             }}
           >
             Finish
+          </Button>
+          <Button
+            className="guide-outlined"
+            variant="outline"
+            disabled={blocked}
+            onClick={() => {
+              if (saved || failed) discard.mutate(null);
+              else finish();
+            }}
+          >
+            Discard
           </Button>
         </>
       )}
@@ -835,7 +841,7 @@ export function ProposalView({
     <section className="guide-proposal" aria-label="Next session">
       <h3>Next session</h3>
       <ul>
-        {proposalCards(proposal.lines).map((line) => {
+        {proposalCards(proposal.lines, movements).map((line) => {
           const picture = firstPicture(
             movements.filter(
               (movement) => movement.name.trim() === line.movement,
