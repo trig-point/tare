@@ -369,15 +369,11 @@ function Row({
   const values = chosenRir === null ? typed : withRir(typed, chosenRir);
   const bodyweight = isBodyweight(movement.load) && filled.load === "";
   const last = movement.last?.sets[row.position];
-  const sameLoad =
-    last?.load === Number(filled.load) && last.load_unit === filled.load_unit;
   const lastText =
     last &&
     [
       last.reps === null ? "" : String(last.reps),
-      last.load === null || (several && sameLoad)
-        ? ""
-        : `@ ${amount(last.load, last.load_unit)}`,
+      last.load === null ? "" : `@ ${amount(last.load, last.load_unit)}`,
     ]
       .filter(Boolean)
       .join(" ");
