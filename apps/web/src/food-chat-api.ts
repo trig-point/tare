@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   type FoodTurnResult,
   type FoodTurnRow,
+  foodRowsResult,
   foodTurnResult,
 } from "../../../packages/engine/src/agent/food-contract.ts";
 import {
@@ -11,7 +12,7 @@ import {
   turnHistory,
   turnTimeoutMs,
 } from "./agent-chat-api.ts";
-import { ApiError, request } from "./api.ts";
+import { ApiError, api, request } from "./api.ts";
 import type { FoodChoice, FoodToLog } from "./food-api.ts";
 import { clientId } from "./outbox-store.ts";
 
@@ -68,8 +69,13 @@ export type CardRow = {
   reference: FoodTurnRow["reference"];
   servings: string;
   food: FoodTurnRow["food"];
-  onHand: boolean;
+  onHand: FoodTurnRow["on_hand"];
   eatingOut?: boolean | undefined;
+  /** A picked food the server has not read yet, so it may be a meal on hand. */
+  checking?: boolean | undefined;
+  /** This row's meal write is in flight. */
+  sending?: boolean | undefined;
+  refusal?: string | undefined;
 };
 
 export type FoodChatState = {
@@ -90,7 +96,7 @@ export function cardRow(row: FoodTurnRow): CardRow {
     reference: row.reference,
     servings: row.servings === null ? "" : String(row.servings),
     food: row.food,
-    onHand: row.on_hand !== null,
+    onHand: row.on_hand,
   };
 }
 
@@ -104,15 +110,88 @@ export function rowServings(row: CardRow) {
 
 const toLog = (rows: CardRow[]) => rows.filter((row) => !row.onHand);
 
+export const mealSending = ({ rows }: FoodChatState) =>
+  rows.some((row) => row.sending);
+
+/** Whether the row's Log button can write now. */
+export function canLogMeal(row: CardRow, { rows, turn }: FoodChatState) {
+  const servings = rowServings(row);
+  return (
+    !turn &&
+    row.onHand?.nutrition === "known" &&
+    servings !== null &&
+    servings <= 1 &&
+    !rows.some(
+      (other) => other.sending && other.onHand?.meal_id === row.onHand?.meal_id,
+    )
+  );
+}
+
 export function canConfirm({ rows, turn, confirming }: FoodChatState) {
   const waiting = toLog(rows);
   return (
     !turn &&
     !confirming &&
     waiting.length > 0 &&
-    waiting.every((row) => row.food !== null && rowServings(row) !== null)
+    waiting.every(
+      (row) => !row.checking && row.food !== null && rowServings(row) !== null,
+    )
   );
 }
+
+const sentRow = (row: CardRow) => ({
+  words: row.words,
+  reference: row.reference,
+  servings: rowServings(row),
+});
+
+/** The server's reading of the last row, given the rows that claim meals before it. */
+async function readCardRow(rows: CardRow[]) {
+  const body = await api("/api/food/agent/rows", {
+    method: "POST",
+    signal: AbortSignal.timeout(turnTimeoutMs),
+    body: JSON.stringify({ rows: rows.map(sentRow) }),
+  });
+  const read = foodRowsResult.parse(body).rows.at(-1);
+  if (!read) throw new Error("No row");
+  return read;
+}
+
+const mealBody = z.object({
+  meal: z.object({ id: z.number(), revision: z.number() }),
+});
+
+/** Acts on the planned item when the row has one, so it does not stay open. */
+async function writeMeal(row: CardRow) {
+  if (!row.onHand) throw new Error("Not a meal on hand");
+  const { meal_id, revision, planned } = row.onHand;
+  const share = {
+    action: "ate",
+    portion: rowServings(row),
+    mutation_id: row.id,
+  };
+  const body = await api(
+    planned ? "/api/plan/items/action" : "/api/meals/eat",
+    {
+      method: "POST",
+      body: JSON.stringify(
+        planned
+          ? { ...share, item_id: planned.id, revision: planned.revision }
+          : { ...share, meal_id, revision },
+      ),
+    },
+  );
+  return mealBody.parse(body).meal;
+}
+
+const refusals: Record<string, string> = {
+  stale_revision: "Meal changed, ask again",
+  meal_out_of_stock: "None left",
+  meal_not_due: "Not delivered yet",
+  meal_nutrition_pending: "Needs label values",
+  meal_nutrition_missing: "Needs label values",
+  mutation_conflict: "Already logged",
+};
 
 export async function sendFoodTurn(
   entries: readonly ChatEntry[],
@@ -123,11 +202,7 @@ export async function sendFoodTurn(
     signal: AbortSignal.timeout(turnTimeoutMs),
     body: JSON.stringify({
       messages: turnHistory(entries),
-      rows: rows.map((row) => ({
-        words: row.words,
-        reference: row.reference,
-        servings: rowServings(row),
-      })),
+      rows: rows.map(sentRow),
     }),
   });
   const parsed = foodTurnResult.safeParse(
@@ -180,7 +255,8 @@ export class FoodChat {
   async send(text: string, online: boolean) {
     const message = text.trim();
     const { turn, confirming, rows } = this.#state;
-    if (!message || !online || turn || confirming) return;
+    if (!message || !online || turn || confirming || mealSending(this.#state))
+      return;
     this.#add({ role: "user", text: message });
     this.#set({ turn: true, draft: "" });
     const card = this.#card;
@@ -203,12 +279,15 @@ export class FoodChat {
   }
 
   edit(id: string, patch: Pick<Partial<CardRow>, "servings" | "eatingOut">) {
-    this.#change(id, patch);
+    this.#change(id, { ...patch, refusal: undefined });
   }
 
-  pick(id: string, food: FoodChoice) {
+  async pick(id: string, food: FoodChoice) {
+    if (this.#locked()) return;
     this.#change(id, {
       reference: food.reference,
+      checking: true,
+      refusal: undefined,
       food: {
         name: food.name,
         brand: food.brand,
@@ -219,16 +298,88 @@ export class FoodChat {
       },
       eatingOut: undefined,
     });
+    const picked = this.#row(id);
+    if (!picked) return;
+    try {
+      const read = await readCardRow([
+        ...this.#state.rows.filter((row) => row.id !== id),
+        picked,
+      ]);
+      this.#patch(id, {
+        reference: read.reference,
+        food: read.food,
+        onHand: read.on_hand,
+        checking: false,
+      });
+    } catch {
+      this.#patch(id, {
+        reference: null,
+        food: null,
+        checking: false,
+        refusal: "Couldn’t check food",
+      });
+    }
   }
 
-  #change(id: string, patch: Partial<CardRow>) {
-    if (this.#locked()) return;
+  /**
+   * Writes one meal on hand. The row stays until the server acknowledges it.
+   * Returns the logged name, or null if nothing was.
+   */
+  async logMeal(id: string, online: boolean) {
+    const row = this.#row(id);
+    if (!online || !row || row.sending || !canLogMeal(row, this.#state))
+      return null;
+    this.#patch(id, { sending: true, refusal: undefined });
+    let meal: { id: number; revision: number };
+    try {
+      meal = await writeMeal(row);
+    } catch (error) {
+      const code = error instanceof ApiError ? (error.code ?? "") : "";
+      this.#patch(id, {
+        sending: false,
+        refusal: refusals[code] ?? "Couldn’t log meal",
+      });
+      return null;
+    }
+    this.#drop(id);
+    // Other rows of this meal carry the revision and planned item just used.
     this.#set({
-      failed: false,
+      since: this.#state.entries.length,
+      rows: this.#state.rows.map((other) =>
+        other.onHand?.meal_id === meal.id
+          ? {
+              ...other,
+              onHand: {
+                ...other.onHand,
+                revision: meal.revision,
+                planned:
+                  other.onHand.planned?.id === row.onHand?.planned?.id
+                    ? null
+                    : other.onHand.planned,
+              },
+            }
+          : other,
+      ),
+    });
+    return row.food?.name ?? row.words;
+  }
+
+  #row(id: string) {
+    return this.#state.rows.find((row) => row.id === id);
+  }
+
+  #patch(id: string, patch: Partial<CardRow>) {
+    this.#set({
       rows: this.#state.rows.map((row) =>
         row.id === id ? { ...row, ...patch } : row,
       ),
     });
+  }
+
+  #change(id: string, patch: Partial<CardRow>) {
+    if (this.#locked() || this.#row(id)?.sending) return;
+    this.#set({ failed: false });
+    this.#patch(id, patch);
   }
 
   /** A reply replaces the rows, so a change made while waiting for it would be lost. */
@@ -237,7 +388,7 @@ export class FoodChat {
   }
 
   remove(id: string) {
-    if (!this.#locked()) this.#drop(id);
+    if (!this.#locked() && !this.#row(id)?.sending) this.#drop(id);
   }
 
   /** Drops a row logged elsewhere and the history that names it, so it is not proposed again. */

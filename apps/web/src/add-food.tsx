@@ -48,7 +48,12 @@ import {
   TabsList,
   TabsTrigger,
 } from "./shared/ui/index.ts";
-import { displayNumber, nutrients, todayQuery } from "./today-api.ts";
+import {
+  displayNumber,
+  nutrients,
+  refreshToday,
+  todayQuery,
+} from "./today-api.ts";
 
 type Props = {
   person: Session["user"];
@@ -217,6 +222,10 @@ export function AddFood({ person, replay, online }: Props) {
                     : `Logged ${names.length} foods`,
                 )
               }
+              mealLogged={(name) => {
+                setLogged(`Logged ${name}`);
+                void refreshToday(client, person.id);
+              }}
               enterManually={(row) => {
                 // The words describe a portion, so they are not a food's name.
                 openManual("");

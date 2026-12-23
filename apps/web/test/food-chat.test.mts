@@ -27,6 +27,8 @@ import "./tsx.mts";
 
 const { FoodChatPanel, FoodChatView } = await import("../src/food-chat.tsx");
 const { AddFood } = await import("../src/add-food.tsx");
+const { createMemoryHistory, createRootRoute, createRouter, RouterProvider } =
+  await import("@tanstack/react-router");
 
 const food = {
   name: "Example oats",
@@ -116,8 +118,8 @@ async function queue(context: TestContext, clock?: () => Date) {
   return { ...setup, store, replay, log };
 }
 
-function view(chat: FoodChat, online = true) {
-  return renderToStaticMarkup(
+async function view(chat: FoodChat, online = true) {
+  return routed(
     createElement(
       QueryClientProvider,
       { client: new QueryClient() },
@@ -138,17 +140,26 @@ function view(chat: FoodChat, online = true) {
         pick: () => {},
         remove: () => {},
         confirm: () => {},
+        logMeal: () => {},
         enterManually: () => {},
       }),
     ),
   );
+}
+async function routed(screen: ReactNode) {
+  const router = createRouter({
+    routeTree: createRootRoute({ component: () => screen }),
+    history: createMemoryHistory(),
+  });
+  await router.load();
+  return renderToStaticMarkup(createElement(RouterProvider, { router }));
 }
 const confirmButton = (html: string) =>
   html.match(/<button[^>]*>Confirm<\/button>/)?.[0] ?? "";
 
 test("the card shows each row, and an unmatched one gets an empty saved search", async (context) => {
   const { chat } = await proposed(context, found, unmatched, onHand);
-  const html = view(chat);
+  const html = await view(chat);
   for (const text of [
     "some oats",
     "Example oats",
@@ -173,7 +184,13 @@ test("Confirm waits for every ordinary row and needs one to log", async (context
   const [first, second] = chat.state().rows;
   assert.ok(first && second);
   assert.equal(canConfirm(chat.state()), false);
-  chat.pick(second.id, {
+  turns(
+    context,
+    Response.json({
+      rows: [{ ...found, reference: { kind: "source_food", id: 9 } }],
+    }),
+  );
+  await chat.pick(second.id, {
     reference: { kind: "source_food", id: 9 },
     name: "Example bun",
     brand: null,
@@ -182,7 +199,7 @@ test("Confirm waits for every ordinary row and needs one to log", async (context
     protein_g: null,
   });
   assert.equal(canConfirm(chat.state()), true);
-  assert.doesNotMatch(confirmButton(view(chat)), /disabled=""/);
+  assert.doesNotMatch(confirmButton(await view(chat)), /disabled=""/);
   chat.edit(first.id, { servings: "" });
   assert.equal(canConfirm(chat.state()), false);
   chat.remove(first.id);
@@ -235,7 +252,7 @@ test("a failed queue transaction keeps the card and unlocks it", async (context)
   );
   assert.equal(chat.state().rows.length, 1);
   assert.equal(canConfirm(chat.state()), true);
-  assert.match(view(chat), /role="alert">Couldn’t log food/);
+  assert.match(await view(chat), /role="alert">Couldn’t log food/);
 });
 
 test("the batch is queued whole or not at all", async (context) => {
@@ -325,9 +342,9 @@ test("Continue is not offered once Confirm has started the history fresh", async
   const chat = new FoodChat();
   await chat.send("first", true);
   await chat.send("more", true);
-  assert.match(view(chat), />Continue</);
+  assert.match(await view(chat), />Continue</);
   await chat.confirm(async () => {});
-  assert.doesNotMatch(view(chat), />Continue</);
+  assert.doesNotMatch(await view(chat), />Continue</);
 });
 
 test("a failed turn keeps the card", async (context) => {
@@ -351,11 +368,15 @@ test("rows are locked during a turn and editable after it fails", async (context
   const id = rows[0]?.id ?? "";
   const pending = chat.send("second", true);
   chat.edit(id, { servings: "9", eatingOut: true });
-  chat.pick(id, { ...food, reference: { kind: "food", id: 8 }, protein_g: 1 });
+  await chat.pick(id, {
+    ...food,
+    reference: { kind: "food", id: 8 },
+    protein_g: 1,
+  });
   chat.remove(id);
   assert.equal(chat.state().rows, rows);
   assert.equal(canConfirm(chat.state()), false);
-  assert.match(view(chat), /<input[^>]*disabled=""[^>]*value="2"/);
+  assert.match(await view(chat), /<input[^>]*disabled=""[^>]*value="2"/);
   late.resolve(failure());
   await pending;
   chat.edit(id, { servings: "9" });
@@ -385,6 +406,7 @@ test("Send waits for the row's manual form, and a saved row is not sent again", 
         search: {} as never,
         log: async () => {},
         logged: () => {},
+        mealLogged: () => {},
         enterManually: () => {},
       });
       (panel.props as { send: (text: string) => void }).send("next");
@@ -414,7 +436,7 @@ test("offline nothing is sent, the draft and card stay, and the card still confi
   await chat.send(chat.state().draft, false);
   assert.equal(sent.length, 1);
   assert.equal(chat.state().draft, "and a coffee");
-  const html = view(chat, false);
+  const html = await view(chat, false);
   assert.match(html, /Needs a connection/);
   assert.match(html, /<button[^>]*type="submit"[^>]*disabled=""/);
   assert.doesNotMatch(confirmButton(html), /disabled=""/);
@@ -608,7 +630,7 @@ test("the manual form for a row starts unnamed, cancels, and removes it once que
 test("the manual form closes when its row is given a food or removed", async (context) => {
   for (const change of [
     (chat: FoodChat, id: string) =>
-      chat.pick(id, {
+      void chat.pick(id, {
         ...food,
         reference: { kind: "food", id: 8 },
         protein_g: 1,
@@ -623,4 +645,106 @@ test("the manual form closes when its row is given a food or removed", async (co
       formShown(false),
     ]);
   }
+});
+
+const bowl = (meal_id: number, planned: number | null = null): FoodTurnRow => ({
+  ...found,
+  words: `bowl ${meal_id}`,
+  servings: 0.5,
+  on_hand: {
+    meal_id,
+    revision: 1,
+    nutrition: "known",
+    planned: planned === null ? null : { id: planned, revision: 1 },
+  },
+});
+
+/** Records each meal write and answers with the next reply. */
+function writes(context: TestContext, ...replies: Response[]) {
+  const sent: [string, Record<string, unknown>][] = [];
+  context.mock.method(
+    globalThis,
+    "fetch",
+    async (path: string, init: RequestInit) => {
+      sent.push([path, JSON.parse(String(init.body))]);
+      const reply = replies.shift();
+      assert.ok(reply, "unexpected write");
+      return reply;
+    },
+  );
+  return sent;
+}
+const written = (id: number) => Response.json({ meal: { id, revision: 2 } });
+
+test("a refused meal keeps its row and id, queues nothing and blocks no other row", async (context) => {
+  const { chat } = await proposed(context, bowl(1), bowl(2, 7));
+  const [first, second] = chat.state().rows;
+  assert.ok(first && second);
+  const { store, log } = await queue(context);
+  assert.equal(await chat.confirm(log), null);
+  const refused = () =>
+    Response.json({ error: { code: "meal_out_of_stock" } }, { status: 409 });
+  const sent = writes(context, refused(), written(2), written(1));
+  assert.equal(await chat.logMeal(first.id, false), null);
+  assert.equal(await chat.logMeal(first.id, true), null);
+  assert.match(await view(chat), /role="alert">None left/);
+  assert.equal(await chat.logMeal(second.id, true), "Example oats");
+  assert.deepEqual(
+    chat.state().rows.map((row) => row.id),
+    [first.id],
+  );
+  assert.equal(await chat.logMeal(first.id, true), "Example oats");
+  const loose = {
+    action: "ate",
+    portion: 0.5,
+    mutation_id: first.id,
+    meal_id: 1,
+    revision: 1,
+  };
+  assert.deepEqual(sent, [
+    ["/api/meals/eat", loose],
+    [
+      "/api/plan/items/action",
+      {
+        action: "ate",
+        portion: 0.5,
+        mutation_id: second.id,
+        item_id: 7,
+        revision: 1,
+      },
+    ],
+    ["/api/meals/eat", loose],
+  ]);
+  assert.deepEqual(await store.entries(person.id), []);
+});
+
+test("a portion above 1 cannot be logged, and unknown nutrition links to Questions", async (context) => {
+  const { chat } = await proposed(context, bowl(1), onHand);
+  const [first] = chat.state().rows;
+  assert.ok(first);
+  chat.edit(first.id, { servings: "2" });
+  const html = await view(chat);
+  assert.match(html, /One row per meal/);
+  assert.match(html, /<button[^>]*disabled=""[^>]*>Log</);
+  assert.match(html, /Needs label values: <a[^>]*href="\/questions"/);
+  assert.doesNotMatch(html, /Enter manually/);
+});
+
+test("a picked food the server finds on hand is never queued", async (context) => {
+  const { chat } = await proposed(context, unmatched);
+  const id = chat.state().rows[0]?.id ?? "";
+  turns(context, Response.json({ rows: [bowl(4)] }), failure());
+  const choice = {
+    ...food,
+    reference: { kind: "food" as const, id: 5 },
+    protein_g: 1,
+  };
+  await chat.pick(id, choice);
+  assert.equal(chat.state().rows[0]?.onHand?.meal_id, 4);
+  assert.equal(canConfirm(chat.state()), false);
+  await chat.pick(id, choice);
+  assert.deepEqual(
+    [chat.state().rows[0]?.food, chat.state().rows[0]?.refusal],
+    [null, "Couldn’t check food"],
+  );
 });

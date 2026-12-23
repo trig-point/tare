@@ -427,3 +427,35 @@ test("the model check comes before the body, and the answer is never cached", as
     assert.equal(fake.requests.length, 0);
   }
 });
+
+test("each row takes one unit, from the planned delivery first", async (context) => {
+  const fake = await setup(context);
+  const { admin, database } = fake;
+  await planDay(database, admin, "UTC");
+  const older = await orderMeal(database, admin, "2025-12-28", 1, now);
+  const newer = await orderMeal(database, admin, "2025-12-30", 1, now);
+  await json(admin, "/api/plan/slot", { position: 0, meal_id: newer });
+  const bowl = database
+    .prepare("SELECT id FROM foods WHERE name = 'Example bowl'")
+    .pluck()
+    .get() as number;
+  const before = fake.changes();
+  const { status, body } = await json(admin, "/api/food/agent/rows", {
+    rows: [row("one", bowl), row("two", bowl), row("three", bowl)],
+  });
+  assert.equal(status, 200);
+  assert.deepEqual(
+    body.rows.map(
+      (read: { on_hand: { meal_id: number; planned: object | null } }) => [
+        read.on_hand.meal_id,
+        read.on_hand.planned !== null,
+      ],
+    ),
+    [
+      [newer, true],
+      [older, false],
+      [older, false],
+    ],
+  );
+  assert.equal(fake.changes(), before);
+});

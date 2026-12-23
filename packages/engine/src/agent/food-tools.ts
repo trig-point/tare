@@ -62,11 +62,10 @@ function dueMeals({ database, clock }: OperationDependencies, person: Person) {
 }
 type DueMeal = ReturnType<typeof dueMeals>[number];
 
-/** Today's open planned item for the meal, only under the template today shows. */
+/** Today's open planned items, only under the template today shows. */
 function plannedToday(
   { database, clock }: OperationDependencies,
   person: Person,
-  mealId: number,
 ) {
   const now = clock.now();
   const day = localDay(
@@ -75,31 +74,56 @@ function plannedToday(
     person.day_start_hour,
   );
   const { template } = selectedTemplate(database, person, day, now);
-  if (!template) return null;
-  const item = listPlannedItems(database, {
+  if (!template) return [];
+  return listPlannedItems(database, {
     user_id: person.id,
     day,
     template_id: template.id,
-  }).find((row) => row.order_meal_id === mealId && row.state === "planned");
-  return item ? { id: item.id, revision: item.revision } : null;
+  }).filter((row) => row.state === "planned");
 }
 
-const onHand = (
+/** The units and planned items that earlier rows of one card already hold. */
+export const noClaims = () => ({
+  units: new Map<number, number>(),
+  items: new Set<number>(),
+});
+type Claims = ReturnType<typeof noClaims>;
+
+/** One row takes one unit: a planned delivery first, else the oldest with a unit left. */
+function onHand(
   deps: OperationDependencies,
   person: Person,
-  meal: DueMeal,
-): NonNullable<FoodTurnRow["on_hand"]> => ({
-  meal_id: meal.id,
-  revision: meal.revision,
-  nutrition: meal.nutrition.status,
-  planned: plannedToday(deps, person, meal.id),
-});
+  meals: DueMeal[],
+  claims: Claims,
+): FoodTurnRow["on_hand"] {
+  const left = meals.filter(
+    (meal) => meal.quantity > (claims.units.get(meal.id) ?? 0),
+  );
+  const item = plannedToday(deps, person).find(
+    ({ id, order_meal_id }) =>
+      !claims.items.has(id) && left.some((meal) => meal.id === order_meal_id),
+  );
+  // A row past the last unit stays on hand and is refused, never logged as plain food.
+  const meal = item
+    ? left.find(({ id }) => id === item.order_meal_id)
+    : (left[0] ?? meals[0]);
+  if (!meal) return null;
+  claims.units.set(meal.id, (claims.units.get(meal.id) ?? 0) + 1);
+  if (item) claims.items.add(item.id);
+  return {
+    meal_id: meal.id,
+    revision: meal.revision,
+    nutrition: meal.nutrition.status,
+    planned: item ? { id: item.id, revision: item.revision } : null,
+  };
+}
 
 /** Builds a row from what this person can read now; a reference that no longer resolves is dropped. */
 export function readRow(
   deps: OperationDependencies,
   person: Person,
   row: Pick<FoodTurnRow, "words" | "reference" | "servings">,
+  claims: Claims,
 ): FoodTurnRow {
   const empty = { ...row, reference: null, food: null, on_hand: null };
   let { reference } = row;
@@ -110,20 +134,24 @@ export function readRow(
     const meal = meals.find(({ id }) => id === mealId);
     if (!meal) return empty;
     if (meal.nutrition.status !== "known")
-      return { ...empty, reference, on_hand: onHand(deps, person, meal) };
+      return {
+        ...empty,
+        reference,
+        on_hand: onHand(deps, person, [meal], claims),
+      };
     reference = { kind: "food", id: meal.nutrition.food_id };
   }
   const { id } = reference;
   const kind = reference.kind === "source_food" ? "source_food" : "food";
   const food = findReferenceFood(deps.database, person, { kind, id });
   if (!food) return empty;
-  const meal =
+  const matches =
     kind === "food"
-      ? meals.find(
+      ? meals.filter(
           ({ nutrition }) =>
             nutrition.status === "known" && nutrition.food_id === id,
         )
-      : undefined;
+      : [];
   return {
     ...row,
     reference,
@@ -137,10 +165,10 @@ export function readRow(
         person.id,
         kind === "food" ? id : null,
         kind === "source_food" ? id : null,
-        meal !== undefined,
+        matches.length > 0,
       ) as { eating_out_default: boolean; can_tag_eating_out: boolean }),
     },
-    on_hand: meal ? onHand(deps, person, meal) : null,
+    on_hand: onHand(deps, person, matches, claims),
   };
 }
 
@@ -202,6 +230,11 @@ export function foodTools(
       foods.filter((food) => food.reference.kind === kind);
     const own = of("food");
     const cached = of("source_food");
+    const due = new Set(
+      dueMeals(deps, person).flatMap(({ nutrition }) =>
+        nutrition.status === "known" ? [nutrition.food_id] : [],
+      ),
+    );
     const shown = [
       ...own.slice(0, searchCap),
       ...cached.slice(0, searchCap),
@@ -211,6 +244,9 @@ export function foodTools(
       brand,
       serving,
       kcal,
+      ...(reference.kind === "food" && due.has(reference.id)
+        ? { on_hand: true }
+        : {}),
     }));
     const meals = mealMatches(deps, person, foldName(name).split(/\s+/));
     const shownMeals = meals.slice(0, searchCap);
@@ -235,6 +271,7 @@ export function foodTools(
     if (rows.length === 0 && !reply.trim())
       return { error: "no_rows_answer_in_text" };
     const read: FoodTurnRow[] = [];
+    const claims = noClaims();
     for (const row of rows) {
       const { words, reference, servings } = Object(row);
       const text =
@@ -244,19 +281,24 @@ export function foodTools(
       if (!text) return { error: "row_words_required" };
       const parsed = foodRowReference.safeParse(reference);
       read.push(
-        readRow(deps, person, {
-          words: text,
-          reference:
-            parsed.success && returned.has(referenceKey(parsed.data))
-              ? parsed.data
-              : null,
-          servings:
-            typeof servings === "number" &&
-            Number.isFinite(servings) &&
-            servings > 0
-              ? servings
-              : null,
-        }),
+        readRow(
+          deps,
+          person,
+          {
+            words: text,
+            reference:
+              parsed.success && returned.has(referenceKey(parsed.data))
+                ? parsed.data
+                : null,
+            servings:
+              typeof servings === "number" &&
+              Number.isFinite(servings) &&
+              servings > 0
+                ? servings
+                : null,
+          },
+          claims,
+        ),
       );
     }
     proposed = read;

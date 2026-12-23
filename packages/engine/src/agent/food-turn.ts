@@ -12,7 +12,12 @@ import {
   foodRowCaps,
   foodRowReference,
 } from "./food-contract.ts";
-import { type FoodToolContext, foodTools, readRow } from "./food-tools.ts";
+import {
+  type FoodToolContext,
+  foodTools,
+  noClaims,
+  readRow,
+} from "./food-tools.ts";
 import { runAgentLoop, turnBudget } from "./loop.ts";
 
 const instructions = [
@@ -24,6 +29,7 @@ const instructions = [
   "If a search returns several foods of that kind, use one only when the person's words name it and rule out the others; otherwise use reference null, even when one seems likely. The person then picks.",
   "A search result under meals is a meal on hand with no nutrition yet: use its reference.",
   "Give servings in the food's own serving; use null when you cannot convert the portion.",
+  "A food marked on_hand, or a result under meals, is a meal on hand: give one row for each meal eaten, each with servings of at most 1.",
   "Never invent nutrition.",
   "Then call propose_entries once with every food.",
   "When the person corrects the rows, propose the full list again.",
@@ -52,10 +58,22 @@ export const foodToolSchemas: AgentToolSchemas = {
   }),
 };
 
+type SentRow = Pick<FoodTurnRow, "words" | "reference" | "servings">;
+
+/** Reads a card's rows in order, so two rows never take the same unit of a meal. */
+export function readRows(
+  deps: FoodToolContext["deps"],
+  person: Parameters<typeof readRow>[1],
+  rows: readonly SentRow[],
+) {
+  const claims = noClaims();
+  return rows.map((row) => readRow(deps, person, row, claims));
+}
+
 export async function runFoodTurn(
   input: FoodToolContext & {
     messages: readonly AgentMessage[];
-    rows: readonly Pick<FoodTurnRow, "words" | "reference" | "servings">[];
+    rows: readonly SentRow[];
     fetcher?: typeof fetch;
   },
 ): Promise<FoodTurnResult> {
@@ -76,7 +94,7 @@ export async function runFoodTurn(
   );
   const unsafe = configuredEgressPredicate(config);
   const person = operationPerson(identity);
-  const carried = input.rows.map((row) => readRow(deps, person, row));
+  const carried = readRows(deps, person, input.rows);
   const tools = foodTools(
     { deps, identity, call: { signal: budget.signal, unsafeEgress: unsafe } },
     carried,

@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { useId, useState, useSyncExternalStore } from "react";
 import { ContinueButton } from "./agent-chat.tsx";
 import { EatingOutSwitch } from "./eating-out.tsx";
@@ -7,8 +8,10 @@ import type { FoodChoice, FoodMatch, foodMatchesQuery } from "./food-api.ts";
 import {
   type CardRow,
   canConfirm,
+  canLogMeal,
   type FoodChat,
   type FoodChatState,
+  mealSending,
   rowServings,
 } from "./food-chat-api.ts";
 import { Button, Input, Textarea } from "./shared/ui/index.ts";
@@ -28,9 +31,10 @@ type Actions = {
   setDraft: (draft: string) => void;
   send: (text: string) => void;
   edit: FoodChat["edit"];
-  pick: FoodChat["pick"];
+  pick: (id: string, food: FoodChoice) => void;
   remove: (id: string) => void;
   confirm: () => void;
+  logMeal: (id: string) => void;
   enterManually: (row: CardRow) => void;
 };
 
@@ -41,6 +45,7 @@ export function FoodChatPanel({
   search,
   log,
   logged,
+  mealLogged,
   enterManually,
 }: {
   chat: FoodChat;
@@ -50,6 +55,7 @@ export function FoodChatPanel({
   search: SavedSearch;
   log: Parameters<FoodChat["confirm"]>[0];
   logged: (names: string[]) => void;
+  mealLogged: (name: string) => void;
   enterManually: (row: CardRow) => void;
 }) {
   const state = useSyncExternalStore(chat.subscribe, chat.state, chat.state);
@@ -70,6 +76,10 @@ export function FoodChatPanel({
         const names = await chat.confirm(log);
         if (names) logged(names);
       }}
+      logMeal={async (id) => {
+        const name = await chat.logMeal(id, online);
+        if (name !== null) mealLogged(name);
+      }}
       enterManually={enterManually}
     />
   );
@@ -88,7 +98,7 @@ export function FoodChatView({
   search: SavedSearch;
 } & Actions) {
   const { entries, draft, rows, turn, confirming, failed, since } = state;
-  const busy = !online || turn || confirming || formOpen;
+  const busy = !online || turn || confirming || formOpen || mealSending(state);
   return (
     <section aria-label="Food chat" className="grid gap-3 py-0">
       <ul aria-label="Chat" className="m-0 grid list-none gap-2 p-0 text-sm">
@@ -119,7 +129,8 @@ export function FoodChatView({
               <Row
                 key={row.id}
                 row={row}
-                locked={confirming || turn}
+                locked={confirming || turn || row.sending === true}
+                loggable={canLogMeal(row, state)}
                 online={online}
                 search={search}
                 {...actions}
@@ -168,18 +179,21 @@ export function FoodChatView({
 function Row({
   row,
   locked,
+  loggable,
   online,
   search,
   edit,
   pick,
   remove,
+  logMeal,
   enterManually,
 }: {
   row: CardRow;
   locked: boolean;
+  loggable: boolean;
   online: boolean;
   search: SavedSearch;
-} & Pick<Actions, "edit" | "pick" | "remove" | "enterManually">) {
+} & Pick<Actions, "edit" | "pick" | "remove" | "logMeal" | "enterManually">) {
   const id = useId();
   const { food } = row;
   const servings = rowServings(row);
@@ -207,6 +221,7 @@ function Row({
               id={id}
               type="number"
               min="0.01"
+              max={row.onHand ? 1 : undefined}
               step="any"
               inputMode="decimal"
               className="numeric w-20 text-center"
@@ -232,6 +247,26 @@ function Row({
             onChange={(eatingOut) => edit(row.id, { eatingOut })}
           />
         </>
+      )}
+      {row.onHand && row.onHand.nutrition !== "known" && (
+        <p className={`${hint} m-0`}>
+          Needs label values: <Link to="/questions">Questions</Link>
+        </p>
+      )}
+      {row.onHand && servings !== null && servings > 1 && (
+        <p className={`${hint} m-0`}>One row per meal</p>
+      )}
+      {row.refusal && <p role="alert">{row.refusal}</p>}
+      {row.onHand?.nutrition === "known" && (
+        <Button
+          type="button"
+          className="justify-self-start"
+          aria-label={`Log ${food?.name ?? row.words}`}
+          disabled={!online || !loggable}
+          onClick={() => logMeal(row.id)}
+        >
+          {row.sending ? "Logging..." : "Log"}
+        </Button>
       )}
       {!food && !row.onHand && (
         <PickFood
