@@ -23,7 +23,7 @@ Each person SHALL have a timezone and a day-start hour, defaulting to 4 AM. Each
 - **THEN** entries already written keep their stored day, and new entries use the new timezone
 
 ### Requirement: Day sign-off
-A person SHALL be able to close a day by reviewing its ledger and recording hunger, fullness and notes. Only a browser-only caller (a person in the app), not an agent, SHALL mark a day complete. Any create, edit or delete of a signed-off day's intake, by any path, SHALL clear that day's sign-off until the person signs it off again, except an edit containing only the eating-out tag; an edit that moves an entry to another day SHALL clear the sign-off of both days. Operations SHALL read one day's ledger and list the past days that are not signed off, and the app SHALL use them so the person can review those days in turn.
+A person SHALL be able to close a day by reviewing its ledger and recording hunger, fullness and notes. Only a browser-only caller (a person in the app), not an agent, SHALL mark a day complete. Any create, edit or delete of a signed-off day's intake, by any path, SHALL clear that day's sign-off until the person signs it off again, except an edit containing only the eating-out tag; an edit that moves an entry to another day SHALL clear the sign-off of both days. Operations SHALL read one day's ledger and list the past days that are not signed off, and the app SHALL use them so the person can review those days in turn. A person or their agent SHALL be able to request the sign-off of one day that has entries, all with calories, and is not signed off or in the future. The request SHALL sign nothing: it is a question showing the day's entries and calorie total, which only a person may answer, and approving it SHALL sign the day only if its intake has not changed since the request.
 
 #### Scenario: Close a day
 - **WHEN** a person reviews a day and signs it off
@@ -32,6 +32,18 @@ A person SHALL be able to close a day by reviewing its ledger and recording hung
 #### Scenario: Agent tries to sign off
 - **WHEN** an agent service token calls the sign-off operation
 - **THEN** the call is rejected with 403; agents may add notes but not complete the day
+
+#### Scenario: Owner approves a request
+- **WHEN** an agent requests the sign-off of a day and the person approves it in the app
+- **THEN** the day is signed off, keeping the hunger, fullness and notes already stored
+
+#### Scenario: Intake changed after a request
+- **WHEN** an entry of the day is added, deleted or edited other than by a tag-only edit, and the person then approves the request
+- **THEN** nothing is signed and the request closes
+
+#### Scenario: Agent answers a request
+- **WHEN** an agent service token answers the request
+- **THEN** the call is rejected with 403 and the request stays open
 
 #### Scenario: Intake changed after sign-off
 - **WHEN** an agent or the person adds, deletes or makes an edit other than a tag-only edit to an intake entry on a signed-off day

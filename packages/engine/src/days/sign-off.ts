@@ -14,6 +14,7 @@ import { selectUnsignedDays } from "../queries/select-unsigned-days.ts";
 import { signOffDay } from "../queries/sign-off-day.ts";
 import { skipDay } from "../queries/skip-day.ts";
 import { ledgerSchema, readLedgerView } from "./ledger.ts";
+import { askDaySignOff, closeDayRequest } from "./sign-off-request.ts";
 
 const dayInput = zod.strictObject({ day: zod.iso.date() });
 const rating = zod.number().int().min(1).max(5).nullable();
@@ -72,9 +73,30 @@ export const daySignOffOperations = [
           set_notes: Number(input.notes !== undefined),
         });
         if (!result) throw new Error("Day sign-off returned no row");
+        closeDayRequest(
+          context.database,
+          operationPerson(context).id,
+          input.day,
+          context.clock,
+        );
         return result;
       });
       return { status: 200, body };
+    },
+  }),
+  defineOperation({
+    ...shared,
+    name: "request_day_sign_off",
+    description:
+      "Ask the owner to sign off a day. This signs nothing: only the owner can approve, in the app. A request still in list_questions is waiting. The result is signed_off_at from read_day. Ask again only if the day's entries changed or the owner asks. Refusals: day_in_future (the day has not started), day_signed_off (already signed off), day_empty (no entries), day_incomplete (an entry has no calories; ask for them with ask_entry_nutrition).",
+    method: "POST",
+    path: "/api/days/sign-off-request",
+    bodyLimit: 8192,
+    input: dayInput,
+    output: zod.strictObject({ id: zod.number().int() }),
+    handler(input, context) {
+      rejectFuture(input.day, context);
+      return askDaySignOff(input.day, context);
     },
   }),
   defineOperation({

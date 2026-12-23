@@ -105,6 +105,21 @@ const deck = (questions: ReturnType<typeof question>[], start: number) =>
     }),
   );
 
+test("a day sign-off card lists the entries and says when the day changed", () => {
+  const signOff = question(1, "sign_off_day", {
+    details: ["Example soup: 100 kcal"],
+  });
+  const markup = deck([signOff], 1);
+  for (const text of ["Day sign-off", "Example soup: 100 kcal", "Not yet"])
+    assert.ok(markup.includes(`>${text}<`), text);
+  assert.match(markup, />Sign off</);
+  const superseded = new ApiError(409, "order_superseded");
+  assert.equal(answerNotice(signOff, superseded), "Day changed");
+  assert.equal(answerSuperseded(signOff, superseded), true);
+  const closed = new ApiError(409, "already_answered");
+  assert.equal(answerNotice(signOff, closed), "Question closed");
+});
+
 test("a requested question opens first even when another is ahead of it, and a missing one falls back", () => {
   const open = [question(4, "meal_nutrition"), question(9, "approve_week")];
   assert.equal(openingQuestion(open, 9), 9);

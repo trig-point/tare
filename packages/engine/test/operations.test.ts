@@ -68,6 +68,7 @@ test("registry constrains public and administrator operations and inventories ev
       "find_food",
       "list_usual_foods",
       "search_foods",
+      "request_day_sign_off",
       "skip_day",
       "add_day_note",
       "list_unsigned_days",

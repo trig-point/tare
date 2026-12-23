@@ -14,6 +14,7 @@ import {
   skipDay,
   unsignedKey,
 } from "./days-api.ts";
+import { questionsKey } from "./questions-api.ts";
 import { Button, cn, Textarea } from "./shared/ui/index.ts";
 import {
   displayNumber,
@@ -449,7 +450,11 @@ function SignOffForm({
       client.setQueryData<DayData>(dayKey(person, day.day), (previous) =>
         previous ? { ...previous, ...saved } : previous,
       );
-      await refreshDays(client, person);
+      // Signing closes an open request for the day.
+      await Promise.all([
+        refreshDays(client, person),
+        client.invalidateQueries({ queryKey: questionsKey(person) }),
+      ]);
     },
   });
   const set = (name: keyof SignOffValues, value: string) =>
