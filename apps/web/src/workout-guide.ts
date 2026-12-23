@@ -74,12 +74,7 @@ export function movementBlocks(movements: PlannedMovement[]) {
       previous.push(movement);
     else blocks.push([movement]);
   }
-  return blocks.map((block) =>
-    block.map((movement, index) => ({
-      movement,
-      startsRest: index === block.length - 1,
-    })),
-  );
+  return blocks;
 }
 
 export const FINISH_PAGE = "finish";
@@ -97,7 +92,7 @@ export function guidePages(
   const pages = movementBlocks(movements).map((block) => {
     let done = 0;
     let planned = 0;
-    const placed = block.map(({ movement, startsRest }) => {
+    const placed = block.map((movement) => {
       const exercise = prescribedSet(movement).exercise;
       const offset = offsets.get(exercise) ?? 0;
       offsets.set(exercise, offset + movement.sets);
@@ -105,13 +100,75 @@ export function guidePages(
       done += Math.min(Math.max(marked, 0), movement.sets);
       planned += movement.sets;
       const cardKey = JSON.stringify([exercise, offset]);
-      return { movement, startsRest, exercise, offset, cardKey };
+      return { movement, exercise, offset, cardKey };
     });
     return { key: placed[0]?.cardKey ?? "", movements: placed, done, planned };
   });
   return [...pages, { key: FINISH_PAGE, movements: [], done: 0, planned: 0 }];
 }
 export type GuidePage = ReturnType<typeof guidePages>[number];
+
+export type GuideRow = GuidePage["movements"][number] & {
+  key: string;
+  setIndex: number;
+  position: number;
+  marked: SavedWorkout["sets"][number] | undefined;
+  /** Its set is the next one to save for its exercise, so it may open. */
+  ready: boolean;
+  state: "finished" | "open" | "later";
+};
+
+/** A page's sets as rounds of rows. The open row is a failed save's, the picked one, or the first ready one. */
+export function guideRounds(
+  page: GuidePage,
+  sets: ReadonlyMap<string, SavedWorkout["sets"]>,
+  picked: string | null = null,
+  failed: string | null = null,
+) {
+  const count = Math.max(
+    0,
+    ...page.movements.map(({ movement }) => movement.sets),
+  );
+  const rounds = Array.from({ length: count }, (_, setIndex) =>
+    page.movements
+      .filter(({ movement }) => setIndex < movement.sets)
+      .map((placed): GuideRow => {
+        const position = placed.offset + setIndex;
+        const saved = sets.get(placed.exercise) ?? [];
+        return {
+          ...placed,
+          key: JSON.stringify([placed.exercise, position]),
+          setIndex,
+          position,
+          marked: saved[position],
+          ready: position === saved.length,
+          state: saved[position] ? "finished" : "later",
+        };
+      }),
+  );
+  const unsaved = rounds.flat().filter((row) => !row.marked);
+  const open =
+    unsaved.find((row) => row.key === failed) ??
+    unsaved.find((row) => row.ready && row.key === picked) ??
+    unsaved.find((row) => row.ready);
+  if (open) open.state = "open";
+  return rounds;
+}
+
+/** The rest after a round: its last planned exercise gives the length. */
+export function roundRest(round: GuideRow[]) {
+  const last = round.at(-1);
+  return last ? restLength(last.movement) : 0;
+}
+
+/** Seconds of rest that saving this row starts, or null: it completes its round, or is its last planned exercise. */
+export function restOnSave(rounds: GuideRow[][], row: GuideRow) {
+  const round = rounds[row.setIndex] ?? [];
+  const completes = round.every(
+    (other) => other.key === row.key || other.marked,
+  );
+  return completes || round.at(-1)?.key === row.key ? roundRest(round) : null;
+}
 
 export function pageTitle(page: GuidePage) {
   return (
@@ -316,6 +373,59 @@ export function followSet(
   };
 }
 
+const timedPlan =
+  /^\d[\d.\s–-]*(?:s|sec|secs|seconds?|min|mins|minutes?)(?![a-z])/i;
+const repRange = /^(\d+)\s*[-–]\s*\d+$/;
+
+/** What the open row starts with. */
+export function filledSet(
+  { movement, setIndex, position }: GuideRow,
+  sets: SavedWorkout["sets"],
+  fallbackUnit: LoadUnit,
+) {
+  const previous = setIndex > 0 ? sets[position - 1] : undefined;
+  const row = followSet(
+    prescribedSet(movement, fallbackUnit),
+    previous,
+    setIndex + 1,
+  );
+  const plan = movement.reps.trim();
+  if (/^\d+$/.test(plan)) return row;
+  if (timedPlan.test(plan)) return { ...row, reps: "" };
+  const reps =
+    previous?.reps ??
+    movement.last?.sets[position]?.reps ??
+    repRange.exec(plan)?.[1];
+  return { ...row, reps: reps === undefined ? "" : String(reps) };
+}
+
+/** A load field is left out only for a plan that is plain bodyweight with nothing to prefill. */
+export const isBodyweight = (text: string | undefined) =>
+  /^(?:body\s*weight|bw)$/i.test(text?.trim() ?? "");
+
+/** Whether the open row leaves its load out, and the set it then saves. */
+export function openLoad(
+  text: string | undefined,
+  filled: string,
+  typed: SetRow,
+) {
+  const hidden = isBodyweight(text) && filled === "";
+  return { hidden, saved: hidden ? { ...typed, load: "" } : typed };
+}
+
+/** The most a set's load or reps may be; the engine refuses more. */
+export const MAX_SET_VALUE = 1000;
+
+const loadSteps: Record<LoadUnit, number> = { pin: 1, lb: 5, kg: 2.5 };
+
+export function stepped(value: string, unit: LoadUnit | "reps", by: -1 | 1) {
+  const step = unit === "reps" ? 1 : loadSteps[unit];
+  const next = (Number(value) || 0) + by * step;
+  return String(
+    Math.min(MAX_SET_VALUE, Math.max(0, Math.round(next * 100) / 100)),
+  );
+}
+
 export function restSeconds(end: number, clock: () => number) {
   return Math.max(0, Math.ceil((end - clock()) / 1000));
 }
@@ -326,10 +436,6 @@ export function guideClientId(workout: ScheduledWorkout) {
 
 export function restLength(movement: PlannedMovement) {
   return movement.card?.rest_seconds ?? DEFAULT_REST_SECONDS;
-}
-
-export function restEnd(movement: PlannedMovement, clock: () => number) {
-  return clock() + restLength(movement) * 1000;
 }
 
 export function restText(seconds: number) {
@@ -347,13 +453,14 @@ export function publishRest(
   end: number | null,
   clock = Date.now,
 ) {
-  // A late reply from a closed workout must not clear another workout's rest.
-  if (end === null && restOwner !== undefined && restOwner !== workout)
-    return restSent;
-  restOwner = end === null ? undefined : workout;
   // One at a time, so a clear cannot arrive before the start it follows.
   restSent = restSent
     .then(async () => {
+      // A late reply from a closed workout must not clear another workout's rest.
+      if (end === null && restOwner !== undefined && restOwner !== workout)
+        return;
+      // A send with no reply may still have arrived, so nobody owns the rest until one does.
+      restOwner = undefined;
       await api("/api/workout-rest", {
         method: "POST",
         body: JSON.stringify({
@@ -362,6 +469,7 @@ export function publishRest(
         keepalive: true,
         signal: AbortSignal.timeout(REST_SEND_LIMIT_MS),
       });
+      if (end !== null) restOwner = workout;
     })
     .catch(() => {});
   return restSent;
@@ -369,13 +477,11 @@ export function publishRest(
 
 export function guideRestAfterSave(
   saved: boolean,
-  action:
-    | { kind: "done"; movement: PlannedMovement; startsRest: boolean }
-    | { kind: "undo" },
+  action: { kind: "done"; rest: number | null } | { kind: "undo" },
   clock: () => number,
 ) {
-  return saved && action.kind === "done" && action.startsRest
-    ? restEnd(action.movement, clock)
+  return saved && action.kind === "done" && action.rest !== null
+    ? clock() + action.rest * 1000
     : null;
 }
 
