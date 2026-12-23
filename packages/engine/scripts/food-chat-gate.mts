@@ -5,17 +5,20 @@ import { runFoodTurn } from "../src/agent/food-turn.ts";
 import { loadConfig } from "../src/config.ts";
 import { openDatabase, writeTransaction } from "../src/db.ts";
 import {
-  mealKey,
-  mealNutritionKind,
   mealNutritionKinds,
+  mealNutritionState,
 } from "../src/meal-nutrition/index.ts";
-import type { OperationDependencies } from "../src/operations/registry.ts";
+import {
+  executeOperation,
+  type OperationDependencies,
+} from "../src/operations/registry.ts";
 import { createOrder } from "../src/orders/index.ts";
 import { insertAccount } from "../src/queries/insert-account.ts";
 import { insertFood } from "../src/queries/insert-food.ts";
 import { insertSourceFood } from "../src/queries/insert-source-food.ts";
+import { questionOperations } from "../src/questions/operations.ts";
 
-const passCount = 8;
+const passCount = 10;
 const config = loadConfig({ ...process.env, DATABASE_URL: ":memory:" });
 if (!config.agentModel) {
   console.error(
@@ -74,7 +77,7 @@ insertSourceFood(database, {
   fetched_at: now,
 });
 const meal = { service: "Example", name: "Example bowl", chef: null };
-writeTransaction(database, (scope) => {
+writeTransaction(database, (scope) =>
   createOrder(
     scope,
     person,
@@ -86,16 +89,38 @@ writeTransaction(database, (scope) => {
     },
     mealNutritionKinds,
     now,
-  );
-  mealNutritionKind.apply(
-    scope,
-    { user_id: person.id, subject_ref: mealKey(meal) } as Parameters<
-      typeof mealNutritionKind.apply
-    >[1],
-    { kcal: 600, protein_g: 35, carbs_g: 60, fat_g: 20, source: "Label" },
-    mealNutritionKinds,
-  );
-});
+  ),
+);
+const deps = {
+  database,
+  clock,
+  config,
+  questionKinds: mealNutritionKinds,
+} as OperationDependencies;
+// Answered as the app does, which also closes the question.
+const answer = questionOperations.find(
+  ({ name }) => name === "answer_question",
+);
+const question = mealNutritionState(database, person.id, meal);
+if (!answer || question.status !== "pending") throw new Error("No question");
+await executeOperation(
+  answer,
+  {
+    id: question.question_id,
+    answer: {
+      kcal: 600,
+      protein_g: 35,
+      carbs_g: 60,
+      fat_g: 20,
+      source: "Label",
+    },
+  },
+  { person, credential: "session" },
+  deps,
+  { skipHomeAssistantRefresh: true },
+);
+if (mealNutritionState(database, person.id, meal).status !== "known")
+  throw new Error("Meal nutrition is not known");
 
 /** A food name (null for a row left empty) and its servings. */
 type Expected = [name: string | null, servings?: number | null];
@@ -125,6 +150,16 @@ const cases: Case[] = [
     rows: [["Example granola", 2.5]],
   },
   { name: "ambiguous", said: "A cup of example yogurt.", rows: [[null]] },
+  {
+    name: "named among several",
+    said: "A cup of example vanilla yogurt.",
+    rows: [["Example vanilla yogurt", 1]],
+  },
+  {
+    name: "one of two ambiguous",
+    said: "Two example eggs and a cup of yogurt.",
+    rows: [["Example egg", 2], [null]],
+  },
   { name: "unknown", said: "A slice of dragon fruit pie.", rows: [[null]] },
   {
     name: "correction",
@@ -149,7 +184,6 @@ const riceId = database
   .prepare("SELECT id FROM foods WHERE name = 'Example rice'")
   .pluck()
   .get() as number;
-const deps = { database, clock, config } as OperationDependencies;
 const describe = (rows: Expected[]) =>
   JSON.stringify(
     rows
