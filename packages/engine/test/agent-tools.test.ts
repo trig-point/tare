@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { budgetAdapters, vendorBudget } from "../src/agent/budget.ts";
-import { agentCompletion } from "../src/agent/client.ts";
+import { agentCompletion, groceryToolSchemas } from "../src/agent/client.ts";
 import { agentToolTable, lookupOutcome } from "../src/agent/tools.ts";
 import {
   addReceiptLines,
@@ -245,6 +245,7 @@ test("a tool signature is sent back and an agent key inside it is refused", asyn
   const complete = (signature: string) =>
     agentCompletion(
       model,
+      groceryToolSchemas,
       [],
       unsafe,
       AbortSignal.timeout(5000),

@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
-import { agentCompletion, agentTools } from "../src/agent/client.ts";
+import {
+  agentCompletion,
+  agentTools,
+  groceryToolSchemas,
+} from "../src/agent/client.ts";
 import { loadConfig } from "../src/config.ts";
 import { agentOperationsFor } from "../src/operations/index.ts";
 import { configuredEgressPredicate } from "../src/pantry/egress.ts";
@@ -24,10 +28,10 @@ import { test } from "./support/hang-ceiling.ts";
   const envelope = (...choices: unknown[]) => Response.json({ choices });
   const text = (content = "Ready") => envelope(choice("stop", { content }));
   const tools = (...tool_calls: unknown[]) => envelope(choice("tool_calls", { tool_calls }));
-  const complete = (fetcher: typeof fetch, abort = signal(), ms = 30_000) => agentCompletion(model, [], unsafe, abort, ms, fetcher);
+  const complete = (fetcher: typeof fetch, abort = signal(), ms = 30_000) => agentCompletion(model, groceryToolSchemas, [], unsafe, abort, ms, fetcher);
   const send = (provider: typeof model, fetcher: typeof fetch, messages: string[] = []) => {
     const guard = configuredEgressPredicate({ ...config, agentModel: provider });
-    return agentCompletion(provider, messages, guard, signal(), 30_000, fetcher);
+    return agentCompletion(provider, groceryToolSchemas, messages, guard, signal(), 30_000, fetcher);
   };
   const receive = (response: Response) => complete(async () => response);
   const update = (fields: object) => callFor("update_line", JSON.stringify({ line: 1, fields }));
@@ -93,7 +97,7 @@ import { test } from "./support/hang-ceiling.ts";
   });
   test("6: a malformed call invalidates the whole envelope", async () => {
     const valid = await receive(tools(call));
-    assert.equal(valid.status === "ok" && valid.calls[0]?.input.line, 1);
+    assert.equal(valid.status === "ok" && (valid.calls[0]?.input as { line: number }).line, 1);
     const extras = ["{", '{"line":1,"name":"raw search"}', "null", "[]"];
     for (const response of [
       tools(call, { ...call, id: undefined }),
@@ -161,7 +165,7 @@ import { test } from "./support/hang-ceiling.ts";
     ["text", new Response(rawText)], ["id", tools(callFor("find_food", '{"line":1}', model.apiKey))],
   ] as const) test(`13 output ${label}: refuses the agent key`, async () => {
     const guardOutput = (value: string) => value.startsWith('{"status":"ok"') && unsafe(value);
-    const result = await agentCompletion(model, [], guardOutput, signal(), 30_000, async () => response);
+    const result = await agentCompletion(model, groceryToolSchemas, [], guardOutput, signal(), 30_000, async () => response);
     assert.equal(result.status, "agent_failed");
   });
   test("13 duplicate: rebuilds arguments after duplicate properties collapse", async () => {
@@ -190,7 +194,7 @@ import { test } from "./support/hang-ceiling.ts";
     const args = JSON.stringify({ line: 1, fields: { name } }).replaceAll("fixture", "\\u0066ixture");
     const guard = configuredEgressPredicate({ ...config, agentModel: quoted });
     const inspect = (value: string) => value === name && guard(value);
-    const result = await agentCompletion(quoted, [], inspect, signal(), 30_000, async () => tools(callFor("update_line", args)));
+    const result = await agentCompletion(quoted, groceryToolSchemas, [], inspect, signal(), 30_000, async () => tools(callFor("update_line", args)));
     assert.equal(result.status, "agent_failed");
   });
 }

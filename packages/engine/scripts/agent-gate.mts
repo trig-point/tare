@@ -3,6 +3,7 @@
 import {
   agentCompletion,
   assistantMessage,
+  groceryToolSchemas,
   toolMessage,
 } from "../src/agent/client.ts";
 import { createEgressPredicate } from "../src/pantry/egress.ts";
@@ -23,6 +24,7 @@ const unsafe = createEgressPredicate(settings.apiKey);
 const complete = (messages: unknown[]) =>
   agentCompletion(
     settings,
+    groceryToolSchemas,
     messages,
     unsafe,
     AbortSignal.timeout(60_000),

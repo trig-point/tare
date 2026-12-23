@@ -1,0 +1,267 @@
+import { foldName } from "@tare/nutrition";
+import { z } from "zod";
+import type { Person } from "../auth/middleware.ts";
+import { dayReadOperations, servingLabel } from "../days/operations.ts";
+import { localDay } from "../logging/day.ts";
+import { foodChoiceEatingOut } from "../logging/eating-out.ts";
+import { findReferenceFood } from "../logging/intake.ts";
+import { mealKey, mealNutritionState } from "../meal-nutrition/index.ts";
+import {
+  executeOperation,
+  type OperationDependencies,
+  type OperationIdentity,
+  type OperationOptions,
+  operationPerson,
+} from "../operations/registry.ts";
+import { isDue } from "../orders/index.ts";
+import { selectedTemplate } from "../plan/reader.ts";
+import { listPlannedItems } from "../queries/list-planned-items.ts";
+import { listMealCandidates } from "../queries/orders/list-meal-candidates.ts";
+import {
+  type FoodRowReference,
+  type FoodTurnRow,
+  foodRowCaps,
+  foodRowReference,
+} from "./food-contract.ts";
+
+export interface FoodToolContext {
+  deps: OperationDependencies;
+  identity: OperationIdentity;
+  call: Pick<OperationOptions, "signal" | "unsafeEgress">;
+}
+
+const searchCap = 8;
+const searchOperation = dayReadOperations.find(
+  ({ name }) => name === "search_foods",
+);
+const searchBody = z.looseObject({
+  foods: z.array(
+    z.looseObject({
+      reference: z.object({
+        kind: z.enum(["food", "source_food"]),
+        id: z.int(),
+      }),
+      name: z.string(),
+      brand: z.string().nullable(),
+      serving: z.string().nullable(),
+      kcal: z.number().nullable(),
+    }),
+  ),
+});
+const referenceKey = ({ kind, id }: FoodRowReference) => `${kind}:${id}`;
+
+/** Meals that have arrived and have units left, oldest delivery first. */
+function dueMeals({ database, clock }: OperationDependencies, person: Person) {
+  const now = clock.now().toISOString();
+  return listMealCandidates(database, { user_id: person.id })
+    .filter((meal) => isDue(meal, person, now))
+    .map((meal) => ({
+      ...meal,
+      nutrition: mealNutritionState(database, person.id, meal),
+    }));
+}
+type DueMeal = ReturnType<typeof dueMeals>[number];
+
+/** Today's open planned item for the meal, only under the template today shows. */
+function plannedToday(
+  { database, clock }: OperationDependencies,
+  person: Person,
+  mealId: number,
+) {
+  const now = clock.now();
+  const day = localDay(
+    now.toISOString(),
+    person.timezone,
+    person.day_start_hour,
+  );
+  const { template } = selectedTemplate(database, person, day, now);
+  if (!template) return null;
+  const item = listPlannedItems(database, {
+    user_id: person.id,
+    day,
+    template_id: template.id,
+  }).find((row) => row.order_meal_id === mealId && row.state === "planned");
+  return item ? { id: item.id, revision: item.revision } : null;
+}
+
+const onHand = (
+  deps: OperationDependencies,
+  person: Person,
+  meal: DueMeal,
+): NonNullable<FoodTurnRow["on_hand"]> => ({
+  meal_id: meal.id,
+  revision: meal.revision,
+  nutrition: meal.nutrition.status,
+  planned: plannedToday(deps, person, meal.id),
+});
+
+/** Builds a row from what this person can read now; a reference that no longer resolves is dropped. */
+export function readRow(
+  deps: OperationDependencies,
+  person: Person,
+  row: Pick<FoodTurnRow, "words" | "reference" | "servings">,
+): FoodTurnRow {
+  const empty = { ...row, reference: null, food: null, on_hand: null };
+  let { reference } = row;
+  if (!reference) return empty;
+  const meals = dueMeals(deps, person);
+  if (reference.kind === "meal") {
+    const mealId = reference.id;
+    const meal = meals.find(({ id }) => id === mealId);
+    if (!meal) return empty;
+    if (meal.nutrition.status !== "known")
+      return { ...empty, reference, on_hand: onHand(deps, person, meal) };
+    reference = { kind: "food", id: meal.nutrition.food_id };
+  }
+  const { id } = reference;
+  const kind = reference.kind === "source_food" ? "source_food" : "food";
+  const food = findReferenceFood(deps.database, person, { kind, id });
+  if (!food) return empty;
+  const meal =
+    kind === "food"
+      ? meals.find(
+          ({ nutrition }) =>
+            nutrition.status === "known" && nutrition.food_id === id,
+        )
+      : undefined;
+  return {
+    ...row,
+    reference,
+    food: {
+      name: food.name,
+      brand: "brand" in food ? food.brand : null,
+      serving: servingLabel(food.serving_size, food.serving_unit),
+      kcal: food.kcal,
+      ...(foodChoiceEatingOut(
+        deps.database,
+        person.id,
+        kind === "food" ? id : null,
+        kind === "source_food" ? id : null,
+        meal !== undefined,
+      ) as { eating_out_default: boolean; can_tag_eating_out: boolean }),
+    },
+    on_hand: meal ? onHand(deps, person, meal) : null,
+  };
+}
+
+/** Due meals that have no food yet, matched the way the food search matches: every word. */
+function mealMatches(
+  deps: OperationDependencies,
+  person: Person,
+  words: string[],
+) {
+  const seen = new Set<string>();
+  return dueMeals(deps, person).flatMap((meal) => {
+    const name = foldName(meal.name);
+    const key = mealKey(meal);
+    if (
+      meal.nutrition.status === "known" ||
+      seen.has(key) ||
+      !words.every((word) => name.includes(word))
+    )
+      return [];
+    seen.add(key);
+    return [
+      {
+        reference: { kind: "meal" as const, id: meal.id },
+        name: meal.name,
+        nutrition: meal.nutrition.status,
+      },
+    ];
+  });
+}
+
+/** The two food tools for one turn, holding which references this turn has returned. */
+export function foodTools(
+  context: FoodToolContext,
+  carried: readonly FoodTurnRow[],
+) {
+  const { deps, identity } = context;
+  const person = operationPerson(identity);
+  const returned = new Set(
+    carried.flatMap(({ reference }) =>
+      reference ? [referenceKey(reference)] : [],
+    ),
+  );
+  let proposed: FoodTurnRow[] = [];
+
+  async function search(input: { name?: unknown }) {
+    const name =
+      typeof input.name === "string" ? input.name.trim().slice(0, 200) : "";
+    if (!name) return { error: "name_required" };
+    if (!searchOperation) throw new Error("Unknown operation search_foods");
+    const { body } = await executeOperation(
+      searchOperation,
+      { name },
+      identity,
+      deps,
+      { ...context.call, skipHomeAssistantRefresh: true },
+    );
+    const { foods } = searchBody.parse(body);
+    const of = (kind: "food" | "source_food") =>
+      foods.filter((food) => food.reference.kind === kind);
+    const own = of("food");
+    const cached = of("source_food");
+    const shown = [
+      ...own.slice(0, searchCap),
+      ...cached.slice(0, searchCap),
+    ].map(({ reference, name, brand, serving, kcal }) => ({
+      reference,
+      name,
+      brand,
+      serving,
+      kcal,
+    }));
+    const meals = mealMatches(deps, person, foldName(name).split(/\s+/));
+    const shownMeals = meals.slice(0, searchCap);
+    for (const { reference } of [...shown, ...shownMeals])
+      returned.add(referenceKey(reference));
+    return {
+      foods: shown,
+      meals: shownMeals,
+      cut:
+        own.length > searchCap ||
+        cached.length > searchCap ||
+        meals.length > searchCap,
+    };
+  }
+
+  /** Returns an error for the model to correct, or null once the rows are taken. */
+  function propose(input: { rows?: unknown }, reply: string) {
+    const { rows } = input;
+    if (!Array.isArray(rows)) return { error: "rows_required" };
+    if (rows.length > foodRowCaps.rows)
+      return { error: "too_many_rows", max: foodRowCaps.rows };
+    if (rows.length === 0 && !reply.trim())
+      return { error: "no_rows_answer_in_text" };
+    const read: FoodTurnRow[] = [];
+    for (const row of rows) {
+      const { words, reference, servings } = Object(row);
+      const text =
+        typeof words === "string"
+          ? words.trim().slice(0, foodRowCaps.words).trim()
+          : "";
+      if (!text) return { error: "row_words_required" };
+      const parsed = foodRowReference.safeParse(reference);
+      read.push(
+        readRow(deps, person, {
+          words: text,
+          reference:
+            parsed.success && returned.has(referenceKey(parsed.data))
+              ? parsed.data
+              : null,
+          servings:
+            typeof servings === "number" &&
+            Number.isFinite(servings) &&
+            servings > 0
+              ? servings
+              : null,
+        }),
+      );
+    }
+    proposed = read;
+    return null;
+  }
+
+  return { search, propose, proposed: () => proposed };
+}
