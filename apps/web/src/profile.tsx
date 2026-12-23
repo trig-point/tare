@@ -33,7 +33,9 @@ import {
   readProfile,
   saveBodyUnits,
   saveProfile,
+  saveWorkoutColor,
   type WeightHistory,
+  workoutColorKey,
 } from "./profile-api.ts";
 import {
   Button,
@@ -182,6 +184,97 @@ export function BodyUnitsSetting({
       </select>
       {save.isError && <output>Couldn’t save units</output>}
     </div>
+  );
+}
+
+const readyColors = [
+  { name: "Orange", value: null, swatch: "#e8622f" },
+  { name: "Red", value: "#d0342c", swatch: "#d0342c" },
+  { name: "Green", value: "#2e8b57", swatch: "#2e8b57" },
+  { name: "Teal", value: "#0f8b8d", swatch: "#0f8b8d" },
+  { name: "Blue", value: "#2f6fdb", swatch: "#2f6fdb" },
+  { name: "Purple", value: "#8250df", swatch: "#8250df" },
+  { name: "Pink", value: "#d6377a", swatch: "#d6377a" },
+];
+
+export function WorkoutColorSetting({
+  person,
+  online,
+  color,
+}: {
+  person: number;
+  online: boolean;
+  color: string | null;
+}) {
+  const client = useQueryClient();
+  const save = useMutation({
+    // One at a time, so the last choice is the one stored.
+    scope: { id: `workout-color:${person}` },
+    // The person travels with each save: a queued one can run after someone else signs in.
+    mutationFn: (next: { person: number; color: string | null }) =>
+      saveWorkoutColor(next.person, next.color),
+    onSuccess: async (saved, next) => {
+      const queryKey = workoutColorKey(next.person);
+      await client.cancelQueries({ queryKey, exact: true });
+      client.setQueryData(queryKey, saved);
+    },
+  });
+  const chosen = save.isPending ? save.variables.color : color;
+  const isCustom = !readyColors.some(({ value }) => value === chosen);
+  const custom = useRef<HTMLInputElement>(null);
+  const { mutate } = save;
+  // React's onChange fires on every drag step; the native change event only on the final choice.
+  useEffect(() => {
+    const input = custom.current;
+    const commit = () => input && mutate({ person, color: input.value });
+    input?.addEventListener("change", commit);
+    return () => input?.removeEventListener("change", commit);
+  }, [mutate, person]);
+  useEffect(() => {
+    if (custom.current)
+      custom.current.value = chosen ?? readyColors[0]?.swatch ?? "";
+  }, [chosen]);
+  return (
+    <fieldset className="m-0 grid gap-2 border-0 p-0" disabled={!online}>
+      <legend className="mb-1.5 p-0">Workout color</legend>
+      <div className="flex flex-wrap gap-x-4">
+        {readyColors.map(({ name, value, swatch }) => (
+          <label key={name} className="flex min-h-11 items-center gap-2">
+            <input
+              type="radio"
+              name="workout-color"
+              className="m-0 size-4 w-4 shrink-0"
+              checked={chosen === value}
+              onChange={() => save.mutate({ person, color: value })}
+            />
+            <span
+              aria-hidden="true"
+              className="size-5 shrink-0 rounded-full border border-border-strong"
+              style={{ background: swatch }}
+            />
+            {name}
+          </label>
+        ))}
+      </div>
+      <div className="flex min-h-11 items-center gap-3">
+        {isCustom && (
+          <input
+            type="radio"
+            name="workout-color"
+            aria-label="Custom color"
+            className="m-0 size-4 w-4 shrink-0"
+            checked
+            readOnly
+          />
+        )}
+        <label className="flex items-center gap-3">
+          Custom color
+          <input ref={custom} type="color" className="m-0 h-11 w-16 p-1" />
+        </label>
+      </div>
+      {save.isSuccess && <output className="text-sm text-ok">Saved</output>}
+      {save.isError && <output className="text-sm">Not saved</output>}
+    </fieldset>
   );
 }
 

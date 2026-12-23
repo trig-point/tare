@@ -130,7 +130,9 @@ export function GuidePicture({
   const kind = several ? "Round" : "Set";
   const count = at
     ? `${kind} ${at.setIndex + 1} of ${rounds.length}`
-    : `All ${rounds.length} ${kind.toLowerCase()}s done`;
+    : rounds.length === 1
+      ? `${kind} done`
+      : `All ${rounds.length} ${kind.toLowerCase()}s done`;
   const seconds = roundRest(round);
   const rest = seconds > 0 ? `Rest ${restText(seconds)}` : null;
   const after =
