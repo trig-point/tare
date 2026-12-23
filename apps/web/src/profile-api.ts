@@ -66,9 +66,12 @@ const workoutColorSchema = z.object({
 });
 export const workoutColorKey = (person: number) =>
   ["workout-color", person] as const;
-export async function readWorkoutColor(signal: AbortSignal) {
+export async function readWorkoutColor(person: number, signal: AbortSignal) {
   return workoutColorSchema.parse(
-    await api("/api/profile/workout-color", { signal }),
+    await api("/api/profile/workout-color", {
+      headers: { "X-Tare-Person": String(person) },
+      signal,
+    }),
   ).color;
 }
 export async function saveWorkoutColor(person: number, color: string | null) {

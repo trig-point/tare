@@ -353,7 +353,7 @@ test("stored weight round-trips within half the display increment", () => {
   }
 });
 
-test("a workout color save names the person it was chosen for", async (context) => {
+test("workout color requests name the person they are for", async (context) => {
   const { person } = await engine(context);
   const send = context.mock.method(globalThis, "fetch", globalThis.fetch);
   await saveWorkoutColor(person, "#1a7f64");
@@ -362,7 +362,8 @@ test("a workout color save names the person it was chosen for", async (context) 
   await assert.rejects(saveWorkoutColor(person + 1, "#d0342c"), {
     status: 409,
   });
-  assert.equal(await readWorkoutColor(signal), "#1a7f64");
+  assert.equal(await readWorkoutColor(person, signal), "#1a7f64");
+  await assert.rejects(readWorkoutColor(person + 1, signal), { status: 409 });
 });
 
 test("text on a workout color takes whichever ink reads better", () => {

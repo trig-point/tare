@@ -238,7 +238,7 @@ function SessionHome({
   }, [person, savedUnits]);
   const savedColor = useQuery({
     queryKey: workoutColorKey(person ?? 0),
-    queryFn: ({ signal }) => readWorkoutColor(signal),
+    queryFn: ({ signal }) => readWorkoutColor(person ?? 0, signal),
     enabled: online && person !== undefined,
   }).data;
   // Null is a saved choice (orange), so only an unread value falls back to this device's copy.
