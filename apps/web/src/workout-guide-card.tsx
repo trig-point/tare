@@ -1,38 +1,41 @@
 import { ChevronRight, ShieldAlert } from "lucide-react";
-import { type ReactNode, useId, useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./shared/ui/index.ts";
 import {
+  type GuidePage,
+  type GuideRow,
+  guideRounds,
   guideTabs,
-  lastSetsText,
   neckLine,
-  nextInBlock,
   type PlannedMovement,
-  restLength,
   restText,
+  roundRest,
 } from "./workout-guide.ts";
+import { GuideSets, type GuideSetsProps } from "./workout-guide-sets.tsx";
 
-type Shown = { movement: PlannedMovement; done: number };
-
-/** One exercise page: picture, neck line, the set lists passed in, then the card's tabs. */
+/** One exercise page: picture, neck line, set rows, then the card's tabs. */
 export function GuideCard({
   session,
-  shown,
-  children,
-}: {
-  session: PlannedMovement[];
-  shown: Shown[];
-  children: ReactNode;
-}) {
-  const movements = shown.map(({ movement }) => movement);
+  ...sets
+}: { session: PlannedMovement[] } & Omit<GuideSetsProps, "rounds" | "pick">) {
+  // Held here so the picture's marked half and the open row come from one reading.
+  const [picked, setPicked] = useState<string | null>(null);
+  const rounds = guideRounds(
+    sets.page,
+    sets.sets,
+    picked,
+    sets.failed?.kind === "done" ? sets.failed.row : null,
+  );
+  const movements = sets.page.movements.map(({ movement }) => movement);
   const tabs = guideTabs(session, movements);
   const [chosen, setChosen] = useState<string>();
   const safety = useRef<HTMLButtonElement>(null);
   const neck = neckLine(session, movements);
   // A line written as "headline: detail" shows in two weights.
-  const [, headline, detail] = /^([^;:]+)[;:]\s*(.+)$/.exec(neck ?? "") ?? [];
+  const [, headline, detail] = /^(.+?)[;:]\s+(.+)$/.exec(neck ?? "") ?? [];
   return (
     <>
-      <GuidePicture shown={shown} />
+      <GuidePicture page={sets.page} rounds={rounds} />
       {neck && (
         <button
           type="button"
@@ -52,7 +55,7 @@ export function GuideCard({
           <ChevronRight aria-hidden="true" />
         </button>
       )}
-      {children}
+      <GuideSets {...sets} rounds={rounds} pick={setPicked} />
       {tabs.length > 0 && (
         <Tabs
           className="guide-tabs"
@@ -111,49 +114,55 @@ function reveal(tab: HTMLElement) {
     });
 }
 
-export function GuidePicture({ shown }: { shown: Shown[] }) {
-  const several = shown.length > 1;
-  const next = nextInBlock(
-    shown.map(({ movement, done }) => ({ done, sets: movement.sets })),
-  );
-  const rounds = Math.max(...shown.map(({ movement }) => movement.sets));
+export function GuidePicture({
+  page,
+  rounds,
+}: {
+  page: GuidePage;
+  rounds: GuideRow[][];
+}) {
+  const several = page.movements.length > 1;
+  const rows = rounds.flat();
+  const open = rows.find((row) => row.state === "open");
+  // A repeated exercise can have sets left with none ready yet.
+  const at = open ?? rows.find((row) => !row.marked);
+  const round = rounds[at?.setIndex ?? rounds.length - 1] ?? [];
   const kind = several ? "Round" : "Set";
-  const count =
-    next === null
-      ? `All ${rounds} ${kind.toLowerCase()}s done`
-      : `${kind} ${(shown[next]?.done ?? 0) + 1} of ${rounds}`;
-  const last = shown.at(-1)?.movement;
-  const rest = last && restText(restLength(last));
+  const count = at
+    ? `${kind} ${at.setIndex + 1} of ${rounds.length}`
+    : `All ${rounds.length} ${kind.toLowerCase()}s done`;
+  const seconds = roundRest(round);
+  const rest = seconds > 0 ? `Rest ${restText(seconds)}` : null;
+  const after =
+    round.length > 2 ? " after all" : round.length === 2 ? " after both" : "";
   return (
     <div className="guide-picture" data-several={several || undefined}>
       {several && (
         <p className="guide-count guide-round">
           <b>{count}</b>
-          <span>
-            Rest {rest} after {shown.length > 2 ? "all" : "both"}
-          </span>
+          {rest && (
+            <span>
+              {rest}
+              {after}
+            </span>
+          )}
         </p>
       )}
-      {shown.map(({ movement }, index) => {
-        const lastText = lastSetsText(movement);
+      {page.movements.map(({ movement, cardKey }) => {
+        const next = several && open?.cardKey === cardKey;
         const rir = movement.rir && `RIR ${movement.rir}`;
         return (
           <div
-            // A repeated exercise can sit twice in one superset.
-            // biome-ignore lint/suspicious/noArrayIndexKey: the block never reorders
-            key={index}
+            key={cardKey}
             className="guide-half"
-            data-next={(several && index === next) || undefined}
+            data-next={next || undefined}
           >
             <Pictures movement={movement} />
-            <div className="guide-over">
+            <div className="guide-caption">
               {!several && (
                 <p className="guide-count">
                   <b>{count}</b>
-                  <span>
-                    Rest {rest}
-                    {rir && ` · ${rir}`}
-                  </span>
+                  <span>{[rest, rir].filter(Boolean).join(" · ")}</span>
                 </p>
               )}
               <h3 data-long={movement.name.length > 22 || undefined}>
@@ -166,10 +175,7 @@ export function GuidePicture({ shown }: { shown: Shown[] }) {
                 {movement.load && <Load text={movement.load} />}
               </p>
               {several && rir && <p className="guide-small">{rir}</p>}
-              {lastText && <p className="guide-small">{lastText}</p>}
-              {several && index === next && (
-                <span className="sr-only">Next set</span>
-              )}
+              {next && <span className="sr-only">Next set</span>}
             </div>
           </div>
         );
@@ -181,8 +187,11 @@ export function GuidePicture({ shown }: { shown: Shown[] }) {
 /** The number large and its unit small; a load with no number stays as words. */
 function Load({ text }: { text: string }) {
   const [, before, value, after] =
-    /^(pin(?:ned)?\s*)?(\d+(?:\.\d+)?)(.*)$/i.exec(text.trim()) ?? [];
-  if (!value) return <span className="guide-figure guide-words">{text}</span>;
+    /^(pin(?:ned)?\s*)?(\d+(?:\.\d+)?(?:\s*[-–]\s*\d+(?:\.\d+)?)?)(.*)$/i.exec(
+      text.trim(),
+    ) ?? [];
+  if (!value)
+    return <span className="guide-figure guide-dose-words">{text}</span>;
   return (
     <span className="guide-figure">
       {before && <small>{before}</small>}
@@ -197,8 +206,8 @@ function Pictures({ movement }: { movement: PlannedMovement }) {
   const [broken, setBroken] = useState<string[]>([]);
   const lines = useId();
   const urls = [...new Set(movement.card?.pictures)]
-    .filter((url) => !broken.includes(url))
-    .slice(0, 2);
+    .slice(0, 2)
+    .filter((url) => !broken.includes(url));
   return (
     <div className="guide-poses">
       {/* Turns a line drawing's dark strokes white on the dark backdrop. */}

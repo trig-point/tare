@@ -4,21 +4,19 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
-  useId,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
 import { ApiError, liveRefresh } from "./api.ts";
 import { type BodyUnits, weightUnit } from "./body-units.ts";
-import { type LoadUnit, setInput, setRow } from "./health-api.ts";
+import { setInput } from "./health-api.ts";
 import {
   Button,
   Dialog,
   DialogContent,
   DialogTitle,
   DialogTrigger,
-  Input,
 } from "./shared/ui/index.ts";
 import { scheduledWorkoutKey } from "./today-api.ts";
 import {
@@ -27,7 +25,6 @@ import {
   decideGuide,
   discardGuide,
   FINISH_PAGE,
-  followSet,
   type GuidePage,
   guideChoices,
   guideClientId,
@@ -35,25 +32,20 @@ import {
   guideRestAfterSave,
   newGuideSet,
   openingPage,
-  type PlannedMovement,
   pageTitle,
   pendingGuideAction,
-  prescribedSet,
   proposalChange,
   proposeGuide,
-  RIR_CHOICES,
+  publishRest,
   readGuideActivity,
   readScheduledWorkout,
   readSelectedWorkout,
-  restLength,
-  rirLabel,
   type SavedWorkout,
   type ScheduledWorkout,
   saveGuideSet,
   sessionLoadUnit,
   standingFailures,
   undoGuideSet,
-  withRir,
 } from "./workout-guide.ts";
 import { GuideCard } from "./workout-guide-card.tsx";
 import {
@@ -284,9 +276,17 @@ function GuideSession({
   }, [storageKey, guide]);
   const finish = () => {
     writeGuideState(storageKey, null);
+    publishRest(id, null);
     close();
   };
   const [confirm, setConfirm] = useState<SavedWorkout | null>(null);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   type Action = {
     row: string;
     page: string;
@@ -295,8 +295,8 @@ function GuideSession({
     | {
         kind: "done";
         change: ReturnType<typeof newGuideSet>;
-        movement: PlannedMovement;
-        startsRest: boolean;
+        /** Seconds of rest this save starts. */
+        rest: number | null;
       }
     | { kind: "undo"; id: string }
   );
@@ -326,11 +326,13 @@ function GuideSession({
       setFailed(null);
       setMessage(result.saved ? null : "Not saved");
       const rest = guideRestAfterSave(result.saved, action, Date.now);
-      const restTotal =
+      const started =
         rest !== null && action.kind === "done"
-          ? restLength(action.movement)
-          : undefined;
-      setGuide((current) => mergeGuideState(current, { rest, restTotal }));
+          ? { restTotal: action.rest ?? undefined, restRow: action.row }
+          : { restTotal: undefined, restRow: undefined };
+      setGuide((current) => mergeGuideState(current, { rest, ...started }));
+      // A save that lands after the guide closed must not restart a cleared rest.
+      if (rest === null || mounted.current) publishRest(id, rest);
     },
     onError: (error, action) => {
       if (closeStaleGuide(error, settle)) return;
@@ -513,63 +515,47 @@ function GuideSession({
   useEffect(() => {
     if (finished) after.current?.focus();
   }, [finished]);
-  const setList = (
-    pageKey: string,
-    { movement, startsRest, exercise, offset }: GuidePage["movements"][number],
-  ) => {
-    const sets = setsByExercise.get(exercise) ?? [];
-    return (
-      <>
-        {Array.from({ length: movement.sets }, (_, setIndex) => {
-          const row = JSON.stringify([exercise, offset + setIndex]);
-          const position = offset + setIndex;
-          const marked = sets[position];
-          return (
-            <GuideSet
-              key={marked?.client_set_id ?? row}
-              row={row}
-              number={setIndex + 1}
-              movement={movement}
-              fallbackUnit={fallbackUnit}
-              marked={marked}
-              next={position === sets.length}
-              previous={sets.at(-1)}
-              busy={
-                failed?.row === row
-                  ? busy || !online || activity.isFetching
-                  : blocked || failed !== null
-              }
-              failed={failed?.row === row}
-              retry={() => {
-                if (failed) save.mutate(failed);
-              }}
-              done={(input) =>
-                save.mutate({
-                  kind: "done",
-                  row,
-                  page: pageKey,
-                  activity: saved ?? null,
-                  change: newGuideSet(setInput(input)),
-                  movement,
-                  startsRest,
-                })
-              }
-              undo={() => {
-                if (saved && marked?.client_set_id)
-                  save.mutate({
-                    kind: "undo",
-                    row,
-                    page: pageKey,
-                    activity: saved,
-                    id: marked.client_set_id,
-                  });
-              }}
-            />
-          );
-        })}
-      </>
-    );
-  };
+  const renderExercise = (shown: GuidePage, position: number) => (
+    <GuideCard
+      session={workout.movements}
+      page={shown}
+      next={pages[position + 1]}
+      sets={setsByExercise}
+      fallbackUnit={fallbackUnit}
+      failed={failed?.page === shown.key ? failed : null}
+      locked={blocked || failed !== null}
+      retryLocked={busy || !online || activity.isFetching}
+      rest={
+        guide?.rest != null && guide.restTotal !== undefined
+          ? { end: guide.rest, total: guide.restTotal, row: guide.restRow }
+          : null
+      }
+      done={(row, input, rest) =>
+        save.mutate({
+          kind: "done",
+          row,
+          page: shown.key,
+          activity: saved ?? null,
+          change: newGuideSet(setInput(input)),
+          rest,
+        })
+      }
+      undo={(row, id) => {
+        if (saved)
+          save.mutate({
+            kind: "undo",
+            row,
+            page: shown.key,
+            activity: saved,
+            id,
+          });
+      }}
+      retry={() => {
+        if (failed) save.mutate(failed);
+      }}
+      forward={() => jump(position + 1)}
+    />
+  );
   const proposal = saved?.proposal && (
     <ProposalView
       proposal={saved.proposal}
@@ -616,6 +602,7 @@ function GuideSession({
           <Button
             disabled={busy || failed !== null}
             onClick={() => {
+              publishRest(id, null);
               if (online && saved?.sets.length) propose.mutate(saved);
               else {
                 finish();
@@ -692,7 +679,7 @@ function GuideSession({
           }}
           settle={settleOn}
         >
-          {pages.map((shown) => (
+          {pages.map((shown, position) => (
             <section
               key={shown.key}
               className="guide-page"
@@ -707,44 +694,7 @@ function GuideSession({
                   {ends}
                 </>
               ) : (
-                <GuideCard
-                  session={workout.movements}
-                  shown={shown.movements.map(
-                    ({ movement, exercise, offset }) => ({
-                      movement,
-                      done: Math.min(
-                        Math.max(
-                          (setsByExercise.get(exercise)?.length ?? 0) - offset,
-                          0,
-                        ),
-                        movement.sets,
-                      ),
-                    }),
-                  )}
-                >
-                  {shown.movements.length > 1 ? (
-                    <section
-                      className="guide-superset"
-                      aria-label={`Superset: ${pageTitle(shown)}`}
-                    >
-                      {shown.movements.map((placed) => (
-                        <section
-                          key={placed.cardKey}
-                          className="guide-movement"
-                        >
-                          <h3>{placed.movement.name}</h3>
-                          {setList(shown.key, placed)}
-                        </section>
-                      ))}
-                    </section>
-                  ) : (
-                    shown.movements.map((placed) => (
-                      <section key={placed.cardKey} className="guide-movement">
-                        {setList(shown.key, placed)}
-                      </section>
-                    ))
-                  )}
-                </GuideCard>
+                renderExercise(shown, position)
               )}
             </section>
           ))}
@@ -824,131 +774,5 @@ export function ProposalView({
         </p>
       )}
     </section>
-  );
-}
-
-function GuideSet({
-  row: rowKey,
-  number,
-  movement,
-  fallbackUnit,
-  marked,
-  next,
-  previous,
-  busy,
-  failed,
-  retry,
-  done,
-  undo,
-}: {
-  row: string;
-  number: number;
-  movement: PlannedMovement;
-  fallbackUnit: LoadUnit;
-  marked: SavedWorkout["sets"][number] | undefined;
-  next: boolean;
-  previous: SavedWorkout["sets"][number] | undefined;
-  busy: boolean;
-  failed: boolean;
-  retry: () => void;
-  done: (row: ReturnType<typeof prescribedSet>) => void;
-  undo: () => void;
-}) {
-  const [input, setInput] = useState<{ reps: string; load: string } | null>(
-    null,
-  );
-  const [chosenRir, setChosenRir] = useState<number | null>(null);
-  const base = prescribedSet(movement, fallbackUnit);
-  const typed = marked
-    ? setRow(marked)
-    : { ...followSet(base, previous, number), ...input };
-  const row = marked || chosenRir === null ? typed : withRir(typed, chosenRir);
-  const locked = busy || !!marked || !next || failed;
-  const inputId = useId();
-  return (
-    <form
-      className="guide-set"
-      data-row={rowKey}
-      tabIndex={-1}
-      aria-label={`${movement.name} set ${number}`}
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (next && !busy && !marked && !failed) done(row);
-      }}
-    >
-      <span>Set {number}</span>
-      <label htmlFor={`${inputId}-reps`}>
-        Reps
-        <Input
-          id={`${inputId}-reps`}
-          type="number"
-          inputMode="numeric"
-          min="0"
-          max="1000"
-          value={row.reps}
-          disabled={busy || !!marked || !next || failed}
-          onChange={(event) =>
-            setInput({ load: row.load, reps: event.target.value })
-          }
-        />
-      </label>
-      <label htmlFor={`${inputId}-load`}>
-        Load ({row.load_unit})
-        <Input
-          id={`${inputId}-load`}
-          type="number"
-          inputMode="decimal"
-          min="0"
-          max="1000"
-          step="any"
-          value={row.load}
-          disabled={busy || !!marked || !next || failed}
-          onChange={(event) =>
-            setInput({ reps: row.reps, load: event.target.value })
-          }
-        />
-      </label>
-      {failed ? (
-        <Button type="button" disabled={busy} onClick={retry}>
-          Retry
-        </Button>
-      ) : marked ? (
-        <Button
-          type="button"
-          variant="outline"
-          disabled={busy}
-          onClick={(event) => {
-            event.preventDefault();
-            undo();
-          }}
-        >
-          Undo
-        </Button>
-      ) : (
-        <Button type="submit" disabled={busy || !next}>
-          Done
-        </Button>
-      )}
-      {row.kept.set_type !== "warmup" && (
-        <fieldset
-          className="guide-rir"
-          aria-label="Reps in reserve"
-          disabled={locked}
-        >
-          <span>RIR</span>
-          {RIR_CHOICES.map((choice) => (
-            <Button
-              key={choice}
-              type="button"
-              variant={row.kept.rir_low === choice ? "default" : "outline"}
-              aria-pressed={row.kept.rir_low === choice}
-              onClick={() => setChosenRir(choice)}
-            >
-              {rirLabel(choice)}
-            </Button>
-          ))}
-        </fieldset>
-      )}
-    </form>
   );
 }

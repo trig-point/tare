@@ -6,6 +6,8 @@ const guideState = z.object({
   // Optional, so state saved before the pager still parses.
   page: z.string().optional(),
   restTotal: z.number().int().nonnegative().optional(),
+  // The row whose save started the rest; its round's gap counts down too.
+  restRow: z.string().optional(),
 });
 export type GuideState = z.infer<typeof guideState>;
 
@@ -15,8 +17,12 @@ export function mergeGuideState(
   change: Partial<GuideState>,
 ): GuideState {
   const next = { rest: null, ...current, ...change };
-  // The length belongs to one end time, so both change together.
-  if (change.rest !== undefined) next.restTotal = change.restTotal;
+  // The length and the row belong to one end time, so all change together.
+  if (change.rest !== undefined) {
+    next.restTotal = change.restTotal;
+    if (change.restRow === undefined) delete next.restRow;
+    else next.restRow = change.restRow;
+  }
   return next;
 }
 

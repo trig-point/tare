@@ -6,7 +6,7 @@
     "build": "vite build",
     "typecheck": "tsc -p tsconfig.json",
     "pretest": "pnpm build",
-    "test": "node --test test/*.test.mts"
+    "test": "node --test --test-force-exit test/*.test.mts"
   },
   "dependencies": {
     "@fontsource/barlow": "5.3.1",
