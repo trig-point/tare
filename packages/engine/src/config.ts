@@ -31,6 +31,12 @@ export interface VisionConfig {
   apiKey: string;
 }
 
+const reasoningEfforts = ["none", "minimal", "low", "medium", "high"] as const;
+
+export type AgentModel = NonNullable<Config["orderModel"]> & {
+  reasoningEffort?: (typeof reasoningEfforts)[number];
+};
+
 export interface Config {
   grocy: GrocyConfig | null;
   orderEmailServices: Record<
@@ -52,7 +58,7 @@ export interface Config {
   backupKeep: number;
   usdaApiKey: string | undefined;
   offUserAgent: string | undefined;
-  agentModel: Config["orderModel"];
+  agentModel: AgentModel | null;
   orderModel: { baseURL: string; model: string; apiKey: string } | null;
   vision: VisionConfig | null;
   oura: { clientId: string; clientSecret: string; redirectUrl: string } | null;
@@ -191,6 +197,40 @@ function parseModel(
     throw new Error(`${settings[0]} must be an HTTP or HTTPS URL`);
   }
   return { baseURL, model, apiKey };
+}
+
+export function parseReasoningEffort(value: string | undefined) {
+  const text = value?.trim();
+  if (!text) return undefined;
+  const effort = reasoningEfforts.find((known) => known === text);
+  if (!effort)
+    throw new Error(
+      "TARE_AGENT_MODEL_REASONING_EFFORT must be none, minimal, low, medium or high",
+    );
+  return effort;
+}
+
+function parseAgentModel(
+  env: Record<string, string | undefined>,
+): Config["agentModel"] {
+  const model = parseModel(
+    env,
+    [
+      "TARE_AGENT_MODEL_BASE_URL",
+      "TARE_AGENT_MODEL",
+      "TARE_AGENT_MODEL_API_KEY",
+    ],
+    "an agent model",
+  );
+  const reasoningEffort = parseReasoningEffort(
+    env.TARE_AGENT_MODEL_REASONING_EFFORT,
+  );
+  if (!reasoningEffort) return model;
+  if (!model)
+    throw new Error(
+      "TARE_AGENT_MODEL_REASONING_EFFORT requires TARE_AGENT_MODEL_BASE_URL, TARE_AGENT_MODEL and TARE_AGENT_MODEL_API_KEY",
+    );
+  return { ...model, reasoningEffort };
 }
 
 function parseVision(
@@ -547,15 +587,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
       ],
       "an order model",
     ),
-    agentModel: parseModel(
-      env,
-      [
-        "TARE_AGENT_MODEL_BASE_URL",
-        "TARE_AGENT_MODEL",
-        "TARE_AGENT_MODEL_API_KEY",
-      ],
-      "an agent model",
-    ),
+    agentModel: parseAgentModel(env),
     vision: parseVision(env),
     oura: parseOura(env),
     ouraTokenKey: parseOuraKey(env.TARE_OURA_TOKEN_KEY),

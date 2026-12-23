@@ -6,6 +6,7 @@ import {
   groceryToolSchemas,
   toolMessage,
 } from "../src/agent/client.ts";
+import { parseReasoningEffort } from "../src/config.ts";
 import { createEgressPredicate } from "../src/pantry/egress.ts";
 
 const env = (name: string) => process.env[name]?.trim() ?? "";
@@ -13,6 +14,9 @@ const settings = {
   baseURL: env("TARE_AGENT_MODEL_BASE_URL"),
   model: env("TARE_AGENT_MODEL"),
   apiKey: env("TARE_AGENT_MODEL_API_KEY"),
+  reasoningEffort: parseReasoningEffort(
+    env("TARE_AGENT_MODEL_REASONING_EFFORT"),
+  ),
 };
 if (!settings.baseURL || !settings.model || !settings.apiKey) {
   console.error(

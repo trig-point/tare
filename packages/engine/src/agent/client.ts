@@ -110,6 +110,8 @@ export async function agentCompletion(
     stream: false,
     messages,
     tools: tools.wire,
+    // JSON.stringify drops it when unset, for providers that reject the field.
+    reasoning_effort: config.reasoningEffort,
   });
   if (unsafeVendorUrl(url, unsafe) || unsafe(body))
     return { status: "agent_failed" };
