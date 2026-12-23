@@ -635,6 +635,10 @@ export async function decideGuide(
 const PROPOSAL_TAGS = { add: "Up", fill: "New", hold: "Same" } as const;
 const PROPOSAL_ORDER = Object.keys(PROPOSAL_TAGS);
 
+// The engine's coach matches movement names this way.
+export const sameMovement = (one: string, other: string) =>
+  one.trim().toLowerCase() === other.trim().toLowerCase();
+
 export function proposalCards(
   lines: CoachProposal["lines"],
   movements: PlannedMovement[] = [],
@@ -648,7 +652,7 @@ export function proposalCards(
     .map(({ movement, action, from, to, reason, rir }) => {
       // A movement listed twice is held with no load, so the schedule's are shown.
       const planned = movements
-        .filter((each) => each.name.trim() === movement)
+        .filter((each) => sameMovement(each.name, movement))
         .flatMap((each) => each.load?.trim() || []);
       const load = to ?? from ?? ([...new Set(planned)].join(" / ") || null);
       return {

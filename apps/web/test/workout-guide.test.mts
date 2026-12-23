@@ -1162,7 +1162,10 @@ test("the proposal lists added, then filled, then held lines with their loads", 
   assert.equal(
     proposalCards(
       [twice],
-      ["20 kg", "15 kg"].map((load) => ({ ...movement, name: "Twice", load })),
+      [
+        { ...movement, name: "Twice", load: "20 kg" },
+        { ...movement, name: "twice ", load: "15 kg" },
+      ],
     )[0]?.load,
     "20 kg / 15 kg",
   );

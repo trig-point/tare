@@ -45,6 +45,7 @@ import {
   readSelectedWorkout,
   type SavedWorkout,
   type ScheduledWorkout,
+  sameMovement,
   saveGuideSet,
   sessionLoadUnit,
   standingFailures,
@@ -834,8 +835,8 @@ export function ProposalView({
       <ul>
         {proposalCards(proposal.lines, movements).map((line) => {
           const picture = firstPicture(
-            movements.filter(
-              (movement) => movement.name.trim() === line.movement,
+            movements.filter((movement) =>
+              sameMovement(movement.name, line.movement),
             ),
           );
           return (
