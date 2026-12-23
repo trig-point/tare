@@ -9,6 +9,8 @@ import {
   type GuideRow,
   guideRounds,
   isBodyweight,
+  MAX_SET_VALUE,
+  openLoad,
   pageTitle,
   prescribedSet,
   RIR_CHOICES,
@@ -367,7 +369,7 @@ function Row({
   const filled = filledSet(row, sets, fallbackUnit);
   const typed = { ...filled, ...input };
   const values = chosenRir === null ? typed : withRir(typed, chosenRir);
-  const bodyweight = isBodyweight(movement.load) && filled.load === "";
+  const load = openLoad(movement.load, filled.load, values);
   const last = movement.last?.sets[row.position];
   const lastText =
     last &&
@@ -385,7 +387,7 @@ function Row({
         data-failed={failed || undefined}
         onSubmit={(event) => {
           event.preventDefault();
-          if (!locked && !failed) done(values);
+          if (!locked && !failed) done(load.saved);
         }}
       >
         <p className="guide-lead">
@@ -394,7 +396,7 @@ function Row({
           {lastText && <span className="guide-last">Last {lastText}</span>}
         </p>
         <div className="guide-steppers">
-          {!bodyweight && (
+          {!load.hidden && (
             <Stepper
               label={values.load_unit}
               name={`load, ${name}`}
@@ -490,9 +492,10 @@ function Stepper({
         <input
           id={id}
           type="number"
+          aria-label={label === "reps" ? name : `${name}, in ${label}`}
           inputMode={inputMode}
           min="0"
-          max="1000"
+          max={MAX_SET_VALUE}
           step={step}
           value={value}
           disabled={disabled}

@@ -29,6 +29,7 @@ import {
   newGuideSet,
   openGuideChoice,
   openingPage,
+  openLoad,
   opensShort,
   pageTitle,
   pendingGuideAction,
@@ -705,6 +706,12 @@ test("only a plain bodyweight load is left out, and steps follow the unit", () =
     ].map(isBodyweight),
     [true, true, false, false, false],
   );
+  // A load typed or cached before the field was hidden is not saved.
+  const cached = { ...prescribedSet(movement), load: "20" };
+  const hidden = openLoad("Bodyweight", "", cached);
+  assert.deepEqual([hidden.hidden, hidden.saved.load], [true, ""]);
+  const shown = openLoad("Bodyweight", "10", cached);
+  assert.deepEqual([shown.hidden, shown.saved.load], [false, "20"]);
   assert.equal(stepped("9", "pin", 1), "10");
   assert.equal(stepped("50", "lb", -1), "45");
   assert.equal(stepped("", "kg", 1), "2.5");
@@ -918,7 +925,7 @@ test("a rest clear is dropped only when another workout owns the rest", async (c
   ]);
 });
 
-test("a start that never arrived takes no ownership of the rest", async (context) => {
+test("a start whose reply fails leaves no owner, so every clear is sent", async (context) => {
   const sent: unknown[] = [];
   context.mock.method(
     globalThis,
@@ -930,8 +937,9 @@ test("a start that never arrived takes no ownership of the rest", async (context
   );
   await publishRest("a", 90_000, () => 0);
   await publishRest("b", 60_000, () => 0);
+  await publishRest("b", null);
   await publishRest("a", null);
-  assert.deepEqual(sent.slice(2), ['{"seconds":null}']);
+  assert.deepEqual(sent.slice(2), ['{"seconds":null}', '{"seconds":null}']);
 });
 
 const repeated = guidePages(
