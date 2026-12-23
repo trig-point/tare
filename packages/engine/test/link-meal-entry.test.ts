@@ -165,16 +165,19 @@ test("every refused link changes no table", async (context) => {
   const entry = await logTyped(admin);
   const meal = addMeal(database, admin, now);
 
-  const soup = database
-    .prepare(
-      "INSERT INTO foods (user_id, name, kcal, provenance) VALUES (?, 'Example soup', 100, 'estimated')",
-    )
-    .run(admin.user.id).lastInsertRowid;
+  const plannedMeal = addMeal(database, admin, now, 2);
+  await answerNutrition(admin);
   const item = database
     .prepare(
-      "INSERT INTO planned_items (user_id, day, template_id, position, food_id, servings, created_at, updated_at) VALUES (?, '2026-01-03', ?, 1, ?, 1, ?, ?)",
+      "INSERT INTO planned_items (user_id, day, template_id, position, order_meal_id, created_at, updated_at) VALUES (?, '2026-01-03', ?, 1, ?, ?, ?)",
     )
-    .run(admin.user.id, prepared.template, soup, now, now).lastInsertRowid;
+    .run(
+      admin.user.id,
+      prepared.template,
+      plannedMeal,
+      now,
+      now,
+    ).lastInsertRowid;
   const planned = await json(admin, "/api/plan/items/action", {
     item_id: Number(item),
     revision: 1,
@@ -222,7 +225,7 @@ test("every refused link changes no table", async (context) => {
       "planned item",
       admin,
       planned.body.entry.id,
-      meal,
+      plannedMeal,
       409,
       "entry_already_linked",
     ],
