@@ -55,7 +55,8 @@ type Sent = { messages: { role: string; content: string }[] };
 
 /** The app with Grocy unset and a loopback provider that plays `script` in order. */
 async function setup(context: TestContext, configured = true) {
-  const script: object[] = [];
+  /** A function is run when its request arrives, after earlier tools have read. */
+  const script: (object | (() => object))[] = [];
   const requests: Sent[] = [];
   const server = createServer((request, response) => {
     let body = "";
@@ -65,7 +66,8 @@ async function setup(context: TestContext, configured = true) {
     request.on("end", () => {
       requests.push(JSON.parse(body));
       response.setHeader("Content-Type", "application/json");
-      response.end(JSON.stringify(script.shift() ?? completion("Done")));
+      const next = script.shift() ?? completion("Done");
+      response.end(JSON.stringify(typeof next === "function" ? next() : next));
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -108,8 +110,8 @@ async function setup(context: TestContext, configured = true) {
     script,
     requests,
     food,
-    turn: (rows: object[] = []) =>
-      json(harness.admin, path, {
+    turn: (rows: object[] = [], person = harness.admin) =>
+      json(person, path, {
         messages: [{ role: "user", content: "I ate example things" }],
         rows,
       }),
@@ -275,6 +277,108 @@ test("meals on hand are marked, and found by name while nutrition is pending", a
   fake.script.push(completion(null, propose(row("stew", pending, "meal"))));
   const again = await fake.turn([row("stew", pending, "meal")]);
   assert.equal(again.body.rows[0].on_hand.meal_id, pending);
+});
+
+test("the planned item comes only from today's selected day type", async (context) => {
+  const fake = await setup(context);
+  const { admin, database } = fake;
+  await planDay(database, admin, "UTC");
+  const meal = await orderMeal(database, admin, "2025-12-28", 2, now);
+  const bowl = database
+    .prepare("SELECT id FROM foods WHERE name = 'Example bowl'")
+    .pluck()
+    .get() as number;
+  const post = async (url: string, sent: object) =>
+    (await json(admin, url, sent)).body;
+  const planMeal = () => post("/api/plan/slot", { position: 0, meal_id: meal });
+  const plannedRow = async () => {
+    fake.script.push(completion(null, propose(row("bowl", bowl))));
+    const { body } = await fake.turn([row("bowl", bowl)]);
+    return body.rows[0].on_hand.planned;
+  };
+  await planMeal();
+  const slots = [
+    { name: "All day", start_minute: 0, end_minute: 1440, share: 100 },
+  ];
+  const { template } = await post("/api/plan/templates", {
+    action: "create",
+    name: "Other day",
+    slots,
+  });
+  const { day_type } = await post("/api/plan/day-types", {
+    action: "create",
+    name: "Other type",
+    template_id: template.id,
+  });
+  await post("/api/plan/day-type", { day_type_id: day_type.id });
+  assert.equal(await plannedRow(), null);
+  const { item } = await planMeal();
+  assert.deepEqual(await plannedRow(), { id: item.id, revision: 1 });
+});
+
+test("a result cut from a search cannot be proposed", async (context) => {
+  const fake = await setup(context);
+  const { member, database } = fake;
+  const numbers = Array.from({ length: 9 }, (_entry, index) => index + 1);
+  const foods = numbers.map((number) =>
+    fake.food(member.user.id, `Example bar ${number}`),
+  );
+  writeTransaction(database, (scope) =>
+    createOrder(
+      scope,
+      member.user,
+      {
+        service: "Example",
+        delivery_date: "2025-12-28",
+        status: "scheduled",
+        meals: numbers.map((number) => ({
+          name: `Example pie ${number}`,
+          chef: null,
+          quantity: 1,
+        })),
+      },
+      mealNutritionKinds,
+      now,
+    ),
+  );
+  const meals = database
+    .prepare("SELECT id FROM order_meals ORDER BY id")
+    .pluck()
+    .all() as number[];
+  fake.script.push(
+    completion(null, search("bar"), search("pie")),
+    completion(
+      null,
+      propose(
+        row("bar", foods[8]),
+        row("pie", meals[8], "meal"),
+        row("shown", meals[7], "meal"),
+      ),
+    ),
+  );
+  const { body } = await fake.turn([], member);
+  assert.deepEqual(
+    fake.results().map(({ cut }) => cut),
+    [true, true],
+  );
+  assert.deepEqual(
+    body.rows.map((entry: { reference: object | null }) => entry.reference),
+    [null, null, { kind: "meal", id: meals[7] }],
+  );
+});
+
+test("a food renamed to a secret after the last request is not answered", async (context) => {
+  const fake = await setup(context);
+  const id = fake.food(fake.admin.user.id, "Example oats");
+  fake.script.push(completion(null, search("oats")), () => {
+    fake.database
+      .prepare("UPDATE foods SET name = ? WHERE id = ?")
+      .run("invented-agent-placeholder", id);
+    return completion(null, propose(row("oats", id)));
+  });
+  const { status, body } = await fake.turn();
+  assert.deepEqual([status, body.status, body.rows], [503, "agent_failed", []]);
+  assert.equal(fake.requests.length, 2);
 });
 
 test("too many rows is corrected, and a text answer proposes nothing", async (context) => {

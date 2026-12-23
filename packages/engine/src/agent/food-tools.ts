@@ -14,7 +14,7 @@ import {
   operationPerson,
 } from "../operations/registry.ts";
 import { isDue } from "../orders/index.ts";
-import { listOpenMealPlans } from "../queries/list-open-meal-plans.ts";
+import { selectedTemplate } from "../plan/reader.ts";
 import { listPlannedItems } from "../queries/list-planned-items.ts";
 import { listMealCandidates } from "../queries/orders/list-meal-candidates.ts";
 import {
@@ -62,32 +62,26 @@ function dueMeals({ database, clock }: OperationDependencies, person: Person) {
 }
 type DueMeal = ReturnType<typeof dueMeals>[number];
 
-/** Today's open planned item for the meal. */
+/** Today's open planned item for the meal, only under the template today shows. */
 function plannedToday(
   { database, clock }: OperationDependencies,
   person: Person,
   mealId: number,
 ) {
-  const today = localDay(
-    clock.now().toISOString(),
+  const now = clock.now();
+  const day = localDay(
+    now.toISOString(),
     person.timezone,
     person.day_start_hour,
   );
-  const plans = listOpenMealPlans(database, {
+  const { template } = selectedTemplate(database, person, day, now);
+  if (!template) return null;
+  const item = listPlannedItems(database, {
     user_id: person.id,
-    order_meal_id: mealId,
-    today,
-  });
-  for (const { day, template_id } of plans) {
-    if (day !== today || template_id === null) continue;
-    const item = listPlannedItems(database, {
-      user_id: person.id,
-      day,
-      template_id,
-    }).find((row) => row.order_meal_id === mealId && row.state === "planned");
-    if (item) return { id: item.id, revision: item.revision };
-  }
-  return null;
+    day,
+    template_id: template.id,
+  }).find((row) => row.order_meal_id === mealId && row.state === "planned");
+  return item ? { id: item.id, revision: item.revision } : null;
 }
 
 const onHand = (
@@ -219,11 +213,12 @@ export function foodTools(
       kcal,
     }));
     const meals = mealMatches(deps, person, foldName(name).split(/\s+/));
-    for (const { reference } of [...shown, ...meals])
+    const shownMeals = meals.slice(0, searchCap);
+    for (const { reference } of [...shown, ...shownMeals])
       returned.add(referenceKey(reference));
     return {
       foods: shown,
-      meals: meals.slice(0, searchCap),
+      meals: shownMeals,
       cut:
         own.length > searchCap ||
         cached.length > searchCap ||
