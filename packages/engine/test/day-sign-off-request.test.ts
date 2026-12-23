@@ -64,6 +64,8 @@ test("an agent asks, asks again, is refused the answer and the owner approves", 
     },
   ]);
   assert.equal((await reply(agent, first.id)).code, "person_only");
+  const unsigned = await call(admin.request, `/api/days/${day}`);
+  assert.equal(unsigned.signed_off_at, null);
   assert.equal((await reply(admin.request, first.id)).status, 200);
   assert.partialDeepStrictEqual(await call(admin.request, `/api/days/${day}`), {
     signed_off_at: "2026-01-01T00:00:00.000Z",
@@ -117,15 +119,37 @@ test("an intake change voids a request and a tag edit does not", async (context)
       const tagged = await call(send, path, { eating_out: true }, "PATCH");
       assert.equal(tagged.entry.eating_out, 1);
     }
-    const voided = change !== "tag";
-    const answered = await reply(send, id);
-    assert.equal(
-      answered.code,
-      voided ? "order_superseded" : undefined,
+    let code = change === "tag" ? undefined : "order_superseded";
+    let left: number[] = [];
+    if (change === "edit") {
+      const again = await ask(send, date);
+      assert.equal(again.status, 201);
+      assert.notEqual(again.id, id);
+      code = "already_answered";
+      left = [again.id];
+    }
+    assert.equal((await reply(send, id)).code, code, change);
+    const read = await call(send, `/api/days/${date}`);
+    assert.equal(read.signed_off_at === null, change !== "tag", change);
+    const waiting: { id: number }[] = await open(send);
+    assert.deepEqual(
+      waiting.map((question) => question.id),
+      left,
       change,
     );
-    const read = await call(send, `/api/days/${date}`);
-    assert.equal(read.signed_off_at === null, voided, change);
-    assert.deepEqual(await open(send), [], change);
+    // Declined so the next case starts with an empty queue.
+    for (const next of left) await reply(send, next, "not_yet");
   }
+});
+
+test("another person cannot see, answer or reuse a request", async (context) => {
+  const { admin, member } = await twoUsers(context, "fallback");
+  await log(admin.request, day);
+  const { id } = await ask(admin.request);
+  assert.deepEqual(await open(member.request), []);
+  assert.equal((await reply(member.request, id)).code, "not_found");
+  assert.equal((await ask(member.request)).code, "day_empty");
+  assert.partialDeepStrictEqual(await open(admin.request), [{ id }]);
+  const read = await call(admin.request, `/api/days/${day}`);
+  assert.equal(read.signed_off_at, null);
 });

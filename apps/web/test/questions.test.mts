@@ -106,11 +106,18 @@ const deck = (questions: ReturnType<typeof question>[], start: number) =>
   );
 
 test("a day sign-off card lists the entries and says when the day changed", () => {
-  const signOff = question(1, "sign_off_day", {
-    details: ["Example soup: 100 kcal"],
-  });
+  const prompt = "Sign off 2026-01-01? 1 entry, 100 kcal.";
+  const signOff = {
+    ...question(1, "sign_off_day", { details: ["Example soup: 100 kcal"] }),
+    prompt,
+  };
   const markup = deck([signOff], 1);
-  for (const text of ["Day sign-off", "Example soup: 100 kcal", "Not yet"])
+  for (const text of [
+    "Day sign-off",
+    prompt,
+    "Example soup: 100 kcal",
+    "Not yet",
+  ])
     assert.ok(markup.includes(`>${text}<`), text);
   assert.match(markup, />Sign off</);
   const superseded = new ApiError(409, "order_superseded");
