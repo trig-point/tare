@@ -5,10 +5,8 @@ import { restLength } from "./movements.ts";
 import { SESSION_KEY_LENGTH } from "./schedule.ts";
 
 // Memory only: a rest is over in minutes, so a restart may forget it.
-const rests = new WeakMap<
-  Database,
-  Map<number, { endsAt: string; workout: string | null }>
->();
+type Rest = { endsAt: string; workout: string | null };
+const rests = new WeakMap<Database, Map<number, Rest>>();
 
 export const currentRest = (database: Database, userId: number) =>
   rests.get(database)?.get(userId) ?? null;
@@ -33,7 +31,7 @@ export const restOperations = [
     handler({ seconds, workout }, context) {
       const { database, clock } = context;
       const userId = operationPerson(context).id;
-      const people = rests.get(database) ?? new Map();
+      const people = rests.get(database) ?? new Map<number, Rest>();
       rests.set(database, people);
       if (seconds === null) people.delete(userId);
       else

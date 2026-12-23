@@ -881,25 +881,32 @@ test("rest ends are sent one at a time and a failed send stays quiet", async (co
         ? first.promise
         : new Response(null, { status: 204 }),
   );
-  const start = publishRest("a", 90_000, () => 500, "2026-01-05:upper_a");
+  const start = publishRest(
+    { person: 7, workout: "a", end: 90_000, searchKey: "2026-01-05:upper_a" },
+    () => 500,
+  );
   let now = 500;
-  const next = publishRest("a", 200_000, () => now);
-  const clear = publishRest("a", null);
+  const next = publishRest(
+    { person: 7, workout: "a", end: 200_000 },
+    () => now,
+  );
+  const clear = publishRest({ person: 7, workout: "a", end: null });
   await setImmediate();
   assert.equal(sent.length, 1);
   now = 100_000;
   first.reject(new TypeError("offline"));
   await Promise.all([start, next, clear]);
   assert.deepEqual(
-    sent.map(({ body, keepalive, signal }) => [
+    sent.map(({ body, headers, keepalive, signal }) => [
       body,
+      new Headers(headers).get("X-Tare-Person"),
       keepalive,
       signal instanceof AbortSignal,
     ]),
     [
-      ['{"seconds":90,"workout":"2026-01-05:upper_a"}', true, true],
-      ['{"seconds":100}', true, true],
-      ['{"seconds":null}', true, true],
+      ['{"seconds":90,"workout":"2026-01-05:upper_a"}', "7", true, true],
+      ['{"seconds":100}', "7", true, true],
+      ['{"seconds":null}', "7", true, true],
     ],
   );
 });
@@ -914,10 +921,10 @@ test("a rest clear is dropped only when another workout owns the rest", async (c
       return new Response(null, { status: 204 });
     },
   );
-  await publishRest("a", null);
-  await publishRest("b", 90_000, () => 0);
-  await publishRest("a", null);
-  await publishRest("b", null);
+  await publishRest({ person: 7, workout: "a", end: null });
+  await publishRest({ person: 7, workout: "b", end: 90_000 }, () => 0);
+  await publishRest({ person: 7, workout: "a", end: null });
+  await publishRest({ person: 7, workout: "b", end: null });
   assert.deepEqual(sent, [
     '{"seconds":null}',
     '{"seconds":90}',
@@ -935,10 +942,10 @@ test("a start whose reply fails leaves no owner, so every clear is sent", async 
       return new Response(null, { status: 204 });
     },
   );
-  await publishRest("a", 90_000, () => 0);
-  await publishRest("b", 60_000, () => 0);
-  await publishRest("b", null);
-  await publishRest("a", null);
+  await publishRest({ person: 7, workout: "a", end: 90_000 }, () => 0);
+  await publishRest({ person: 7, workout: "b", end: 60_000 }, () => 0);
+  await publishRest({ person: 7, workout: "b", end: null });
+  await publishRest({ person: 7, workout: "a", end: null });
   assert.deepEqual(sent.slice(2), ['{"seconds":null}', '{"seconds":null}']);
 });
 

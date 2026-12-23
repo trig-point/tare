@@ -279,7 +279,7 @@ function GuideSession({
   }, [storageKey, guide]);
   const finish = () => {
     writeGuideState(storageKey, null);
-    publishRest(id, null);
+    publishRest({ person, workout: id, end: null });
     close();
   };
   const [confirm, setConfirm] = useState<SavedWorkout | null>(null);
@@ -336,7 +336,12 @@ function GuideSession({
       setGuide((current) => mergeGuideState(current, { rest, ...started }));
       // A save that lands after the guide closed must not restart a cleared rest.
       if (rest === null || mounted.current)
-        publishRest(id, rest, Date.now, guideSearchKey(workout));
+        publishRest({
+          person,
+          workout: id,
+          end: rest,
+          searchKey: guideSearchKey(workout),
+        });
     },
     onError: (error, action) => {
       if (closeStaleGuide(error, settle)) return;
@@ -623,7 +628,7 @@ function GuideSession({
           <Button
             disabled={busy || failed !== null}
             onClick={() => {
-              publishRest(id, null);
+              publishRest({ person, workout: id, end: null });
               if (online && saved?.sets.length) propose.mutate(saved);
               else {
                 finish();

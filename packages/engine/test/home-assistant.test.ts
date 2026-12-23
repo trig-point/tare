@@ -543,10 +543,15 @@ test("the rest sensor follows one person's start, replace and clear", async (con
     await harness.settle((now) => now.get(mine) === JSON.stringify(state));
     assert.equal((await harness.retained()).get(theirs), unset);
   }
-  const config = [...(await harness.retained())].find(([topic]) =>
-    topic.endsWith("workout_rest/config"),
+  const config = [...(await harness.retained())]
+    .filter(([topic]) => topic.endsWith("workout_rest/config"))
+    .map(([, payload]) => JSON.parse(payload))
+    .find((entry) => entry.state_topic === mine);
+  assert.equal(config?.json_attributes_topic, mine);
+  assert.match(
+    config.json_attributes_template,
+    /'workout': value_json\.workout/,
   );
-  assert.match(`${config?.[1]}`, /'workout': value_json\.workout/);
 });
 
 test("a recompute that changes a target fires one event and sets the TDEE sensor, per person", async (context) => {
