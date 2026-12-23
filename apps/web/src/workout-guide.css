@@ -175,7 +175,7 @@
 .guide-bar[data-rest="done"] .guide-lit {
   background: var(--color-ok);
   color: var(--color-on-ok);
-  /* The fill has done its job after ten seconds; the words stay. */
+  /* The fill fades after ten seconds; the words stay. */
   animation: guide-settle 600ms 10s forwards;
 }
 @keyframes guide-settle {
