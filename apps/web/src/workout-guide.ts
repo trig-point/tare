@@ -155,10 +155,33 @@ export async function readSelectedWorkout(
 
 export function guideChoices(workout: ScheduledWorkout) {
   if (!workout.session || !workout.alternates.length) return [];
-  return [
-    { key: workout.session, where: workout.where ?? workout.name },
-    ...workout.alternates.map(({ key, where }) => ({ key, where })),
-  ];
+  const versions = [
+    {
+      key: workout.session,
+      name: workout.name,
+      where: workout.where ?? workout.name,
+    },
+    ...workout.alternates,
+  ].map(({ key, name, where }) => {
+    // The engine's isDeload reads the key the same way.
+    const lighter = key.split("_").includes("deload");
+    return {
+      key,
+      name,
+      label: lighter ? "Lighter week" : where,
+      details: lighter ? [where] : [],
+    };
+  });
+  const text = (version: (typeof versions)[number]) =>
+    JSON.stringify([version.label, ...version.details]);
+  return versions.map((version) => ({
+    key: version.key,
+    label: version.label,
+    details:
+      versions.filter((other) => text(other) === text(version)).length > 1
+        ? [...version.details, version.name]
+        : version.details,
+  }));
 }
 
 export async function openGuideChoice(workout: ScheduledWorkout, key: string) {
@@ -470,10 +493,29 @@ export async function decideGuide(
   ).proposal;
 }
 
-export function proposalChange(line: CoachProposal["lines"][number]) {
-  return line.action === "hold" || !line.to
-    ? "Hold"
-    : `${line.from ?? "No load"} → ${line.to}`;
+const PROPOSAL_TAGS = { add: "Up", fill: "New", hold: "Same" } as const;
+const PROPOSAL_ORDER = Object.keys(PROPOSAL_TAGS);
+
+export function proposalCards(lines: CoachProposal["lines"]) {
+  return lines
+    .toSorted(
+      (one, other) =>
+        PROPOSAL_ORDER.indexOf(one.action) -
+        PROPOSAL_ORDER.indexOf(other.action),
+    )
+    .map(({ movement, action, from, to, reason, rir }) => {
+      const load = to ?? from;
+      return {
+        movement,
+        action,
+        tag: PROPOSAL_TAGS[action],
+        load: load ?? "No load",
+        // A filled line's old text is a placeholder such as a bare pin, not a load.
+        was: from && from !== load && /\d/.test(from) ? from : null,
+        reason,
+        rir,
+      };
+    });
 }
 
 export async function undoGuideSet(

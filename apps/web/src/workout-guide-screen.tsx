@@ -41,7 +41,7 @@ import {
   pageTitle,
   pendingGuideAction,
   prescribedSet,
-  proposalChange,
+  proposalCards,
   proposeGuide,
   RIR_CHOICES,
   readGuideActivity,
@@ -213,13 +213,15 @@ export function GuideTile({
   const workout = scheduled ?? active;
   if (!workout) return null;
   const choices = scheduled ? guideChoices(scheduled) : [];
+  const picture = firstPicture(workout.movements);
   return (
-    <div className="guide-tile">
-      <div>
-        <strong>{workout.name}</strong>
-        {workout.training_week && (
-          <p className="body-note">{workout.training_week}</p>
-        )}
+    <div className="guide-tile guide-scope">
+      <div className="guide-hero guide-poster">
+        {picture && <img src={picture} alt="" referrerPolicy="no-referrer" />}
+        <div className="guide-over">
+          {workout.training_week && <p>{workout.training_week}</p>}
+          <h2>{workout.name}</h2>
+        </div>
       </div>
       {failed && <p role="alert">Couldn’t load workout</p>}
       <Dialog
@@ -228,24 +230,61 @@ export function GuideTile({
           if (isOpen) open(workout);
         }}
       >
-        {choices.length ? (
-          choices.map((choice) => (
-            <Button
-              key={choice.key}
-              disabled={choice.key !== workout.session && (pending || !online)}
-              onClick={() => choose(workout, choice.key)}
-            >
-              {choice.where}
-            </Button>
-          ))
-        ) : (
-          <DialogTrigger asChild>
-            <Button>Start</Button>
-          </DialogTrigger>
-        )}
+        <div className="guide-starts">
+          {choices.length ? (
+            choices.map((choice) => (
+              <Button
+                key={choice.key}
+                className={
+                  choice.key === scheduled?.session
+                    ? "guide-start guide-filled"
+                    : "guide-start guide-outlined"
+                }
+                variant={
+                  choice.key === scheduled?.session ? "default" : "outline"
+                }
+                disabled={
+                  choice.key !== workout.session && (pending || !online)
+                }
+                onClick={() => choose(workout, choice.key)}
+              >
+                <StartRow label={choice.label} details={choice.details} />
+              </Button>
+            ))
+          ) : (
+            <DialogTrigger asChild>
+              <Button className="guide-start guide-filled">
+                <StartRow label={workout.where ?? workout.name} details={[]} />
+              </Button>
+            </DialogTrigger>
+          )}
+        </div>
         {children}
       </Dialog>
     </div>
+  );
+}
+
+const firstPicture = (movements: PlannedMovement[]) =>
+  movements.find((movement) => movement.card?.pictures.length)?.card
+    ?.pictures[0];
+
+function StartRow({ label, details }: { label: string; details: string[] }) {
+  return (
+    <>
+      <span>
+        {label}
+        {details.map((detail) => (
+          <small key={detail}> {detail}</small>
+        ))}
+      </span>{" "}
+      <em>
+        Start{" "}
+        <span className="guide-arrow" aria-hidden="true">
+          ›
+        </span>
+      </em>
+    </>
   );
 }
 
@@ -592,16 +631,18 @@ function GuideSession({
   const proposal = saved?.proposal && (
     <ProposalView
       proposal={saved.proposal}
+      movements={workout.movements}
       busy={busy || !online}
       decide={(approve) => decide.mutate({ current: saved, approve })}
     />
   );
   const ends = (
-    <div className="guide-actions">
+    <div className="guide-actions guide-ending">
       {confirm !== null ? (
         <>
           <p className="body-note">Delete saved workout?</p>
           <Button
+            className="guide-outlined"
             variant="outline"
             disabled={busy}
             onClick={() => {
@@ -623,6 +664,7 @@ function GuideSession({
       ) : (
         <>
           <Button
+            className="guide-outlined"
             variant="outline"
             disabled={blocked}
             onClick={() => {
@@ -747,6 +789,8 @@ function GuideSession({
       {finished ? (
         <footer className="guide-actions guide-close">
           <Button
+            className="guide-outlined"
+            variant="outline"
             disabled={busy}
             onClick={() => {
               finish();
@@ -778,10 +822,12 @@ function GuideSession({
 }
 export function ProposalView({
   proposal,
+  movements = [],
   busy,
   decide,
 }: {
   proposal: CoachProposal;
+  movements?: PlannedMovement[];
   busy: boolean;
   decide: (approve: boolean) => void;
 }) {
@@ -789,35 +835,77 @@ export function ProposalView({
     <section className="guide-proposal" aria-label="Next session">
       <h3>Next session</h3>
       <ul>
-        {proposal.lines.map((line) => (
-          <li key={line.movement}>
-            <strong>{line.movement}</strong> {proposalChange(line)}
-            <span className="body-note">
-              {line.reason}
-              {line.rir !== null && ` · RIR ${line.rir}`}
-            </span>
-          </li>
-        ))}
+        {proposalCards(proposal.lines).map((line) => {
+          const picture = firstPicture(
+            movements.filter(
+              (movement) => movement.name.trim() === line.movement,
+            ),
+          );
+          return (
+            <li key={line.movement} className="guide-hero">
+              {picture && (
+                <img src={picture} alt="" referrerPolicy="no-referrer" />
+              )}
+              <span className="guide-tag" data-action={line.action}>
+                {line.tag}
+              </span>
+              <div className="guide-over">
+                <h4>{line.movement}</h4>
+                <p className="guide-change">
+                  {line.was && (
+                    <>
+                      <span className="guide-was">
+                        <LoadFigure load={line.was} />
+                      </span>{" "}
+                      <span className="guide-to">→</span>{" "}
+                    </>
+                  )}
+                  <LoadFigure load={line.load} />
+                </p>
+                <p>
+                  {line.reason}
+                  {line.rir !== null && ` · RIR ${line.rir}`}
+                </p>
+              </div>
+            </li>
+          );
+        })}
       </ul>
-      {proposal.status === "pending" ? (
-        <div className="guide-actions">
-          <Button
-            variant="outline"
-            disabled={busy}
-            onClick={() => decide(false)}
-          >
-            Dismiss
-          </Button>
-          <Button disabled={busy} onClick={() => decide(true)}>
-            Approve
-          </Button>
-        </div>
-      ) : (
-        <p className="body-note">
-          {proposal.status === "approved" ? "Approved" : "Dismissed"}
-        </p>
-      )}
+      <div className="guide-answer">
+        {proposal.status === "pending" ? (
+          <>
+            <Button
+              className="guide-outlined"
+              variant="outline"
+              disabled={busy}
+              onClick={() => decide(false)}
+            >
+              Dismiss
+            </Button>
+            <Button disabled={busy} onClick={() => decide(true)}>
+              Approve
+            </Button>
+          </>
+        ) : (
+          <p>{proposal.status === "approved" ? "Approved" : "Dismissed"}</p>
+        )}
+      </div>
     </section>
+  );
+}
+
+/** Numbers large and their units small; a load with no number stays in words. */
+function LoadFigure({ load }: { load: string }) {
+  const parts = load.split(/(\d+(?:\.\d+)?)/);
+  if (parts.length === 1) return <span className="guide-word">{load}</span>;
+  return (
+    <span className="guide-figure">
+      {parts.map((part, index) =>
+        // The parts of one load never reorder.
+        // biome-ignore lint/suspicious/noArrayIndexKey: position is identity
+        index % 2 ? <b key={index}>{part}</b> : part,
+      )}
+    </span>
   );
 }
 
