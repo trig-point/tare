@@ -11,7 +11,7 @@ import {
   canLogMeal,
   type FoodChat,
   type FoodChatState,
-  mealSending,
+  mealHeld,
   rowServings,
 } from "./food-chat-api.ts";
 import { Button, Input, Textarea } from "./shared/ui/index.ts";
@@ -46,6 +46,7 @@ export function FoodChatPanel({
   log,
   logged,
   mealLogged,
+  mealUnsure,
   enterManually,
 }: {
   chat: FoodChat;
@@ -56,6 +57,8 @@ export function FoodChatPanel({
   log: Parameters<FoodChat["confirm"]>[0];
   logged: (names: string[]) => void;
   mealLogged: (name: string) => void;
+  /** A row that may have been saved was removed. */
+  mealUnsure: () => void;
   enterManually: (row: CardRow) => void;
 }) {
   const state = useSyncExternalStore(chat.subscribe, chat.state, chat.state);
@@ -71,7 +74,9 @@ export function FoodChatPanel({
       }}
       edit={(id, patch) => chat.edit(id, patch)}
       pick={(id, food) => chat.pick(id, food)}
-      remove={(id) => chat.remove(id)}
+      remove={(id) => {
+        if (chat.remove(id)) mealUnsure();
+      }}
       confirm={async () => {
         const names = await chat.confirm(log);
         if (names) logged(names);
@@ -98,7 +103,7 @@ export function FoodChatView({
   search: SavedSearch;
 } & Actions) {
   const { entries, draft, rows, turn, confirming, failed, since } = state;
-  const busy = !online || turn || confirming || formOpen || mealSending(state);
+  const busy = !online || turn || confirming || formOpen || mealHeld(state);
   return (
     <section aria-label="Food chat" className="grid gap-3 py-0">
       <ul aria-label="Chat" className="m-0 grid list-none gap-2 p-0 text-sm">
@@ -225,7 +230,7 @@ function Row({
               step="any"
               inputMode="decimal"
               className="numeric w-20 text-center"
-              disabled={locked}
+              disabled={locked || row.unsure}
               value={row.servings}
               onChange={(event) =>
                 edit(row.id, { servings: event.target.value })
@@ -243,7 +248,7 @@ function Row({
               eatingOutOverride(food, row.eatingOut) ?? food.eating_out_default
             }
             eligible={food.can_tag_eating_out}
-            disabled={locked}
+            disabled={locked || row.unsure}
             onChange={(eatingOut) => edit(row.id, { eatingOut })}
           />
         </>

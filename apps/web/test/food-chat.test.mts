@@ -407,6 +407,7 @@ test("Send waits for the row's manual form, and a saved row is not sent again", 
         log: async () => {},
         logged: () => {},
         mealLogged: () => {},
+        mealUnsure: () => {},
         enterManually: () => {},
       });
       (panel.props as { send: (text: string) => void }).send("next");
@@ -747,4 +748,40 @@ test("a picked food the server finds on hand is never queued", async (context) =
     [chat.state().rows[0]?.food, chat.state().rows[0]?.refusal],
     [null, "Couldn’t check food"],
   );
+});
+
+test("a lost answer holds Send and the row's id until a retry or Remove", async (context) => {
+  const { chat } = await proposed(context, bowl(1), bowl(2));
+  const [first, second] = chat.state().rows;
+  assert.ok(first && second);
+  const sent = writes(
+    context,
+    new Response("lost"),
+    written(1),
+    Response.json({ error: { code: "meal_not_due" } }, { status: 409 }),
+    answer([], "Sure"),
+    new Response("", { status: 503 }),
+    answer([], "Sure"),
+  );
+  await chat.logMeal(first.id, true);
+  chat.edit(first.id, { servings: "1" });
+  await chat.send("and tea", true);
+  assert.equal(sent.length, 1);
+  const html = await view(chat);
+  assert.match(html, /Not confirmed. Tap Log again/);
+  assert.match(html, /<button[^>]*type="submit"[^>]*disabled=""/);
+  assert.match(html, /<input[^>]*disabled=""[^>]*value="0.5"/);
+  assert.equal(await chat.logMeal(first.id, true), "Example oats");
+  assert.deepEqual(sent[1], sent[0]);
+
+  await chat.logMeal(second.id, true);
+  await chat.send("thanks", true);
+  assert.equal(sent.length, 4, "a refused row does not hold Send");
+  await chat.logMeal(second.id, true);
+  assert.equal(chat.remove(second.id), true);
+  await chat.send("more", true);
+  assert.deepEqual(sent[5]?.[1], {
+    messages: [{ role: "user", content: "more" }],
+    rows: [],
+  });
 });

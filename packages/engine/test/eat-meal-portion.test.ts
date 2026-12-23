@@ -20,6 +20,10 @@ test("a portion is logged once, closes its planned item and is returned by delet
       .prepare("SELECT quantity FROM order_meals WHERE id = ?")
       .pluck()
       .get(meal) as number;
+  const whole = database
+    .prepare("SELECT kcal FROM foods WHERE name = 'Example bowl'")
+    .pluck()
+    .get() as number;
   const eat = { meal_id: meal, revision: 1, action: "ate" };
   for (const portion of [0, 1.5])
     assert.equal(
@@ -50,7 +54,7 @@ test("a portion is logged once, closes its planned item and is returned by delet
     assert.equal(first.status, 200, JSON.stringify(first.body));
     assert.deepEqual(
       [first.body.entry.servings, first.body.entry.kcal, left()],
-      [0.4, first.body.entry.kcal, before - 1],
+      [0.4, whole * 0.4, before - 1],
     );
     assert.equal((await json(admin, path, sent)).status, 200);
     for (const other of [{ ...input, portion: 0.5 }, input])

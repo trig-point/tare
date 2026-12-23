@@ -226,6 +226,7 @@ export function AddFood({ person, replay, online }: Props) {
                 setLogged(`Logged ${name}`);
                 void refreshToday(client, person.id);
               }}
+              mealUnsure={() => void refreshToday(client, person.id)}
               enterManually={(row) => {
                 // The words describe a portion, so they are not a food's name.
                 openManual("");

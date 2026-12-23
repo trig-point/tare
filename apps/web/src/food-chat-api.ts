@@ -76,6 +76,8 @@ export type CardRow = {
   /** This row's meal write is in flight. */
   sending?: boolean | undefined;
   refusal?: string | undefined;
+  /** The write may have been saved, so only the same id may be tried again. */
+  unsure?: boolean | undefined;
 };
 
 export type FoodChatState = {
@@ -110,8 +112,9 @@ export function rowServings(row: CardRow) {
 
 const toLog = (rows: CardRow[]) => rows.filter((row) => !row.onHand);
 
-export const mealSending = ({ rows }: FoodChatState) =>
-  rows.some((row) => row.sending);
+/** A turn replaces the rows and their ids, so an open or unsure write holds it. */
+export const mealHeld = ({ rows }: FoodChatState) =>
+  rows.some((row) => row.sending || row.unsure);
 
 /** Whether the row's Log button can write now. */
 export function canLogMeal(row: CardRow, { rows, turn }: FoodChatState) {
@@ -174,6 +177,7 @@ async function writeMeal(row: CardRow) {
     planned ? "/api/plan/items/action" : "/api/meals/eat",
     {
       method: "POST",
+      signal: AbortSignal.timeout(turnTimeoutMs),
       body: JSON.stringify(
         planned
           ? { ...share, item_id: planned.id, revision: planned.revision }
@@ -255,7 +259,7 @@ export class FoodChat {
   async send(text: string, online: boolean) {
     const message = text.trim();
     const { turn, confirming, rows } = this.#state;
-    if (!message || !online || turn || confirming || mealSending(this.#state))
+    if (!message || !online || turn || confirming || mealHeld(this.#state))
       return;
     this.#add({ role: "user", text: message });
     this.#set({ turn: true, draft: "" });
@@ -279,6 +283,8 @@ export class FoodChat {
   }
 
   edit(id: string, patch: Pick<Partial<CardRow>, "servings" | "eatingOut">) {
+    // Another portion would conflict with an entry that may be saved.
+    if (this.#row(id)?.unsure) return;
     this.#change(id, { ...patch, refusal: undefined });
   }
 
@@ -334,10 +340,15 @@ export class FoodChat {
     try {
       meal = await writeMeal(row);
     } catch (error) {
-      const code = error instanceof ApiError ? (error.code ?? "") : "";
+      // Only a 4xx says nothing was saved.
+      const refused =
+        error instanceof ApiError && error.status >= 400 && error.status < 500;
       this.#patch(id, {
         sending: false,
-        refusal: refusals[code] ?? "Couldn’t log meal",
+        unsure: !refused,
+        refusal: refused
+          ? (refusals[error.code ?? ""] ?? "Couldn’t log meal")
+          : "Not confirmed. Tap Log again",
       });
       return null;
     }
@@ -387,8 +398,16 @@ export class FoodChat {
     return this.#state.turn || this.#state.confirming;
   }
 
+  /** True when the row may have been saved, so Today needs reading again. */
   remove(id: string) {
-    if (!this.#locked() && !this.#row(id)?.sending) this.#drop(id);
+    const row = this.#row(id);
+    if (this.#locked() || row?.sending) return false;
+    if (!row?.unsure) {
+      this.#drop(id);
+      return false;
+    }
+    this.queued(id);
+    return true;
   }
 
   /** Drops a row logged elsewhere and the history that names it, so it is not proposed again. */
