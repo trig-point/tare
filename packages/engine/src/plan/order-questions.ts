@@ -2,6 +2,7 @@ import type { Database } from "better-sqlite3";
 import { z as zod } from "zod";
 import { scopeDatabase } from "../db.ts";
 import { selectCartRestaurant } from "../queries/plan-orders/select-cart-restaurant.ts";
+import { selectEarlierOrderCart } from "../queries/plan-orders/select-earlier-order-cart.ts";
 import { selectLatestClaim } from "../queries/plan-orders/select-latest-claim.ts";
 import { selectOrderIntent } from "../queries/plan-orders/select-order-intent.ts";
 import { setCartAllowance } from "../queries/plan-orders/set-cart-allowance.ts";
@@ -96,6 +97,31 @@ function cartRestaurant(database: Database, userId: number, cartId: number) {
   };
 }
 
+/** The dish of the cart before this one, when this one orders another item or variant. */
+function earlierDish(
+  database: Database,
+  intent: AskedIntent,
+  cart: StoredCart,
+) {
+  const earlier = selectEarlierOrderCart(database, {
+    user_id: intent.user_id,
+    intent_id: intent.id,
+    id: cart.id,
+  });
+  if (
+    !earlier ||
+    (earlier.restaurant_item_id === cart.restaurant_item_id &&
+      earlier.restaurant_variant === cart.restaurant_variant)
+  )
+    return undefined;
+  const meal = cartRestaurant(database, intent.user_id, earlier.id);
+  if (!meal) return undefined;
+  const variant = earlier.restaurant_variant
+    ? ` (${earlier.restaurant_variant})`
+    : "";
+  return `${meal.name} ${meal.item}${variant}`;
+}
+
 /** What the intent's current cart costs the person now, and whether the limits allow it. */
 function currentAmount(
   database: Database,
@@ -159,15 +185,17 @@ export function askAboutOrder(
   const overLimit = ask === "order_over_limit";
   const restaurant = cartRestaurant(database, intent.user_id, cart.id);
   const named = restaurant ? `${restaurant.name} ` : "";
+  const before = earlierDish(database, intent, cart);
+  const prompt = overLimit
+    ? `This ${named}order needs ${dollars(shortfall)} of your own money.`
+    : `Place this ${named}order for ${dollars(cart.total_cents)}?`;
   return createQuestion(
     database,
     {
       userId: intent.user_id,
       kind: ask,
       subjectRef: orderQuestionSubject(intent.id),
-      prompt: overLimit
-        ? `This ${named}order needs ${dollars(shortfall)} of your own money.`
-        : `Place this ${named}order for ${dollars(cart.total_cents)}?`,
+      prompt: before ? `${prompt} Earlier dish: ${before}.` : prompt,
       answerSchema: {
         ...zod.toJSONSchema(answerSchemas[ask], {
           target: "draft-7",

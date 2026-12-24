@@ -8,6 +8,7 @@ import {
 import {
   assertRestaurantReference,
   cartReasons,
+  intentPayer,
   reportCart,
 } from "./order-carts.ts";
 import { claimOrder, requireIntent } from "./order-claims.ts";
@@ -53,7 +54,12 @@ const cartFields = {
 };
 const intentId = zod.number().int().min(1);
 const cartInput = zod
-  .strictObject({ intent_id: intentId, ...cartFields })
+  .strictObject({
+    intent_id: intentId,
+    ...cartFields,
+    payer: zod.string().trim().min(1).max(40).optional(),
+    delivery: zod.enum(deliveryLabels).optional(),
+  })
   .refine(consistentCart);
 const mutationId = zod.uuid().transform((value) => value.toLowerCase());
 
@@ -153,7 +159,7 @@ export const planOrderDriverOperations = [
     admin: false,
     bodyLimit: 65_536,
     description:
-      "Report the cart the driver built for an approved, awaiting_confirm or claimable order intent while its window is open. It stores the exact cart: items (1 to 60, each with name, quantity text and price_cents), subtotal, tip and total in cents, for a lunch the restaurant item (restaurant_item_id and restaurant_variant, the empty variant being the item itself), an over_limit_reason and distance_miles (the delivery distance, 0 to 100; omit it or send null when unknown) and weather_extra_cents (the part of tip_cents added for bad weather, at most tip_cents). For the extra: take the amount from the due order the cart was built from, add it to the tip once before any limit check, and report it; omit it when none applied. It never enters placing. An identical current cart changes nothing and returns reason null (distance_miles, weather_extra_cents and over_limit_reason are not compared); any other cart replaces the current one. The reply gives the intent's state (claimable, or awaiting_confirm when the cart is over the limit, needs confirmation or differs from a cart stored before), the reason for it, and the cart's out-of-pocket amount. For any reason the person is asked, and the intent stays awaiting_confirm until they answer.",
+      "Report the cart the driver built for an approved, awaiting_confirm or claimable order intent while its window is open. It stores the exact cart: items (1 to 60, each with name, quantity text and price_cents), subtotal, tip and total in cents, for a lunch the restaurant item (restaurant_item_id and restaurant_variant, the empty variant being the item itself), an over_limit_reason and distance_miles (the delivery distance, 0 to 100; omit it or send null when unknown) and weather_extra_cents (the part of tip_cents added for bad weather, at most tip_cents). payer and delivery are the labels of the due order the cart was built for; a mismatch is refused (cart_payer_mismatch), and a home delivery order needs both (cart_payer_required). For the extra: take the amount from the due order the cart was built from, add it to the tip once before any limit check, and report it; omit it when none applied. It never enters placing. An identical current cart changes nothing and returns reason null (distance_miles, weather_extra_cents and over_limit_reason are not compared); any other cart replaces the current one. The reply gives the intent's state (claimable, or awaiting_confirm when the cart is over the limit, needs confirmation or differs from a cart stored before), the reason for it, and the cart's out-of-pocket amount. For any reason the person is asked, and the intent stays awaiting_confirm until they answer.",
     input: cartInput,
     output: zod.strictObject({
       intent_id: zod.number().int(),
@@ -182,6 +188,19 @@ export const planOrderDriverOperations = [
           )
         )
           throw new OperationError(409, "order_window_closed");
+        const payer = intentPayer(context.database, person.id, intent.payer_id);
+        // The deployed driver sends neither field, so only a home payer requires them.
+        if (
+          payer.delivery === "home" &&
+          (input.payer === undefined || input.delivery === undefined)
+        )
+          throw new OperationError(409, "cart_payer_required");
+        if (
+          (input.payer !== undefined &&
+            input.payer.toLowerCase() !== payer.name.toLowerCase()) ||
+          (input.delivery !== undefined && input.delivery !== payer.delivery)
+        )
+          throw new OperationError(409, "cart_payer_mismatch");
         const item = input.restaurant_item_id ?? null;
         const variant = input.restaurant_variant ?? null;
         assertRestaurantReference(
