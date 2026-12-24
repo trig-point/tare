@@ -25,6 +25,11 @@ import { askAboutUncertainOrder, askForReason } from "./order-questions.ts";
 import { reportResult, resolveUncertain } from "./order-results.ts";
 import { windowOpenNow } from "./order-window.ts";
 import { deliveryLabels, payerChannels } from "./payers.ts";
+import {
+  paymentCards,
+  paymentCardsBodyLimit,
+  storePaymentCards,
+} from "./payment-cards.ts";
 import { tipRangeSchema } from "./tip-ranges.ts";
 
 const money = zod.number().int().min(0).max(1_000_000);
@@ -165,6 +170,32 @@ const dueOrder = zod.strictObject({
 });
 
 export const planOrderDriverOperations = [
+  defineOperation({
+    name: "report_payment_cards",
+    method: "POST",
+    path: "/api/plan/payment-cards",
+    modes: ["access", "fallback"],
+    callerClass: "browser_and_agent",
+    admin: false,
+    bodyLimit: paymentCardsBodyLimit,
+    description:
+      "Report the whole list of cards on the person's ordering account; it replaces the stored list. cards holds 0 to 30, each with card_id (the vendor's opaque id, unique in the list), brand (up to 20 characters, no digits) and last_four (exactly four digits, as a string). Send an empty list only after a successful read that found none. Never send a card number. The reply gives only when the list was stored.",
+    input: zod.strictObject({ cards: paymentCards }),
+    output: zod.strictObject({ reported_at: zod.iso.datetime() }),
+    handler(input, context) {
+      const person = operationPerson(context);
+      const reported_at = context.clock.now().toISOString();
+      writeTransaction(context.database, () =>
+        storePaymentCards(
+          context.database,
+          person.id,
+          input.cards,
+          reported_at,
+        ),
+      );
+      return { status: 200, body: { reported_at } };
+    },
+  }),
   defineOperation({
     name: "report_order_cart",
     method: "POST",
