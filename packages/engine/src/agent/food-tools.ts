@@ -1,4 +1,4 @@
-import { foldName } from "@tare/nutrition";
+import { foldName, sameName } from "@tare/nutrition";
 import { z } from "zod";
 import type { Person } from "../auth/middleware.ts";
 import { dayReadOperations, servingLabel } from "../days/operations.ts";
@@ -18,6 +18,7 @@ import { selectedTemplate } from "../plan/reader.ts";
 import { listPlannedItems } from "../queries/list-planned-items.ts";
 import { listMealCandidates } from "../queries/orders/list-meal-candidates.ts";
 import {
+  cleanDish,
   type FoodRowReference,
   type FoodTurnRow,
   foodRowCaps,
@@ -47,6 +48,7 @@ const searchBody = z.looseObject({
       brand: z.string().nullable(),
       serving: z.string().nullable(),
       kcal: z.number().nullable(),
+      restaurant: z.string().nullable().optional(),
     }),
   ),
 });
@@ -188,6 +190,46 @@ export function readRow(
   };
 }
 
+/**
+ * The dishes of one proposal, or null when they name two places. The model's calorie
+ * numbers are dropped; a range the person typed stays with its dish.
+ */
+function proposedDishes(
+  rows: readonly unknown[],
+  carried: readonly FoodTurnRow[],
+) {
+  const dishes = rows.map((row) => {
+    const { dish } = Object(row);
+    if (!dish || typeof dish !== "object") return null;
+    return cleanDish({ ...dish, low: null, high: null });
+  });
+  const places = dishes.flatMap((dish) => (dish?.place ? [dish.place] : []));
+  const [only] = places;
+  if (only && places.some((place) => !sameName(place, only))) return null;
+  const earlier = carried.flatMap(({ dish }) => (dish ? [dish] : []));
+  // One card is one place, so a new dish takes the card's.
+  const cardPlace = earlier.find((dish) => dish.place)?.place;
+  return dishes.map((dish): RowDish | null => {
+    if (!dish) return null;
+    const place = dish.place ?? only ?? cardPlace ?? null;
+    const index = earlier.findIndex(
+      (other) =>
+        dish.dish !== null &&
+        other.dish !== null &&
+        sameName(other.dish, dish.dish),
+    );
+    const [kept] = index < 0 ? [] : earlier.splice(index, 1);
+    // A published dish with unknown calories can carry a typed range too.
+    const typed = kept !== undefined && kept.origin !== "saved";
+    return {
+      ...dish,
+      place,
+      low: typed ? kept.low : null,
+      high: typed ? kept.high : null,
+    };
+  });
+}
+
 /** Due meals that have no food yet, matched the way the food search matches: every word. */
 function mealMatches(
   deps: OperationDependencies,
@@ -257,12 +299,13 @@ export function foodTools(
     const shown = [
       ...own.slice(0, searchCap),
       ...cached.slice(0, searchCap),
-    ].map(({ reference, name, brand, serving, kcal }) => ({
+    ].map(({ reference, name, brand, serving, kcal, restaurant }) => ({
       reference,
       name,
       brand,
       serving,
       kcal,
+      ...(restaurant && { restaurant }),
     }));
     const meals = mealMatches(deps, person, foldName(name).split(/\s+/));
     const shownMeals = meals.slice(0, searchCap);
@@ -289,13 +332,21 @@ export function foodTools(
     const read: FoodTurnRow[] = [];
     const claims = noClaims();
     let spare = foodRowCaps.rows - rows.length;
-    for (const row of rows) {
+    const dishes = proposedDishes(rows, carried);
+    if (!dishes) return { error: "one_place_per_card" };
+    for (const [index, row] of rows.entries()) {
       const { words, reference, servings } = Object(row);
       const text =
         typeof words === "string"
           ? words.trim().slice(0, foodRowCaps.words).trim()
           : "";
       if (!text) return { error: "row_words_required" };
+      const dish = dishes[index];
+      if (dish) {
+        const sent = { words: text, reference: null, servings: null, dish };
+        read.push(readRow(deps, person, sent, claims));
+        continue;
+      }
       const parsed = foodRowReference.safeParse(reference);
       const sent = {
         words: text,

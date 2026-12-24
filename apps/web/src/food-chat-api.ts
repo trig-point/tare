@@ -5,6 +5,7 @@ import {
   foodRowsResult,
   foodTurnResult,
 } from "../../../packages/engine/src/agent/food-contract.ts";
+import { foldName } from "../../../packages/nutrition/src/identity.ts";
 import {
   type ChatEntry,
   type ChatLine,
@@ -14,6 +15,15 @@ import {
 } from "./agent-chat-api.ts";
 import { ApiError, api, request } from "./api.ts";
 import type { FoodChoice, FoodToLog } from "./food-api.ts";
+import {
+  type CardDish,
+  cardDish,
+  dishPart,
+  noMatch,
+  postDishes,
+  sentDish,
+  wholeRange,
+} from "./food-chat-dish.ts";
 import { clientId } from "./outbox-store.ts";
 
 const path = "/api/food/agent/turn";
@@ -70,6 +80,8 @@ export type CardRow = {
   servings: string;
   food: FoodTurnRow["food"];
   onHand: FoodTurnRow["on_hand"];
+  /** A shared restaurant dish, logged by its place and share instead of a food. */
+  dish?: CardDish | undefined;
   eatingOut?: boolean | undefined;
   /** A picked food the server has not read yet, so it may be a meal on hand. */
   checking?: boolean | undefined;
@@ -89,6 +101,8 @@ export type FoodChatState = {
   failed: boolean;
   /** The first entry the model still sees. */
   since: number;
+  /** The dish write until it is known; a retry sends these exact bytes. */
+  dishWrite?: { body: string; unsure: boolean; sending: boolean } | undefined;
 };
 
 export function cardRow(row: FoodTurnRow): CardRow {
@@ -99,6 +113,7 @@ export function cardRow(row: FoodTurnRow): CardRow {
     servings: row.servings === null ? "" : String(row.servings),
     food: row.food,
     onHand: row.on_hand,
+    ...(row.dish && { dish: cardDish(row.dish) }),
   };
 }
 
@@ -110,11 +125,13 @@ export function rowServings(row: CardRow) {
     : null;
 }
 
-const toLog = (rows: CardRow[]) => rows.filter((row) => !row.onHand);
+const toLog = (rows: CardRow[]) =>
+  rows.filter((row) => !row.onHand && !row.dish);
+const dishRows = (rows: CardRow[]) => rows.filter((row) => row.dish);
 
 /** A turn replaces the rows and their ids, so an open or unsure write holds it. */
-export const mealHeld = ({ rows }: FoodChatState) =>
-  rows.some((row) => row.sending || row.unsure);
+export const mealHeld = ({ rows, dishWrite }: FoodChatState) =>
+  dishWrite !== undefined || rows.some((row) => row.sending || row.unsure);
 
 /** Whether the row's Log button can write now. */
 export function canLogMeal(row: CardRow, { rows, turn }: FoodChatState) {
@@ -130,12 +147,29 @@ export function canLogMeal(row: CardRow, { rows, turn }: FoodChatState) {
   );
 }
 
-export function canConfirm({ rows, turn, confirming }: FoodChatState) {
+export function sameDishTwice(rows: CardRow[]) {
+  const names = dishRows(rows).flatMap((row) => {
+    const name = foldName(row.dish?.dish ?? "");
+    return name ? [`${foldName(row.dish?.place ?? "")}\n${name}`] : [];
+  });
+  return new Set(names).size < names.length;
+}
+
+/** A card with a dish needs a connection; ordinary rows are queued without one. */
+export function canConfirm(
+  { rows, turn, confirming, dishWrite }: FoodChatState,
+  online: boolean,
+) {
   const waiting = toLog(rows);
+  const dishes = dishRows(rows);
   return (
     !turn &&
     !confirming &&
-    waiting.length > 0 &&
+    !dishWrite &&
+    waiting.length + dishes.length > 0 &&
+    (dishes.length === 0 || online) &&
+    !sameDishTwice(rows) &&
+    dishes.every((row) => row.dish && dishPart(row.dish)) &&
     waiting.every(
       (row) => !row.checking && row.food !== null && rowServings(row) !== null,
     )
@@ -146,16 +180,21 @@ const sentRow = (row: CardRow) => ({
   words: row.words,
   reference: row.reference,
   servings: rowServings(row),
+  ...(row.dish && { dish: sentDish(row.dish) }),
 });
 
-/** The server's reading of the last row, given the rows that claim meals before it. */
-async function readCardRow(rows: CardRow[]) {
+async function readCardRows(rows: CardRow[]) {
   const body = await api("/api/food/agent/rows", {
     method: "POST",
     signal: AbortSignal.timeout(turnTimeoutMs),
     body: JSON.stringify({ rows: rows.map(sentRow) }),
   });
-  const read = foodRowsResult.parse(body).rows.at(-1);
+  return foodRowsResult.parse(body).rows;
+}
+
+/** The server's reading of the last row, given the rows that claim meals before it. */
+async function readCardRow(rows: CardRow[]) {
+  const read = (await readCardRows(rows)).at(-1);
   if (!read) throw new Error("No row");
   return read;
 }
@@ -195,6 +234,7 @@ const refusals: Record<string, string> = {
   meal_nutrition_pending: "Needs label values",
   meal_nutrition_missing: "Needs label values",
   mutation_conflict: "Already logged",
+  meal_part_deleted: "Already logged",
 };
 
 export async function sendFoodTurn(
@@ -216,6 +256,12 @@ export async function sendFoodTurn(
   return parsed.data;
 }
 
+/** Chats with an unconfirmed dish write, by person, so leaving the screen keeps them. */
+const held = new Map<number, FoodChat>();
+
+export const foodChatFor = (person: number) =>
+  held.get(person) ?? new FoodChat(person);
+
 /** The chat and its card, in memory only. Changes apply at once, so a second tap sees the first. */
 export class FoodChat {
   #state: FoodChatState = {
@@ -231,6 +277,11 @@ export class FoodChat {
   #lastId = 0;
   /** Counts cleared cards, so a reply for one of them is dropped. */
   #card = 0;
+  #person: number;
+
+  constructor(person: number) {
+    this.#person = person;
+  }
 
   state = () => this.#state;
 
@@ -243,6 +294,8 @@ export class FoodChat {
 
   #set(patch: Partial<FoodChatState>) {
     this.#state = { ...this.#state, ...patch };
+    if (this.#state.dishWrite) held.set(this.#person, this);
+    else if (held.get(this.#person) === this) held.delete(this.#person);
     for (const listener of this.#listeners) listener();
   }
 
@@ -327,6 +380,124 @@ export class FoodChat {
     }
   }
 
+  /** A new place applies to every dish: one card is one restaurant. */
+  async editDish(
+    id: string,
+    patch: Partial<
+      Pick<CardDish, "place" | "dish" | "low" | "high" | "ate" | "of">
+    >,
+  ) {
+    if (this.#locked() || this.#state.dishWrite) return;
+    const renamed = patch.place !== undefined || patch.dish !== undefined;
+    const ranged = patch.low !== undefined || patch.high !== undefined;
+    const changed: string[] = [];
+    this.#set({
+      failed: false,
+      rows: this.#state.rows.map((row) => {
+        const { dish } = row;
+        if (!dish || (row.id !== id && patch.place === undefined)) return row;
+        // Typing one end keeps the saved other end.
+        const start = ranged && !dish.typed ? wholeRange(dish) : {};
+        const next = {
+          ...dish,
+          ...start,
+          ...patch,
+          typed: dish.typed || ranged,
+          ...(renamed && { read: null }),
+        };
+        // Any edit also retries a lookup that failed.
+        if (next.read === null) changed.push(row.id);
+        return { ...row, dish: next, refusal: undefined };
+      }),
+    });
+    await this.#readDishes(changed);
+  }
+
+  /** Looks dishes up again; a reply for a place or name since edited is ignored. */
+  async #readDishes(ids: string[]) {
+    const asked = ids.flatMap((id) => {
+      const row = this.#row(id);
+      if (!row?.dish) return [];
+      const { place, dish } = sentDish(row.dish);
+      if (place && dish) return [row];
+      this.#patch(id, { dish: { ...row.dish, read: noMatch } });
+      return [];
+    });
+    if (asked.length === 0) return;
+    for (const { id } of asked) this.#patch(id, { refusal: undefined });
+    const same = (id: string, sent: CardDish) => {
+      const dish = this.#row(id)?.dish;
+      return dish?.place === sent.place && dish.dish === sent.dish
+        ? dish
+        : undefined;
+    };
+    let read: FoodTurnRow[] = [];
+    try {
+      read = await readCardRows(asked);
+    } catch {
+      // Every row asked about is marked below.
+    }
+    for (const [index, { id, dish: sent }] of asked.entries()) {
+      const dish = sent && same(id, sent);
+      if (!dish) continue;
+      const found = read[index]?.dish;
+      this.#patch(
+        id,
+        found
+          ? { dish: { ...dish, read: cardDish(found).read } }
+          : { refusal: "Couldn’t check dish" },
+      );
+    }
+  }
+
+  /** Tries the unconfirmed dish write again; returns the logged names, or null. */
+  async retryDishes(refresh: () => void) {
+    const write = this.#state.dishWrite;
+    if (!write || write.sending) return null;
+    this.#set({ dishWrite: { ...write, sending: true } });
+    const names = dishRows(this.#state.rows).map((row) => row.dish?.dish ?? "");
+    const result = await postDishes(write.body, this.#person, turnTimeoutMs);
+    if (
+      result.type === "unknown" ||
+      (result.type === "refused" && write.unsure)
+    ) {
+      this.#set({ dishWrite: { ...write, unsure: true, sending: false } });
+      return null;
+    }
+    if (result.type === "refused") {
+      // Nothing was saved, so the next Confirm builds a new write.
+      this.#set({ dishWrite: undefined, failed: true });
+      return null;
+    }
+    const note =
+      result.type === "settled"
+        ? refusals[result.code]
+        : result.rangeNotUsed
+          ? "Published numbers kept"
+          : undefined;
+    this.#endDishes(note);
+    refresh();
+    return result.type === "saved" ? names : null;
+  }
+
+  discardDishes(refresh: () => void) {
+    if (!this.#state.dishWrite || this.#state.dishWrite.sending) return;
+    this.#endDishes();
+    refresh();
+  }
+
+  #endDishes(note?: string) {
+    const rows = this.#state.rows.filter((row) => !row.dish);
+    if (rows.length === 0) this.#card++;
+    if (note) this.#add({ role: "note", text: note });
+    this.#set({
+      rows,
+      dishWrite: undefined,
+      failed: false,
+      since: this.#state.entries.length,
+    });
+  }
+
   /**
    * Writes one meal on hand. The row stays until the server acknowledges it.
    * Returns the logged name, or null if nothing was.
@@ -402,6 +573,7 @@ export class FoodChat {
   remove(id: string) {
     const row = this.#row(id);
     if (this.#locked() || row?.sending) return false;
+    if (row?.dish && this.#state.dishWrite) return false;
     if (!row?.unsure) {
       this.#drop(id);
       return false;
@@ -422,37 +594,60 @@ export class FoodChat {
     this.#set({ rows, failed: false });
   }
 
-  /** Queues every row that is not on hand; returns the logged names, or null if nothing was. */
-  async confirm(log: (items: FoodToLog[]) => Promise<unknown>) {
-    if (!canConfirm(this.#state)) return null;
+  /**
+   * Queues the ordinary rows, then writes the dishes together.
+   * Returns the logged names, or null if nothing was.
+   */
+  async confirm(
+    log: (items: FoodToLog[]) => Promise<unknown>,
+    online: boolean,
+    refresh: () => void,
+  ) {
+    if (!canConfirm(this.#state, online)) return null;
     const waiting = toLog(this.#state.rows);
+    const dishes = dishRows(this.#state.rows);
     this.#set({ confirming: true, failed: false });
-    try {
-      await log(
-        waiting.map((row) => {
-          if (!row.food || !row.reference || row.reference.kind === "meal")
-            throw new Error("Incomplete row");
-          return {
-            food: {
-              ...row.food,
-              reference: { kind: row.reference.kind, id: row.reference.id },
-            },
-            servings: row.servings,
-            checked: row.eatingOut,
-            key: row.id,
-          };
-        }),
-      );
-    } catch {
-      this.#set({ confirming: false, failed: true });
-      return null;
+    const names: string[] = [];
+    if (waiting.length > 0) {
+      try {
+        await log(
+          waiting.map((row) => {
+            if (!row.food || !row.reference || row.reference.kind === "meal")
+              throw new Error("Incomplete row");
+            return {
+              food: {
+                ...row.food,
+                reference: { kind: row.reference.kind, id: row.reference.id },
+              },
+              servings: row.servings,
+              checked: row.eatingOut,
+              key: row.id,
+            };
+          }),
+        );
+      } catch {
+        this.#set({ confirming: false, failed: true });
+        return null;
+      }
+      names.push(...waiting.map((row) => row.food?.name ?? row.words));
+      // Gone before the dishes are sent, so a dish retry never queues them again.
+      this.#set({
+        since: this.#state.entries.length,
+        rows: this.#state.rows.filter((row) => row.onHand || row.dish),
+      });
     }
     this.#card++;
-    this.#set({
-      since: this.#state.entries.length,
-      confirming: false,
-      rows: this.#state.rows.filter((row) => row.onHand),
-    });
-    return waiting.map((row) => row.food?.name ?? row.words);
+    if (dishes.length > 0) {
+      const body = JSON.stringify({
+        client_id: clientId(crypto),
+        eaten_at: new Date().toISOString(),
+        restaurant: dishes[0]?.dish?.place.trim(),
+        parts: dishes.map((row) => row.dish && dishPart(row.dish)),
+      });
+      this.#set({ dishWrite: { body, unsure: false, sending: false } });
+      names.push(...((await this.retryDishes(refresh)) ?? []));
+    }
+    this.#set({ confirming: false });
+    return names.length > 0 ? names : null;
   }
 }

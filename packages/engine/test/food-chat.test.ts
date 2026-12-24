@@ -484,9 +484,78 @@ test("a meal row above 1 becomes one row per meal, within the row limit", async 
   assert.deepEqual((await proposed(meals(2), ...eleven))[0], 2);
 });
 
-test("the model is not offered dish rows", async (context) => {
+test("a dish keeps only the typed range, one place and no model numbers", async (context) => {
   const fake = await setup(context);
-  fake.script.push(completion("Sure"));
-  await fake.turn();
-  assert.doesNotMatch(JSON.stringify(fake.requests[0]), /\bdish/i);
+  const dish = (name: string, place: string | null, extra: object = {}) => ({
+    ...row(name),
+    dish: { place, dish: name, ate: 1, of: 2, ...extra },
+  });
+  fake.script.push(
+    completion(
+      null,
+      propose(dish("Noodles", "Example Diner"), dish("Rolls", "Example Cafe")),
+    ),
+    completion(
+      null,
+      propose(
+        dish("Noodles", null, { low: 10, high: 20, protein_g: 5 }),
+        dish("Rolls", "example diner"),
+      ),
+    ),
+  );
+  const carried = {
+    ...row("noodles", null, "food", null),
+    dish: {
+      place: "Example Diner",
+      dish: "Noodles",
+      low: 100,
+      high: 200,
+      ate: 1,
+      of: 2,
+    },
+  };
+  const { body } = await fake.turn([carried]);
+  assert.deepEqual(fake.results(), [{ error: "one_place_per_card" }]);
+  assert.deepEqual(
+    body.rows.map((read: { dish: Record<string, unknown> }) => [
+      read.dish.place,
+      read.dish.low,
+      read.dish.high,
+      read.dish.origin,
+    ]),
+    [
+      ["example diner", 100, 200, "typed"],
+      ["example diner", null, null, null],
+    ],
+  );
+  assert.doesNotMatch(JSON.stringify(body), /protein/);
+  // A later turn: the model's numbers never make a range.
+  fake.script.push(
+    completion(null, propose(dish("Stew", null, { low: 10, high: 20 }))),
+  );
+  const [stew] = (await fake.turn()).body.rows;
+  assert.deepEqual([stew.dish.low, stew.dish.origin], [null, null]);
+});
+
+test("the next turn keeps a typed range and gives a new dish the card's place", async (context) => {
+  const fake = await setup(context);
+  fake.database
+    .prepare(
+      "INSERT INTO foods (user_id, name, restaurant, serving_size, serving_unit, provenance) VALUES (?, 'Noodles', 'Example Diner', 1, 'dish', 'label')",
+    )
+    .run(fake.admin.user.id);
+  const dish = (name: string, place: string | null) => ({
+    ...row(name, null, "food", null),
+    dish: { place, dish: name, low: null, high: null, ate: 1, of: 2 },
+  });
+  const noodles = dish("Noodles", "Example Diner");
+  fake.script.push(
+    completion(null, propose(dish("Noodles", null), dish("Rolls", null))),
+  );
+  const { body } = await fake.turn([
+    { ...noodles, dish: { ...noodles.dish, low: 100, high: 200 } },
+  ]);
+  const [kept, added] = body.rows;
+  assert.deepEqual([kept.dish.origin, kept.dish.low], ["published", 100]);
+  assert.equal(added.dish.place, "Example Diner");
 });

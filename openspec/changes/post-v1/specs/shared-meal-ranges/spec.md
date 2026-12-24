@@ -42,6 +42,25 @@ History SHALL be the person's saved foods matched on dish and restaurant, publis
 - **WHEN** a range that differs from the published numbers is sent for a published dish
 - **THEN** the published numbers stay and the part is listed in `range_not_used`
 
+### Requirement: Shared meal in the food chat
+
+The food chat SHALL show a shared restaurant dish as its own row with an editable place, dish, whole-dish calorie range and share, and SHALL block Confirm while any of these is missing. One card SHALL name one place. The model MAY name the place, dish and share and SHALL NOT supply a calorie number. A saved estimate SHALL fill a blank range, a typed range SHALL be kept (except beside a published dish with unknown calories and a saved estimate, where the saved range is used), and a published dish with known calories SHALL show them as fixed. Dish rows SHALL be written together and only while online; when the outcome is unknown the retry SHALL send the identical request.
+
+#### Scenario: No range yet
+
+- **WHEN** a shared dish has no saved or typed range
+- **THEN** Confirm is blocked until the person types one
+
+#### Scenario: Same dish again in chat
+
+- **WHEN** the person names a dish logged before at that place
+- **THEN** its saved range is shown and can be confirmed as it is
+
+#### Scenario: Reply lost
+
+- **WHEN** the reply to a dish write is lost and the person tries again
+- **THEN** the same request is sent and the meal is logged once
+
 ### Requirement: Day range
 
 `today` and `read_day` SHALL return `kcal_range` beside the totals, bounded as the adaptive fit bounds each entry, only when an estimated entry has stored bounds, and null when any entry's kcal is unknown. In a meal with a dish part, the meal's own `kcal_range` SHALL count published parts at their kcal; a meal without one SHALL answer as before. `today` SHALL return `rough_day_kcal`: the larger distance from the day's kcal to either bound, divided by the signed-day count in the window with this day counted, and null while the fit is learning or the day has no range.
