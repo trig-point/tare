@@ -483,3 +483,10 @@ test("a meal row above 1 becomes one row per meal, within the row limit", async 
   assert.deepEqual((await proposed(meals(2), ...eleven.slice(1))).length, 12);
   assert.deepEqual((await proposed(meals(2), ...eleven))[0], 2);
 });
+
+test("the model is not offered dish rows", async (context) => {
+  const fake = await setup(context);
+  fake.script.push(completion("Sure"));
+  await fake.turn();
+  assert.doesNotMatch(JSON.stringify(fake.requests[0]), /\bdish/i);
+});
