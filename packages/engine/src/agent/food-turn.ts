@@ -17,6 +17,7 @@ import {
   foodTools,
   noClaims,
   readRow,
+  type SentRow,
 } from "./food-tools.ts";
 import { runAgentLoop, turnBudget } from "./loop.ts";
 
@@ -56,8 +57,6 @@ export const foodToolSchemas: AgentToolSchemas = {
     }),
   }),
 };
-
-type SentRow = Pick<FoodTurnRow, "words" | "reference" | "servings">;
 
 /** Reads a card's rows in order, so two rows never take the same unit of a meal. */
 export function readRows(

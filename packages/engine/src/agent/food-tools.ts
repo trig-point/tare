@@ -22,7 +22,9 @@ import {
   type FoodTurnRow,
   foodRowCaps,
   foodRowReference,
+  type RowDish,
 } from "./food-contract.ts";
+import { readDish } from "./food-dish.ts";
 
 export interface FoodToolContext {
   deps: OperationDependencies;
@@ -118,13 +120,27 @@ function onHand(
   };
 }
 
+export type SentRow = Pick<FoodTurnRow, "words" | "reference" | "servings"> & {
+  dish?: RowDish | null | undefined;
+};
+
 /** Builds a row from what this person can read now; a reference that no longer resolves is dropped. */
 export function readRow(
   deps: OperationDependencies,
   person: Person,
-  row: Pick<FoodTurnRow, "words" | "reference" | "servings">,
+  { dish, ...row }: SentRow,
   claims: Claims,
 ): FoodTurnRow {
+  // A dish row is logged by its dish, never by a food.
+  if (dish)
+    return {
+      words: row.words,
+      reference: null,
+      servings: null,
+      food: null,
+      on_hand: null,
+      dish: readDish(deps, person.id, dish),
+    };
   const empty = { ...row, reference: null, food: null, on_hand: null };
   let { reference } = row;
   if (!reference) return empty;
