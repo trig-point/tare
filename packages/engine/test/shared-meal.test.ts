@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { loadConfig } from "../src/config.ts";
 import { mcpSession } from "./auth-support.ts";
 import { test } from "./support/hang-ceiling.ts";
-import { json, type Person } from "./support/pantry-fake.ts";
+import { json } from "./support/pantry-fake.ts";
 import { twoUsers } from "./support/two-users.ts";
 
+type Person = Parameters<typeof json>[0];
 const restaurant = "Example Diner";
 const range = {
   kcal_low: 600,
