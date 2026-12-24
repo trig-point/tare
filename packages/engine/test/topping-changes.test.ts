@@ -13,7 +13,7 @@ const topping = (name: string, kcal: number, extra = {}) => ({
   ...extra,
 });
 const oil = topping("oil", 100, { protein_g: 0, carbs_g: 0, fat_g: 11 });
-const mayo = topping("mayo", 200, { protein_g: 2, fat_g: 22 });
+const mayo = topping("mayo", 200, { protein_g: 2, fat_g: 45 });
 const extra = topping("cheese", 80, { on_by_default: false });
 const full = { protein_g: 30, carbs_g: 50, fat_g: 40, fiber_g: 5 };
 const wrap = (toppings: unknown[], info = {}) =>
@@ -75,8 +75,12 @@ const values = (entry: Record<string, unknown>) =>
   ].map((key) => entry[key]);
 
 test("changed toppings lower the published values and survive a servings edit", async (context) => {
-  const { log, call, send, promote, item_id, database } =
+  const { log, call, send, promote, item_id, food_id, database } =
     await fixture(context);
+  // A hand-edited saved food must not be the source of the changed numbers.
+  database
+    .prepare("UPDATE foods SET kcal = 650, protein_g = 99 WHERE id = ?")
+    .run(food_id);
   const changes = {
     portion_note: "desk",
     topping_changes: [change("mayo"), change("oil", "half")],
@@ -84,8 +88,8 @@ test("changed toppings lower the published values and survive a servings edit", 
   const logged = await log("changed", changes);
   assert.equal(logged.status, 201, JSON.stringify(logged.body));
   const { entry } = logged.body;
-  // Carbs stay whole because mayo lists none; the low bound floors at zero.
-  assert.deepEqual(values(entry), [700, 0, 900, 56, 100, 25, 10]);
+  // Carbs stay whole because mayo lists none; the low bound and fat floor at zero.
+  assert.deepEqual(values(entry), [700, 0, 900, 56, 100, 0, 10]);
   assert.deepEqual(
     [entry.portion_note, entry.provenance, entry.source, entry.kcal_basis],
     [
@@ -104,7 +108,16 @@ test("changed toppings lower the published values and survive a servings edit", 
     { servings: 1 },
     { method: "PATCH" },
   );
-  assert.deepEqual(values(edited.body.entry), [350, 0, 450, 28, 50, 12.5, 5]);
+  assert.deepEqual(values(edited.body.entry), [350, 0, 450, 28, 50, 0, 5]);
+
+  // An entry missing a macro would otherwise get a question.
+  await send(wrap([oil], { carbs_g: undefined }));
+  const partial = await log("partial", { topping_changes: [change("oil")] });
+  assert.equal(partial.body.entry.carbs_g, null);
+  const asked = await call("/questions/entry-nutrition", {
+    entry_id: partial.body.entry.id,
+  });
+  assert.equal(asked.body.error.code, "entry_has_topping_changes");
 
   await call("/restaurant-items/measurement", {
     item_id,
@@ -115,13 +128,11 @@ test("changed toppings lower the published values and survive a servings edit", 
   const replay = await log("changed", changes);
   assert.deepEqual([replay.status, replay.body.entry.kcal], [200, 350]);
 
-  const asked = await call("/questions/entry-nutrition", {
-    entry_id: entry.id,
-  });
-  assert.equal(asked.body.error.code, "entry_has_topping_changes");
   await call(`/intake/${entry.id}`, undefined, { method: "DELETE" });
   assert.deepEqual(
-    database.prepare("SELECT * FROM intake_topping_changes").all(),
+    database
+      .prepare("SELECT 1 FROM intake_topping_changes WHERE intake_id = ?")
+      .all(entry.id),
     [],
   );
 });
