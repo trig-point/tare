@@ -162,6 +162,16 @@ With a Sunday prep day, the agent builds and submits next week on Saturday, and 
 
 The check is only as good as the stock. Grocy supplies the barcode scanner and product lookup (see [deploy.md](deploy.md)). Scanning items in and out keeps Grocy's stock right, and while the pantry is connected Tare reads that stock into its snapshot every 5 minutes. A wrong count in Grocy shows up as a wrong "low" or "not low" here. Tare runs no Saturday job for this; it is part of step 5 of the build loop.
 
+## A day at home
+
+In an approved week, the person can move one day's orders to home delivery, and back, from their browser session (`POST /api/plan/orders/day-delivery`). An agent token cannot.
+
+- Lunch and grocery orders keep their ids, lines and windows and take a payer with the target delivery, such as "Home card". Their carts are cleared and each new cart needs confirmation, so nothing is ordered until the person confirms.
+- One payer that fits is used. With several, the person names one. With none, ask the agent to add the payer.
+- A placed order stays, and the reply says so. The day is refused while an order is `placing` or `uncertain`. If any order cannot move, for example over a daily amount, none moves.
+- With no live order on a lunch or toss-up day, only the day's lunch payer changes, and nothing is ordered.
+- For now, a home cart needs the home address selected in DoorDash. Grocery orders are not placed automatically yet (MHA-497).
+
 ## The ordering driver
 
 An order intent is a planned order (lunch or groceries) with a payer, a day and a window. A driver is a program with an agent token that does the checkout. Tare decides what is allowed; the driver builds the cart, checks out, and reports what happened. Tare never sends the driver an instruction to buy: it only answers the four operations below.
@@ -173,7 +183,7 @@ Every call is scoped to the token's owner. Another person's intent reads as `not
 | Operation | Use |
 | --- | --- |
 | `list_due_orders` | Today's intents the driver can act on: approved or claimable, window open now, and the payer still allowing that channel, weekday and window. Each is `needs_cart` or `claimable`, with its lines or lunch estimate, payer and delivery labels, the window and its end as an ISO instant (`window_end`), remaining budget, allowance, tip ranges, `weather_extra_cents` (0 when off), the current cart and the reason the last attempt failed. |
-| `report_order_cart` | The cart the driver built, with `distance_miles` (0 to 100) when known and `weather_extra_cents` when an extra applied, while the window is open. It never starts checkout. The reply gives the next state and the reason for it. |
+| `report_order_cart` | The cart the driver built, with `distance_miles` (0 to 100) when known and `weather_extra_cents` when an extra applied, while the window is open. It also takes the due order's `payer` and `delivery`: a mismatch is refused (`cart_payer_mismatch`), and a home delivery order needs both (`cart_payer_required`). It never starts checkout. The reply gives the next state and the reason for it. |
 | `claim_order` | Starts checkout on a `claimable` intent, with the `intent_id` and a UUID `mutation_id`. The reply's `claim` holds the cart, labels, `window_end` and `expired`. |
 | `report_order_result` | How a claimed checkout ended: `placed`, `failed` or `cart_changed`, keyed by the claim's `mutation_id` and the intent id. |
 

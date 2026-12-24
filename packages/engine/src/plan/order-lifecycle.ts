@@ -45,6 +45,11 @@ const lifecycle: Record<string, Partial<Record<StateOrNone, StateOrNone[]>>> = {
     approved: ["approved"],
     awaiting_confirm: ["approved"],
   },
+  move_delivery: {
+    approved: ["approved"],
+    awaiting_confirm: ["approved"],
+    claimable: ["approved"],
+  },
   cancel: Object.fromEntries(beforeCart.map((state) => [state, ["cancelled"]])),
   report_cart: Object.fromEntries(
     (["approved", "awaiting_confirm", "claimable"] as const).map((state) => [
@@ -147,7 +152,9 @@ export function moveIntent(
   assertTransition(intent.state, move.event, move.to);
   const marked =
     move.to === "approved" &&
-    (move.event === "change_intent" || move.event === "day_change");
+    (move.event === "change_intent" ||
+      move.event === "day_change" ||
+      move.event === "move_delivery");
   setOrderIntentState(
     database,
     {

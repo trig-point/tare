@@ -12,6 +12,7 @@ import { selectOrderIntent } from "../queries/plan-orders/select-order-intent.ts
 import { updateOrderIntent } from "../queries/plan-orders/update-order-intent.ts";
 import { listPlanWeekDays } from "../queries/plan-weeks/list-plan-week-days.ts";
 import { parseWindow } from "./clock.ts";
+import { moveDayDelivery } from "./day-delivery.ts";
 import {
   assertTransition,
   cancelIntent,
@@ -28,7 +29,7 @@ import {
   weekIntentViews,
   writableWeek,
 } from "./orders.ts";
-import { readPayers } from "./payers.ts";
+import { deliveryLabels, readPayers } from "./payers.ts";
 import {
   advanceWeekRevision,
   defaultWeekStart,
@@ -319,6 +320,66 @@ export const planOrderOperations = [
           found.id,
           nextRevision(context.database, person.id, found.day, now),
         );
+      });
+      return { status: 200, body };
+    },
+  }),
+  defineOperation({
+    ...write,
+    callerClass: "browser",
+    bodyLimit: 4096,
+    name: "move_day_delivery",
+    path: "/api/plan/orders/day-delivery",
+    description:
+      "Move a day of an approved week to home or work delivery at the week's current revision. Only the person's browser session can call it.",
+    input: zod.strictObject({
+      day: date,
+      revision,
+      delivery: zod.enum(deliveryLabels),
+      payer: zod.string().optional(),
+    }),
+    output: zod.strictObject({
+      moved: zod.array(intentSchema),
+      stayed: zod.array(intentSchema),
+      // Set when the day's stored lunch payer changed.
+      lunch_payer: zod.string().nullable(),
+      nothing_ordered: zod.boolean(),
+      revision: zod.number().int(),
+    }),
+    handler(input, context) {
+      const person = operationPerson(context);
+      const now = context.clock.now();
+      const body = writeTransaction(context.database, () => {
+        const week = writableWeek(
+          context.database,
+          person.id,
+          input.day,
+          personToday(person, now),
+          input.revision,
+        );
+        if (week.state !== "approved")
+          throw new OperationError(409, "week_not_approved");
+        const result = moveDayDelivery(
+          context.database,
+          person,
+          now,
+          week.id,
+          input,
+        );
+        const advanced = nextRevision(
+          context.database,
+          person.id,
+          input.day,
+          now,
+        );
+        const views = weekIntentViews(context.database, person.id, week.id);
+        return {
+          moved: views.filter((view) => result.moved.has(view.id)),
+          stayed: views.filter((view) => result.stayed.has(view.id)),
+          lunch_payer: result.lunchPayer,
+          nothing_ordered: result.moved.size === 0,
+          revision: advanced,
+        };
       });
       return { status: 200, body };
     },
