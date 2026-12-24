@@ -70,6 +70,7 @@ const { GuideTile, ProposalView, WorkoutGuideEntry } = await import(
   "../src/workout-guide-screen.tsx"
 );
 const { GuidePicture } = await import("../src/workout-guide-card.tsx");
+const { GuideSets } = await import("../src/workout-guide-sets.tsx");
 const { GuideFailures, GuideHeader, GuideListRows } = await import(
   "../src/workout-guide-pages.tsx"
 );
@@ -1132,4 +1133,26 @@ test("a change keeps the rest, its own set and a stored range, and reads back by
   assert.equal(read(first, second), action);
   assert.equal(read(first, { ...second, reps: 9 }), null);
   assert.equal(read(first), null);
+});
+
+test("a saved row with a failed Undo cannot be opened to change it", () => {
+  const page = supersetPage(2, 2, true);
+  const sets = new Map([["A", [savedSet("first", 1)]]]);
+  const nothing = () => {};
+  const html = renderToStaticMarkup(
+    createElement(GuideSets, {
+      ...{ page, sets, rounds: guideRounds(page, sets), next: undefined },
+      ...{ pick: nothing, done: nothing, undo: nothing, retry: nothing },
+      ...{ forward: nothing, save: nothing, cancel: nothing, rest: null },
+      ...{ fallbackUnit: "kg", saving: false },
+      failed: { kind: "undo", row: '["A",0]', id: "first" },
+      ...{ locked: true, retryLocked: false },
+      changes: {
+        ...{ open: null, drafts: {}, closed: null },
+        ...{ start: nothing, type: nothing, leave: nothing },
+      },
+    }),
+  );
+  const values = /<button[^>]*class="guide-cells"[^>]*>/.exec(html)?.[0];
+  assert.match(values ?? "", /disabled=""/);
 });

@@ -358,13 +358,14 @@ function Row({
           <button
             type="button"
             className="guide-cells"
-            aria-label={`Change ${name}`}
-            disabled={locked}
+            // A failed Undo's retry must not be reachable through this row.
+            disabled={locked || failed}
             onClick={() => {
               element.current?.focus({ preventScroll: true });
               changes.start(id);
             }}
           >
+            <span className="sr-only">Change {name}</span>
             {cells}
           </button>
         ) : (
