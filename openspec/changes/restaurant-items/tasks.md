@@ -26,7 +26,7 @@
     { "task": "2.2", "ticket": "MHA-443", "noPr": null, "dependsOn": ["1.1", "2.1"], "complexity": "standard", "gate": "none" },
     { "task": "2.3", "ticket": "MHA-445", "noPr": null, "dependsOn": ["1.1"], "complexity": "judgment", "gate": "none" },
     { "task": "2.4", "ticket": "MHA-507", "noPr": null, "dependsOn": ["2.2"], "complexity": "standard", "gate": "none" },
-    { "task": "2.5", "ticket": "MHA-511", "noPr": "SPIKE", "dependsOn": ["2.1", "2.3"], "complexity": "judgment", "gate": "none" },
+    { "task": "2.5", "ticket": "MHA-511", "noPr": "SPIKE", "dependsOn": ["2.1", "2.3"], "complexity": "judgment", "gate": "none", "waitsFor": "the owner's answers on the saving threshold and topping values" },
     { "task": "3.1", "ticket": "MHA-446", "noPr": null, "dependsOn": ["1.1"], "complexity": "mechanical", "gate": "none" },
     { "task": "3.2", "ticket": "MHA-447", "noPr": null, "dependsOn": ["1.1"], "complexity": "standard", "gate": "none" }
   ]
