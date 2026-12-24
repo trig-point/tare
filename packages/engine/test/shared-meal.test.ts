@@ -257,6 +257,25 @@ test("a saved estimate without bounds is not a range", async (context) => {
   ]);
 });
 
+test("a saved food that cannot give a range neither logs nor hides an older one", async (context) => {
+  const { admin, database } = await twoUsers(context, "fallback");
+  const insert = database
+    .prepare(
+      "INSERT INTO foods (user_id, name, serving_size, serving_unit, kcal, kcal_low, kcal_high, provenance, restaurant) VALUES (?, ?, 1, 'dish', ?, ?, ?, ?, ?) RETURNING id",
+    )
+    .pluck();
+  const save = (...numbers: (number | string | null)[]) =>
+    insert.get(admin.user.id, half.dish, ...numbers, restaurant);
+  save(null, null, null, "label");
+  save(700, null, null, "estimated");
+  const none = await log(admin, meal("none", half));
+  assert.equal(none.body.error?.code, "dish_range_needed");
+  const usable = save(800, 600, 1000, "estimated");
+  save(700, null, null, "estimated");
+  const found = await log(admin, meal("found", half));
+  assert.deepEqual(numbersOf(found.body.entries[0]), [usable, 400, 300, 500]);
+});
+
 test("a one-off saved as 1 serving is not reused as a whole dish", async (context) => {
   const { admin } = await twoUsers(context, "fallback");
   const oneOff = await json(admin, "/api/intake", {

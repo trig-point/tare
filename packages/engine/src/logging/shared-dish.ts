@@ -69,6 +69,7 @@ function savedDish(
   userId: number,
   name: string,
   restaurant: string,
+  rangeSent: boolean,
 ) {
   const database = scopeDatabase(scope);
   const matches = selectOwnFoodCandidates(database, { user_id: userId })
@@ -80,6 +81,11 @@ function savedDish(
         (food.serving_unit === "dish" ||
           (food.provenance !== "estimated" && food.serving_unit === "order")) &&
         food.source_food_id === null &&
+        // With no range sent, the saved food has to give one.
+        (rangeSent ||
+          (food.provenance === "estimated"
+            ? food.kcal_low !== null && food.kcal_high !== null
+            : food.kcal !== null)) &&
         !selectRegularMealFood(database, { user_id: userId, id: food.id }),
     )
     .reverse();
@@ -96,12 +102,11 @@ export function dishFood(
   part: DishPart,
   partNumber: number,
 ) {
-  const saved = savedDish(scope, person.id, part.dish, restaurant);
   const { kcal_low, kcal_high, source } = part;
+  const rangeSent = kcal_low !== undefined && kcal_high !== undefined;
+  const saved = savedDish(scope, person.id, part.dish, restaurant, rangeSent);
   if (kcal_low === undefined || kcal_high === undefined) {
-    // An estimate without bounds holds no range to reuse.
-    if (saved && (saved.provenance !== "estimated" || saved.kcal_low !== null))
-      return saved.id;
+    if (saved) return saved.id;
     throw new OperationError(
       400,
       "dish_range_needed",
