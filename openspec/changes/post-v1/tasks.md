@@ -9,7 +9,7 @@
 - [x] 2.2 Shared restaurant meal in the food chat: an editable dish row that cannot be confirmed without a range. Split from 2.1 by its approach gate. Builds on 2.1's dish parts and ranges and the food chat card; no package. (depends on: 2.1, 2.4) (complexity: judgment) (gate: none) Done: #428, merge 8ece608 (MHA-544). The dish card with a typed range, an empty range refused. Open: the chat's own guess is 2.5.
 - [x] 2.3 The day's calorie range on Today, the sign-off and the food log, with one line on how much a rough day moves the average. Web only. Builds on 2.1's `kcal_range` and `rough_day_kcal` and the existing screens; no package. (depends on: 2.1) (complexity: standard) (gate: none) Done: #425, merge 413c4f2 (MHA-546). Open: nothing for this row.
 - [x] 2.4 The food chat server accepts a shared dish row and looks up its saved range. Split from 2.2 to keep each PR a normal size. Builds on 2.1's dish parts and ranges; no package. (depends on: 2.1) (complexity: judgment) (gate: none) Done: #427, merge 9f53b59 (MHA-552). Open: nothing for this row.
-- [ ] 2.5 The food chat may suggest a calorie range for a shared dish, shown as a guess that the person confirms. The owner allowed this on Dec 24. Builds on 2.2's dish card; no package. (depends on: 2.2) (complexity: judgment) (gate: none)
+- [x] 2.5 The food chat may suggest a calorie range for a shared dish, shown as a guess that the person confirms. The owner allowed this on Dec 24. Builds on 2.2's dish card; no package. (depends on: 2.2) (complexity: judgment) (gate: none) Done: #433, merge e94219f (MHA-551). Open: a guess stays, still marked, when the place is corrected.
 
 ## 3. Groceries
 

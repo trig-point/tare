@@ -72,7 +72,7 @@
 - [x] 7.4 The Week page offers "I'm home today", and the order question links to the day. Builds on 7.3 and the Week page's day controls; no package. (depends on: 7.3) (complexity: standard) (gate: none) Done: #432, merged a1d0834. Open: an order question of an ended week shows no payer.
 - [x] 7.5 A week away from the office plans one grocery order for the next prep on the person's own card; a PR in the owner's separate private tooling repository, not this one. Builds on the 7.1 skill. (depends on: 7.1) (complexity: standard) (gate: none) Done: a private pull request, merged Dec 24 (MHA-554).
 - [ ] 7.6 Settings lists the ways to pay, and the person can add, change or remove one. Web only. Asked for by the owner on Dec 24. Builds on the plan settings operations and the lunch order form; no package. (depends on: 7.4) (complexity: standard) (gate: none)
-- [ ] 7.7 Settings picks which card a payer uses, from the cards the driver reports; browser only, and a card that is gone stops the order. Asked for by the owner on Dec 24. Builds on 7.6 and the driver contract; no package. (depends on: 7.6) (complexity: judgment) (gate: none)
+- [ ] 7.7 Settings picks which card a payer uses, from the cards the driver reports; browser only, and a card that is gone stops the order. It adds the operation the driver reports cards through and the card on the due order; until 7.2m reports any, Settings offers only the default card. Asked for by the owner on Dec 24. Builds on 7.6 and the driver contract; no package. (depends on: 7.6) (complexity: judgment) (gate: none)
 
 ## 8. Follow-ups from review
 
