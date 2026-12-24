@@ -7,9 +7,11 @@ import {
 } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { ApiError, type Session } from "./api.ts";
+import { payersQuery } from "./day-delivery-api.ts";
 import { refreshDays } from "./days-api.ts";
 import { ConnectedSources } from "./health.tsx";
 import { ouraKey, readOura } from "./health-api.ts";
+import { PayerList } from "./payers.tsx";
 import {
   type LunchOrderSettings,
   planSettingsKey,
@@ -31,6 +33,14 @@ import {
   saveDaySettings,
   timezones,
 } from "./settings-api.ts";
+import {
+  failure,
+  heading,
+  hint,
+  press,
+  quietDanger,
+  row,
+} from "./settings-shared.ts";
 import { Button, cn } from "./shared/ui/index.ts";
 import { refreshToday } from "./today-api.ts";
 import "./settings.css";
@@ -38,24 +48,6 @@ import "./settings.css";
 const hours = Array.from({ length: 24 }, (_unused, hour) => hour);
 const hourLabel = (hour: number) =>
   `${hour % 12 === 0 ? 12 : hour % 12}:00 ${hour < 12 ? "AM" : "PM"}`;
-const failure = (error: unknown) =>
-  error instanceof ApiError && error.status === 409
-    ? "Already in use"
-    : error instanceof ApiError && error.status === 400
-      ? "Check the details"
-      : "Couldn’t save. Try again.";
-
-const press =
-  "transition-transform duration-(--motion-press) ease-move active:scale-[0.97]";
-const hint = "m-0 text-sm text-ink-2";
-const heading = "m-0 text-(length:--step-2) font-semibold tracking-tight";
-const row =
-  "flex min-h-16 items-center gap-3 border-b border-border py-3 [overflow-wrap:anywhere]";
-const quietDanger = cn(
-  press,
-  "min-h-11 px-3 text-needs-human hover:bg-bg-sunk hover:text-needs-human",
-);
-
 export function AccountSettings({
   session,
   online,
@@ -95,6 +87,9 @@ export function AccountSettings({
           )}
           {account.data && (
             <LunchOrders person={account.data.id} online={online} />
+          )}
+          {account.data && (
+            <WaysToPay person={account.data.id} online={online} />
           )}
           {signOut}
         </div>
@@ -259,6 +254,17 @@ function LunchOrders({ person, online }: { person: number; online: boolean }) {
   return (
     <LunchOrderForm person={person} settings={settings.data} online={online} />
   );
+}
+
+function WaysToPay({ person, online }: { person: number; online: boolean }) {
+  const payers = useQuery({ ...payersQuery(person), enabled: online });
+  if (payers.isError && !payers.data)
+    return <p role="alert">Couldn’t load ways to pay</p>;
+  if (!payers.data)
+    return online ? (
+      <Skeleton label="Loading ways to pay" className="h-32" />
+    ) : null;
+  return <PayerList person={person} payers={payers.data} online={online} />;
 }
 
 type TipRow = { miles: string; tip: string };

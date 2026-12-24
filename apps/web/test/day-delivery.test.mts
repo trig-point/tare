@@ -258,7 +258,7 @@ test("a refused move shows its sentence and rereads the week", async (context) =
   client.setQueryData(payersKey(person), []);
   await assert.rejects(
     move("home"),
-    (error) => moveFailureText(error) === "Ask your agent to add a payer",
+    (error) => moveFailureText(error) === "Add a way to pay in Settings",
   );
   assert.equal(
     client.getQueryState(weekViewKey(person, undefined))?.isInvalidated,
