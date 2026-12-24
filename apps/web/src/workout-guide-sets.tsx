@@ -8,6 +8,7 @@ import {
   type GuidePage,
   type GuideRow,
   isBodyweight,
+  isLoadRange,
   MAX_SET_VALUE,
   openLoad,
   pageTitle,
@@ -330,7 +331,8 @@ function Row({
           first={first}
           load={
             <LoadCell
-              load={planned.load}
+              // A later row shows the plan, so a range stays a range.
+              load={isLoadRange(movement.load) ? "" : planned.load}
               unit={planned.load_unit}
               none={movement.load ?? ""}
             />

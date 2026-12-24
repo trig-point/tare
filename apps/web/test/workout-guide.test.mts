@@ -71,6 +71,8 @@ const { GuideFailures, GuideHeader, GuideListRows } = await import(
   "../src/workout-guide-pages.tsx"
 );
 
+const { GuideSets } = await import("../src/workout-guide-sets.tsx");
+
 const card = {
   equipment: null,
   rest_seconds: 45,
@@ -101,7 +103,7 @@ test("the planned load opens as a pin, pound or kilogram set", () => {
   for (const [load, expected] of [
     ["pin 10", ["10", "pin"]],
     ["pin10", ["10", "pin"]],
-    ["pin 10-12", ["", "pin"]],
+    ["pin 10-12", ["10", "pin"]],
     ["pin, find in-session", ["", "pin"]],
     ["Pin", ["", "pin"]],
     ["pin", ["", "pin"]],
@@ -225,6 +227,34 @@ test("a unit the schedule names stays, and history in another unit does not pref
     "kg",
   );
   assert.deepEqual([row.load, row.load_unit], ["", "pin"]);
+});
+
+test("a planned range opens at the last load in its unit, else at its low end", () => {
+  const pins = { ...movement, last };
+  for (const [planned, expected] of [
+    [{ ...pins, load: "pin 10-12" }, ["5", "pin"]],
+    [{ ...pins, load: "10-12" }, ["5", "pin"]],
+    [{ ...movement, load: "20–25 lb per hand" }, ["20", "lb"]],
+    [{ ...pins, load: "20-25 kg" }, ["20", "kg"]],
+    [{ ...pins, load: "20 kg or 45 lb" }, ["", "lb"]],
+  ] as const) {
+    const row = prescribedSet(planned, "lb");
+    assert.deepEqual([row.load, row.load_unit], expected, planned.load);
+  }
+});
+
+test("a later row keeps the planned range", () => {
+  const [page] = guidePages([{ ...movement, load: "20-25 kg" }], []);
+  assert.ok(page);
+  const html = renderToStaticMarkup(
+    createElement(GuideSets, {
+      ...{ page, next: undefined, sets: new Map(), fallbackUnit: "kg" },
+      ...{ rounds: guideRounds(page, new Map()), failed: null, rest: null },
+      ...{ locked: false, retryLocked: false, pick() {}, done() {} },
+      ...{ undo() {}, retry() {}, forward() {} },
+    }),
+  );
+  assert.match(html, /guide-words">20-25 kg</);
 });
 
 test("a load with a number is not a placeholder, whatever else it says", () => {

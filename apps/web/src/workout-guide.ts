@@ -284,9 +284,11 @@ export async function openGuideChoice(workout: ScheduledWorkout, key: string) {
 }
 
 const amount = String.raw`\d+(?:\.\d+)?`;
+// Captured, so a range is told apart from a single amount.
+const rangeEnd = String.raw`(\s*[-–]\s*${amount})?`;
 const perPerson = String.raw`(?:per\s+(?:hand|side)|each(?:\s+hand)?|\/\s*hand)`;
 const plannedLoad = new RegExp(
-  `^(?:(pin(?:ned)?)\\s*(${amount})(?:\\s*each)?|(${amount})\\s*(?:(kgs?|lbs?)(?:\\s*${perPerson})?|(pin))?)$`,
+  `^(?:(pin(?:ned)?)\\s*(${amount})${rangeEnd}(?:\\s*each)?|(${amount})${rangeEnd}\\s*(?:(kgs?|lbs?)(?:\\s*${perPerson})?|(pin))?)$`,
   "i",
 );
 const namedUnit = /(?<!\p{L})(?:kgs?|lbs?|pin(?:ned)?)(?!\p{L})/giu;
@@ -300,16 +302,23 @@ const singularUnit = (unit: string) =>
 function readLoad(text: string | undefined) {
   const trimmed = text?.trim() ?? "";
   const match = plannedLoad.exec(trimmed);
-  const load = match?.[2] ?? match?.[3];
-  const unit = match?.[1] ?? match?.[4] ?? match?.[5];
-  if (load) return { load, unit: unit ? singularUnit(unit) : undefined };
+  const load = match?.[2] ?? match?.[4];
+  const unit = match?.[1] ?? match?.[6] ?? match?.[7];
+  const isRange = Boolean(match?.[3] ?? match?.[5]);
+  if (load)
+    return { load, unit: unit ? singularUnit(unit) : undefined, isRange };
   // An unreadable load still keeps the one unit it names.
   const named = new Set((trimmed.match(namedUnit) ?? []).map(singularUnit));
   // A weight unit outranks "pin" in the same text.
   const weights = [...named].filter((unit) => unit !== "pin");
   const units = weights.length ? weights : [...named];
-  return units.length === 1 ? { load: "", unit: units[0] } : null;
+  return units.length === 1
+    ? { load: "", unit: units[0], isRange: false }
+    : null;
 }
+
+export const isLoadRange = (text: string | undefined) =>
+  readLoad(text)?.isRange === true;
 
 // The schedule asks the owner to find the load: a bare pin or "find in-session", with no number.
 function isPlaceholderLoad(text: string | undefined) {
@@ -320,7 +329,7 @@ function isPlaceholderLoad(text: string | undefined) {
   );
 }
 
-/** The newest logged load, so a placeholder opens where the last session ended. */
+/** The newest logged load, so a placeholder or range opens where the last session ended. */
 function loggedLoad(movement: PlannedMovement) {
   const logged = movement.last?.sets.findLast((set) => set.load !== null);
   return logged ? { load: String(logged.load), unit: logged.load_unit } : null;
@@ -376,6 +385,10 @@ export function prescribedSet(
   const unit =
     load?.unit ??
     (keepsPin && loggedLoad(movement)?.unit === "pin" ? "pin" : undefined);
+  const opensIn = unit ? loadUnit(unit) : fallbackUnit;
+  // A range starts from history only in the unit the set opens in.
+  const latest = planned?.isRange ? loggedLoad(movement) : null;
+  const opensAt = latest?.unit === opensIn ? latest.load : load?.load;
   const blank = blankSet();
   return {
     ...(rir === null ? blank : withRir(blank, rir)),
@@ -387,8 +400,8 @@ export function prescribedSet(
             .replace(/[\uD800-\uDBFF]$/, "")
             .trimEnd()}…`,
     reps: /^\d+$/.test(movement.reps.trim()) ? movement.reps.trim() : "",
-    load: load?.load ?? "",
-    load_unit: unit ? loadUnit(unit) : fallbackUnit,
+    load: opensAt ?? "",
+    load_unit: opensIn,
   };
 }
 
