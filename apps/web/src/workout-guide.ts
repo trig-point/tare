@@ -330,8 +330,10 @@ function isPlaceholderLoad(text: string | undefined) {
 }
 
 /** The newest logged load, so a placeholder or range opens where the last session ended. */
-function loggedLoad(movement: PlannedMovement) {
-  const logged = movement.last?.sets.findLast((set) => set.load !== null);
+function loggedLoad(movement: PlannedMovement, unit?: LoadUnit) {
+  const logged = movement.last?.sets.findLast(
+    (set) => set.load !== null && (!unit || set.load_unit === unit),
+  );
   return logged ? { load: String(logged.load), unit: logged.load_unit } : null;
 }
 
@@ -387,8 +389,8 @@ export function prescribedSet(
     (keepsPin && loggedLoad(movement)?.unit === "pin" ? "pin" : undefined);
   const opensIn = unit ? loadUnit(unit) : fallbackUnit;
   // A range starts from history only in the unit the set opens in.
-  const latest = planned?.isRange ? loggedLoad(movement) : null;
-  const opensAt = latest?.unit === opensIn ? latest.load : load?.load;
+  const latest = planned?.isRange ? loggedLoad(movement, opensIn) : null;
+  const opensAt = latest?.load ?? load?.load;
   const blank = blankSet();
   return {
     ...(rir === null ? blank : withRir(blank, rir)),

@@ -231,12 +231,20 @@ test("a unit the schedule names stays, and history in another unit does not pref
 
 test("a planned range opens at the last load in its unit, else at its low end", () => {
   const pins = { ...movement, last };
+  const mixed = {
+    ...last,
+    sets: [
+      { reps: 8, load: 24, load_unit: "kg" as const },
+      { reps: 8, load: 50, load_unit: "lb" as const },
+    ],
+  };
   for (const [planned, expected] of [
     [{ ...pins, load: "pin 10-12" }, ["5", "pin"]],
     [{ ...pins, load: "10-12" }, ["5", "pin"]],
     [{ ...movement, load: "20–25 lb per hand" }, ["20", "lb"]],
     [{ ...pins, load: "20-25 kg" }, ["20", "kg"]],
     [{ ...pins, load: "20 kg or 45 lb" }, ["", "lb"]],
+    [{ ...movement, load: "20-25 kg", last: mixed }, ["24", "kg"]],
   ] as const) {
     const row = prescribedSet(planned, "lb");
     assert.deepEqual([row.load, row.load_unit], expected, planned.load);
