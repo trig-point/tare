@@ -1308,18 +1308,34 @@
   .guide-sets .guide-tick {
     min-height: 56px;
   }
+  /* A value and its unit stay on one line; a wide one takes room from its neighbours. */
+  .guide-cell {
+    white-space: nowrap;
+  }
   .guide-cells {
-    grid-template-columns: 30px minmax(0, 0.8fr) minmax(0, 1.15fr) 60px;
+    grid-template-columns: 30px minmax(max-content, 0.8fr) minmax(
+        max-content,
+        1.15fr
+      ) 60px;
     column-gap: 4px;
   }
   .guide-later .guide-cells {
-    grid-template-columns: 30px minmax(0, 0.8fr) minmax(0, 1.15fr) 60px 40px;
+    grid-template-columns: 30px minmax(max-content, 0.8fr) minmax(
+        max-content,
+        1.15fr
+      ) 60px 40px;
   }
   .guide-sets[data-several] .guide-cells {
-    grid-template-columns: 78px 68px minmax(0, 1fr) 50px;
+    grid-template-columns: minmax(0, 78px) minmax(max-content, 68px) minmax(
+        max-content,
+        1fr
+      ) 50px;
   }
   .guide-sets[data-several] .guide-later .guide-cells {
-    grid-template-columns: 78px 68px minmax(0, 1fr) 50px 34px;
+    grid-template-columns: minmax(0, 78px) minmax(max-content, 68px) minmax(
+        max-content,
+        1fr
+      ) 50px 34px;
   }
   .guide-cell b {
     font-size: 27px;
