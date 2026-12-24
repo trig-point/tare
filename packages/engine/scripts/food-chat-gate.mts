@@ -231,7 +231,7 @@ const describe = (rows: Expected[]) =>
   );
 
 let passed = 0;
-let requiredFailed = false;
+const requiredFailed: string[] = [];
 for (const { name, said, rows, card, onHand, place, required } of cases) {
   const result = await runFoodTurn({
     deps,
@@ -283,8 +283,9 @@ for (const { name, said, rows, card, onHand, place, required } of cases) {
     result.status === "ok" &&
     describe(got) === describe(rows) &&
     (!onHand || result.rows.every((row) => row.on_hand !== null));
-  if (required) requiredFailed ||= !ok;
-  else if (ok) passed++;
+  if (required) {
+    if (!ok) requiredFailed.push(name);
+  } else if (ok) passed++;
   console.log(
     `${ok ? "PASS" : "FAIL"} ${name}${ok ? "" : `: ${result.status} ${JSON.stringify(got)} ${JSON.stringify(dishes)}`}`,
   );
@@ -292,6 +293,10 @@ for (const { name, said, rows, card, onHand, place, required } of cases) {
 close();
 const counted = cases.filter(({ required }) => !required).length;
 console.log(
-  `${passed} of ${counted} passed; ${passCount} needed, and every required case`,
+  `${passed} of ${counted} passed; ${passCount} needed. ${
+    requiredFailed.length
+      ? `Required cases failed: ${requiredFailed.join(", ")}`
+      : "All required cases passed"
+  }`,
 );
-process.exit(passed >= passCount && !requiredFailed ? 0 : 1);
+process.exit(passed >= passCount && requiredFailed.length === 0 ? 0 : 1);
