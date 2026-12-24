@@ -75,6 +75,8 @@ const { GuideFailures, GuideHeader, GuideListRows } = await import(
   "../src/workout-guide-pages.tsx"
 );
 
+const { GuideSets } = await import("../src/workout-guide-sets.tsx");
+
 const card = {
   equipment: null,
   rest_seconds: 45,
@@ -105,7 +107,7 @@ test("the planned load opens as a pin, pound or kilogram set", () => {
   for (const [load, expected] of [
     ["pin 10", ["10", "pin"]],
     ["pin10", ["10", "pin"]],
-    ["pin 10-12", ["", "pin"]],
+    ["pin 10-12", ["10", "pin"]],
     ["pin, find in-session", ["", "pin"]],
     ["Pin", ["", "pin"]],
     ["pin", ["", "pin"]],
@@ -229,6 +231,42 @@ test("a unit the schedule names stays, and history in another unit does not pref
     "kg",
   );
   assert.deepEqual([row.load, row.load_unit], ["", "pin"]);
+});
+
+test("a planned range opens at the last load in its unit, else at its low end", () => {
+  const pins = { ...movement, last };
+  const mixed = {
+    ...last,
+    sets: [
+      { reps: 8, load: 24, load_unit: "kg" as const },
+      { reps: 8, load: 50, load_unit: "lb" as const },
+    ],
+  };
+  for (const [planned, expected] of [
+    [{ ...pins, load: "pin 10-12" }, ["5", "pin"]],
+    [{ ...pins, load: "10-12" }, ["5", "pin"]],
+    [{ ...movement, load: "20–25 lb per hand" }, ["20", "lb"]],
+    [{ ...pins, load: "20-25 kg" }, ["20", "kg"]],
+    [{ ...pins, load: "20 kg or 45 lb" }, ["", "lb"]],
+    [{ ...movement, load: "20-25 kg", last: mixed }, ["24", "kg"]],
+  ] as const) {
+    const row = prescribedSet(planned, "lb");
+    assert.deepEqual([row.load, row.load_unit], expected, planned.load);
+  }
+});
+
+test("a later row keeps the planned range", () => {
+  const [page] = guidePages([{ ...movement, load: "20-25 kg" }], []);
+  assert.ok(page);
+  const html = renderToStaticMarkup(
+    createElement(GuideSets, {
+      ...{ page, next: undefined, sets: new Map(), fallbackUnit: "kg" },
+      ...{ rounds: guideRounds(page, new Map()), failed: null, rest: null },
+      ...{ locked: false, retryLocked: false, pick() {}, done() {} },
+      ...{ undo() {}, retry() {}, forward() {} },
+    }),
+  );
+  assert.match(html, /guide-words">20-25 kg</);
 });
 
 test("a load with a number is not a placeholder, whatever else it says", () => {
@@ -872,25 +910,32 @@ test("rest ends are sent one at a time and a failed send stays quiet", async (co
         ? first.promise
         : new Response(null, { status: 204 }),
   );
-  const start = publishRest("a", 90_000, () => 500);
+  const start = publishRest(
+    { person: 7, workout: "a", end: 90_000, searchKey: "2026-01-05:upper_a" },
+    () => 500,
+  );
   let now = 500;
-  const next = publishRest("a", 200_000, () => now);
-  const clear = publishRest("a", null);
+  const next = publishRest(
+    { person: 7, workout: "a", end: 200_000 },
+    () => now,
+  );
+  const clear = publishRest({ person: 7, workout: "a", end: null });
   await setImmediate();
   assert.equal(sent.length, 1);
   now = 100_000;
   first.reject(new TypeError("offline"));
   await Promise.all([start, next, clear]);
   assert.deepEqual(
-    sent.map(({ body, keepalive, signal }) => [
+    sent.map(({ body, headers, keepalive, signal }) => [
       body,
+      new Headers(headers).get("X-Tare-Person"),
       keepalive,
       signal instanceof AbortSignal,
     ]),
     [
-      ['{"seconds":90}', true, true],
-      ['{"seconds":100}', true, true],
-      ['{"seconds":null}', true, true],
+      ['{"seconds":90,"workout":"2026-01-05:upper_a"}', "7", true, true],
+      ['{"seconds":100}', "7", true, true],
+      ['{"seconds":null}', "7", true, true],
     ],
   );
 });
@@ -905,10 +950,10 @@ test("a rest clear is dropped only when another workout owns the rest", async (c
       return new Response(null, { status: 204 });
     },
   );
-  await publishRest("a", null);
-  await publishRest("b", 90_000, () => 0);
-  await publishRest("a", null);
-  await publishRest("b", null);
+  await publishRest({ person: 7, workout: "a", end: null });
+  await publishRest({ person: 7, workout: "b", end: 90_000 }, () => 0);
+  await publishRest({ person: 7, workout: "a", end: null });
+  await publishRest({ person: 7, workout: "b", end: null });
   assert.deepEqual(sent, [
     '{"seconds":null}',
     '{"seconds":90}',
@@ -926,10 +971,10 @@ test("a start whose reply fails leaves no owner, so every clear is sent", async 
       return new Response(null, { status: 204 });
     },
   );
-  await publishRest("a", 90_000, () => 0);
-  await publishRest("b", 60_000, () => 0);
-  await publishRest("b", null);
-  await publishRest("a", null);
+  await publishRest({ person: 7, workout: "a", end: 90_000 }, () => 0);
+  await publishRest({ person: 7, workout: "b", end: 60_000 }, () => 0);
+  await publishRest({ person: 7, workout: "b", end: null });
+  await publishRest({ person: 7, workout: "a", end: null });
   assert.deepEqual(sent.slice(2), ['{"seconds":null}', '{"seconds":null}']);
 });
 

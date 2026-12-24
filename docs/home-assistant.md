@@ -40,7 +40,7 @@ The device is named `Tare <username>`. Every entity on it goes unavailable when 
 | `<meal> ate it`, `<meal> ate 3/4` | button | One pair per meal on hand. Pressing one logs that portion. |
 | Last meal press | | Result of the last button press: `logged`, `stale_revision`, `invalid_press` or another error code, with `meal_id`, `action` and `at` attributes. Shows `none` until the first press since Tare started. |
 | Workout today | | Today's session name, or the cardio or rest label. Shows `No schedule` until a schedule is stored. Attributes `today` (the entry with its movements), `week` and `training_week` (for example "Week 4 of 5, deload next week"; null with no cycle). |
-| Workout rest | | When the current rest in the workout screen ends, as a timestamp. A past time stays until the next change. Shows `unknown` when no rest is set and after Tare restarts. |
+| Workout rest | | When the current rest in the workout screen ends, as a timestamp. A past time stays until the next change. Shows `unknown` when no rest is set and after Tare restarts. Attribute `workout` names the workout the rest belongs to while a rest is set, else null. |
 
 A number can be unknown: no target until the profile is set up and there is a first weigh-in, no remaining value while any entry today lacks a value, no trend without weigh-ins, no TDEE estimate until there is enough signed-off history. Home Assistant shows these as `unknown`. Do not treat unknown as zero in templates or automations.
 
@@ -240,6 +240,75 @@ actions:
 ```
 
 Tare ignores the button once the dose is no longer due or late. Changing which dose the sensor shows never changes the key on a notification already sent.
+
+## Workout rest alerts
+
+This example shows a silent countdown while a rest runs and alerts once when it ends. A new or cleared rest first removes both notifications, and the sensor going unavailable is ignored. Tapping either one opens the running workout: replace `https://tare.example.com` with your Tare address. The countdown (`chronometer` and `when`) needs the Android app.
+
+```yaml
+alias: Tare rest alert
+mode: restart
+triggers:
+  - trigger: state
+    entity_id: sensor.tare_example_workout_rest
+conditions:
+  # Unavailable, or a past end repeated or coming back from it, must not restart the run.
+  - condition: template
+    value_template: >
+      {% set before = trigger.from_state.state if trigger.from_state else 'none' %}
+      {% set after = trigger.to_state.state %}
+      {{ after != 'unavailable' and (after == 'unknown'
+         or as_timestamp(after, 0) > as_timestamp(now()) or before not in ['unavailable', after]) }}
+actions:
+  - action: notify.mobile_app_example
+    data:
+      message: clear_notification
+      data:
+        tag: tare_rest_countdown
+  - action: notify.mobile_app_example
+    data:
+      message: clear_notification
+      data:
+        tag: tare_rest_over
+  - variables:
+      ends: "{{ as_timestamp(states('sensor.tare_example_workout_rest'), 0) | int }}"
+      link: >
+        https://tare.example.com/?workout={{ state_attr('sensor.tare_example_workout_rest', 'workout') | default('', true) | urlencode }}
+  - condition: template
+    value_template: "{{ ends > as_timestamp(now()) }}"
+  - action: notify.mobile_app_example
+    data:
+      title: Rest
+      message: Resting
+      data:
+        tag: tare_rest_countdown
+        channel: Tare rest countdown
+        importance: low
+        priority: high
+        ttl: 0
+        chronometer: true
+        when: "{{ ends }}"
+        clickAction: "{{ link }}"
+        url: "{{ link }}"
+  # The sensor drops fractions of a second, so wait one more to never alert early.
+  - delay:
+      seconds: "{{ max(0, ends - as_timestamp(now())) + 1 }}"
+  - action: notify.mobile_app_example
+    data:
+      title: Rest over
+      message: Start the next set
+      data:
+        tag: tare_rest_over
+        priority: high
+        ttl: 0
+        clickAction: "{{ link }}"
+        url: "{{ link }}"
+  - action: notify.mobile_app_example
+    data:
+      message: clear_notification
+      data:
+        tag: tare_rest_countdown
+```
 
 ## Replay and copies
 
