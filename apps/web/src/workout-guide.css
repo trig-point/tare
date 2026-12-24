@@ -243,7 +243,8 @@
 }
 .guide-screen {
   top: 0;
-  translate: -50% 0;
+  left: 0;
+  translate: none;
   width: 100%;
   max-width: none;
   height: 100dvh;
