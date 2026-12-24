@@ -12,21 +12,58 @@ import { type OpenWeekView, weekViewsKey } from "./week-api.ts";
 export type Delivery = "home" | "work";
 type Purpose = "lunch" | "groceries";
 
+// Settings sends the whole list back on a save, so every stored field has to be read.
 const payer = z.object({
   name: z.string(),
+  daily_cents: z.number().int().nullable(),
   weekdays: z.array(z.string()),
   windows: z.array(z.object({ start: z.string(), end: z.string() })),
   delivery: z.enum(["work", "home"]),
   channels: z.array(z.string()),
 });
-export type Payer = z.infer<typeof payer>;
+export type SavedPayer = z.infer<typeof payer>;
+export type Payer = Omit<SavedPayer, "daily_cents">;
+const payerList = z.object({ payers: z.array(payer) });
 
 export const payersKey = (person: number) =>
   ["plan", person, "payers"] as const;
 export async function readPayers(signal: AbortSignal) {
-  return z
-    .object({ payers: z.array(payer) })
-    .parse(await api("/api/plan/settings", { signal })).payers;
+  return payerList.parse(await api("/api/plan/settings", { signal })).payers;
+}
+
+export type PayerChange =
+  | { kind: "add"; payer: SavedPayer }
+  | { kind: "change"; before: SavedPayer; payer: SavedPayer }
+  | { kind: "remove"; before: SavedPayer };
+
+export class ChangedElsewhere extends Error {
+  payers: SavedPayer[];
+  constructor(payers: SavedPayer[]) {
+    super("Payer changed elsewhere");
+    this.payers = payers;
+  }
+}
+
+/** The endpoint replaces the whole list, so one change is applied to a fresh read of it. */
+export async function savePayer(change: PayerChange) {
+  const latest = await readPayers(new AbortController().signal);
+  let payers: SavedPayer[];
+  if (change.kind === "add") payers = [...latest, change.payer];
+  else {
+    const current = latest.find(({ name }) => name === change.before.name);
+    if (!current || JSON.stringify(current) !== JSON.stringify(change.before))
+      throw new ChangedElsewhere(latest);
+    payers =
+      change.kind === "remove"
+        ? latest.filter((one) => one !== current)
+        : latest.map((one) => (one === current ? change.payer : one));
+  }
+  return payerList.parse(
+    await api("/api/plan/settings", {
+      method: "POST",
+      body: JSON.stringify({ payers }),
+    }),
+  ).payers;
 }
 export const payersQuery = (person: number) => ({
   queryKey: payersKey(person),
@@ -191,7 +228,7 @@ export async function moveDay(
 
 const refusalText: Record<string, string> = {
   order_in_progress: "An order is being placed",
-  ask_agent_to_add_payer: "Ask your agent to add a payer",
+  ask_agent_to_add_payer: "Add a way to pay in Settings",
   payer_choice_required: "Pick a payer",
   payer_not_allowed: "That payer can’t take these orders",
   nothing_to_move: "Nothing to move",

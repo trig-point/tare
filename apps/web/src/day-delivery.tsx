@@ -1,5 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { useState } from "react";
+import { ApiError } from "./api.ts";
 import {
   type Clock,
   type DayMove,
@@ -62,7 +64,14 @@ export function DayDelivery({
       <MoveSummary result={change.data} />
       {change.isError && (
         <p role="alert" className="m-0 mt-2 text-caution">
-          {moveFailureText(change.error)}
+          {change.error instanceof ApiError &&
+          change.error.code === "ask_agent_to_add_payer" ? (
+            <Link to="/settings" className="underline">
+              {moveFailureText(change.error)}
+            </Link>
+          ) : (
+            moveFailureText(change.error)
+          )}
         </p>
       )}
       {shown && (

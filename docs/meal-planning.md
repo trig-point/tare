@@ -125,7 +125,7 @@ The agent can make the same moves with the container operations. The sweep prefe
 
 ## Payers and budget days
 
-A payer is a named entry in the plan settings, saved with `save_plan_settings`:
+A payer is a named entry in the plan settings, added, changed and removed under Ways to pay in Settings, or saved with `save_plan_settings`:
 
 | Field | Meaning |
 | --- | --- |
@@ -167,7 +167,7 @@ The check is only as good as the stock. Grocy supplies the barcode scanner and p
 In an approved week, the person can move one day's orders to home delivery, and back, from their browser session (`POST /api/plan/orders/day-delivery`). An agent token cannot.
 
 - Lunch and grocery orders keep their ids, lines and windows and take a payer with the target delivery, such as "Home card". Their carts are cleared and each new cart needs confirmation, so nothing is ordered until the person confirms.
-- One payer that fits is used. With several, the person names one. With none, ask the agent to add the payer.
+- One payer that fits is used. With several, the person names one. With none, add one in Settings.
 - A placed order stays, and the reply says so. The day is refused while an order is `placing` or `uncertain`. If any order cannot move, for example over a daily amount, none moves.
 - When only the stored lunch window has ended, the day's other open orders still move and the stored lunch stays as it is.
 - With no live order on a lunch or toss-up day, only the day's lunch payer changes, and nothing is ordered.
