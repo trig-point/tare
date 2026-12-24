@@ -14,6 +14,7 @@ import { ApiError } from "../src/api.ts";
 import { setInput, setRow } from "../src/health-api.ts";
 import { scheduledWorkoutKey } from "../src/today-api.ts";
 import {
+  changeRow,
   closeStaleGuide,
   decideGuide,
   FINISH_PAGE,
@@ -44,8 +45,10 @@ import {
   restSeconds,
   type SavedWorkout,
   type ScheduledWorkout,
+  sameSetValues,
   saveGuideSet,
   sessionLoadUnit,
+  setValues,
   standingFailures,
   stepped,
   undoGuideSet,
@@ -1090,4 +1093,43 @@ test("a tab with nothing in it is absent, and no card means no tabs", () => {
     guideTabs([shown], [shown]).map(({ key }) => key);
   assert.deepEqual(keys(cued), ["cues"]);
   assert.deepEqual(guideTabs([movement], [{ ...movement, card: null }]), []);
+});
+
+const savedSet = (id: string, position: number) => ({
+  ...{ set_index: position, exercise: "A", set_type: "working", reps: 8 },
+  ...{ load: 20, load_unit: "lb" as const, load_kg: 9.07 },
+  ...{ duration_seconds: null, rir_low: 1, rir_high: 3, notes: null },
+  client_set_id: id,
+});
+
+test("a change keeps the rest, its own set and a stored range, and reads back by value", () => {
+  assert.equal(
+    guideRestAfterSave(true, { kind: "change" }, () => 0),
+    undefined,
+  );
+  const [first, second] = [savedSet("first", 1), savedSet("second", 2)];
+  const page = supersetPage(3, 3, true);
+  const open = (sets: (typeof first)[]) =>
+    guideRounds(page, new Map([["A", sets]]), null, null, "second")
+      .flat()
+      .filter((row) => row.state === "open")
+      .map((row) => [row.setIndex, row.marked?.client_set_id]);
+  assert.deepEqual(open([first, second]), [[1, "second"]]);
+  assert.deepEqual(open([second]), [[0, "second"]]);
+
+  const values = setValues(changeRow(movement, second, "kg"));
+  assert.deepEqual([values.rir_low, values.rir_high], [1, 3]);
+  assert.equal(sameSetValues(second, values), true);
+  const unloaded = { ...second, load: null, load_unit: null };
+  assert.equal(changeRow(movement, unloaded, "kg").load_unit, "kg");
+
+  const action = {
+    ...{ kind: "change" as const, id: "second" },
+    values: { ...values, reps: 9 },
+  };
+  const read = (...sets: (typeof first)[]) =>
+    pendingGuideAction(action, { ...activity, sets });
+  assert.equal(read(first, second), action);
+  assert.equal(read(first, { ...second, reps: 9 }), null);
+  assert.equal(read(first), null);
 });

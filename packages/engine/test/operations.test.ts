@@ -93,6 +93,7 @@ test("registry constrains public and administrator operations and inventories ev
       "read_signals",
       "replace_activity_sets",
       "add_activity_set",
+      "update_activity_set",
       "remove_activity_set",
       "discard_activity",
       "delete_activity",

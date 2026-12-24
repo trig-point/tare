@@ -485,3 +485,80 @@ test("unknown activity names are counted, never named", () => {
   );
   info.mock.restore();
 });
+
+test("a saved set changes by id, once, for its owner, and only a real change voids a proposal", async (context) => {
+  const { admin, member, database } = await twoUsers(context, "fallback");
+  const send = async (path: string, body: object, caller = admin) =>
+    (
+      await caller.request(`/api/${path}`, {
+        method: "POST",
+        body: JSON.stringify(body),
+      })
+    ).json();
+  const set = { ...strengthSet, load: 12.345, load_unit: "lb" };
+  const sets = ["one", "two"].map((client_set_id) => ({
+    ...set,
+    client_set_id,
+  }));
+  const session = {
+    timing: "date_only",
+    day,
+    kind: "strength",
+    client_id: "change",
+    sets,
+  };
+  const { id } = await send("activities", session);
+  const rows = () =>
+    database.prepare("SELECT * FROM activity_sets ORDER BY set_index").all();
+  const column = "activity_sessions SET coach_proposal";
+  const pend = () =>
+    database.prepare(`UPDATE ${column} = '{"status":"pending"}'`).run();
+  const pending = () =>
+    database
+      .prepare("SELECT coach_proposal FROM activity_sessions")
+      .pluck()
+      .get();
+  const identity = {
+    session_id: id,
+    session_client_id: "change",
+    client_set_id: "one",
+  };
+  const { reps, rir_low, rir_high } = set;
+  // The load as the read API shows it, which is not what is stored.
+  const shown = {
+    ...identity,
+    reps,
+    load: 12.35,
+    load_unit: "lb",
+    rir_low,
+    rir_high,
+  };
+  const change = (values: object = {}, caller = admin) =>
+    send("activity-sets/update", { ...shown, ...values }, caller);
+  const before = rows() as object[];
+  pend();
+  assert.equal((await change()).repeat, true);
+  for (const [values, code, caller] of [
+    [{ reps: 3, session_client_id: "old" }, "stale_session", admin],
+    [{ reps: 3 }, "stale_session", member],
+    [{ reps: 3, client_set_id: "never" }, "not_found", admin],
+  ] as const)
+    assert.equal((await change(values, caller)).error.code, code);
+  assert.deepEqual(rows(), before);
+  assert.ok(pending());
+  const values = { reps: 3, rir_low: null, rir_high: null };
+  assert.equal((await change(values)).repeat, false);
+  assert.equal(pending(), null);
+  const stored = [
+    { ...before[0], ...values, load_kg: 12.35 * 0.45359237 },
+    before[1],
+  ];
+  assert.deepEqual(rows(), stored);
+  pend();
+  assert.equal((await change(values)).repeat, true);
+  assert.ok(pending());
+  assert.equal((await send("activity-sets", { ...identity, set })).set.reps, 3);
+  assert.deepEqual(rows(), stored);
+  await send("activity-sets/remove", identity);
+  assert.equal((await change()).removed, true);
+});
