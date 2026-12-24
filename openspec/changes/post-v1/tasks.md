@@ -1,7 +1,7 @@
 ## 1. Workout screen
 
 - [x] 1.1 Workout screen layouts for an unfolded foldable phone and a wall tablet. CSS over the existing set rows and tabs; no package, no new behavior. (complexity: standard) (gate: none) Done: #420, merge 25f39b5 (MHA-537). Open: nothing for this row.
-- [ ] 1.2 Phone alert when a workout rest ends; a change to the owner's separate private home automation configuration, not this repository. Built and switched on; not yet tried during a workout. Builds on the rest end time Tare already publishes and the home automation platform's notifications. (complexity: standard) (gate: none)
+- [ ] 1.2 Phone alert when a workout rest ends; a PR in the owner's separate private home automation repository, not this one. Built and switched on; not yet tried during a workout. Builds on the rest end time Tare already publishes and the home automation platform's notifications. (complexity: standard) (gate: none)
 
 ## 2. Food logging
 

@@ -16,7 +16,12 @@ An operation over HTTP and MCP SHALL turn the current shopping list, or one stor
 
 ### Requirement: Food-source plugin terms first
 
-A grocery food-source adapter SHALL be built only against a source whose developer terms allow self-hosted, per-person use, and those terms SHALL be quoted before adapter code merges. Its orders SHALL restock the pantry.
+A grocery food-source adapter SHALL be built only against a source whose developer terms allow self-hosted, per-person use, and those terms SHALL be quoted before adapter code merges. Its orders SHALL restock the pantry and feed the shopping-gap output. Its order contract SHALL cover the full transaction beyond search, quote and submit: substitutions, order minimums, taxes, tips, promotions, order state, cancellation and error recovery.
+
+#### Scenario: Plugin order
+
+- **WHEN** a grocery plugin order is made
+- **THEN** it restocks the pantry and feeds the shopping-gap output
 
 #### Scenario: No acceptable terms
 

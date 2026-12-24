@@ -16,7 +16,7 @@ A cart add or remove SHALL act on the cart the vendor's site shows for that deli
 
 ### Requirement: Picks need a yes
 
-Weekly picks SHALL be ranked against Tare's targets, the person's history and ratings and their dietary rules, and SHALL be shown for approval before any cart change.
+Weekly picks SHALL be ranked against Tare's targets, the person's history and ratings and their dietary rules, and SHALL be shown for approval before any cart change. After a yes, the picks SHALL change the cart only through the page's own buttons.
 
 #### Scenario: No approval
 
@@ -27,3 +27,8 @@ Weekly picks SHALL be ranked against Tare's targets, the person's history and ra
 
 - **WHEN** the person approves the picks for a real week
 - **THEN** the cart matches them
+
+#### Scenario: How the cart changes
+
+- **WHEN** approved picks are put in the cart
+- **THEN** only the page's own buttons change it

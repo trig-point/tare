@@ -16,4 +16,4 @@ The vendor's site keeps its cart in a separate service, and the older call the p
 ## Open Questions
 
 - How the site writes to its cart. It was not found read-only.
-- The picks ticket says to change the cart only through the site's own buttons, while task 1.1 makes the cart tools write. Which path task 1.2 uses is to be settled when 1.1 is done.
+- The picks ticket says to change the cart only through the site's own buttons, while task 1.1 makes the cart tools write. Whether 1.1's tools replace that rule is to be settled when 1.1 is done. The ticket's rule holds until the owner changes it.
