@@ -531,7 +531,7 @@ test("a dish takes one place, no macros, and a guess only where the range change
     ],
   );
   assert.doesNotMatch(JSON.stringify(body), /protein/);
-  // A later turn: a changed number is a guess, and a guess left out stays one.
+  // A later turn: a typed range stays, and a guess left out stays one.
   fake.script.push(
     completion(
       null,
@@ -552,7 +552,7 @@ test("a dish takes one place, no macros, and a guess only where the range change
       read.dish.origin,
     ]),
     [
-      [110, "guess"],
+      [100, "typed"],
       [10, "guess"],
     ],
   );
@@ -596,6 +596,31 @@ test("a corrected place keeps a typed range; an unusable new guess blanks one", 
       [null, null],
     ],
   );
+});
+
+test("a saved estimate takes neither a typed range nor, at a new place, the fields", async (context) => {
+  const fake = await setup(context);
+  const save = fake.database.prepare(
+    "INSERT INTO foods (user_id, name, restaurant, serving_size, serving_unit, provenance, kcal, kcal_low, kcal_high) VALUES (?, ?, 'Example Diner', 1, 'dish', 'estimated', 500, 400, 600)",
+  );
+  for (const name of ["Noodles", "Soup"]) save.run(fake.admin.user.id, name);
+  const dish = (name: string, place: string, low: number, high: number) => ({
+    ...row(name, null, "food", null),
+    dish: { place, dish: name, low, high, ate: 1, of: 2 },
+  });
+  const read = (body: { rows: { dish: Record<string, unknown> }[] }) =>
+    body.rows.map(({ dish }) => [dish.low, dish.origin]);
+  fake.script.push(
+    completion(null, propose(dish("Noodles", "Example Diner", 110, 200))),
+    completion(null, propose(dish("Soup", "Example Cafe", 400, 600))),
+  );
+  const typed = await fake.turn([dish("Noodles", "Example Diner", 100, 200)]);
+  assert.deepEqual(read(typed.body), [[100, "typed"]]);
+  const blank = dish("Soup", "Example Diner", 400, 600);
+  const moved = await fake.turn([
+    { ...blank, dish: { ...blank.dish, low: null, high: null } },
+  ]);
+  assert.deepEqual(read(moved.body), [[400, "guess"]]);
 });
 
 test("the next turn keeps a typed range and gives a new dish the card's place", async (context) => {

@@ -191,8 +191,8 @@ export function readRow(
 }
 
 /**
- * The dishes of one proposal, or null when they name two places. A carried range stays
- * with its dish; the model's whole-dish range, where it differs, is a guess.
+ * The dishes of one proposal, or null when they name two places. A typed range stays
+ * with its dish; otherwise the model's whole-dish range, where new, is a guess.
  */
 function proposedDishes(
   rows: readonly unknown[],
@@ -222,11 +222,17 @@ function proposedDishes(
     // A zero side is no estimate; a missing or reversed one is already blank.
     const guessed =
       dish.low && dish.high ? { low: dish.low, high: dish.high } : null;
-    // A guess never replaces what was typed beside a published dish.
+    // Only the person replaces what they typed, beside a published dish too.
+    const theirs =
+      kept?.origin === "typed" ||
+      (kept?.origin === "published" && (kept.low ?? kept.high) !== null);
+    // A saved echo counts as new: a saved range still wins, and a new place has none.
     const fresh =
       guessed &&
-      !(kept?.origin === "published" && (kept.low ?? kept.high) !== null) &&
-      (guessed.low !== kept?.low || guessed.high !== kept.high);
+      !theirs &&
+      (kept?.origin === "saved" ||
+        guessed.low !== kept?.low ||
+        guessed.high !== kept.high);
     const { low, high } = Object(Object(rows[position]).dish);
     const unusable = !guessed && (low ?? high ?? null) !== null;
     // A saved range is looked up again; a guess the model failed to replace is dropped.

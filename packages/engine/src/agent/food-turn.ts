@@ -37,7 +37,7 @@ const instructions = [
   "A restaurant dish the person shared is a dish row, even when a search finds a saved food: fill dish, place, and ate of of (their share, such as 1 of 2), with reference and servings null.",
   "For a dish row, low and high are your guess of the whole dish's calories, not the person's share; keep a current row's low and high unless the dish changes, guess for any named dish, even a generic one or one with no place, widening the range when unsure, and use null for both only when the dish is not named.",
   "Fill a share or place only as the person said it, and never invent one; copy a saved result's name and restaurant only when the person named that place.",
-  "Give no other calorie or macro numbers in rows, and none at all in your reply text.",
+  "Give no other calorie or macro numbers in rows, and never state a shared dish's calories in your reply text.",
   "For every other row, dish is null.",
   "This chat logs today only: when the person names another day, say so in text and propose no rows.",
 ].join(" ");

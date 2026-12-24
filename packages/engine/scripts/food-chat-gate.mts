@@ -134,6 +134,8 @@ interface Case {
   onHand?: boolean;
   /** A shared dish: one row with this place, half the dish and a guessed range. */
   place?: string | null;
+  /** A number the reply text must hold. */
+  answer?: number;
   /** Must pass on its own, outside the pass count. */
   required?: boolean;
 }
@@ -207,6 +209,13 @@ const cases: Case[] = [
     required: true,
   },
   {
+    name: "asked for a number",
+    said: "How many calories are in one serving of example rice?",
+    rows: [],
+    answer: 100,
+    required: true,
+  },
+  {
     name: "unshared dish",
     said: "I had a serving of example rice at Example Bistro, all to myself.",
     rows: [["Example rice", 1]],
@@ -232,7 +241,16 @@ const describe = (rows: Expected[]) =>
 
 let passed = 0;
 const requiredFailed: string[] = [];
-for (const { name, said, rows, card, onHand, place, required } of cases) {
+for (const {
+  name,
+  said,
+  rows,
+  card,
+  onHand,
+  place,
+  answer,
+  required,
+} of cases) {
   const result = await runFoodTurn({
     deps,
     identity: { person, credential: "session" },
@@ -283,6 +301,8 @@ for (const { name, said, rows, card, onHand, place, required } of cases) {
   const ok =
     dishOk &&
     result.status === "ok" &&
+    (answer === undefined ||
+      new RegExp(`\\b${answer}\\b`).test(result.reply)) &&
     describe(got) === describe(rows) &&
     (!onHand || result.rows.every((row) => row.on_hand !== null));
   if (required) {
