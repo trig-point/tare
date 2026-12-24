@@ -1,4 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useMutation,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   type AnyRouter,
   Link,
@@ -44,7 +49,11 @@ import {
   Input,
 } from "./shared/ui/index.ts";
 import { itemName } from "./slots.tsx";
-import { type OpenWeekView, weekViewQuery } from "./week-api.ts";
+import {
+  type OpenWeekView,
+  openWeeksQuery,
+  weekViewQuery,
+} from "./week-api.ts";
 import "./questions.css";
 
 const search = z.object({
@@ -546,7 +555,13 @@ function QuestionForm({
       ) : question.kind === "confirm_order" ||
         question.kind === "order_over_limit" ||
         question.kind === "order_uncertain" ? (
-        <OrderForm question={question} answer={answer} disabled={disabled} />
+        <OrderForm
+          person={person}
+          question={question}
+          online={online}
+          answer={answer}
+          disabled={disabled}
+        />
       ) : advisory(question) ? (
         <Choices
           disabled={disabled}
@@ -571,11 +586,57 @@ function QuestionForm({
   );
 }
 
+/** The order's payer and a link to its day; the question itself names neither. */
+function OrderDay({
+  person,
+  questionId,
+  intentId,
+  online,
+}: {
+  person: number;
+  questionId: number;
+  intentId: number;
+  online: boolean;
+}) {
+  const router = useRouter();
+  const weeks = useQuery({ ...openWeeksQuery(person), enabled: online });
+  const views = useQueries({
+    queries: (weeks.data ?? []).map(({ start_day }) => ({
+      ...weekViewQuery(person, start_day),
+      enabled: online,
+    })),
+  });
+  for (const { data } of views) {
+    if (data?.status !== "open_week") continue;
+    const intent = data.order_intents.find(({ id }) => id === intentId);
+    if (!intent) continue;
+    return (
+      <>
+        <p className="question-hint">Paid by {intent.payer}</p>
+        <Link
+          to="/week"
+          search={{ start: data.week.start_day }}
+          hash={intent.day}
+          onClick={() => keepForBack(router, questionId)}
+          className="inline-flex min-h-11 items-center text-accent underline underline-offset-2"
+        >
+          {`See ${dayName(intent.day)}`}
+        </Link>
+      </>
+    );
+  }
+  return null;
+}
+
 function OrderForm({
+  person,
   question,
+  online,
   answer,
   disabled,
 }: {
+  person: number;
+  online: boolean;
   question: Question;
   answer: Answer;
   disabled: boolean;
@@ -608,6 +669,12 @@ function OrderForm({
               {fact}
             </p>
           ))}
+          <OrderDay
+            person={person}
+            questionId={question.id}
+            intentId={view.intentId}
+            online={online}
+          />
         </>
       ) : (
         <p className="question-hint">Reload to see the cart.</p>

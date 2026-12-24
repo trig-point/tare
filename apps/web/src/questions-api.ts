@@ -253,6 +253,10 @@ export function orderView(question: Question) {
         ]
       : []),
     `Deliver to ${extras.delivery}`,
+    // An uncertain order was already sent, so there is nothing to select.
+    ...(extras.delivery === "home" && question.kind !== "order_uncertain"
+      ? ["Select the home address in DoorDash"]
+      : []),
   ];
   if ("out_of_pocket_cents" in extras) {
     facts.push(`Your own money ${formatCents(extras.out_of_pocket_cents)}`);
@@ -269,6 +273,7 @@ export function orderView(question: Question) {
       facts.push(`Over by ${formatCents(overage_cents)}`);
   }
   return {
+    intentId: extras.intent_id,
     restaurant: extras.restaurant?.name ?? null,
     nutrition: extras.restaurant
       ? mealNutrition(extras.restaurant, cart.items)
