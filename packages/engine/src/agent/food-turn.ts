@@ -11,12 +11,14 @@ import {
   type FoodTurnRow,
   foodRowCaps,
   foodRowReference,
+  rowDish,
 } from "./food-contract.ts";
 import {
   type FoodToolContext,
   foodTools,
   noClaims,
   readRow,
+  type SentRow,
 } from "./food-tools.ts";
 import { runAgentLoop, turnBudget } from "./loop.ts";
 
@@ -32,6 +34,10 @@ const instructions = [
   "Never invent nutrition.",
   "Then call propose_entries once with every food.",
   "When the person corrects the rows, propose the full list again.",
+  "A restaurant dish the person shared is a dish row, even when a search finds a saved food: fill dish, place, and ate of of (their share, such as 1 of 2), with reference and servings null.",
+  "Fill a share or place only as the person said it, and never invent one; copy a saved result's name and restaurant only when the person named that place.",
+  "Never give calorie or macro numbers for a dish, in rows or in your reply text.",
+  "For every other row, dish is null.",
   "This chat logs today only: when the person names another day, say so in text and propose no rows.",
 ].join(" ");
 
@@ -50,14 +56,15 @@ export const foodToolSchemas: AgentToolSchemas = {
             words: z.string(),
             reference: foodRowReference.nullable(),
             servings: z.number().nullable(),
+            dish: rowDish
+              .pick({ place: true, dish: true, ate: true, of: true })
+              .nullable(),
           }),
         )
         .max(foodRowCaps.rows),
     }),
   }),
 };
-
-type SentRow = Pick<FoodTurnRow, "words" | "reference" | "servings">;
 
 /** Reads a card's rows in order, so two rows never take the same unit of a meal. */
 export function readRows(
@@ -98,11 +105,22 @@ export async function runFoodTurn(
     { deps, identity, call: { signal: budget.signal, unsafeEgress: unsafe } },
     carried,
   );
-  const current = carried.map(({ words, reference, servings, food }) => ({
+  const current = carried.map(({ words, reference, servings, food, dish }) => ({
     words,
     reference,
     servings,
     name: food?.name ?? null,
+    // Picked by field: saved macros never reach the model.
+    ...(dish && {
+      dish: {
+        place: dish.place,
+        dish: dish.dish,
+        low: dish.low,
+        high: dish.high,
+        ate: dish.ate,
+        of: dish.of,
+      },
+    }),
   }));
   const result = await runAgentLoop({
     model: agentModel,

@@ -7,9 +7,12 @@ import {
 } from "./contract.ts";
 
 export const foodRowCaps = { rows: 12, words: 200 } as const;
+/** The longest place or dish name, and the most a guessed or typed range may reach. */
+export const dishCaps = { text: 120, kcal: 10_000 } as const;
 /** Largest valid request body: the messages plus every row's words and framing. */
 export const foodRequestBytes =
-  agentRequestBytes + foodRowCaps.rows * (foodRowCaps.words * 4 + 128);
+  agentRequestBytes +
+  foodRowCaps.rows * (foodRowCaps.words * 4 + dishCaps.text * 2 * 4 + 256);
 
 /** `meal` is a meal on hand whose nutrition is not known yet, so it has no food. */
 export const foodRowReference = z.strictObject({
@@ -17,6 +20,73 @@ export const foodRowReference = z.strictObject({
   id: z.int().positive(),
 });
 export type FoodRowReference = z.output<typeof foodRowReference>;
+
+const text = z.string().nullable();
+const amount = z.number().nullable();
+
+/** A shared restaurant dish on the card; null is a blank field. The range is for the whole dish. */
+export const rowDish = z.strictObject({
+  place: text,
+  dish: text,
+  low: amount,
+  high: amount,
+  ate: amount,
+  of: amount,
+});
+export type RowDish = z.output<typeof rowDish>;
+
+/** Blanks what is unsaid or out of bounds, so a bad value never refuses the turn. */
+export function cleanDish(sent: object): RowDish {
+  const value = Object(sent);
+  const name = (field: unknown) => {
+    const trimmed = typeof field === "string" ? field.trim() : "";
+    return trimmed && trimmed.length <= dishCaps.text ? trimmed : null;
+  };
+  const bound = (field: unknown) =>
+    Number.isInteger(field) &&
+    (field as number) >= 0 &&
+    (field as number) <= dishCaps.kcal
+      ? (field as number)
+      : null;
+  const share = (field: unknown) =>
+    Number.isFinite(field) && (field as number) > 0 ? (field as number) : null;
+  let low = bound(value.low);
+  let high = bound(value.high);
+  if (low !== null && high !== null && low > high) low = high = null;
+  let ate = share(value.ate);
+  let of = share(value.of);
+  if (ate !== null && of !== null && ate > of) ate = of = null;
+  return {
+    place: name(value.place),
+    dish: name(value.dish),
+    low,
+    high,
+    ate,
+    of,
+  };
+}
+
+const macro = z.number().nullable();
+export const dishOrigins = ["guess", "typed", "saved", "published"] as const;
+/** A dish as the server read it against the person's saved dishes. */
+export const readDishFields = rowDish.extend({
+  /** Set by the server, never the model. */
+  origin: z.enum(dishOrigins).nullable(),
+  /** A published dish, which a sent range never changes. */
+  published: z.strictObject({ kcal: z.number().nullable() }).nullable(),
+  /** The estimate a write with no range reuses. */
+  saved: z.strictObject({ low: z.number(), high: z.number() }).nullable(),
+  /** The estimate a sent range replaces, with the macros to send back with it. */
+  overwrite: z
+    .strictObject({
+      protein_g: macro,
+      carbs_g: macro,
+      fat_g: macro,
+      fiber_g: macro,
+    })
+    .nullable(),
+});
+export type ReadDish = z.output<typeof readDishFields>;
 
 const rowFields = {
   words: z.string().trim().min(1).max(foodRowCaps.words),
@@ -29,7 +99,9 @@ const rows = <Row extends z.ZodType>(row: Row) =>
 export const foodTurnRequest = z.strictObject({
   messages: agentTurnRequest.shape.messages,
   /** The rows on the card now; empty before the first proposal. */
-  rows: rows(z.strictObject(rowFields)),
+  rows: rows(
+    z.strictObject({ ...rowFields, dish: rowDish.nullable().optional() }),
+  ),
 });
 
 /** Card rows to read again, without a model turn. */
@@ -37,6 +109,7 @@ export const foodRowsRequest = foodTurnRequest.pick({ rows: true });
 
 export const foodTurnRow = z.strictObject({
   ...rowFields,
+  dish: readDishFields.nullable().optional(),
   /** Read from the person's data by the server, never from the model. */
   food: z
     .strictObject({

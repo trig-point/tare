@@ -1,4 +1,4 @@
-import { foldName } from "@tare/nutrition";
+import { foldName, sameName } from "@tare/nutrition";
 import { z } from "zod";
 import type { Person } from "../auth/middleware.ts";
 import { dayReadOperations, servingLabel } from "../days/operations.ts";
@@ -18,11 +18,14 @@ import { selectedTemplate } from "../plan/reader.ts";
 import { listPlannedItems } from "../queries/list-planned-items.ts";
 import { listMealCandidates } from "../queries/orders/list-meal-candidates.ts";
 import {
+  cleanDish,
   type FoodRowReference,
   type FoodTurnRow,
   foodRowCaps,
   foodRowReference,
+  type RowDish,
 } from "./food-contract.ts";
+import { readDish } from "./food-dish.ts";
 
 export interface FoodToolContext {
   deps: OperationDependencies;
@@ -45,6 +48,7 @@ const searchBody = z.looseObject({
       brand: z.string().nullable(),
       serving: z.string().nullable(),
       kcal: z.number().nullable(),
+      restaurant: z.string().nullable().optional(),
     }),
   ),
 });
@@ -118,13 +122,27 @@ function onHand(
   };
 }
 
+export type SentRow = Pick<FoodTurnRow, "words" | "reference" | "servings"> & {
+  dish?: RowDish | null | undefined;
+};
+
 /** Builds a row from what this person can read now; a reference that no longer resolves is dropped. */
 export function readRow(
   deps: OperationDependencies,
   person: Person,
-  row: Pick<FoodTurnRow, "words" | "reference" | "servings">,
+  { dish, ...row }: SentRow,
   claims: Claims,
 ): FoodTurnRow {
+  // A dish row is logged by its dish, never by a food.
+  if (dish)
+    return {
+      words: row.words,
+      reference: null,
+      servings: null,
+      food: null,
+      on_hand: null,
+      dish: readDish(deps, person.id, dish),
+    };
   const empty = { ...row, reference: null, food: null, on_hand: null };
   let { reference } = row;
   if (!reference) return empty;
@@ -170,6 +188,47 @@ export function readRow(
     },
     on_hand: onHand(deps, person, matches, claims),
   };
+}
+
+const samePlace = (left: string | null, right: string | null) =>
+  left === null || right === null || sameName(left, right);
+
+/**
+ * The dishes of one proposal, or null when they name two places. The model's calorie
+ * numbers are dropped; a range the person typed stays with its dish and place.
+ */
+function proposedDishes(
+  rows: readonly unknown[],
+  carried: readonly FoodTurnRow[],
+) {
+  const dishes = rows.map((row) => {
+    const { dish } = Object(row);
+    if (!dish || typeof dish !== "object") return null;
+    return cleanDish({ ...dish, low: null, high: null });
+  });
+  const places = dishes.flatMap((dish) => (dish?.place ? [dish.place] : []));
+  const [only] = places;
+  if (only && places.some((place) => !sameName(place, only))) return null;
+  const earlier = carried.flatMap(({ dish }) => (dish ? [dish] : []));
+  return dishes.map((dish): RowDish | null => {
+    if (!dish) return null;
+    const place = dish.place ?? only ?? null;
+    const index = earlier.findIndex(
+      (other) =>
+        dish.dish !== null &&
+        other.dish !== null &&
+        sameName(other.dish, dish.dish) &&
+        samePlace(other.place, place),
+    );
+    const [kept] = index < 0 ? [] : earlier.splice(index, 1);
+    const typed = kept?.origin === "typed";
+    return {
+      ...dish,
+      place: place ?? kept?.place ?? null,
+      low: typed ? kept.low : null,
+      high: typed ? kept.high : null,
+    };
+  });
 }
 
 /** Due meals that have no food yet, matched the way the food search matches: every word. */
@@ -241,12 +300,13 @@ export function foodTools(
     const shown = [
       ...own.slice(0, searchCap),
       ...cached.slice(0, searchCap),
-    ].map(({ reference, name, brand, serving, kcal }) => ({
+    ].map(({ reference, name, brand, serving, kcal, restaurant }) => ({
       reference,
       name,
       brand,
       serving,
       kcal,
+      ...(restaurant && { restaurant }),
     }));
     const meals = mealMatches(deps, person, foldName(name).split(/\s+/));
     const shownMeals = meals.slice(0, searchCap);
@@ -273,13 +333,21 @@ export function foodTools(
     const read: FoodTurnRow[] = [];
     const claims = noClaims();
     let spare = foodRowCaps.rows - rows.length;
-    for (const row of rows) {
+    const dishes = proposedDishes(rows, carried);
+    if (!dishes) return { error: "one_place_per_card" };
+    for (const [index, row] of rows.entries()) {
       const { words, reference, servings } = Object(row);
       const text =
         typeof words === "string"
           ? words.trim().slice(0, foodRowCaps.words).trim()
           : "";
       if (!text) return { error: "row_words_required" };
+      const dish = dishes[index];
+      if (dish) {
+        const sent = { words: text, reference: null, servings: null, dish };
+        read.push(readRow(deps, person, sent, claims));
+        continue;
+      }
       const parsed = foodRowReference.safeParse(reference);
       const sent = {
         words: text,

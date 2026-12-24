@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useId, useState, useSyncExternalStore } from "react";
+import { dishCaps } from "../../../packages/engine/src/agent/food-contract.ts";
 import { ContinueButton } from "./agent-chat.tsx";
 import { EatingOutSwitch } from "./eating-out.tsx";
 import { eatingOutOverride } from "./eating-out-fields.ts";
@@ -14,6 +15,12 @@ import {
   mealHeld,
   rowServings,
 } from "./food-chat-api.ts";
+import {
+  type CardDish,
+  fixedKcal,
+  shareText,
+  shownRange,
+} from "./food-chat-dish.ts";
 import { Button, Input, Textarea } from "./shared/ui/index.ts";
 import { displayNumber } from "./today-api.ts";
 
@@ -31,6 +38,10 @@ type Actions = {
   setDraft: (draft: string) => void;
   send: (text: string) => void;
   edit: FoodChat["edit"];
+  editDish: FoodChat["editDish"];
+  recheck: (id: string) => void;
+  retry: () => void;
+  discard: () => void;
   pick: (id: string, food: FoodChoice) => void;
   remove: (id: string) => void;
   confirm: () => void;
@@ -77,8 +88,15 @@ export function FoodChatPanel({
       remove={(id) => {
         if (chat.remove(id)) mealUnsure();
       }}
+      editDish={(id, patch) => chat.editDish(id, patch)}
+      recheck={(id) => void chat.readDishes([id])}
+      retry={async () => {
+        const names = await chat.retryDishes(mealUnsure);
+        if (names) logged(names);
+      }}
+      discard={() => chat.discardDishes(mealUnsure)}
       confirm={async () => {
-        const names = await chat.confirm(log);
+        const names = await chat.confirm(log, online, mealUnsure);
         if (names) logged(names);
       }}
       logMeal={async (id) => {
@@ -103,6 +121,10 @@ export function FoodChatView({
   search: SavedSearch;
 } & Actions) {
   const { entries, draft, rows, turn, confirming, failed, since } = state;
+  const { dishWrite } = state;
+  const placeId = useId();
+  const place = rows.find((row) => row.dish)?.dish?.place;
+  const first = rows.find((row) => row.dish)?.id ?? "";
   const busy = !online || turn || confirming || formOpen || mealHeld(state);
   return (
     <section aria-label="Food chat" className="grid gap-3 py-0">
@@ -129,28 +151,77 @@ export function FoodChatView({
       )}
       {rows.length > 0 && (
         <div className="grid gap-2 rounded-(--radius) border border-border bg-surface p-4">
-          <ul aria-label="Foods to log" className="m-0 grid list-none p-0">
-            {rows.map((row) => (
-              <Row
-                key={row.id}
-                row={row}
-                locked={confirming || turn || row.sending === true}
-                loggable={canLogMeal(row, state)}
-                online={online}
-                search={search}
-                {...actions}
+          {place !== undefined && (
+            <label
+              htmlFor={placeId}
+              className="grid gap-1.5 text-sm font-medium"
+            >
+              Place
+              <Input
+                id={placeId}
+                value={place}
+                maxLength={dishCaps.text}
+                disabled={confirming || turn || dishWrite !== undefined}
+                onChange={(event) =>
+                  actions.editDish(first, { place: event.target.value })
+                }
               />
-            ))}
+            </label>
+          )}
+          <ul aria-label="Foods to log" className="m-0 grid list-none p-0">
+            {rows.map((row) =>
+              row.dish ? (
+                <DishRow
+                  key={row.id}
+                  row={row}
+                  dish={row.dish}
+                  locked={confirming || turn || dishWrite !== undefined}
+                  {...actions}
+                />
+              ) : (
+                <Row
+                  key={row.id}
+                  row={row}
+                  locked={confirming || turn || row.sending === true}
+                  loggable={canLogMeal(row, state)}
+                  online={online}
+                  search={search}
+                  {...actions}
+                />
+              ),
+            )}
           </ul>
           <p className={hint}>Logs as now</p>
-          <Button
-            type="button"
-            size="lg"
-            disabled={!canConfirm(state)}
-            onClick={actions.confirm}
-          >
-            Confirm
-          </Button>
+          {dishWrite?.unsure ? (
+            <div className="grid gap-2">
+              <p role="alert">Not confirmed</p>
+              <Button
+                type="button"
+                size="lg"
+                disabled={!online || dishWrite.sending}
+                onClick={actions.retry}
+              >
+                {dishWrite.sending ? "Logging..." : "Try again"}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={dishWrite.sending}
+                onClick={actions.discard}
+              >
+                Discard dishes
+              </Button>
+            </div>
+          ) : (
+            <Button
+              type="button"
+              size="lg"
+              disabled={!canConfirm(state, online)}
+              onClick={actions.confirm}
+            >
+              Confirm
+            </Button>
+          )}
           {failed && <p role="alert">Couldn’t log food</p>}
         </div>
       )}
@@ -287,6 +358,111 @@ function Row({
         variant="ghost"
         className="-mx-2 justify-self-start px-2"
         aria-label={`Remove ${food?.name ?? row.words}`}
+        disabled={locked}
+        onClick={() => remove(row.id)}
+      >
+        Remove
+      </Button>
+    </li>
+  );
+}
+
+function DishRow({
+  row,
+  dish,
+  locked,
+  editDish,
+  recheck,
+  remove,
+}: {
+  row: CardRow;
+  dish: CardDish;
+  locked: boolean;
+} & Pick<Actions, "editDish" | "recheck" | "remove">) {
+  const id = useId();
+  const published = dish.read?.published;
+  const fixed = fixedKcal(dish);
+  const range = shownRange(dish);
+  const share = shareText(dish);
+  const name = dish.dish || row.words;
+  const amount = (
+    field: "low" | "high" | "ate" | "of",
+    label: string,
+    value: string,
+  ) => (
+    <label htmlFor={`${id}-${field}`} className="grid gap-1 text-sm text-ink-2">
+      {label}
+      <Input
+        id={`${id}-${field}`}
+        type="number"
+        min="0"
+        step={field === "low" || field === "high" ? "1" : "any"}
+        inputMode="decimal"
+        className="numeric text-ink"
+        aria-label={`${label} for ${name}`}
+        disabled={locked}
+        value={value}
+        onChange={(event) => editDish(row.id, { [field]: event.target.value })}
+      />
+    </label>
+  );
+  return (
+    <li className="grid gap-2 border-b border-border py-3 first:pt-0 last:border-b-0">
+      <p className={`${hint} m-0 [overflow-wrap:anywhere]`}>{row.words}</p>
+      <label htmlFor={`${id}-dish`} className="grid gap-1 text-sm text-ink-2">
+        Dish
+        <Input
+          id={`${id}-dish`}
+          className="text-ink"
+          maxLength={dishCaps.text}
+          disabled={locked}
+          value={dish.dish}
+          onChange={(event) => editDish(row.id, { dish: event.target.value })}
+        />
+      </label>
+      {fixed !== null ? (
+        <p className="numeric m-0 text-sm">
+          Whole dish: {displayNumber(fixed)} kcal (published)
+        </p>
+      ) : (
+        <fieldset className="m-0 grid gap-1 border-0 p-0">
+          <legend className="p-0 text-sm font-medium">
+            {published
+              ? "No published calories. Logs as unknown."
+              : "Whole dish"}
+          </legend>
+          <div className="grid grid-cols-2 gap-2">
+            {amount("low", "Low kcal", range.low)}
+            {amount("high", "High kcal", range.high)}
+          </div>
+        </fieldset>
+      )}
+      {dish.typed && dish.read?.overwrite && (
+        <p className={`${hint} m-0`}>Replaces your saved range</p>
+      )}
+      <div className="grid grid-cols-2 gap-2">
+        {amount("ate", "You had", dish.ate)}
+        {amount("of", "Out of", dish.of)}
+      </div>
+      {share && <p className="numeric m-0 text-sm">Your share: {share}</p>}
+      {row.refusal && (
+        <>
+          <p role="alert">{row.refusal}</p>
+          <Button
+            type="button"
+            variant="secondary"
+            className="justify-self-start"
+            onClick={() => recheck(row.id)}
+          >
+            Check again
+          </Button>
+        </>
+      )}
+      <Button
+        type="button"
+        variant="ghost"
+        className="-mx-2 justify-self-start px-2"
+        aria-label={`Remove ${name}`}
         disabled={locked}
         onClick={() => remove(row.id)}
       >
