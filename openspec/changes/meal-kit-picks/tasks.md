@@ -1,7 +1,7 @@
 ## 1. Meal-kit cart and picks
 
 - [x] 1.1 Cart writes that reach the cart the vendor's site shows, read back after each write, with order confirmation using that cart; a PR in the owner's separate private cart tool repository, not this one. Builds on that tool's existing cart tools and sign-in; no new package. (complexity: standard) (gate: none) Done: Dec 24 (MHA-273). One live add and remove was checked, and the cart ended as it started.
-- [ ] 1.3 The menu read gives protein, ingredients, allergens and extra cost, a missing value stays missing, and the cart read shows the site's cart; a PR in the owner's cart tool repository, not this one. Found while starting 1.2. Builds on that tool's existing reads; no new package. (depends on: 1.1) (complexity: standard) (gate: none)
+- [x] 1.3 The menu read gives protein, ingredients, allergens and extra cost, a missing value stays missing, and the cart read shows the site's cart; a PR in the owner's cart tool repository, not this one. Found while starting 1.2. Builds on that tool's existing reads; no new package. (depends on: 1.1) (complexity: standard) (gate: none) Done: Dec 24 (MHA-565).
 - [ ] 1.2 Weekly picks ranked against Tare's targets, the person's history, ratings and dietary rules, with a yes before the cart changes; a PR in the owner's separate private agent tooling repository, not this one. Builds on Tare's MCP operations and the existing private meal nutrition skill. (depends on: 1.1, 1.3) (complexity: standard) (gate: none)
 
 ## Keel
