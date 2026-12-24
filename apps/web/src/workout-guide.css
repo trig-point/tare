@@ -1406,6 +1406,11 @@
   }
   .guide-rail .guide-ends button {
     min-height: 48px;
+    border: 1.5px solid var(--color-border-strong);
+    border-radius: 10px;
+    background: var(--color-surface);
+    color: var(--color-ink);
+    font-weight: 700;
   }
   .guide-where,
   .guide-forward[data-finish] {
