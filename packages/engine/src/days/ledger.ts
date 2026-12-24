@@ -25,12 +25,12 @@ export const kcalRangeSchema = zod
 
 /** A day is a range only once an estimated entry carries its own bounds. */
 export function dayRange(
-  entries: ReadonlyArray<
-    Pick<
-      zod.infer<typeof intakeRow>,
-      "kcal" | "kcal_low" | "kcal_high" | "provenance"
-    >
-  >,
+  entries: ReadonlyArray<{
+    kcal: number | null;
+    kcal_low: number | null;
+    kcal_high: number | null;
+    provenance: string;
+  }>,
   defaultRange: number,
 ): zod.infer<typeof kcalRangeSchema> {
   if (

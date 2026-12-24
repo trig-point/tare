@@ -40,7 +40,13 @@ test("a shared meal stays with the person who logged it", async (context) => {
 
 test("three share forms and an interval scale the whole dish", async (context) => {
   const { admin } = await twoUsers(context, "fallback");
-  const interval = { ate: 125, of: 500, unit: "g", ate_low: 100, ate_high: 150 };
+  const interval = {
+    ate: 125,
+    of: 500,
+    unit: "g",
+    ate_low: 100,
+    ate_high: 150,
+  };
   const response = await log(
     admin,
     meal(
@@ -152,10 +158,7 @@ test("the same dish at two places keeps two ranges", async (context) => {
 
 test("a saved range is reused, and a new one replaces its numbers and source", async (context) => {
   const { admin, database } = await twoUsers(context, "fallback");
-  const first = await log(
-    admin,
-    meal("first", { ...noodles, protein_g: 20 }),
-  );
+  const first = await log(admin, meal("first", { ...noodles, protein_g: 20 }));
   const reused = await log(admin, meal("reused", half));
   assert.deepEqual(
     numbersOf(reused.body.entries[0]),
@@ -164,11 +167,14 @@ test("a saved range is reused, and a new one replaces its numbers and source", a
   const newer = { kcal_low: 400, kcal_high: 600, kcal: 450, source: "Newer" };
   const updated = await log(admin, meal("updated", { ...half, ...newer }));
   const food_id = first.body.entries[0].food_id;
-  assert.deepEqual(numbersOf(updated.body.entries[0]), [food_id, 225, 200, 300]);
+  assert.deepEqual(numbersOf(updated.body.entries[0]), [
+    food_id,
+    225,
+    200,
+    300,
+  ]);
   assert.deepEqual(
-    database
-      .prepare("SELECT kcal, protein_g, source FROM foods")
-      .all(),
+    database.prepare("SELECT kcal, protein_g, source FROM foods").all(),
     [{ kcal: 450, protein_g: null, source: "Newer" }],
   );
 });
@@ -273,7 +279,11 @@ test("the day range matches the fit, and a rough day counts itself as signed", a
   });
   sign("2025-12-31");
   await log(admin, meal("rough", noodles));
-  await json(admin, "/api/intake", { client_id: "plain", kcal: 200, name: "A" });
+  await json(admin, "/api/intake", {
+    client_id: "plain",
+    kcal: 200,
+    name: "A",
+  });
   await json(admin, "/api/intake", {
     client_id: "printed",
     kcal: 100,
