@@ -99,7 +99,9 @@ export function dishFood(
   const saved = savedDish(scope, person.id, part.dish, restaurant);
   const { kcal_low, kcal_high, source } = part;
   if (kcal_low === undefined || kcal_high === undefined) {
-    if (saved) return saved.id;
+    // An estimate without bounds holds no range to reuse.
+    if (saved && (saved.provenance !== "estimated" || saved.kcal_low !== null))
+      return saved.id;
     throw new OperationError(
       400,
       "dish_range_needed",

@@ -188,6 +188,8 @@ test("published numbers are kept and the reply says the range was not used", asy
     serving_size: 1,
     serving_unit: "order",
     kcal: 900,
+    kcal_low: 800,
+    kcal_high: 1000,
     provenance: "label",
     source: "Invented menu",
     restaurant,
@@ -208,8 +210,51 @@ test("published numbers are kept and the reply says the range was not used", asy
     database
       .prepare("SELECT kcal, kcal_low FROM foods WHERE provenance = 'label'")
       .get(),
-    { kcal: 900, kcal_low: null },
+    { kcal: 900, kcal_low: 800 },
   );
+});
+
+test("a retry after the food is edited answers the same", async (context) => {
+  const { admin, database } = await twoUsers(context, "fallback");
+  const published = database
+    .prepare(
+      "INSERT INTO foods (user_id, name, serving_size, serving_unit, kcal, provenance, source, restaurant) VALUES (?, ?, 1, 'dish', 900, 'label', 'Invented menu', ?) RETURNING id",
+    )
+    .pluck()
+    .get(admin.user.id, half.dish, restaurant);
+  const rolls = { ...noodles, dish: "Example rolls" };
+  const interval = { ...noodles, ate_low: 1, ate_high: 2 };
+  const body = meal("edited", interval, rolls);
+  const first = await log(admin, body);
+  assert.deepEqual(first.body.range_not_used, [1]);
+  const edit = (id: unknown, changes: object) =>
+    json(admin, `/api/foods/${id}`, changes, "PATCH");
+  await edit(published, { provenance: "estimated" });
+  const estimate = first.body.entries[1].food_id;
+  await edit(estimate, { provenance: "label", source: "Invented menu" });
+  assert.deepEqual((await log(admin, body)).body, first.body);
+});
+
+test("a saved estimate without bounds is not a range", async (context) => {
+  const { admin } = await twoUsers(context, "fallback");
+  const created = await json(admin, "/api/foods", {
+    mutation_id: "0b9f3a52-4c2e-4f57-8a6f-6f3c6b0d2a41",
+    name: half.dish,
+    serving_size: 1,
+    serving_unit: "dish",
+    kcal: 700,
+    provenance: "estimated",
+    restaurant,
+  });
+  const missing = await log(admin, meal("unbounded", half));
+  assert.equal(missing.body.error?.code, "dish_range_needed");
+  const updated = await log(admin, meal("bounded", noodles));
+  assert.deepEqual(numbersOf(updated.body.entries[0]), [
+    created.body.food.id,
+    400,
+    300,
+    500,
+  ]);
 });
 
 test("a one-off saved as 1 serving is not reused as a whole dish", async (context) => {

@@ -14,7 +14,6 @@ import {
 } from "../operations/registry.ts";
 import { readableLabel } from "../photo/estimate-schema.ts";
 import { insertMealReceipt } from "../queries/insert-meal-receipt.ts";
-import { selectFood } from "../queries/select-food.ts";
 import {
   type SelectIntakeByClientResult,
   selectIntakeByClient,
@@ -230,21 +229,23 @@ function finiteAmount(amount: number, part: number) {
     throw foodPartError("amount_out_of_range", part);
 }
 
-// Read from the food, so a replay answers as the first call did.
+// Read from what each entry stored, so editing a food never changes a replay.
 function unusedRanges(
-  database: Parameters<typeof intakeRead>[0],
   input: zod.infer<typeof mealInput>,
   entries: SelectIntakeByClientResult[],
 ) {
   return input.parts.flatMap((part, index) => {
     const entry = entries[index];
-    if (!("dish" in part) || part.kcal_low === undefined || !entry?.food_id)
-      return [];
-    const food = selectFood(database, {
-      user_id: entry.user_id,
-      id: entry.food_id,
-    });
-    return food && food.provenance !== "estimated" ? [index + 1] : [];
+    if (!entry || !("dish" in part)) return [];
+    const { kcal_low, kcal_high, source, ate, of } = part;
+    if (kcal_low === undefined || kcal_high === undefined) return [];
+    // The same arithmetic the entry was written with, so equality is exact.
+    const used =
+      entry.provenance === "estimated" &&
+      entry.source === source &&
+      entry.kcal_low === kcal_low * ((part.ate_low ?? ate) / of) &&
+      entry.kcal_high === kcal_high * ((part.ate_high ?? ate) / of);
+    return used ? [] : [index + 1];
   });
 }
 
@@ -253,17 +254,18 @@ function mealSummary(
   input: zod.infer<typeof mealInput>,
   entries: SelectIntakeByClientResult[],
 ) {
+  const shared = input.parts.some((part) => "dish" in part);
   const bounds = entries.map((entry, index) => {
     for (const key of nutrientKeys) {
       const value = entry[key];
       if (value !== null) finiteAmount(value, index + 1);
     }
-    if (entry.kcal_low !== null && entry.kcal_high !== null)
-      return { low: entry.kcal_low, high: entry.kcal_high };
-    // A published number is its own range.
-    return entry.provenance === "estimated" || entry.kcal === null
+    // In a shared meal a published number is its own range.
+    if (shared && entry.provenance !== "estimated" && entry.kcal !== null)
+      return { low: entry.kcal, high: entry.kcal };
+    return entry.kcal_low === null || entry.kcal_high === null
       ? null
-      : { low: entry.kcal, high: entry.kcal };
+      : { low: entry.kcal_low, high: entry.kcal_high };
   });
   const totals = ledgerTotals(entries, finiteAmount);
   let kcal_range = null;
@@ -276,7 +278,7 @@ function mealSummary(
       finiteAmount(kcal_range.high, index + 1);
     }
   }
-  const range_not_used = unusedRanges(database, input, entries);
+  const range_not_used = unusedRanges(input, entries);
   return {
     ...(range_not_used.length > 0 && { range_not_used }),
     entries: entries.map((entry) => intakeRead(database, entry)),
