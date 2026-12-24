@@ -18,7 +18,14 @@ import { selectTodayWeights } from "../queries/select-today-weights.ts";
 import { targetNoticeSchema } from "../target/operations.ts";
 import { readTarget, targetSchema } from "../target/reader.ts";
 import { findFood, findFoodInput, findFoodOutput } from "./find-food.ts";
-import { ledgerSchema, readLedgerView, remainingFor } from "./ledger.ts";
+import {
+  dayRange,
+  kcalRangeSchema,
+  ledgerSchema,
+  readLedgerView,
+  remainingFor,
+} from "./ledger.ts";
+import { roughDay } from "./rough-day.ts";
 import { listUsualFoods, usualFoodsOutput } from "./usual-foods.ts";
 
 const shared = {
@@ -42,6 +49,8 @@ export const dayReadOperations = [
           food_choice: zod.object(foodChoiceFields).optional(),
         }),
       ),
+      kcal_range: kcalRangeSchema,
+      rough_day_kcal: zod.number().nullable(),
       doses: zod.array(doseSchema),
       food_suggestions: zod.array(foodSuggestionSchema),
       weights: zod.array(weightRow),
@@ -63,10 +72,24 @@ export const dayReadOperations = [
       );
       const ledger = readLedgerView(context.database, person.id, day);
       const target = readTarget(context.database, person, now, context.config);
+      const kcal_range = dayRange(
+        ledger.entries,
+        context.config.tdee.defaultRange,
+      );
       return {
         status: 200,
         body: {
           ...ledger,
+          kcal_range,
+          rough_day_kcal: roughDay(
+            context.database,
+            person.id,
+            day,
+            ledger.totals.kcal.total,
+            kcal_range,
+            target.adaptive,
+            context.config.tdee.windowDays,
+          ),
           entries: ledger.entries.map((entry) => ({
             ...entry,
             food_choice: foodChoiceEatingOut(
@@ -159,6 +182,9 @@ export const dayReadOperations = [
             id: zod.number().int().positive(),
           }),
           ...foodChoiceFields,
+          restaurant: zod.string().nullable(),
+          kcal_low: zod.number().nullable(),
+          kcal_high: zod.number().nullable(),
           source: zod.enum(["usda", "off"]).nullable(),
           name: zod.string(),
           brand: zod.string().nullable(),
@@ -181,6 +207,9 @@ export const dayReadOperations = [
         reference: { kind: "food" as const, id: food.id },
         ...foodChoiceEatingOut(context.database, person.id, food.id, null),
         source: null,
+        restaurant: food.restaurant,
+        kcal_low: food.kcal_low,
+        kcal_high: food.kcal_high,
         name: food.name,
         brand: null,
         serving: servingLabel(food.serving_size, food.serving_unit),
@@ -192,6 +221,9 @@ export const dayReadOperations = [
           reference: { kind: "source_food" as const, id: food.id },
           ...foodChoiceEatingOut(context.database, person.id, null, food.id),
           source: food.source,
+          restaurant: null,
+          kcal_low: null,
+          kcal_high: null,
           name: food.name,
           brand: food.brand,
           serving: servingLabel(food.serving_size, food.serving_unit),

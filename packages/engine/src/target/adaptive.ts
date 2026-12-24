@@ -53,6 +53,24 @@ function shiftedDay(day: string, offset: number): string {
   return date.toISOString().slice(0, 10);
 }
 
+/** The calories one entry can stand for. The fit and the day's range must agree. */
+export function entryBounds(
+  entry: {
+    kcal: number;
+    kcal_low: number | null;
+    kcal_high: number | null;
+    provenance: string;
+  },
+  defaultRange: number,
+) {
+  if (entry.provenance !== "estimated")
+    return { low: entry.kcal, high: entry.kcal };
+  return {
+    low: entry.kcal_low ?? entry.kcal * (1 - defaultRange),
+    high: entry.kcal_high ?? entry.kcal * (1 + defaultRange),
+  };
+}
+
 export function computeAdaptive(
   input: AdaptiveInput,
   settings: TdeeSettings,
@@ -103,14 +121,12 @@ export function computeAdaptive(
     if (entry.kcal === null)
       throw new Error("Eligible adaptive estimate requires complete intake");
     total += entry.kcal;
-    low +=
-      entry.provenance === "estimated"
-        ? (entry.kcal_low ?? entry.kcal * (1 - settings.defaultRange))
-        : entry.kcal;
-    high +=
-      entry.provenance === "estimated"
-        ? (entry.kcal_high ?? entry.kcal * (1 + settings.defaultRange))
-        : entry.kcal;
+    const bounds = entryBounds(
+      { ...entry, kcal: entry.kcal },
+      settings.defaultRange,
+    );
+    low += bounds.low;
+    high += bounds.high;
   }
   const rate = (final.trend_kg - first.trend_kg) / span;
   const adjustment = rate * settings.energyDensity;

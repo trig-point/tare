@@ -126,6 +126,8 @@ test("a taken food name still logs the label and returns the save outcome on rep
   const result = await json(admin, path, input);
   assert.equal(result.status, 201);
   assert.equal(result.body.saved_food, "name_taken");
+  // Only a meal with a dish counts published numbers into its range.
+  assert.equal(result.body.kcal_range, null);
   assert.equal(result.body.entries[0].food_id, null);
   assert.equal(result.body.entries[0].kcal, 360);
   assert.deepEqual(await json(admin, path, input), { ...result, status: 200 });

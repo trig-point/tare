@@ -13,7 +13,12 @@ import { selectDay } from "../queries/select-day.ts";
 import { selectUnsignedDays } from "../queries/select-unsigned-days.ts";
 import { signOffDay } from "../queries/sign-off-day.ts";
 import { skipDay } from "../queries/skip-day.ts";
-import { ledgerSchema, readLedgerView } from "./ledger.ts";
+import {
+  dayRange,
+  kcalRangeSchema,
+  ledgerSchema,
+  readLedgerView,
+} from "./ledger.ts";
 import { askDaySignOff, closeDayRequest } from "./sign-off-request.ts";
 
 const dayInput = zod.strictObject({ day: zod.iso.date() });
@@ -167,6 +172,7 @@ export const daySignOffOperations = [
     input: dayInput,
     output: ledgerSchema.extend({
       ...metadata.shape,
+      kcal_range: kcalRangeSchema,
       doses: zod.array(doseSchema),
     }),
     handler(input, context) {
@@ -175,10 +181,15 @@ export const daySignOffOperations = [
         user_id: person.id,
         day: input.day,
       });
+      const ledger = readLedgerView(context.database, person.id, input.day);
       return {
         status: 200,
         body: {
-          ...readLedgerView(context.database, person.id, input.day),
+          ...ledger,
+          kcal_range: dayRange(
+            ledger.entries,
+            context.config.tdee.defaultRange,
+          ),
           doses: readDayDoses(
             context.database,
             person,

@@ -1,7 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z as zod } from "zod";
 import type { Person } from "../auth/middleware.ts";
-import { ledgerTotals, ledgerTotalsSchema } from "../days/ledger.ts";
+import {
+  kcalRangeSchema,
+  ledgerTotals,
+  ledgerTotalsSchema,
+} from "../days/ledger.ts";
 import { scopeDatabase, type WriteScope, writeTransaction } from "../db.ts";
 import {
   defineOperation,
@@ -22,9 +26,17 @@ import {
   gramsToServings,
   insertIntake,
   mealPartClientId,
+  readReferenceFood,
   readWeighedFood,
 } from "./intake.ts";
 import { intakeReadRow, numbersFrom, nutrientKeys } from "./schemas.ts";
+import {
+  type DishPart,
+  dishFood,
+  dishPart,
+  placeName,
+  shareNote,
+} from "./shared-dish.ts";
 
 const foodId = zod.number().int().positive();
 const grams = zod.number().positive();
@@ -52,22 +64,71 @@ const labelPart = zod.strictObject({
   label: readableLabel,
   servings: zod.number().positive(),
 });
-const mealPart = zod.union([weighedPart, labelPart]);
+const mealPart = zod.union([weighedPart, labelPart, dishPart]);
 
 const mealInput = zod.strictObject({
   client_id: zod.string().min(1).max(100),
   eaten_at: zod.string().optional(),
   meal_note: zod.string().max(200).optional(),
   parts: zod.array(mealPart).min(1).max(12),
+  restaurant: placeName.optional(),
 });
+const restaurantMealInput = mealInput.refine(
+  ({ parts, restaurant }) =>
+    parts.some((part) => "dish" in part) === (restaurant !== undefined),
+);
 const mealOutput = zod.strictObject({
   entries: zod.array(intakeReadRow),
   saved_food: zod.literal("name_taken").optional(),
+  /** Parts that kept a published food's numbers instead of the range sent. */
+  range_not_used: zod.array(zod.number().int().positive()).optional(),
   totals: ledgerTotalsSchema,
-  kcal_range: zod
-    .strictObject({ low: zod.number(), high: zod.number() })
-    .nullable(),
+  kcal_range: kcalRangeSchema,
 });
+
+function writeDish(
+  scope: WriteScope,
+  person: Person,
+  clock: Clock,
+  input: zod.infer<typeof mealInput>,
+  part: DishPart,
+  partNumber: number,
+  client_id: string,
+) {
+  const { restaurant } = input;
+  if (restaurant === undefined) throw new Error("A dish needs a restaurant");
+  const reference = {
+    kind: "food" as const,
+    id: dishFood(scope, person, restaurant, part, partNumber),
+  };
+  const food = readReferenceFood(scope, person, reference);
+  if (!food) throw new Error("Saved dish not found");
+  const { ate_low, ate_high, of } = part;
+  const result = insertIntake(
+    scope,
+    person,
+    {
+      reference,
+      servings: part.ate / of,
+      ...(ate_low !== undefined &&
+        ate_high !== undefined && {
+          estimatedRange: { low: ate_low / of, high: ate_high / of },
+        }),
+      claim: {},
+      client_id,
+      eaten_at: input.eaten_at,
+      eating_out: true,
+      portion_note: [shareNote(part), input.meal_note]
+        .filter(Boolean)
+        .join(". "),
+    },
+    clock,
+    "suppress",
+    food,
+  );
+  if (!result.created) throw new OperationError(409, "mutation_conflict");
+  return result.entry;
+}
 
 function writePart(
   scope: WriteScope,
@@ -79,6 +140,8 @@ function writePart(
   partKey: string,
 ) {
   const client_id = mealPartClientId(partKey, partNumber);
+  if ("dish" in part)
+    return writeDish(scope, person, clock, input, part, partNumber, client_id);
   if ("label" in part) {
     const { serving_size, serving_unit } = part.label;
     const perServing = numbersFrom(part.label);
@@ -166,15 +229,40 @@ function finiteAmount(amount: number, part: number) {
     throw foodPartError("amount_out_of_range", part);
 }
 
-function mealSummary(
-  database: Parameters<typeof intakeRead>[0],
+// Read from what each entry stored, so editing a food never changes a replay.
+function unusedRanges(
+  input: zod.infer<typeof mealInput>,
   entries: SelectIntakeByClientResult[],
 ) {
+  return input.parts.flatMap((part, index) => {
+    const entry = entries[index];
+    if (!entry || !("dish" in part)) return [];
+    const { kcal_low, kcal_high, source, ate, of } = part;
+    if (kcal_low === undefined || kcal_high === undefined) return [];
+    // The same arithmetic the entry was written with, so equality is exact.
+    const used =
+      entry.provenance === "estimated" &&
+      entry.source === source &&
+      entry.kcal_low === kcal_low * ((part.ate_low ?? ate) / of) &&
+      entry.kcal_high === kcal_high * ((part.ate_high ?? ate) / of);
+    return used ? [] : [index + 1];
+  });
+}
+
+function mealSummary(
+  database: Parameters<typeof intakeRead>[0],
+  input: zod.infer<typeof mealInput>,
+  entries: SelectIntakeByClientResult[],
+) {
+  const shared = input.parts.some((part) => "dish" in part);
   const bounds = entries.map((entry, index) => {
     for (const key of nutrientKeys) {
       const value = entry[key];
       if (value !== null) finiteAmount(value, index + 1);
     }
+    // In a shared meal a published number is its own range.
+    if (shared && entry.provenance !== "estimated" && entry.kcal !== null)
+      return { low: entry.kcal, high: entry.kcal };
     return entry.kcal_low === null || entry.kcal_high === null
       ? null
       : { low: entry.kcal_low, high: entry.kcal_high };
@@ -190,7 +278,9 @@ function mealSummary(
       finiteAmount(kcal_range.high, index + 1);
     }
   }
+  const range_not_used = unusedRanges(input, entries);
   return {
+    ...(range_not_used.length > 0 && { range_not_used }),
     entries: entries.map((entry) => intakeRead(database, entry)),
     ...(entries.some(
       (entry) => entry.packaged_food === 1 && entry.food_id === null,
@@ -205,19 +295,20 @@ function mealSummary(
 export const logMealParts = defineOperation({
   name: "log_meal_parts",
   description:
-    "Get food IDs first with search_food_candidates and add_source_food, or with find_food. Send client_id and 1 to 12 parts. Each part needs grams and one food_id or source_food_id. For a range, send both grams_low and grams_high. Photo label parts use name, label and servings.",
+    "Get food IDs first with search_food_candidates and add_source_food, or with find_food. Send client_id and 1 to 12 parts. Each part needs grams and one food_id or source_food_id. For a range, send both grams_low and grams_high. Photo label parts use name, label and servings. For a shared or unlabeled restaurant meal, send restaurant and one part per dish: dish, ate and of (your share, such as 1 of 2), with optional unit pieces or g, and ate_low with ate_high for an uncertain share. With g, of is the weight of the whole dish. kcal_low, kcal_high and source describe the whole dish and need the person's confirmation; send all three with optional kcal and macros, or none to reuse the saved range. range_not_used lists the parts that kept published numbers.",
   method: "POST",
   path: "/api/intake/meal-parts",
   modes: ["access", "fallback"],
   callerClass: "browser_and_agent",
   admin: false,
   bodyLimit: 8192,
-  input: mealInput,
+  input: restaurantMealInput,
   // Let the operation report the part position even when other fields are invalid.
   mcpInput: zod.looseObject({
     client_id: zod.unknown().optional(),
     eaten_at: zod.unknown().optional(),
     meal_note: zod.unknown().optional(),
+    restaurant: zod.unknown().optional(),
     parts: zod.union([zod.array(zod.unknown()), zod.unknown()]).optional(),
   }),
   inputRejection(error) {
@@ -253,7 +344,10 @@ export const logMealParts = defineOperation({
             return entry;
           },
         );
-        return { status: 200, body: mealSummary(context.database, entries) };
+        return {
+          status: 200,
+          body: mealSummary(context.database, input, entries),
+        };
       }
 
       const now = context.clock.now();
@@ -271,7 +365,10 @@ export const logMealParts = defineOperation({
       const entries = input.parts.map((part, index) =>
         writePart(scope, person, clock, input, part, index + 1, part_key),
       );
-      return { status: 201, body: mealSummary(context.database, entries) };
+      return {
+        status: 201,
+        body: mealSummary(context.database, input, entries),
+      };
     });
   },
 });
