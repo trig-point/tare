@@ -18,6 +18,7 @@ import {
 import {
   type CardDish,
   fixedKcal,
+  savedOnly,
   shareText,
   shownRange,
 } from "./food-chat-dish.ts";
@@ -397,7 +398,9 @@ function DishRow({
         inputMode="decimal"
         className="numeric text-ink"
         aria-label={`${label} for ${name}`}
-        disabled={locked}
+        disabled={
+          locked || (savedOnly(dish) && (field === "low" || field === "high"))
+        }
         value={value}
         onChange={(event) => editDish(row.id, { [field]: event.target.value })}
       />

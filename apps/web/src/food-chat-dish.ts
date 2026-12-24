@@ -50,22 +50,30 @@ export function cardDish(dish: ReadDish): CardDish {
   };
 }
 
+/** A saved estimate no sent range can replace, so it is the only range. */
+export const savedOnly = ({ read }: CardDish) =>
+  Boolean(read?.saved && !read.overwrite);
+
+const typedRange = (row: CardDish) => row.typed && !savedOnly(row);
+
 /** The range fields as shown: what was typed, else the saved estimate. */
-export const shownRange = ({ typed, low, high, read }: CardDish) =>
-  typed
+export const shownRange = (row: CardDish) => {
+  const { low, high, read } = row;
+  return typedRange(row)
     ? { low, high }
     : {
         low: text(read?.saved?.low ?? null),
         high: text(read?.saved?.high ?? null),
       };
+};
 
 /** What goes back to the server: a range only when the person typed one. */
 export const sentDish = (row: CardDish): RowDish =>
   cleanDish({
     place: row.place,
     dish: row.dish,
-    low: row.typed ? number(row.low) : null,
-    high: row.typed ? number(row.high) : null,
+    low: typedRange(row) ? number(row.low) : null,
+    high: typedRange(row) ? number(row.high) : null,
     ate: number(row.ate),
     of: number(row.of),
   });
@@ -79,7 +87,7 @@ export function dishPart(row: CardDish) {
   const { read } = row;
   if (!read || !place || !dish || ate === null || of === null) return null;
   const part = { dish, ate, of };
-  if (fixedKcal(row) !== null || (!row.typed && read.saved)) return part;
+  if (fixedKcal(row) !== null || (!typedRange(row) && read.saved)) return part;
   if (low === null || high === null) return null;
   // Sent back so that replacing a saved estimate does not clear its macros.
   const macros = Object.entries(read.overwrite ?? {}).filter(

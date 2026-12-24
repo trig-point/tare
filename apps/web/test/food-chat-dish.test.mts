@@ -5,7 +5,7 @@ import type {
   ReadDish,
 } from "../../../packages/engine/src/agent/food-contract.ts";
 import { canConfirm, FoodChat } from "../src/food-chat-api.ts";
-import { dishPart, sentDish } from "../src/food-chat-dish.ts";
+import { dishPart, sentDish, shownRange } from "../src/food-chat-dish.ts";
 import { test } from "./support.mts";
 
 const read: ReadDish = {
@@ -119,6 +119,22 @@ test("a saved range is not sent, and typing over it keeps its macros", async (co
     carbs_g: 30,
     fat_g: 10,
   });
+});
+
+test("a saved range that cannot be replaced is shown and never sent", async (context) => {
+  // A published dish with no calories sits beside the saved estimate.
+  const only: ReadDish = { ...savedDish, overwrite: null };
+  const { chat, replies, id, dish } = await card(context, [
+    row({ ...read, low: 100, high: 200, origin: "typed" }),
+  ]);
+  replies.push(lookup(row(only)));
+  await chat.editDish(id(), { place: "Example Cafe" });
+  const current = dish();
+  assert.ok(current);
+  assert.deepEqual(shownRange(current), { low: "400.5", high: "600" });
+  assert.deepEqual(dishPart(current), { dish: read.dish, ate: 1, of: 2 });
+  assert.equal(sentDish(current).low, null);
+  assert.equal(canConfirm(chat.state(), true), true);
 });
 
 test("editing the place looks up again and ignores a stale reply", async (context) => {
