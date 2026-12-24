@@ -32,7 +32,7 @@ const unsigned = async () =>
 async function engine(context: TestContext) {
   const setup = await twoUsers(context, "fallback");
   context.mock.method(globalThis, "fetch", setup.admin.request);
-  const eat = async (day: string, name: string) => {
+  const eat = async (day: string, name: string, extra = {}) => {
     const response = await fetch("/api/intake", {
       method: "POST",
       body: JSON.stringify({
@@ -41,6 +41,7 @@ async function engine(context: TestContext) {
         kcal: 400,
         protein_g: 20,
         eaten_at: `${day}T06:00:00.000Z`,
+        ...extra,
       }),
     });
     assert.ok(response.ok);
@@ -100,6 +101,17 @@ test("sign-off from the screen records the time and shows the complete marker", 
     ),
   );
   assert.doesNotMatch(after, />Sign off<\/button>/);
+  assert.doesNotMatch(after, /\d to \d/);
+});
+
+test("a day with a range shows the day and row ranges on the sign-off", async (context) => {
+  const { person, eat } = await engine(context);
+  await eat("2025-12-30", "Example soup");
+  const bounds = { kcal: 330, kcal_low: 300.5, kcal_high: 360 };
+  await eat("2025-12-30", "Example platter", bounds);
+  const html = await review(person, "2025-12-30", null);
+  assert.match(html, />300\.5 to 360 kcal</);
+  assert.match(html, />600\.5 to 860 kcal</);
 });
 
 test("unsigned days are listed and reviewed in turn", async (context) => {
