@@ -371,3 +371,22 @@ test("the switch blocks enabling an ineligible tag and allows clearing it", asyn
   assert.match(markup(false), /<button[^>]* disabled=""/);
   assert.doesNotMatch(markup(true), /<button[^>]* disabled=""/);
 });
+
+test("a day with a range shows it beside an unchanged calories left", async (context) => {
+  const setupData = await setup(context);
+  const data = await setupData.read();
+  data.remaining.kcal = 1500;
+  const plain = await render(setupData.person, data);
+  assert.doesNotMatch(plain, /\d to \d|Moves your average/);
+  Object.assign(data.entries[0] ?? {}, { kcal_low: 150, kcal_high: 1250 });
+  data.kcal_range = { low: 1150, high: 2250 };
+  data.rough_day_kcal = 12.4;
+  const ranged = await render(setupData.person, data);
+  for (const shown of [
+    /1,150 to 2,250 kcal/,
+    /150 to 1,250 kcal/,
+    /up to.*>12</,
+  ])
+    assert.match(ranged, shown);
+  for (const html of [plain, ranged]) assert.match(html, />1,500</);
+});

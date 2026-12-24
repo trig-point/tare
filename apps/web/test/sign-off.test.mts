@@ -100,6 +100,7 @@ test("sign-off from the screen records the time and shows the complete marker", 
     ),
   );
   assert.doesNotMatch(after, />Sign off<\/button>/);
+  assert.doesNotMatch(after, /\d to \d/);
 });
 
 test("unsigned days are listed and reviewed in turn", async (context) => {

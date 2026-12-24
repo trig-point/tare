@@ -19,6 +19,7 @@ import { Button, cn, Textarea } from "./shared/ui/index.ts";
 import {
   displayNumber,
   type Intake,
+  kcalRangeText,
   nutrientLabels,
   nutrients,
   totalText,
@@ -359,6 +360,7 @@ function DayLedger({
 
 function EntryRow({ entry, timezone }: { entry: Intake; timezone: string }) {
   const eaten = new Date(entry.eaten_at);
+  const range = kcalRangeText(entry.kcal_low, entry.kcal_high);
   return (
     <li className={cn(row, "justify-between")}>
       <div className="grid min-w-0 gap-0.5">
@@ -381,6 +383,7 @@ function EntryRow({ entry, timezone }: { entry: Intake; timezone: string }) {
             ? "Unknown"
             : `${displayNumber(entry.kcal)} kcal`}
         </span>
+        {range && <span className="numeric text-sm text-ink-2">{range}</span>}
         <span className="numeric text-sm text-ink-2">
           {entry.protein_g === null
             ? "Protein unknown"
@@ -404,6 +407,11 @@ function DayTotals({ data }: { data: DayData }) {
         <span className="numeric min-w-0 flex-1 text-sm">
           {displayNumber(data.totals.kcal.known_subtotal)} kcal /{" "}
           {displayNumber(data.totals.protein_g.known_subtotal)} g protein
+          {data.kcal_range && (
+            <span className="block text-ink-2">
+              {kcalRangeText(data.kcal_range.low, data.kcal_range.high)}
+            </span>
+          )}
         </span>
         {!complete && (
           <span className="rounded-sm bg-caution/15 px-2 py-0.5 text-sm text-caution">

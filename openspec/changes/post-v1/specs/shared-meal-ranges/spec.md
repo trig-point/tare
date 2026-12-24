@@ -55,3 +55,17 @@ History SHALL be the person's saved foods matched on dish and restaurant, publis
 
 - **WHEN** any entry's kcal is unknown
 - **THEN** `kcal_range` is null
+
+### Requirement: Day range on the screens
+
+Today and the sign-off SHALL show the day's calorie range beside its single calorie number, and each food log row with both bounds SHALL show its own range. Calories left and every other number SHALL stay on the single number. Today SHALL say how much the day could move the average when `rough_day_kcal` rounds above 0.
+
+#### Scenario: Day with a range
+
+- **WHEN** the day has a calorie range
+- **THEN** Today and the sign-off show it and calories left does not change
+
+#### Scenario: Day without a range
+
+- **WHEN** the day has no calorie range
+- **THEN** no day range and no line about the average are shown

@@ -6,7 +6,8 @@
 ## 2. Food logging
 
 - [x] 2.1 Log a shared restaurant meal by dishes and the person's share, kept as a calorie range; two-user test. Builds on the existing estimated amounts, meal part logging and intake ranges; no package. (complexity: judgment) (gate: none) Done: #423, merge 062354d (MHA-504). The engine half: dish parts in `log_meal_parts`, saved ranges by dish and restaurant, the day's `kcal_range` and `rough_day_kcal`. Open: the screens are 2.2.
-- [ ] 2.2 Shared restaurant meal on the screens: the day's calorie range on Today and the sign-off, one line on how much a rough day moves the average, and an editable dish row in the food chat that cannot be confirmed without a range. Split from 2.1 by its approach gate. Builds on 2.1's dish parts and ranges and the food chat card; no package. (depends on: 2.1) (complexity: judgment) (gate: none)
+- [ ] 2.2 Shared restaurant meal in the food chat: an editable dish row that cannot be confirmed without a range. Split from 2.1 by its approach gate. Builds on 2.1's dish parts and ranges and the food chat card; no package. (depends on: 2.1) (complexity: judgment) (gate: none)
+- [ ] 2.3 The day's calorie range on Today, the sign-off and the food log, with one line on how much a rough day moves the average. Web only. Builds on 2.1's `kcal_range` and `rough_day_kcal` and the existing screens; no package. (depends on: 2.1) (complexity: standard) (gate: none)
 
 ## 3. Groceries
 
@@ -32,6 +33,7 @@
     { "task": "1.2", "ticket": "MHA-536", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none", "waitsFor": "the owner's try on a phone with another app open and with the screen locked" },
     { "task": "2.1", "ticket": "MHA-504", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "2.2", "ticket": "MHA-544", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "none", "waitsFor": "the owner's answer on whether a model may estimate a dish's calorie range" },
+    { "task": "2.3", "ticket": "MHA-546", "noPr": null, "dependsOn": ["2.1"], "complexity": "standard", "gate": "none" },
     { "task": "3.1", "ticket": "MHA-310", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none", "waitsFor": "the owner receiving a delivery-service developer key; applications are closed for now" },
     { "task": "3.2", "ticket": "MHA-155", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "4.1", "ticket": "MHA-420", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none", "waitsFor": "the owner seeing a drink from the bottle app in Health Connect" },

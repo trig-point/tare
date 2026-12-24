@@ -7,6 +7,7 @@ import {
   rowSortingFeature,
   tableFeatures,
 } from "@tanstack/react-table";
+import { rangeText } from "./range-text.ts";
 import type { Catalog, CatalogRow } from "./restaurants-api.ts";
 
 export type Provenance = NonNullable<CatalogRow["provenance"]>;
@@ -105,9 +106,9 @@ export function formatPrice(cents: number) {
 export function formatKcalRange(
   row: Pick<BrowseRow, "kcal_low" | "kcal_high">,
 ) {
-  return row.kcal_low === null || row.kcal_high === null
-    ? null
-    : `${Math.round(row.kcal_low)} to ${Math.round(row.kcal_high)}`;
+  return rangeText(row.kcal_low, row.kcal_high, (value) =>
+    String(Math.round(value)),
+  );
 }
 
 /** What marks a row's nutrition as an estimate; published and measured rows show neither part. */

@@ -6,6 +6,7 @@ import { dayName } from "./goals-api.ts";
 import { clientId } from "./outbox-store.ts";
 import { planKey } from "./plan-api.ts";
 import { historyKey } from "./profile-api.ts";
+import { rangeText } from "./range-text.ts";
 import { displayNumber, todayKey } from "./today-api.ts";
 
 export const questionSchema = z.object({
@@ -179,10 +180,8 @@ function mealNutrition(
   const times = Math.max(count, 1);
   const amount = (value: number) => displayNumber(value * times);
   const { kcal, kcal_low, kcal_high, protein_g, carbs_g, fat_g } = nutrition;
-  const range =
-    kcal_low === null || kcal_high === null
-      ? ""
-      : ` (${amount(kcal_low)} to ${amount(kcal_high)})`;
+  const bounds = rangeText(kcal_low, kcal_high, amount);
+  const range = bounds === null ? "" : ` (${bounds})`;
   const macros = (
     [
       [protein_g, "protein"],

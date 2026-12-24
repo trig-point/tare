@@ -9,6 +9,7 @@ import { rememberFoodChoiceTags } from "./food-choice-tags.ts";
 import { goalsKey } from "./goals-api.ts";
 import type { OutboxReplay, QueueSnapshot } from "./outbox-replay.ts";
 import { planKey } from "./plan-api.ts";
+import { rangeText } from "./range-text.ts";
 
 const nutrient = z.number().nonnegative().nullable();
 const total = z.object({
@@ -95,6 +96,8 @@ export const todaySchema = z.object({
   day: z.string(),
   timezone: z.string(),
   entries: z.array(intakeSchema),
+  kcal_range: z.object({ low: z.number(), high: z.number() }).nullable(),
+  rough_day_kcal: z.number().nullable(),
   food_suggestions: z.array(
     z.object({
       food_id: z.number().int().positive(),
@@ -303,6 +306,12 @@ export function displayNumber(value: number) {
   return new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(
     value,
   );
+}
+export function kcalRangeText(low: number | null, high: number | null) {
+  const text = rangeText(low, high, (value) =>
+    displayNumber(Math.round(value)),
+  );
+  return text && `${text} kcal`;
 }
 export function sourceName(source: string) {
   return source === "usda"

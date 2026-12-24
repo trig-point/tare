@@ -34,6 +34,7 @@ import {
   type Intake,
   intakeChanges,
   intakeTagChanges,
+  kcalRangeText,
   nutrientLabels,
   nutrients,
   refreshToday,
@@ -151,6 +152,7 @@ export function Today({
             {(today.data || (online && !today.isError)) && (
               <div className="order-1 md:col-start-1">
                 <Remaining today={today.data} />
+                <RoughDay kcal={today.data?.rough_day_kcal} />
               </div>
             )}
             <Slots person={person.id} online={online} />
@@ -232,6 +234,17 @@ function dayLabel(day: string) {
   });
 }
 
+function RoughDay({ kcal }: { kcal: number | null | undefined }) {
+  const rounded = Math.round(kcal ?? 0);
+  if (rounded === 0) return null;
+  return (
+    <p className="m-0 mt-2 text-step--1 text-ink-2">
+      Moves your average up to{" "}
+      <span className="numeric">{displayNumber(rounded)}</span> kcal
+    </p>
+  );
+}
+
 /** Calories and protein left, or a placeholder of the same size while Today loads. */
 function Remaining({ today }: { today: TodayData | undefined }) {
   const metrics = [
@@ -288,6 +301,11 @@ function Remaining({ today }: { today: TodayData | undefined }) {
                   </>
                 ))}
             </p>
+            {key === "kcal" && today?.kcal_range && (
+              <p className="numeric m-0 text-step--1 text-ink-2">
+                {kcalRangeText(today.kcal_range.low, today.kcal_range.high)}
+              </p>
+            )}
             <p className="m-0 min-h-[1.45em] text-step--1 text-ink-2">
               {today &&
                 (target === false ? (
@@ -512,6 +530,7 @@ function IntakeEntry({
     },
   });
   const name = entry.name ?? "Food";
+  const range = kcalRangeText(entry.kcal_low, entry.kcal_high);
   return (
     <li className={row}>
       <div>
@@ -524,6 +543,7 @@ function IntakeEntry({
       </div>
       <div className="numeric text-right whitespace-nowrap">
         {entry.kcal === null ? "Unknown" : `${displayNumber(entry.kcal)} kcal`}
+        {range && <span className={meta}>{range}</span>}
         <span className={meta}>
           {entry.protein_g === null
             ? "Protein unknown"

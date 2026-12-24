@@ -14,6 +14,7 @@ const metadata = z.object({
 export const daySchema = metadata.extend({
   entries: z.array(intakeSchema),
   totals: todaySchema.shape.totals,
+  kcal_range: todaySchema.shape.kcal_range,
 });
 export type DayData = z.infer<typeof daySchema>;
 export type DayMetadata = z.infer<typeof metadata>;
