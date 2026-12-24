@@ -20,7 +20,7 @@ A shared or unlabeled restaurant meal SHALL be logged in one step as its dishes 
 
 #### Scenario: Half of a dish
 
-- **WHEN** a dish part has a range of 600 to 900 kcal and a share of 1 of 2
+- **WHEN** a dish with no published match is sent with a range of 600 to 900 kcal, no kcal of its own and a share of 1 of 2
 - **THEN** its entry keeps 300 to 450 kcal, with 375 as its number
 
 #### Scenario: One part refused
@@ -39,7 +39,7 @@ History SHALL be the person's saved foods matched on dish and restaurant, publis
 
 #### Scenario: Published numbers win
 
-- **WHEN** a range is sent for a dish with published numbers
+- **WHEN** a range that differs from the published numbers is sent for a published dish
 - **THEN** the published numbers stay and the part is listed in `range_not_used`
 
 ### Requirement: Day range
