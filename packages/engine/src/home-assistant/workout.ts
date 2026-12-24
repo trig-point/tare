@@ -2,7 +2,7 @@ import type { Database } from "better-sqlite3";
 import { localDay } from "../logging/day.ts";
 import { selectInstallId } from "../queries/home-assistant/select-install-id.ts";
 import { readSchedule, resolveScheduledDay } from "../workout/operations.ts";
-import { restEndsAt } from "../workout/rest.ts";
+import { currentRest } from "../workout/rest.ts";
 import type { Provider } from "./discovery.ts";
 
 export const workoutTopic = (install: string, userId: number) =>
@@ -21,6 +21,7 @@ export function workoutProvider(
   return (person) => {
     const topic = workoutTopic(install, person.id);
     const restTopic = workoutRestTopic(install, person.id);
+    const rest = currentRest(database, person.id);
     const schedule = readSchedule(database, person.id);
     const today = schedule
       ? resolveScheduledDay(
@@ -57,12 +58,16 @@ export function workoutProvider(
             device_class: "timestamp",
             state_topic: restTopic,
             value_template: "{{ value_json.ends_at }}",
+            json_attributes_topic: restTopic,
+            json_attributes_template:
+              "{{ {'workout': value_json.workout} | tojson }}",
           },
         },
       ],
       state: {
         [restTopic]: JSON.stringify({
-          ends_at: restEndsAt(database, person.id),
+          ends_at: rest?.endsAt ?? null,
+          workout: rest?.workout ?? null,
         }),
         [topic]: JSON.stringify({
           state: today?.name ?? "No schedule",

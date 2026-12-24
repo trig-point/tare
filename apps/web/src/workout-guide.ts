@@ -483,8 +483,17 @@ let restOwner: string | undefined;
 
 /** Tells Home Assistant when the screen's rest ends; best effort, so it never rejects. */
 export function publishRest(
-  workout: string,
-  end: number | null,
+  {
+    person,
+    workout,
+    end,
+    searchKey,
+  }: {
+    person: number;
+    workout: string;
+    end: number | null;
+    searchKey?: string;
+  },
   clock = Date.now,
 ) {
   // One at a time, so a clear cannot arrive before the start it follows.
@@ -497,8 +506,11 @@ export function publishRest(
       restOwner = undefined;
       await api("/api/workout-rest", {
         method: "POST",
+        // A queued send may leave after another person signs in; the engine then refuses it.
+        headers: { "X-Tare-Person": String(person) },
         body: JSON.stringify({
           seconds: end === null ? null : restSeconds(end, clock),
+          workout: end === null ? undefined : searchKey,
         }),
         keepalive: true,
         signal: AbortSignal.timeout(REST_SEND_LIMIT_MS),
