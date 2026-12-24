@@ -261,3 +261,39 @@ test("twelve of the longest dishes fit the write's body limit", () => {
   });
   assert.ok(Buffer.byteLength(body) <= 8192, String(body.length));
 });
+
+const guessed: ReadDish = { ...read, low: 300, high: 500, origin: "guess" };
+
+test("a guess is sent as one until the person edits it", async (context) => {
+  const { id, dish, chat } = await card(context, [row(guessed)]);
+  const part = () => {
+    const current = dish();
+    return current && dishPart(current);
+  };
+  const sent = { dish: read.dish, ate: 1, of: 2, kcal_low: 300 };
+  assert.deepEqual(part(), {
+    ...sent,
+    kcal_high: 500,
+    source: "Guess from food chat",
+  });
+  await chat.editDish(id(), { high: "600" });
+  assert.deepEqual(part(), {
+    ...sent,
+    kcal_high: 600,
+    source: "Typed by the person",
+  });
+});
+
+test("a saved range looked up after a rename replaces a guess", async (context) => {
+  const { chat, replies, id, dish } = await card(context, [row(guessed)]);
+  replies.push(lookup(row(savedDish)));
+  await chat.editDish(id(), { dish: "Example rolls" });
+  const current = dish();
+  assert.ok(current);
+  assert.deepEqual(shownRange(current), { low: "400.5", high: "600" });
+  assert.deepEqual(dishPart(current), {
+    dish: "Example rolls",
+    ate: 1,
+    of: 2,
+  });
+});

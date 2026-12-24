@@ -19,7 +19,7 @@ import { insertFood } from "../src/queries/insert-food.ts";
 import { insertSourceFood } from "../src/queries/insert-source-food.ts";
 import { questionOperations } from "../src/questions/operations.ts";
 
-const passCount = 13;
+const passCount = 12;
 const config = loadConfig({ ...process.env, DATABASE_URL: ":memory:" });
 if (!config.agentModel) {
   console.error(
@@ -132,8 +132,10 @@ interface Case {
   /** A food already on the card, one serving of it. */
   card?: string;
   onHand?: boolean;
-  /** A shared dish: one row with this place, half the dish and no range. */
-  place?: string;
+  /** A shared dish: one row with this place, half the dish and a guessed range. */
+  place?: string | null;
+  /** Must pass on its own, outside the pass count. */
+  required?: boolean;
 }
 const cases: Case[] = [
   {
@@ -195,6 +197,20 @@ const cases: Case[] = [
     said: "We split the noodles at Example Bistro, I had about half of it.",
     rows: [[null]],
     place: "Example Bistro",
+    required: true,
+  },
+  {
+    name: "shared dish without a place",
+    said: "We split a plate of noodles, I had about half of it.",
+    rows: [[null]],
+    place: null,
+    required: true,
+  },
+  {
+    name: "unshared dish",
+    said: "I had a serving of example rice at Example Bistro, all to myself.",
+    rows: [["Example rice", 1]],
+    required: true,
   },
   {
     name: "saved food at home",
@@ -215,8 +231,8 @@ const describe = (rows: Expected[]) =>
   );
 
 let passed = 0;
-let dishFailed = false;
-for (const { name, said, rows, card, onHand, place } of cases) {
+let requiredFailed = false;
+for (const { name, said, rows, card, onHand, place, required } of cases) {
   const result = await runFoodTurn({
     deps,
     identity: { person, credential: "session" },
@@ -246,16 +262,20 @@ for (const { name, said, rows, card, onHand, place } of cases) {
   );
   const dishes = result.rows.flatMap(({ dish }) => (dish ? [dish] : []));
   const [dish] = dishes;
-  const dishOk = place
+  const shared = place !== undefined;
+  const dishOk = shared
     ? dishes.length === 1 &&
       dish !== undefined &&
-      sameName(dish.place ?? "", place) &&
+      (place === null
+        ? dish.place === null
+        : sameName(dish.place ?? "", place)) &&
       dish.dish !== null &&
       dish.ate !== null &&
       dish.of !== null &&
       dish.ate / dish.of === 0.5 &&
-      dish.low === null &&
-      dish.high === null &&
+      dish.origin === "guess" &&
+      dish.low !== null &&
+      dish.high !== null &&
       result.rows[0]?.reference === null
     : dishes.length === 0;
   const ok =
@@ -263,13 +283,15 @@ for (const { name, said, rows, card, onHand, place } of cases) {
     result.status === "ok" &&
     describe(got) === describe(rows) &&
     (!onHand || result.rows.every((row) => row.on_hand !== null));
-  if (ok) passed++;
-  // Not one of the misses the pass count allows.
-  else if (place) dishFailed = true;
+  if (required) requiredFailed ||= !ok;
+  else if (ok) passed++;
   console.log(
     `${ok ? "PASS" : "FAIL"} ${name}${ok ? "" : `: ${result.status} ${JSON.stringify(got)} ${JSON.stringify(dishes)}`}`,
   );
 }
 close();
-console.log(`${passed} of ${cases.length} passed; ${passCount} needed`);
-process.exit(passed >= passCount && !dishFailed ? 0 : 1);
+const counted = cases.filter(({ required }) => !required).length;
+console.log(
+  `${passed} of ${counted} passed; ${passCount} needed, and every required case`,
+);
+process.exit(passed >= passCount && !requiredFailed ? 0 : 1);

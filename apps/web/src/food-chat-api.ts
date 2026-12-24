@@ -403,6 +403,7 @@ export class FoodChat {
           ...start,
           ...patch,
           typed: dish.typed || ranged,
+          ...(ranged && { guess: false }),
           ...(renamed && { read: null }),
         };
         // Any edit also retries a lookup that failed.

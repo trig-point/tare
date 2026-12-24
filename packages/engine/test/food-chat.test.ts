@@ -484,7 +484,7 @@ test("a meal row above 1 becomes one row per meal, within the row limit", async 
   assert.deepEqual((await proposed(meals(2), ...eleven))[0], 2);
 });
 
-test("a dish keeps only the typed range, one place and no model numbers", async (context) => {
+test("a dish takes one place, no macros, and a guess only where the range changed", async (context) => {
   const fake = await setup(context);
   const dish = (name: string, place: string | null, extra: object = {}) => ({
     ...row(name),
@@ -498,8 +498,9 @@ test("a dish keeps only the typed range, one place and no model numbers", async 
     completion(
       null,
       propose(
-        dish("Noodles", null, { low: 10, high: 20, protein_g: 5 }),
-        dish("Rolls", "example diner"),
+        dish("Noodles", null, { low: 100, high: 200, protein_g: 5 }),
+        dish("Rolls", "example diner", { low: 10, high: 20 }),
+        dish("Soup", null, { low: 0, high: 20 }),
       ),
     ),
   );
@@ -525,16 +526,36 @@ test("a dish keeps only the typed range, one place and no model numbers", async 
     ]),
     [
       ["example diner", 100, 200, "typed"],
+      ["example diner", 10, 20, "guess"],
       ["example diner", null, null, null],
     ],
   );
   assert.doesNotMatch(JSON.stringify(body), /protein/);
-  // A later turn: the model's numbers never make a range.
+  // A later turn: a changed number is a guess, and a guess left out stays one.
   fake.script.push(
-    completion(null, propose(dish("Stew", null, { low: 10, high: 20 }))),
+    completion(
+      null,
+      propose(
+        dish("Noodles", null, { low: 110, high: 200 }),
+        dish("Rolls", null),
+      ),
+    ),
   );
-  const [stew] = (await fake.turn()).body.rows;
-  assert.deepEqual([stew.dish.low, stew.dish.origin], [null, null]);
+  const rolls = { ...carried.dish, dish: "Rolls", low: 10, high: 20 };
+  const next = await fake.turn([
+    carried,
+    { ...carried, dish: { ...rolls, guess: true } },
+  ]);
+  assert.deepEqual(
+    next.body.rows.map((read: { dish: Record<string, unknown> }) => [
+      read.dish.low,
+      read.dish.origin,
+    ]),
+    [
+      [110, "guess"],
+      [10, "guess"],
+    ],
+  );
 });
 
 test("the next turn keeps a typed range and gives a new dish the card's place", async (context) => {

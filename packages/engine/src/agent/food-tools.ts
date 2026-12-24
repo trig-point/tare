@@ -191,8 +191,8 @@ export function readRow(
 }
 
 /**
- * The dishes of one proposal, or null when they name two places. The model's calorie
- * numbers are dropped; a range the person typed stays with its dish.
+ * The dishes of one proposal, or null when they name two places. A carried range stays
+ * with its dish; the model's whole-dish range, where it differs, is a guess.
  */
 function proposedDishes(
   rows: readonly unknown[],
@@ -201,7 +201,7 @@ function proposedDishes(
   const dishes = rows.map((row) => {
     const { dish } = Object(row);
     if (!dish || typeof dish !== "object") return null;
-    return cleanDish({ ...dish, low: null, high: null });
+    return cleanDish({ ...dish, guess: true });
   });
   const places = dishes.flatMap((dish) => (dish?.place ? [dish.place] : []));
   const [only] = places;
@@ -216,16 +216,26 @@ function proposedDishes(
       (other) =>
         dish.dish !== null &&
         other.dish !== null &&
-        sameName(other.dish, dish.dish),
+        sameName(other.dish, dish.dish) &&
+        (!other.place || !place || sameName(other.place, place)),
     );
     const [kept] = index < 0 ? [] : earlier.splice(index, 1);
-    // A published dish with unknown calories can carry a typed range too.
-    const typed = kept !== undefined && kept.origin !== "saved";
+    // A zero side is no estimate; a missing or reversed one is already blank.
+    const guessed =
+      dish.low && dish.high ? { low: dish.low, high: dish.high } : null;
+    // A guess never replaces what was typed beside a published dish.
+    const fresh =
+      guessed &&
+      !(kept?.origin === "published" && (kept.low ?? kept.high) !== null) &&
+      (guessed.low !== kept?.low || guessed.high !== kept.high);
+    // A saved range is looked up again, never carried.
+    const carry = kept && kept.origin !== "saved" ? kept : null;
     return {
       ...dish,
       place,
-      low: typed ? kept.low : null,
-      high: typed ? kept.high : null,
+      low: fresh ? guessed.low : (carry?.low ?? null),
+      high: fresh ? guessed.high : (carry?.high ?? null),
+      guess: Boolean(fresh) || carry?.origin === "guess",
     };
   });
 }

@@ -18,12 +18,14 @@ export const noMatch: DishLookup = {
 export type CardDish = {
   place: string;
   dish: string;
-  /** The range the person typed; unused while `typed` is false. */
+  /** The card's own range, typed or guessed; unused while `typed` is false. */
   low: string;
   high: string;
   ate: string;
   of: string;
   typed: boolean;
+  /** The range is the model's, until the person edits it. */
+  guess?: boolean | undefined;
   /** Null until the server has read this dish at this place. */
   read: DishLookup | null;
 };
@@ -42,6 +44,7 @@ export function cardDish(dish: ReadDish): CardDish {
     ate: text(dish.ate),
     of: text(dish.of),
     typed,
+    guess: dish.origin === "guess",
     read: {
       published: dish.published,
       saved: dish.saved,
@@ -54,12 +57,15 @@ export function cardDish(dish: ReadDish): CardDish {
 export const savedOnly = ({ read }: CardDish) =>
   Boolean(read?.saved && !read.overwrite);
 
-const typedRange = (row: CardDish) => row.typed && !savedOnly(row);
+/** Whether the card's own range counts: any saved range or published dish beats a guess. */
+export const ownRange = (row: CardDish) =>
+  row.typed &&
+  !(row.guess ? row.read?.saved || row.read?.published : savedOnly(row));
 
 /** The range fields as shown: what was typed, else the saved estimate. */
 export const shownRange = (row: CardDish) => {
   const { low, high, read } = row;
-  return typedRange(row)
+  return ownRange(row)
     ? { low, high }
     : {
         low: text(read?.saved?.low ?? null),
@@ -80,8 +86,9 @@ export const sentDish = (row: CardDish): RowDish =>
   cleanDish({
     place: row.place,
     dish: row.dish,
-    low: typedRange(row) ? number(row.low) : null,
-    high: typedRange(row) ? number(row.high) : null,
+    low: ownRange(row) ? number(row.low) : null,
+    high: ownRange(row) ? number(row.high) : null,
+    guess: row.guess === true,
     ate: number(row.ate),
     of: number(row.of),
   });
@@ -91,11 +98,11 @@ export const fixedKcal = ({ read }: CardDish) => read?.published?.kcal ?? null;
 
 /** This dish as the write takes it, or null while anything is missing. */
 export function dishPart(row: CardDish) {
-  const { place, dish, low, high, ate, of } = sentDish(row);
+  const { place, dish, low, high, ate, of, guess } = sentDish(row);
   const { read } = row;
   if (!read || !place || !dish || ate === null || of === null) return null;
   const part = { dish, ate, of };
-  if (fixedKcal(row) !== null || (!typedRange(row) && read.saved)) return part;
+  if (fixedKcal(row) !== null || (!ownRange(row) && read.saved)) return part;
   if (low === null || high === null) return null;
   // Sent back so that replacing a saved estimate does not clear its macros.
   const macros = Object.entries(read.overwrite ?? {}).filter(
@@ -105,7 +112,8 @@ export function dishPart(row: CardDish) {
     ...part,
     kcal_low: low,
     kcal_high: high,
-    source: "Typed by the person",
+    // Saved with the estimate, so a guess never reads as the person's own numbers.
+    source: guess ? "Guess from food chat" : "Typed by the person",
     ...Object.fromEntries(macros),
   };
 }

@@ -4,7 +4,7 @@ The engine scaffold is merged: a Hono server on Node 22, SQLite through better-s
 
 Constraints that shape every decision below:
 
-- Nutrition numbers are deterministic. A model may read an email to find meal names and quantities; it never produces calories or macros.
+- Nutrition numbers are deterministic. A model may read an email to find meal names and quantities; it never produces calories or macros. One exception: the food chat may guess a shared dish's whole-dish calorie range, shown as a guess and logged only when the person confirms.
 - Every nutrition value carries a provenance: `verified` (USDA lab data), `label` (a manufacturer or provider panel, including one a person typed in), or `estimated` (anything else).
 - The repository is public. No personal data, hostnames, home paths or secrets in source, fixtures or docs.
 - Cloudflare Access is Tare's identity: the reference install sits behind it, and Tare verifies its signed token on every request. Tare keeps its own password login only as a fallback for installs without Access, with no agent access in that mode.
