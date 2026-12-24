@@ -97,7 +97,7 @@ function byScoreThenName(
 export const listRestaurantPicks = defineOperation({
   name: "list_restaurant_picks",
   description:
-    "Rank live restaurant items by protein per 100 kcal times protein per dollar, best first. Filter by saved place, miles from it, minimum protein, maximum kcal and text. Estimated items are worth testing, not known values. A pick may name what leaving off or halving a default topping saves; its kcal and score are for the item as stored.",
+    "Rank live restaurant items by protein per 100 kcal times protein per dollar, best first. Filter by saved place, miles from it, minimum protein, maximum kcal and text. Estimated items are worth testing, not known values. A pick may name what leaving off or halving a default topping saves; its kcal and score are for the item as stored. To log such a change, see topping_changes on log_food.",
   method: "POST",
   path: "/api/restaurant-items/picks",
   modes: ["access", "fallback"],

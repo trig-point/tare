@@ -201,6 +201,11 @@ A variant may list its toppings, so that picks can say what leaving one off, or 
 
 Picks and the Restaurants page name up to two default toppings of 50 kcal or more, largest first, for example "No herb mayo saves 210 kcal, half saves 105". The score, the order and the listed calories are still those of the item as stored.
 
+To log an item with a default topping left off or halved, promote the item, then send `log_food` (or `POST /api/intake`) its `food_id`, `servings` and `topping_changes`, for example `[{ "name": "herb mayo", "amount": "none" }]`. `amount` is `none` or `half` and applies to every serving. The entry takes the item's published numbers less that amount and notes the change. A macro the topping does not list stays the full item's, and the note says so. Editing the servings later keeps the change. Two limits:
+
+- Only published numbers can be changed. A weighed item refuses `topping_changes`, though picks still show its savings.
+- The web screens have no control for this and do not show the note.
+
 ## How ranking works
 
 Each live variant that has protein, kcal and a price gets a value score:

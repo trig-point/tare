@@ -16,6 +16,7 @@ import {
 import { selectedTemplate } from "../plan/reader.ts";
 import { assignSlot, minuteOfDay } from "../plan/slots.ts";
 import { insertIntakeEntry } from "../queries/insert-intake-entry.ts";
+import { insertIntakeToppingChange } from "../queries/insert-intake-topping-change.ts";
 import { selectFood } from "../queries/select-food.ts";
 import { selectIntakeByClient } from "../queries/select-intake-by-client.ts";
 import { selectSourceFood } from "../queries/select-source-food.ts";
@@ -31,8 +32,10 @@ import {
   type Numbers,
   numbersFrom,
   nutrientKeys,
+  type ToppingChange,
   validateNumbers,
 } from "./schemas.ts";
+import { changeToppings } from "./topping-changes.ts";
 
 export interface Clock {
   now(): Date;
@@ -84,6 +87,7 @@ export type IntakeInput = {
       servings: number;
       claim: Pick<Claim, "provenance">;
       estimatedRange?: ServingRange | null;
+      topping_changes?: ToppingChange[];
     }
   | {
       name: string;
@@ -354,7 +358,20 @@ function writeIntake(
   const now = instant.toISOString();
   const eaten_at = canonicalInstant(input.eaten_at ?? now);
   let snapshot: ReturnType<typeof referenceSnapshot>;
+  let toppings: ReturnType<typeof changeToppings> | undefined;
   if ("reference" in input) {
+    let linked: ReferenceFood | undefined;
+    if (input.topping_changes?.length) {
+      linked = readReferenceFood(scope, person, input.reference) ?? undefined;
+      if (!linked || !("user_id" in linked))
+        throw new OperationError(404, "food_not_found");
+      toppings = changeToppings(
+        database,
+        person.id,
+        linked,
+        input.topping_changes,
+      );
+    }
     snapshot = referenceSnapshot(
       scope,
       person,
@@ -363,8 +380,14 @@ function writeIntake(
       input.claim,
       input.estimatedRange,
       input.orderMeal,
-      mealPartFood,
+      toppings?.food ?? mealPartFood,
     );
+    // The changed numbers replace the food's, but it keeps the food's menu basis.
+    if (linked)
+      snapshot = {
+        ...snapshot,
+        ...referenceEatingOut(database, linked, input.orderMeal),
+      };
   } else {
     if (!adHoc) throw new Error("Ad hoc nutrition was not classified");
     validateNumbers(input.numbers);
@@ -454,7 +477,9 @@ function writeIntake(
     day,
     slot_template_id: slot?.template_id ?? null,
     slot_position: slot?.position ?? null,
-    portion_note: input.portion_note ?? null,
+    portion_note: toppings
+      ? [input.portion_note, toppings.note].filter(Boolean).join("; ")
+      : (input.portion_note ?? null),
     created_at: now,
     updated_at: now,
   });
@@ -465,6 +490,12 @@ function writeIntake(
       client_id: input.client_id,
     });
   if (!entry) throw new Error("Intake insert returned no entry");
+  if (inserted && toppings)
+    insertIntakeToppingChange(database, {
+      ...toppings.stored,
+      user_id: person.id,
+      intake_id: inserted.id,
+    });
   return {
     entry,
     created: inserted !== null,

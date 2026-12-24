@@ -19,6 +19,7 @@ import {
   type SelectIntakeEntryResult,
   selectIntakeEntry,
 } from "../queries/select-intake-entry.ts";
+import { selectIntakeToppingChange } from "../queries/select-intake-topping-change.ts";
 import { selectOpenEntryQuestion } from "../queries/select-open-entry-question.ts";
 import { updateIntake } from "../queries/update-intake.ts";
 import { createQuestion, type QuestionKind } from "./kinds.ts";
@@ -131,6 +132,16 @@ export function askEntryNutrition(entryId: number, context: OperationContext) {
   return writeTransaction(database, () => {
     const entry = selectIntakeEntry(database, { user_id: userId, id: entryId });
     if (!entry) throw new OperationError(404, "not_found");
+    // Its missing macros stay unknown: scaling a full label to its calories would invent them.
+    if (
+      selectIntakeToppingChange(database, {
+        user_id: userId,
+        intake_id: entry.id,
+      })
+    )
+      throw new OperationError(409, "entry_has_topping_changes", {}, [
+        "This entry was logged with a topping changed, so its label values cannot be asked for.",
+      ]);
     if (complete(entry)) throw new OperationError(409, "nutrition_complete");
     const subjectRef = entrySubject(entry);
     const existing = selectOpenEntryQuestion(database, {
