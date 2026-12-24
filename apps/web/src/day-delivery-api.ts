@@ -129,6 +129,9 @@ export function dayMove(
         ordered: false,
       });
     if (moving.length === 0) continue;
+    // One ended window makes the engine refuse the whole day.
+    if (moving.some(({ window }) => !windowOpen(entry.day, window, clock)))
+      continue;
     const orders = moving.map((order) => ({
       ...order,
       fitting: payers

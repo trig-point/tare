@@ -234,15 +234,6 @@ for (const [name, lunch, groceries, now, lines] of [
     const shown = [...html.matchAll(/<li>([^<]*)<\/li>/g)].map(
       ([, line]) => line,
     );
-    // A grocery order whose window has ended is offered; the engine refuses it.
-    if (name === "groceries, lunch ended") {
-      assert.deepEqual(shown, [groceriesLine]);
-      await assert.rejects(
-        move("home"),
-        (error) => moveFailureText(error) === "The order time has passed",
-      );
-      return;
-    }
     assert.deepEqual(shown, lines);
     if (!planned) {
       await assert.rejects(move("home"));
@@ -264,6 +255,7 @@ for (const [name, lunch, groceries, now, lines] of [
 test("a refused move shows its sentence and rereads the week", async (context) => {
   const { client, person, move } = await approvedWeek(context, []);
   client.setQueryData(weekViewKey(person, undefined), {});
+  client.setQueryData(payersKey(person), []);
   await assert.rejects(
     move("home"),
     (error) => moveFailureText(error) === "Ask your agent to add a payer",
@@ -272,6 +264,8 @@ test("a refused move shows its sentence and rereads the week", async (context) =
     client.getQueryState(weekViewKey(person, undefined))?.isInvalidated,
     true,
   );
+  // A card added meanwhile has to count at the next tap.
+  assert.equal(client.getQueryState(payersKey(person))?.isInvalidated, true);
   await assert.rejects(
     moveDay(client, person, { day, revision: 1, delivery: "home" }),
     (error) => moveFailureText(error) === "Changed elsewhere, try again",

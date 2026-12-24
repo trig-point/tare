@@ -59,7 +59,7 @@ export function DayDelivery({
   const shown = asked?.move ?? move;
   return (
     <>
-      {change.data && <MoveSummary result={change.data} />}
+      <MoveSummary result={change.data} />
       {change.isError && (
         <p role="alert" className="m-0 mt-2 text-caution">
           {moveFailureText(change.error)}
@@ -171,25 +171,34 @@ export function MovePlan({
   );
 }
 
-export function MoveSummary({ result }: { result: MoveResult }) {
-  const placed = result.stayed.filter(({ state }) => state === "placed");
+export function MoveSummary({ result }: { result: MoveResult | undefined }) {
+  const placed = result?.stayed.filter(({ state }) => state === "placed") ?? [];
   const list = (orders: { purpose: string; payer: string }[]) =>
     orders
       .map(({ purpose, payer }) => `${purposeText[purpose]} (${payer})`)
       .join(", ");
+  // Stays mounted while empty, so a screen reader announces what fills it.
   return (
-    <output className="mt-3 block [overflow-wrap:anywhere]">
-      {result.moved.length > 0 && (
-        <p className="m-0">Moved: {list(result.moved)}</p>
+    <output className={result && "mt-3 block [overflow-wrap:anywhere]"}>
+      {result && (
+        <>
+          {result.moved.length > 0 && (
+            <p className="m-0">Moved: {list(result.moved)}</p>
+          )}
+          {placed.length > 0 && (
+            <p className="m-0">Already placed: {list(placed)}</p>
+          )}
+          {result.nothing_ordered && (
+            <p className="m-0">Only the plan changed</p>
+          )}
+          {result.lunch_payer &&
+            !result.moved.some(({ purpose }) => purpose === "lunch") && (
+              <p className="m-0">
+                Lunch, not ordered yet: {result.lunch_payer}
+              </p>
+            )}
+        </>
       )}
-      {placed.length > 0 && (
-        <p className="m-0">Already placed: {list(placed)}</p>
-      )}
-      {result.nothing_ordered && <p className="m-0">Only the plan changed</p>}
-      {result.lunch_payer &&
-        !result.moved.some(({ purpose }) => purpose === "lunch") && (
-          <p className="m-0">Lunch, not ordered yet: {result.lunch_payer}</p>
-        )}
     </output>
   );
 }
