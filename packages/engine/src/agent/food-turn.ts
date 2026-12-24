@@ -31,12 +31,13 @@ const instructions = [
   "If a search returns several foods of that kind, use one only when the person's words name it and rule out the others; otherwise use reference null, even when one seems likely. The person then picks.",
   "A search result under meals is a meal on hand with no nutrition yet: use its reference.",
   "Give servings in the food's own serving; use null when you cannot convert the portion.",
-  "Never invent nutrition.",
+  "The only nutrition you may supply is a shared dish's low and high; never invent any other.",
   "Then call propose_entries once with every food.",
   "When the person corrects the rows, propose the full list again.",
   "A restaurant dish the person shared is a dish row, even when a search finds a saved food: fill dish, place, and ate of of (their share, such as 1 of 2), with reference and servings null.",
+  "For a dish row, low and high are your guess of the whole dish's calories, not the person's share; keep a current row's low and high unless the dish changes, guess for any named dish, even a generic one or one with no place, widening the range when unsure, and use null for both only when the dish is not named.",
   "Fill a share or place only as the person said it, and never invent one; copy a saved result's name and restaurant only when the person named that place.",
-  "Never give calorie or macro numbers for a dish, in rows or in your reply text.",
+  "Give no other calorie or macro numbers in rows, and never state a shared dish's calories in your reply text.",
   "For every other row, dish is null.",
   "This chat logs today only: when the person names another day, say so in text and propose no rows.",
 ].join(" ");
@@ -56,9 +57,7 @@ export const foodToolSchemas: AgentToolSchemas = {
             words: z.string(),
             reference: foodRowReference.nullable(),
             servings: z.number().nullable(),
-            dish: rowDish
-              .pick({ place: true, dish: true, ate: true, of: true })
-              .nullable(),
+            dish: rowDish.omit({ guess: true }).nullable(),
           }),
         )
         .max(foodRowCaps.rows),

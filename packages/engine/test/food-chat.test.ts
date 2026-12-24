@@ -484,7 +484,7 @@ test("a meal row above 1 becomes one row per meal, within the row limit", async 
   assert.deepEqual((await proposed(meals(2), ...eleven))[0], 2);
 });
 
-test("a dish keeps only the typed range, one place and no model numbers", async (context) => {
+test("a dish takes one place, no macros, and a guess only where the range changed", async (context) => {
   const fake = await setup(context);
   const dish = (name: string, place: string | null, extra: object = {}) => ({
     ...row(name),
@@ -498,8 +498,9 @@ test("a dish keeps only the typed range, one place and no model numbers", async 
     completion(
       null,
       propose(
-        dish("Noodles", null, { low: 10, high: 20, protein_g: 5 }),
-        dish("Rolls", "example diner"),
+        dish("Noodles", null, { low: 100, high: 200, protein_g: 5 }),
+        dish("Rolls", "example diner", { low: 10, high: 20 }),
+        dish("Soup", null, { low: 0, high: 20 }),
       ),
     ),
   );
@@ -525,16 +526,101 @@ test("a dish keeps only the typed range, one place and no model numbers", async 
     ]),
     [
       ["example diner", 100, 200, "typed"],
+      ["example diner", 10, 20, "guess"],
       ["example diner", null, null, null],
     ],
   );
   assert.doesNotMatch(JSON.stringify(body), /protein/);
-  // A later turn: the model's numbers never make a range.
+  // A later turn: a typed range stays, and a guess left out stays one.
   fake.script.push(
-    completion(null, propose(dish("Stew", null, { low: 10, high: 20 }))),
+    completion(
+      null,
+      propose(
+        dish("Noodles", null, { low: 110, high: 200 }),
+        dish("Rolls", null),
+      ),
+    ),
   );
-  const [stew] = (await fake.turn()).body.rows;
-  assert.deepEqual([stew.dish.low, stew.dish.origin], [null, null]);
+  const rolls = { ...carried.dish, dish: "Rolls", low: 10, high: 20 };
+  const next = await fake.turn([
+    carried,
+    { ...carried, dish: { ...rolls, guess: true } },
+  ]);
+  assert.deepEqual(
+    next.body.rows.map((read: { dish: Record<string, unknown> }) => [
+      read.dish.low,
+      read.dish.origin,
+    ]),
+    [
+      [100, "typed"],
+      [10, "guess"],
+    ],
+  );
+});
+
+test("a corrected place keeps a typed range; an unusable new guess blanks one", async (context) => {
+  const fake = await setup(context);
+  const carried = (name: string, extra: object = {}) => ({
+    ...row(name, null, "food", null),
+    dish: {
+      place: "Example Diner",
+      dish: name,
+      low: 100,
+      high: 200,
+      ate: 1,
+      of: 2,
+      ...extra,
+    },
+  });
+  const moved = (name: string, low: number, high: number) => ({
+    ...row(name),
+    dish: { place: "Example Cafe", dish: name, low, high, ate: 1, of: 2 },
+  });
+  fake.script.push(
+    completion(
+      null,
+      propose(moved("Noodles", 100, 200), moved("Rolls", 900, 100)),
+    ),
+  );
+  const { body } = await fake.turn([
+    carried("Noodles"),
+    carried("Rolls", { guess: true }),
+  ]);
+  assert.deepEqual(
+    body.rows.map((read: { dish: Record<string, unknown> }) => [
+      read.dish.low,
+      read.dish.origin,
+    ]),
+    [
+      [100, "typed"],
+      [null, null],
+    ],
+  );
+});
+
+test("a saved estimate takes neither a typed range nor, at a new place, the fields", async (context) => {
+  const fake = await setup(context);
+  const save = fake.database.prepare(
+    "INSERT INTO foods (user_id, name, restaurant, serving_size, serving_unit, provenance, kcal, kcal_low, kcal_high) VALUES (?, ?, 'Example Diner', 1, 'dish', 'estimated', 500, 400, 600)",
+  );
+  for (const name of ["Noodles", "Soup"]) save.run(fake.admin.user.id, name);
+  const dish = (name: string, place: string, low: number, high: number) => ({
+    ...row(name, null, "food", null),
+    dish: { place, dish: name, low, high, ate: 1, of: 2 },
+  });
+  const read = (body: { rows: { dish: Record<string, unknown> }[] }) =>
+    body.rows.map(({ dish }) => [dish.low, dish.origin]);
+  fake.script.push(
+    completion(null, propose(dish("Noodles", "Example Diner", 110, 200))),
+    completion(null, propose(dish("Soup", "Example Cafe", 400, 600))),
+  );
+  const typed = await fake.turn([dish("Noodles", "Example Diner", 100, 200)]);
+  assert.deepEqual(read(typed.body), [[100, "typed"]]);
+  const blank = dish("Soup", "Example Diner", 400, 600);
+  const moved = await fake.turn([
+    { ...blank, dish: { ...blank.dish, low: null, high: null } },
+  ]);
+  assert.deepEqual(read(moved.body), [[400, "guess"]]);
 });
 
 test("the next turn keeps a typed range and gives a new dish the card's place", async (context) => {

@@ -191,8 +191,8 @@ export function readRow(
 }
 
 /**
- * The dishes of one proposal, or null when they name two places. The model's calorie
- * numbers are dropped; a range the person typed stays with its dish.
+ * The dishes of one proposal, or null when they name two places. A typed range stays
+ * with its dish; otherwise the model's whole-dish range, where new, is a guess.
  */
 function proposedDishes(
   rows: readonly unknown[],
@@ -201,7 +201,7 @@ function proposedDishes(
   const dishes = rows.map((row) => {
     const { dish } = Object(row);
     if (!dish || typeof dish !== "object") return null;
-    return cleanDish({ ...dish, low: null, high: null });
+    return cleanDish({ ...dish, guess: true });
   });
   const places = dishes.flatMap((dish) => (dish?.place ? [dish.place] : []));
   const [only] = places;
@@ -209,7 +209,7 @@ function proposedDishes(
   const earlier = carried.flatMap(({ dish }) => (dish ? [dish] : []));
   // One card is one place, so a new dish takes the card's.
   const cardPlace = earlier.find((dish) => dish.place)?.place;
-  return dishes.map((dish): RowDish | null => {
+  return dishes.map((dish, position): RowDish | null => {
     if (!dish) return null;
     const place = dish.place ?? only ?? cardPlace ?? null;
     const index = earlier.findIndex(
@@ -219,13 +219,33 @@ function proposedDishes(
         sameName(other.dish, dish.dish),
     );
     const [kept] = index < 0 ? [] : earlier.splice(index, 1);
-    // A published dish with unknown calories can carry a typed range too.
-    const typed = kept !== undefined && kept.origin !== "saved";
+    // A zero side is no estimate; a missing or reversed one is already blank.
+    const guessed =
+      dish.low && dish.high ? { low: dish.low, high: dish.high } : null;
+    // Only the person replaces what they typed, beside a published dish too.
+    const theirs =
+      kept?.origin === "typed" ||
+      (kept?.origin === "published" && (kept.low ?? kept.high) !== null);
+    // A saved echo counts as new: a saved range still wins, and a new place has none.
+    const fresh =
+      guessed &&
+      !theirs &&
+      (kept?.origin === "saved" ||
+        guessed.low !== kept?.low ||
+        guessed.high !== kept.high);
+    const { low, high } = Object(Object(rows[position]).dish);
+    const unusable = !guessed && (low ?? high ?? null) !== null;
+    // A saved range is looked up again; a guess the model failed to replace is dropped.
+    const carry =
+      kept && kept.origin !== "saved" && !(unusable && kept.origin === "guess")
+        ? kept
+        : null;
     return {
       ...dish,
       place,
-      low: typed ? kept.low : null,
-      high: typed ? kept.high : null,
+      low: fresh ? guessed.low : (carry?.low ?? null),
+      high: fresh ? guessed.high : (carry?.high ?? null),
+      guess: Boolean(fresh) || carry?.origin === "guess",
     };
   });
 }

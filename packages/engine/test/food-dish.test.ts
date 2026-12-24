@@ -88,6 +88,20 @@ test("published calories replace a typed range; unknown ones leave it", async (c
   );
 });
 
+test("a saved or published dish replaces a guess", async (context) => {
+  const { save, read } = await setup(context);
+  const guess = { low: 100, high: 200, guess: true };
+  const alone = await read(guess);
+  assert.deepEqual([alone.origin, alone.low], ["guess", 100]);
+  save("estimated", 400, 600);
+  const saved = await read(guess);
+  assert.deepEqual([saved.origin, saved.low], ["saved", 400]);
+  save("label", null, null, null);
+  save("label", null, null, 700);
+  const published = await read(guess);
+  assert.deepEqual([published.origin, published.low], ["published", null]);
+});
+
 test("a bad value is blanked instead of refusing the rows", async (context) => {
   const { read } = await setup(context);
   const bad = await read({

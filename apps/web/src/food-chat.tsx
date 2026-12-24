@@ -19,6 +19,7 @@ import {
 import {
   type CardDish,
   fixedKcal,
+  ownRange,
   savedOnly,
   shareText,
   shownRange,
@@ -431,7 +432,9 @@ function DishRow({
           <legend className="p-0 text-sm font-medium">
             {published
               ? "No published calories. Logs as unknown."
-              : "Whole dish"}
+              : dish.guess && ownRange(dish)
+                ? "Whole dish (guess)"
+                : "Whole dish"}
           </legend>
           <div className="grid grid-cols-2 gap-2">
             {amount("low", "Low kcal", range.low)}
@@ -439,7 +442,7 @@ function DishRow({
           </div>
         </fieldset>
       )}
-      {dish.typed && dish.read?.overwrite && (
+      {ownRange(dish) && dish.read?.overwrite && (
         <p className={`${hint} m-0`}>Replaces your saved range</p>
       )}
       <div className="grid grid-cols-2 gap-2">

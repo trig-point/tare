@@ -32,6 +32,8 @@ export const rowDish = z.strictObject({
   high: amount,
   ate: amount,
   of: amount,
+  /** The range is the model's guess; absent once the person edits it. */
+  guess: z.boolean().optional(),
 });
 export type RowDish = z.output<typeof rowDish>;
 
@@ -63,6 +65,9 @@ export function cleanDish(sent: object): RowDish {
     high,
     ate,
     of,
+    ...(value.guess === true &&
+      low !== null &&
+      high !== null && { guess: true }),
   };
 }
 

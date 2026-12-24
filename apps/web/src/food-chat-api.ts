@@ -20,6 +20,7 @@ import {
   cardDish,
   dishPart,
   noMatch,
+  ownRange,
   postDishes,
   sentDish,
   wholeRange,
@@ -396,13 +397,14 @@ export class FoodChat {
       rows: this.#state.rows.map((row) => {
         const { dish } = row;
         if (!dish || (row.id !== id && patch.place === undefined)) return row;
-        // Typing one end keeps the saved other end.
-        const start = ranged && !dish.typed ? wholeRange(dish) : {};
+        // Typing one end keeps the other end as shown.
+        const start = ranged && !ownRange(dish) ? wholeRange(dish) : {};
         const next = {
           ...dish,
           ...start,
           ...patch,
           typed: dish.typed || ranged,
+          ...(ranged && { guess: false }),
           ...(renamed && { read: null }),
         };
         // Any edit also retries a lookup that failed.
