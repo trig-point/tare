@@ -26,6 +26,7 @@ import {
   guideRounds,
   guideTabs,
   isBodyweight,
+  lastSessions,
   movementBlocks,
   neckLine,
   newGuideSet,
@@ -1321,4 +1322,37 @@ test("a saved row with a failed Undo cannot be opened to change it", () => {
   const html = drawSets(page, sets, failed);
   const values = /<button[^>]*class="guide-cells"[^>]*>/.exec(html)?.[0];
   assert.match(values ?? "", /disabled=""/);
+});
+
+test("the last session reads as reps @ load, once per exercise that has one", () => {
+  const set = { reps: 8, load: 20, load_unit: "kg" as const };
+  const planned = { sets: 1, reps: "8", card: null, last: null };
+  const press = {
+    ...planned,
+    name: "Press",
+    last: {
+      day: "2030-01-02",
+      sets: [
+        set,
+        { reps: null, load: 6, load_unit: "pin" as const },
+        { reps: 12, load: null, load_unit: null },
+        { reps: null, load: null, load_unit: null },
+      ],
+    },
+  };
+  assert.deepEqual(
+    lastSessions([
+      press,
+      { ...planned, name: "Row" },
+      { ...planned, name: "Curl", last: { day: "2030-01-02", sets: [] } },
+      press,
+    ]),
+    [
+      {
+        name: "Press",
+        day: "2030-01-02",
+        sets: ["8 @ 20 kg", "@ pin 6", "12"],
+      },
+    ],
+  );
 });

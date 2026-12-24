@@ -17,6 +17,7 @@ import {
   type GuideRow,
   isBodyweight,
   isLoadRange,
+  lastSetText,
   MAX_SET_VALUE,
   openLoad,
   pageTitle,
@@ -209,9 +210,6 @@ function Countdown({
   );
   return trailing ? <li className="guide-gap">{chip}</li> : chip;
 }
-
-const amount = (load: number, unit: string | null) =>
-  unit === "pin" ? `pin ${load}` : unit ? `${load} ${unit}` : String(load);
 
 function LoadCell({
   load,
@@ -456,14 +454,7 @@ function Row({
       ? String(Math.min(low, RIR_CHOICES[RIR_CHOICES.length - 1] ?? low))
       : "";
   const last = movement.last?.sets[row.position];
-  const lastText =
-    last &&
-    [
-      last.reps === null ? "" : String(last.reps),
-      last.load === null ? "" : `@ ${amount(last.load, last.load_unit)}`,
-    ]
-      .filter(Boolean)
-      .join(" ");
+  const lastText = last && lastSetText(last);
   const change = (field: "reps" | "load", value: string) =>
     setDraft({
       ...draft,

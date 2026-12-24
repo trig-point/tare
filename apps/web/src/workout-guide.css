@@ -245,7 +245,7 @@
   top: 0;
   translate: -50% 0;
   width: 100%;
-  max-width: 45rem;
+  max-width: none;
   height: 100dvh;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr) auto;
@@ -254,13 +254,6 @@
   padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left);
   border: 0;
   border-radius: 0;
-}
-@media (min-width: 48rem) {
-  .guide-screen {
-    top: 2.5dvh;
-    height: 95dvh;
-    border-radius: 14px;
-  }
 }
 .guide-top {
   background: var(--color-chrome);
@@ -789,7 +782,8 @@
   justify-content: space-between;
   padding: 6px 6px 6px 14px;
 }
-.guide-list ol {
+.guide-list ol,
+.guide-rail ol {
   display: grid;
   align-content: start;
   gap: 7px;
@@ -1042,6 +1036,10 @@
 .guide-over {
   font-size: 15px;
 }
+/* A finished set's values stay readable while a save or a lost connection locks it. */
+.guide-sets .guide-saved .guide-cells:disabled {
+  opacity: 1;
+}
 /* A sideways drag that starts on the open set never turns the page. */
 .guide-open {
   background: var(--color-surface);
@@ -1213,6 +1211,311 @@
 .guide-finished .guide-primary svg {
   margin-right: 12px;
 }
+.guide-rail,
+.guide-before {
+  display: none;
+}
+
+/* Wide: picture and tabs left, sets right, two halves so the line falls on a fold. */
+@media (min-width: 700px) {
+  .guide-page:has(> .guide-picture) {
+    container-type: size;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto auto 1fr;
+    gap: 0;
+    padding: 0;
+  }
+  .guide-page > .guide-picture {
+    grid-area: 1 / 1;
+    margin: 0;
+  }
+  .guide-page > .guide-neck {
+    grid-area: 2 / 1;
+    padding-inline: 16px;
+  }
+  .guide-page > .guide-tabs {
+    grid-area: 3 / 1;
+    align-self: start;
+    padding: 8px 16px 16px;
+  }
+  /* The sets hold still while the picture and tabs scroll beside them. */
+  .guide-side {
+    grid-area: 1 / 2 / -1;
+    position: sticky;
+    top: 0;
+    align-self: start;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    height: 100cqh;
+    overflow: hidden auto;
+    padding: 14px 16px;
+  }
+  .guide-side > * {
+    flex: none;
+  }
+  .guide-before {
+    display: block;
+    margin-top: auto;
+    padding: 12px 14px;
+    border-radius: 14px;
+    box-shadow: inset 0 0 0 1.5px var(--color-border);
+    overflow-wrap: anywhere;
+  }
+  .guide-before ~ .guide-before {
+    margin-top: 0;
+  }
+  .guide-before h4 {
+    margin: 0;
+    color: var(--color-ink-2);
+    font-size: 15px;
+    font-weight: 600;
+  }
+  .guide-before p {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 18px;
+    margin: 5px 0 0;
+  }
+  .guide-before span {
+    flex: 0 0 100%;
+    font-size: 14px;
+  }
+  .guide-before b {
+    font-family: var(--font-guide-figure);
+    font-size: 23px;
+    font-variant-numeric: tabular-nums lining-nums;
+  }
+  .guide-clock b {
+    font-size: 79px;
+  }
+  .guide-clock .guide-rested {
+    font-size: 55px;
+  }
+  .guide-picture:has(img) .guide-half {
+    min-height: 318px;
+  }
+  .guide-poses .guide-drawing {
+    height: 118%;
+  }
+  .guide-picture[data-several] .guide-dose .guide-figure {
+    font-size: 30px;
+  }
+  .guide-cells,
+  .guide-sets .guide-tick {
+    min-height: 56px;
+  }
+  .guide-cells {
+    grid-template-columns: 30px minmax(0, 0.8fr) minmax(0, 1.15fr) 60px;
+    column-gap: 4px;
+  }
+  .guide-later .guide-cells {
+    grid-template-columns: 30px minmax(0, 0.8fr) minmax(0, 1.15fr) 60px 40px;
+  }
+  .guide-sets[data-several] .guide-cells {
+    grid-template-columns: 78px 68px minmax(0, 1fr) 50px;
+  }
+  .guide-sets[data-several] .guide-later .guide-cells {
+    grid-template-columns: 78px 68px minmax(0, 1fr) 50px 34px;
+  }
+  .guide-cell b {
+    font-size: 27px;
+  }
+  .guide-sets[data-several] .guide-name {
+    font-size: 13px;
+  }
+  .guide-gap {
+    min-height: 32px;
+  }
+  .guide-open form {
+    gap: 11px;
+    padding: 10px 12px 12px;
+  }
+  .guide-stepper {
+    grid-template-rows: 70px;
+  }
+  .guide-stepper input {
+    font-size: 41px;
+  }
+  .guide-sets .guide-rir button {
+    min-height: 54px;
+  }
+  .guide-sets .guide-primary {
+    min-height: 68px;
+  }
+  .guide-nav {
+    grid-template-columns: minmax(0, 1fr) 112px minmax(0, 1fr);
+    min-height: calc(60px + env(safe-area-inset-bottom));
+  }
+  .guide-turn {
+    padding: 0 14px;
+    font-size: 17px;
+  }
+  /* The last page and the proposal stay one readable column. */
+  .guide-page:not(:has(> .guide-picture)),
+  .guide-after {
+    grid-template-columns: minmax(0, 40rem);
+    justify-content: center;
+  }
+  .guide-close .guide-outlined {
+    max-width: 40rem;
+    margin-inline: auto;
+  }
+}
+
+/* Door tablet: read from across the room, with the exercise list always out. */
+@media (min-width: 1100px) {
+  .guide-screen:has(> .guide-rail) {
+    grid-template-columns: 248px minmax(0, 1fr);
+  }
+  .guide-screen:has(> .guide-rail) > .guide-top {
+    grid-column: 1 / -1;
+  }
+  .guide-screen:has(> .guide-rail) > .guide-pager {
+    grid-area: 2 / 2;
+  }
+  .guide-screen:has(> .guide-rail) > .guide-nav {
+    grid-area: 3 / 2;
+  }
+  .guide-rail {
+    grid-area: 2 / 1 / span 2;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+    min-height: 0;
+    background: var(--color-bg-2);
+    box-shadow: 1px 0 0 var(--color-border);
+  }
+  .guide-rail ol {
+    gap: 5px;
+    padding: 8px;
+  }
+  .guide-rail .guide-jump {
+    min-height: 56px;
+    padding: 4px 12px;
+  }
+  .guide-rail .guide-jump b {
+    font-size: 15.5px;
+    line-height: 1.15;
+  }
+  .guide-rail .guide-jump small {
+    font-size: 13.5px;
+  }
+  .guide-rail .guide-ends {
+    padding: 8px 8px calc(8px + env(safe-area-inset-bottom));
+  }
+  .guide-rail .guide-ends button {
+    min-height: 48px;
+  }
+  .guide-where,
+  .guide-forward[data-finish] {
+    display: none;
+  }
+  .guide-nav {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    min-height: calc(54px + env(safe-area-inset-bottom));
+  }
+  .guide-layer {
+    padding-top: env(safe-area-inset-top);
+  }
+  .guide-who .guide-session {
+    font-size: 24px;
+  }
+  .guide-who p {
+    font-size: 17px;
+  }
+  .guide-clock {
+    gap: 16px;
+    font-size: 28px;
+  }
+  .guide-clock b {
+    font-size: 112px;
+    line-height: 84px;
+  }
+  .guide-clock .guide-rested {
+    font-size: 77px;
+  }
+  .guide-page:has(> .guide-picture) {
+    grid-template-columns: minmax(0, 1fr) 384px;
+  }
+  .guide-page > .guide-neck {
+    min-height: 54px;
+    padding-inline: 18px;
+  }
+  .guide-page > .guide-tabs {
+    padding: 6px 18px 10px;
+  }
+  .guide-side {
+    padding: 12px 18px;
+  }
+  .guide-picture:has(img) .guide-half {
+    min-height: 326px;
+  }
+  .guide-poses .guide-drawing {
+    height: 134%;
+  }
+  .guide-caption {
+    padding-inline: 18px;
+  }
+  .guide-picture .guide-count {
+    font-size: 20px;
+    line-height: 26px;
+  }
+  .guide-picture .guide-round {
+    padding-inline: 18px;
+    font-size: 21px;
+  }
+  .guide-picture .guide-half h3 {
+    font-size: 49px;
+  }
+  .guide-dose .guide-figure {
+    font-size: 105px;
+  }
+  .guide-dose .guide-dose-words {
+    font-size: 63px;
+  }
+  .guide-picture[data-several] .guide-half h3 {
+    font-size: 32px;
+  }
+  .guide-picture[data-several] .guide-dose .guide-figure {
+    font-size: 55px;
+  }
+  .guide-picture[data-several] .guide-caption {
+    padding-inline: 16px;
+  }
+  .guide-neck b {
+    font-size: 20px;
+  }
+  .guide-neck small {
+    font-size: 16px;
+  }
+  .guide-tabs [data-slot="tabs-trigger"] {
+    font-size: 16px;
+  }
+  .guide-panels {
+    padding-block: 10px;
+  }
+  .guide-cells,
+  .guide-sets .guide-tick {
+    min-height: 50px;
+  }
+  .guide-gap {
+    min-height: 30px;
+  }
+  .guide-open form {
+    gap: 9px;
+  }
+  .guide-stepper {
+    grid-template-rows: 64px;
+  }
+  .guide-sets .guide-rir button {
+    min-height: 48px;
+  }
+  .guide-sets .guide-primary {
+    min-height: 60px;
+  }
+}
+
 /* The deeper shadow of the dark look. */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .guide-tile {

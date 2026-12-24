@@ -269,6 +269,7 @@ export function GuideNav({
       <button
         type="button"
         className="guide-turn guide-forward"
+        data-finish={after?.key === FINISH_PAGE || undefined}
         disabled={!after}
         onClick={() => turn(index + 1)}
       >

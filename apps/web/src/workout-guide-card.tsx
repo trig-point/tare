@@ -6,6 +6,7 @@ import {
   type GuideRow,
   guideRounds,
   guideTabs,
+  lastSessions,
   neckLine,
   type PlannedMovement,
   restText,
@@ -56,15 +57,18 @@ export function GuideCard({
           <ChevronRight aria-hidden="true" />
         </button>
       )}
-      <GuideSets
-        {...sets}
-        rounds={rounds}
-        pick={(row) => {
-          // One row is open at a time; a change left this way keeps what was typed.
-          sets.changes.leave();
-          setPicked(row);
-        }}
-      />
+      <div className="guide-side">
+        <GuideSets
+          {...sets}
+          rounds={rounds}
+          pick={(row) => {
+            // One row is open at a time; a change left this way keeps what was typed.
+            sets.changes.leave();
+            setPicked(row);
+          }}
+        />
+        <LastSessions movements={movements} />
+      </div>
       {tabs.length > 0 && (
         <Tabs
           className="guide-tabs"
@@ -103,6 +107,29 @@ export function GuideCard({
       )}
     </>
   );
+}
+
+/** Shown only where the screen is wide enough to have room beside the picture. */
+function LastSessions({ movements }: { movements: PlannedMovement[] }) {
+  return lastSessions(movements).map(({ name, day, sets }) => (
+    <section key={name} className="guide-before">
+      <h4>
+        Last session,{" "}
+        {new Date(`${day}T12:00:00Z`).toLocaleDateString([], {
+          month: "short",
+          day: "numeric",
+          timeZone: "UTC",
+        })}
+      </h4>
+      <p>
+        {movements.length > 1 && <span>{name}</span>}
+        {sets.map((set, index) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: a set is its place
+          <b key={index}>{set}</b>
+        ))}
+      </p>
+    </section>
+  ));
 }
 
 /** Scrolls only the page, never the pager: the tabs' bottom comes into view, or their top if they are taller. */
