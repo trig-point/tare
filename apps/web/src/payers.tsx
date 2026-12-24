@@ -1,5 +1,6 @@
 import {
   type QueryClient,
+  useIsMutating,
   useMutation,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -87,6 +88,8 @@ export const draftOf = (payer?: SavedPayer): PayerDraft => ({
 
 /** Why a draft cannot be saved yet, or null. Range checks stay with the engine. */
 export function draftProblem(draft: PayerDraft) {
+  // Only a new way to pay can lack one: a saved name cannot be edited.
+  if (!draft.name.trim()) return "Enter a name";
   if (draft.channels.length === 0) return "Pick lunch, groceries or both";
   if (draft.weekdays.length === 0) return refusals.weekdays_required;
   if (draft.windows.some(({ start, end }) => !start || !end))
@@ -100,7 +103,7 @@ export function draftProblem(draft: PayerDraft) {
 /** The payer a draft would save, or null while it has no name or a problem. */
 export function draftPayer(draft: PayerDraft): SavedPayer | null {
   const name = draft.name.trim();
-  if (!name || draftProblem(draft)) return null;
+  if (draftProblem(draft)) return null;
   const limit = draft.limit.trim();
   const daily_cents = limit === "" ? null : typedCents(limit);
   return {
@@ -141,6 +144,7 @@ export function payerSave(
 ) {
   const queryKey = payersKey(person);
   return {
+    mutationKey: queryKey,
     mutationFn: savePayer,
     onSuccess: async (saved: SavedPayer[]) => {
       // A refetch still in flight would otherwise land after the save.
@@ -194,7 +198,9 @@ export function PayerList({
       },
     }),
   );
-  const busy = !online || save.isPending;
+  // Read from the cache, so a save started before leaving Settings still counts.
+  const saving = useIsMutating({ mutationKey: payersKey(person) }) > 0;
+  const busy = !online || saving;
   const restoreFocus = () => {
     if (!back.current) return;
     const targets = [
@@ -207,7 +213,7 @@ export function PayerList({
     back.current = null;
   };
   useEffect(() => {
-    if (!open && !removing && !save.isPending) restoreFocus();
+    if (!open && !removing && !saving) restoreFocus();
   });
   const show = (next: Open | null) => {
     save.reset();
@@ -222,7 +228,7 @@ export function PayerList({
     <PayerForm
       open={open}
       busy={busy}
-      pending={save.isPending}
+      pending={saving}
       onDraft={(draft) => {
         save.reset();
         setOpen({ ...open, draft });
@@ -381,6 +387,16 @@ export function PayerForm({
     sent.current = false;
     submitButton.current?.focus();
   }, [pending]);
+  // Removing a row, or adding the last one, takes the pressed button away.
+  const hours = useRef<HTMLFieldSetElement>(null);
+  const hoursFocus = useRef<"add" | "last" | null>(null);
+  useEffect(() => {
+    if (!hoursFocus.current) return;
+    hours.current
+      ?.querySelector<HTMLElement>(`[data-hours="${hoursFocus.current}"]`)
+      ?.focus();
+    hoursFocus.current = null;
+  });
   const change = (next: Partial<PayerDraft>) => onDraft({ ...draft, ...next });
   const editWindow = (index: number, next: object) =>
     change({
@@ -472,7 +488,7 @@ export function PayerForm({
       {boxes("Days", week, draft.weekdays, (next) =>
         change({ weekdays: next }),
       )}
-      <fieldset className="m-0 grid gap-2 border-0 p-0">
+      <fieldset ref={hours} className="m-0 grid gap-2 border-0 p-0">
         <legend className="mb-1.5 p-0">Hours</legend>
         {draft.windows.map((window, index) => (
           <div
@@ -485,6 +501,11 @@ export function PayerForm({
                 {edge === "start" ? "From" : "To"}
                 <input
                   type="time"
+                  data-hours={
+                    edge === "start" && index === draft.windows.length - 1
+                      ? "last"
+                      : undefined
+                  }
                   aria-label={
                     draft.windows.length > 1
                       ? `${edge === "start" ? "From" : "To"}, hours ${index + 1}`
@@ -506,11 +527,12 @@ export function PayerForm({
                 className="min-h-11"
                 aria-label={`Remove hours ${index + 1}`}
                 disabled={busy}
-                onClick={() =>
+                onClick={() => {
+                  hoursFocus.current = "add";
                   change({
                     windows: draft.windows.filter((_row, at) => at !== index),
-                  })
-                }
+                  });
+                }}
               >
                 Remove hours
               </Button>
@@ -522,10 +544,12 @@ export function PayerForm({
             type="button"
             variant="ghost"
             className="min-h-11 justify-self-start"
+            data-hours="add"
             disabled={busy}
-            onClick={() =>
-              change({ windows: [...draft.windows, { start: "", end: "" }] })
-            }
+            onClick={() => {
+              if (draft.windows.length === 3) hoursFocus.current = "last";
+              change({ windows: [...draft.windows, { start: "", end: "" }] });
+            }}
           >
             Add hours
           </Button>

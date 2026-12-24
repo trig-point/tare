@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { twoUsers } from "../../../packages/engine/test/support/two-users.ts";
@@ -20,6 +20,7 @@ const {
   draftProblem,
   payerFailure,
   PayerForm,
+  PayerList,
   payerSave,
   payerSummary,
 } = await import("../src/payers.tsx");
@@ -170,6 +171,7 @@ test("an entry that cannot be saved says why", () => {
   const draft = { ...draftOf(), name: "Card A" };
   assert.equal(draftProblem(draft), null);
   const cases: [object, string][] = [
+    [{ name: " " }, "Enter a name"],
     [{ limit: "$25" }, "Digits only, like 25 or 25.50"],
     [{ limit: "1,000" }, "Digits only, like 25 or 25.50"],
     [{ weekdays: [] }, "Pick at least one day"],
@@ -177,4 +179,30 @@ test("an entry that cannot be saved says why", () => {
   ];
   for (const [change, reason] of cases)
     assert.equal(draftProblem({ ...draft, ...change }), reason);
+});
+
+test("a save still running keeps a reopened list's buttons off", async (context) => {
+  const { admin } = await twoUsers(context, "fallback");
+  context.mock.method(globalThis, "fetch", admin.request);
+  const client = new QueryClient();
+  const save = payerSave(client, 1, { saved: () => {}, changed: () => {} });
+  const landed = client
+    .getMutationCache()
+    .build(client, save)
+    .execute({ kind: "add", payer: made("Card A") });
+  const list = () =>
+    renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(PayerList, {
+          person: 1,
+          payers: [made("Card B")],
+          online: true,
+        }),
+      ),
+    );
+  assert.match(list(), /<button[^>]*aria-label="Edit Card B"[^>]*disabled=""/);
+  await landed;
+  assert.doesNotMatch(list(), /disabled=""/);
 });
