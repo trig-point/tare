@@ -1,6 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useRouterState } from "@tanstack/react-router";
+import type { ReactNode } from "react";
 import { z } from "zod";
+import { DayDelivery } from "./day-delivery.tsx";
+import { payersQuery } from "./day-delivery-api.ts";
 import { dayName } from "./goals-api.ts";
 import { Prep } from "./prep.tsx";
 import { formatPrice } from "./restaurant-browse.ts";
@@ -49,6 +52,7 @@ export function Week({ person, online }: { person: number; online: boolean }) {
   );
   const view = useQuery({ ...weekViewQuery(person, start), enabled: online });
   const weeks = useQuery({ ...openWeeksQuery(person), enabled: online });
+  const payers = useQuery({ ...payersQuery(person), enabled: online });
   const open = view.data?.status === "open_week" ? view.data : undefined;
   return (
     <section aria-label="Week" className="p-0">
@@ -74,7 +78,15 @@ export function Week({ person, online }: { person: number; online: boolean }) {
           <WeekCheck view={open} />
           <Approval view={open} />
           {open.week.days.map((entry) => (
-            <Day key={entry.day} view={open} entry={entry} />
+            <Day key={entry.day} view={open} entry={entry}>
+              <DayDelivery
+                person={person}
+                online={online}
+                view={open}
+                entry={entry}
+                payers={payers.data ?? []}
+              />
+            </Day>
           ))}
           <Prep
             view={open}
@@ -158,9 +170,11 @@ function Approval({ view }: { view: OpenWeekView }) {
 function Day({
   view,
   entry,
+  children,
 }: {
   view: OpenWeekView;
   entry: OpenWeekView["week"]["days"][number];
+  children: ReactNode;
 }) {
   const check =
     view.check.status === "available"
@@ -176,7 +190,7 @@ function Day({
   const intents = view.order_intents.filter((item) => item.day === entry.day);
   const budget = budgetText[entry.budget_use];
   return (
-    <section className="mt-5 border-t border-border pt-5">
+    <section id={entry.day} className="mt-5 border-t border-border pt-5">
       <div className="flex items-center justify-between gap-3">
         <h2 className="m-0">{dayName(entry.day)}</h2>
         {(check || entry.free) && (
@@ -238,6 +252,7 @@ function Day({
       {intents.map((intent) => (
         <Intent key={intent.id} intent={intent} />
       ))}
+      {children}
     </section>
   );
 }

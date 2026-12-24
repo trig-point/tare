@@ -29,6 +29,7 @@ const intent = z.object({
   window: z.object({ start: z.string(), end: z.string() }),
   estimate_cents: z.number(),
   state: z.string(),
+  delivery: z.enum(["work", "home"]),
 });
 
 const container = z.object({
@@ -72,6 +73,12 @@ const weekViewSchema = z.discriminatedUnion("status", [
           day: z.string(),
           free: z.boolean(),
           budget_use: z.string(),
+          lunch: z
+            .object({
+              payer: z.string(),
+              window: z.object({ start: z.string(), end: z.string() }),
+            })
+            .nullable(),
         }),
       ),
     }),

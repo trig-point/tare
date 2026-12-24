@@ -169,6 +169,7 @@ In an approved week, the person can move one day's orders to home delivery, and 
 - Lunch and grocery orders keep their ids, lines and windows and take a payer with the target delivery, such as "Home card". Their carts are cleared and each new cart needs confirmation, so nothing is ordered until the person confirms.
 - One payer that fits is used. With several, the person names one. With none, ask the agent to add the payer.
 - A placed order stays, and the reply says so. The day is refused while an order is `placing` or `uncertain`. If any order cannot move, for example over a daily amount, none moves.
+- When only the stored lunch window has ended, the day's other open orders still move and the stored lunch stays as it is.
 - With no live order on a lunch or toss-up day, only the day's lunch payer changes, and nothing is ordered.
 - For now, a home cart needs the home address selected in DoorDash. Grocery orders are not placed automatically yet (MHA-497).
 
