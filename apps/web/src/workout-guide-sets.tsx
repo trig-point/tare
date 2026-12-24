@@ -211,6 +211,13 @@ function Countdown({
   return trailing ? <li className="guide-gap">{chip}</li> : chip;
 }
 
+/** A written phrase, which may wrap; a number or range with a short unit may not. */
+const isProse = (text: string) =>
+  /\s/.test(text.trim()) &&
+  !/^(pin\s*)?\d+(\.\d+)?(\s*[-–]\s*\d+(\.\d+)?)?\s*[a-z]{0,4}$/i.test(
+    text.trim(),
+  );
+
 function LoadCell({
   load,
   unit,
@@ -221,7 +228,14 @@ function LoadCell({
   none: string;
 }) {
   if (load === null || load === "")
-    return <span className="guide-cell guide-words">{none}</span>;
+    return (
+      <span
+        className="guide-cell guide-words"
+        data-prose={isProse(none) || undefined}
+      >
+        {none}
+      </span>
+    );
   return (
     <span className="guide-cell">
       {unit === "pin" ? (
@@ -254,7 +268,10 @@ function Cells({
     <>
       {first}
       {load}
-      <span className="guide-cell">
+      <span
+        className="guide-cell"
+        data-prose={(!unit && isProse(String(reps))) || undefined}
+      >
         <b>{reps}</b> {unit && <small>reps</small>}
       </span>
       <span className="guide-cell">

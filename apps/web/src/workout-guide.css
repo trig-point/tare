@@ -1312,6 +1312,14 @@
   .guide-cell {
     white-space: nowrap;
   }
+  /* A phrase wraps in its column, which it widens by no more than its longest word. */
+  .guide-cell[data-prose] {
+    justify-self: center;
+    width: min-content;
+    min-width: 100%;
+    overflow-wrap: break-word;
+    white-space: normal;
+  }
   .guide-cells {
     grid-template-columns: 30px minmax(max-content, 0.8fr) minmax(
         max-content,
