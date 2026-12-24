@@ -63,7 +63,10 @@ test("a different cart after the first was cleared still needs a new answer", as
     intent_id: groceryId,
     ...groceryCart(),
   });
-  assert.deepEqual([first.state, first.reason], ["claimable", null]);
+  assert.deepEqual(
+    [first.state, first.reason],
+    ["awaiting_confirm", "needs_confirmation"],
+  );
   database.exec(
     "UPDATE plan_order_carts SET cleared_at = '2026-01-06T10:31:00.000Z'; UPDATE plan_order_intents SET state = 'approved' WHERE purpose = 'groceries'",
   );
@@ -75,7 +78,7 @@ test("a different cart after the first was cleared still needs a new answer", as
   });
   assert.deepEqual(
     [different.state, different.reason],
-    ["awaiting_confirm", "cart_changed"],
+    ["awaiting_confirm", "needs_confirmation"],
   );
   assert.equal(rowCount(database, "plan_order_carts"), 2);
 });
@@ -511,10 +514,11 @@ test("an item or variant marked gone is refused as not found and no empty varian
   );
 });
 
-test("a grocery cart needs confirmation when auto order is off or the intent changed after approval", async (context) => {
+test("a grocery cart needs confirmation with auto order on or off, and after a change", async (context) => {
   const { database, setNow, agent, groceryId } = await withIntents(context);
   setNow("2026-01-06T10:30:00.000Z");
   const cases = [
+    ["auto order on", "UPDATE plan_settings SET auto_order = 1"],
     ["auto order off", "UPDATE plan_settings SET auto_order = 0"],
     [
       "changed after approval",

@@ -53,7 +53,14 @@
       "restaurant_variant": null,
       "over_limit_reason": null,
       "distance_miles": 3.1,
-      "weather_extra_cents": 200
+      "weather_extra_cents": 200,
+      "unmatched_lines": [
+        {
+          "name": "Example oat milk",
+          "quantity": "2",
+          "reason": "no_match"
+        }
+      ]
     },
     "cart_id": 31
   }

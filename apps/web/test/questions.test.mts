@@ -383,6 +383,8 @@ test("a confirm_order question from its fixture shows the cart total, and Yes se
   assert.match(markup, />1 x Example bowl, \$19\.50</);
   assert.match(markup, />Total \$26\.00, tip \$3\.00 \(3\.1 mi\)</);
   assert.match(markup, />Deliver to work</);
+  assert.match(markup, />Not in the cart</);
+  assert.match(markup, />Example oat milk \(2\), no match</);
   assert.deepEqual(buttons(markup), [">Yes<", ">No<"]);
   assert.deepEqual(orderChoices(confirm), [
     ["Yes", { action: "yes" }],

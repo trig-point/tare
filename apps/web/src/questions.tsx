@@ -600,6 +600,17 @@ function OrderForm({
               <li key={index}>{line}</li>
             ))}
           </ul>
+          {view.unmatched.length > 0 && (
+            <>
+              <p className="question-hint">Not in the cart</p>
+              <ul className="question-details">
+                {view.unmatched.map((line, index) => (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: lines are plain text and can repeat
+                  <li key={index}>{line}</li>
+                ))}
+              </ul>
+            </>
+          )}
           {view.nutrition !== null && (
             <p className="question-details">{view.nutrition}</p>
           )}

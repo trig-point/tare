@@ -75,12 +75,23 @@ interface AskedIntent {
 
 const reasonAsks: Record<CartReason, OrderAsk> = {
   needs_confirmation: "confirm_order",
-  cart_changed: "confirm_order",
   over_limit: "order_over_limit",
 };
 
 const dollars = (cents: number) =>
   `$${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, "0")}`;
+
+/** The prompt names the first few left-out lines; the card lists them all. */
+function missingText(lines: StoredCart["unmatched_lines"]) {
+  if (lines.length === 0) return "";
+  const shown = 5;
+  const named = lines
+    .slice(0, shown)
+    .map((line) => `${line.name} (${line.quantity})`)
+    .join(", ");
+  const more = lines.length > shown ? ` and ${lines.length - shown} more` : "";
+  return ` Not in the cart: ${named}${more}.`;
+}
 
 /** The cart's restaurant meal for one serving, or undefined when it names no restaurant item. */
 function cartRestaurant(database: Database, userId: number, cartId: number) {
@@ -195,7 +206,9 @@ export function askAboutOrder(
       userId: intent.user_id,
       kind: ask,
       subjectRef: orderQuestionSubject(intent.id),
-      prompt: before ? `${prompt} Earlier dish: ${before}.` : prompt,
+      prompt:
+        (before ? `${prompt} Earlier dish: ${before}.` : prompt) +
+        missingText(cart.unmatched_lines),
       answerSchema: {
         ...zod.toJSONSchema(answerSchemas[ask], {
           target: "draft-7",

@@ -2,7 +2,6 @@ import type { Database } from "better-sqlite3";
 import type { Person } from "../auth/middleware.ts";
 import { OperationError } from "../operations/registry.ts";
 import { insertOrderClaim } from "../queries/plan-orders/insert-order-claim.ts";
-import { listOrderCartItems } from "../queries/plan-orders/list-order-cart-items.ts";
 import {
   type SelectClaimByMutationResult,
   selectClaimByMutation,
@@ -18,7 +17,7 @@ import {
   remainingOnDay,
   withinLimits,
 } from "./order-budget.ts";
-import { intentPayer, latestCart } from "./order-carts.ts";
+import { cartLines, intentPayer, latestCart } from "./order-carts.ts";
 import {
   assertTransition,
   type IntentState,
@@ -47,7 +46,7 @@ export function cartView(database: Database, userId: number, cartId: number) {
   const [cart] = selectOrderCart(database, { user_id: userId, id: cartId });
   if (!cart) throw new Error("Cart is missing");
   return {
-    items: listOrderCartItems(database, { user_id: userId, cart_id: cartId }),
+    ...cartLines(database, userId, cartId),
     subtotal_cents: cart.subtotal_cents,
     tip_cents: cart.tip_cents,
     total_cents: cart.total_cents,

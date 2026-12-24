@@ -90,7 +90,7 @@ An intent's states and every move between them live in one transition table, the
 
 A private driver outside the repository places orders. Tare exposes four agent-callable operations: list due orders, report a cart, claim an order, and report its result. Every move these operations make, the out-of-pocket rule that limits spending against the overage cap (example $4), and the one-time ask for a great deal are defined once, in the order intent lifecycle table and the remaining budget requirement of `specs/meal-plan-orders/spec.md`. A placing intent is never handed out again, and an unreported one goes to the person to resolve, the same rule as pantry consumption. Alternative considered: Tare placing orders through a vendor client, rejected because the repository is public and ships no delivery-service code (the restaurant-items change set the same pattern).
 
-`auto_order` defaults to off. The operator records a spending ruling outside the repository before turning it on; the spec defines only the limits and the approval record.
+`auto_order` defaults to off, and today every cart asks the person whatever it is set to. The operator records a spending ruling outside the repository before turning it on; the spec defines only the limits and the approval record.
 
 ### One read for the agent
 
