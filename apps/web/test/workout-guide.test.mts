@@ -35,6 +35,7 @@ import {
   pageTitle,
   pendingGuideAction,
   prescribedSet,
+  proposalCards,
   proposeGuide,
   publishRest,
   readGuideActivity,
@@ -462,10 +463,10 @@ test("the guide offers each version by where and logs the chosen one", async (co
     select: () => {},
   });
   const tile = (markup: string) => [
-    /<strong>([^<]*)<\/strong>/.exec(markup)?.[1],
+    /<h2>([^<]*)<\/h2>/.exec(markup)?.[1],
     ...Array.from(
-      markup.matchAll(/<button[^>]*>([^<]*)<\/button>/g),
-      (match) => match[1],
+      markup.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g),
+      (match) => match[1]?.replace(/<[^>]*>/g, ""),
     ),
   ];
   assert.deepEqual(
@@ -474,7 +475,7 @@ test("the guide offers each version by where and logs the chosen one", async (co
         createElement(QueryClientProvider, { client }, entry),
       ),
     ),
-    ["Legs A", "example gym", "home"],
+    ["Legs A", "example gym Start ›", "home Start ›"],
   );
   assert.equal(await openGuideChoice(scheduled, "legs_a"), scheduled);
   const chosen = await openGuideChoice(scheduled, "legs_a_home");
@@ -489,8 +490,8 @@ test("the guide offers each version by where and logs the chosen one", async (co
   });
   assert.deepEqual(tile(renderToStaticMarkup(open)), [
     "Legs A",
-    "example gym",
-    "home",
+    "example gym Start ›",
+    "home Start ›",
   ]);
   const [squat] = chosen.movements;
   assert.ok(squat);
@@ -898,7 +899,10 @@ test("the finish view and the reopened guide share one proposal that Approve set
       }),
     ).replaceAll("<!-- -->", "");
   assert.ok(proposal);
-  assert.match(view(proposal), /Example press<\/strong> 20 kg → 22\.5 kg/);
+  assert.match(
+    view(proposal).replace(/<[^>]*>/g, ""),
+    /UpExample press20 kg → 22\.5 kg/,
+  );
   assert.match(view(proposal), /Approve/);
   const settled = await decideGuide(saved, "approve");
   assert.match(view(settled), /Approved/);
@@ -1113,6 +1117,122 @@ test("a failure line ends once the Discard or decision has happened", () => {
   // A failed read before the confirm step deleted nothing.
   const unread = { isError: true, variables: null };
   assert.equal(standingFailures(null, unread, null).discard, true);
+});
+
+test("versions that share a place read differently, the lighter week included", () => {
+  const version = (key: string, name: string, where: string) => ({
+    key,
+    name,
+    where,
+  });
+  const choices = guideChoices({
+    day: "2026-01-01",
+    kind: "lift",
+    name: "Pull A",
+    session: "pull_a",
+    rotation_entry: null,
+    training_week: null,
+    where: "example gym",
+    alternates: [
+      version("pull_a_short", "Pull A short", "example gym"),
+      version("pull_a_deload", "Pull A easy", "example gym"),
+    ],
+    movements: [],
+  });
+  assert.deepEqual(
+    choices.map(({ label, details }) => [label, ...details]),
+    [
+      ["example gym", "Pull A"],
+      ["example gym", "Pull A short"],
+      ["Lighter week", "example gym"],
+    ],
+  );
+});
+
+test("a lighter week with no other version says so on its one start row", () => {
+  const markup = renderToStaticMarkup(
+    createElement(GuideTile, {
+      scheduled: {
+        day: "2026-01-01",
+        kind: "lift",
+        name: "Pull A",
+        session: "pull_a_deload",
+        rotation_entry: null,
+        training_week: null,
+        where: "example gym",
+        alternates: [],
+        movements: [],
+      },
+      active: null,
+      online: true,
+      pending: false,
+      failed: false,
+      open: () => {},
+      choose: () => {},
+    }),
+  );
+  assert.match(
+    markup.replace(/<[^>]*>/g, ""),
+    /Lighter week example gym Start/,
+  );
+});
+
+const line = (movement: string, action: "add" | "hold" | "fill") => ({
+  movement,
+  action,
+  from: action === "fill" ? "pin" : "20 kg",
+  to: action === "hold" ? null : "25 kg",
+  reason: "Example reason",
+  note: null,
+  rir: null,
+});
+
+test("the proposal lists added, then filled, then held lines with their loads", () => {
+  const cards = proposalCards([
+    line("First held", "hold"),
+    line("Filled", "fill"),
+    line("Added", "add"),
+    { ...line("Unloaded", "hold"), from: null },
+  ]);
+  assert.deepEqual(
+    cards.map((card) => [card.movement, card.tag, card.was, card.load]),
+    [
+      ["Added", "Up", "20 kg", "25 kg"],
+      ["Filled", "New", null, "25 kg"],
+      ["First held", "Same", null, "20 kg"],
+      ["Unloaded", "Same", null, "No load"],
+    ],
+  );
+  const twice = { ...line("Twice", "hold"), from: null };
+  assert.equal(
+    proposalCards(
+      [twice],
+      [
+        { ...movement, name: "Twice", load: "20 kg" },
+        { ...movement, name: "twice ", load: "15 kg" },
+      ],
+    )[0]?.load,
+    "20 kg / 15 kg",
+  );
+});
+
+test("Dismiss and Approve send their decision", () => {
+  const decisions: boolean[] = [];
+  const press = (node: unknown) => {
+    if (Array.isArray(node)) return node.forEach(press);
+    const props = (node as { props?: Record<string, unknown> } | null)?.props;
+    if (!props) return;
+    if (typeof props.onClick === "function") props.onClick();
+    press(props.children);
+  };
+  press(
+    ProposalView({
+      proposal: { status: "pending", lines: [] },
+      busy: false,
+      decide: (approve) => decisions.push(approve),
+    }),
+  );
+  assert.deepEqual(decisions, [false, true]);
 });
 
 test("an exercise with no card or picture still shows its numbers", () => {

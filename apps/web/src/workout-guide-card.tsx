@@ -196,7 +196,7 @@ export function GuidePicture({
 }
 
 /** The number large and its unit small; a load with no number stays as words. */
-function Load({ text }: { text: string }) {
+export function Load({ text }: { text: string }) {
   const [, before, value, after] =
     /^(pin(?:ned)?\s*)?(\d+(?:\.\d+)?(?:\s*[-–]\s*\d+(?:\.\d+)?)?)(.*)$/i.exec(
       text.trim(),
@@ -213,11 +213,18 @@ function Load({ text }: { text: string }) {
 }
 
 /** Two positions crossfade in place of a clip. A picture that fails is dropped, leaving the dark panel. */
-function Pictures({ movement }: { movement: PlannedMovement }) {
+export function Pictures({
+  movement,
+  still = false,
+}: {
+  movement: PlannedMovement;
+  /** The first position alone, as decoration beside the name. */
+  still?: boolean;
+}) {
   const [broken, setBroken] = useState<string[]>([]);
   const lines = useId();
   const urls = [...new Set(movement.card?.pictures)]
-    .slice(0, 2)
+    .slice(0, still ? 1 : 2)
     .filter((url) => !broken.includes(url));
   return (
     <div className="guide-poses">
@@ -233,7 +240,7 @@ function Pictures({ movement }: { movement: PlannedMovement }) {
           <img
             key={url}
             src={url}
-            alt={`${movement.name} reference ${index + 1}`}
+            alt={still ? "" : `${movement.name} reference ${index + 1}`}
             className={drawing ? "guide-drawing" : "guide-photo"}
             style={drawing ? { filter: `url(#${lines}) sepia(.3)` } : undefined}
             loading="lazy"
