@@ -3,6 +3,7 @@ import { defineOperation, operationPerson } from "../operations/registry.ts";
 import { hasRestaurantItems } from "../queries/restaurant-items/has-restaurant-items.ts";
 import { selectRestaurantDistances } from "../queries/restaurant-items/select-restaurant-distances.ts";
 import { selectRestaurantPicks } from "../queries/restaurant-items/select-restaurant-picks.ts";
+import { toppingSaving, toppingSavings } from "./toppings.ts";
 
 const defaultLimit = 20;
 const maxLimit = 100;
@@ -76,6 +77,8 @@ const pick = zod.strictObject({
   provenance: zod.enum(["measured", "published", "estimated"]).nullable(),
   source_note: zod.string().nullable(),
   label: zod.string().nullable(),
+  savings: zod.array(toppingSaving),
+  savings_line: zod.string().nullable(),
 });
 
 function byScoreThenName(
@@ -94,7 +97,7 @@ function byScoreThenName(
 export const listRestaurantPicks = defineOperation({
   name: "list_restaurant_picks",
   description:
-    "Rank live restaurant items by protein per 100 kcal times protein per dollar, best first. Filter by saved place, miles from it, minimum protein, maximum kcal and text. Estimated items are worth testing, not known values.",
+    "Rank live restaurant items by protein per 100 kcal times protein per dollar, best first. Filter by saved place, miles from it, minimum protein, maximum kcal and text. Estimated items are worth testing, not known values. A pick may name what leaving off or halving a default topping saves; its kcal and score are for the item as stored.",
   method: "POST",
   path: "/api/restaurant-items/picks",
   modes: ["access", "fallback"],
@@ -164,6 +167,15 @@ export const listRestaurantPicks = defineOperation({
         ...rest,
         score: score === null ? null : Math.round(score * 100) / 100,
       }));
+    const savingsFor = toppingSavings(
+      database,
+      user_id,
+      picks.map((entry) => entry.item_id),
+    );
+    const withSavings = picks.map((entry) => ({
+      ...entry,
+      ...savingsFor(entry.item_id, entry.variant),
+    }));
     const catalogEmpty =
       picks.length === 0 && !hasRestaurantItems(database, { user_id })?.present;
     const message = catalogEmpty
@@ -173,7 +185,7 @@ export const listRestaurantPicks = defineOperation({
         : null;
     return {
       status: 200,
-      body: { catalog_empty: catalogEmpty, message, picks },
+      body: { catalog_empty: catalogEmpty, message, picks: withSavings },
     };
   },
 });

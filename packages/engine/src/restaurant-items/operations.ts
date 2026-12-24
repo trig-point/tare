@@ -26,6 +26,7 @@ import {
   text,
 } from "./nutrition-input.ts";
 import { listRestaurantPicks } from "./picks.ts";
+import { replaceToppings, type ToppingList, toppingList } from "./toppings.ts";
 
 const count = zod.number().int().nonnegative();
 
@@ -39,6 +40,7 @@ const variant = zod.strictObject({
   variant: zod.string().trim(),
   price_cents: count.optional(),
   nutrition: nutrition.optional(),
+  toppings: toppingList.optional(),
 });
 const item = zod.strictObject({
   source_id: text,
@@ -82,6 +84,8 @@ export const importRestaurantItems = defineOperation({
     items_gone: count,
     nutrition_saved: count,
     nutrition_skipped: count,
+    toppings_saved: count,
+    toppings_skipped: count,
   }),
   handler(input, context) {
     const user_id = operationPerson(context).id;
@@ -92,9 +96,13 @@ export const importRestaurantItems = defineOperation({
       items_gone: 0,
       nutrition_saved: 0,
       nutrition_skipped: 0,
+      toppings_saved: 0,
+      toppings_skipped: 0,
     };
     writeTransaction(context.database, () => {
       const { database } = context;
+      // The last list sent for a variant wins, once every price and nutrition write has made its row.
+      const toppingLists = new Map<string, ToppingList>();
       for (const menu of input.restaurants) {
         const saved = upsertRestaurant(database, {
           user_id,
@@ -137,6 +145,12 @@ export const importRestaurantItems = defineOperation({
                 ...key,
                 price_cents: option.price_cents,
               });
+            if (option.toppings)
+              toppingLists.set(JSON.stringify([row.id, option.variant]), {
+                item_id: row.id,
+                variant: option.variant,
+                toppings: option.toppings,
+              });
             const facts = option.nutrition;
             if (!facts) continue;
             const written = upsertRestaurantItemNutrition(database, {
@@ -175,6 +189,11 @@ export const importRestaurantItems = defineOperation({
             },
           ).length;
         }
+      }
+      for (const list of toppingLists.values()) {
+        const saved = replaceToppings(database, user_id, list);
+        body[saved ? "toppings_saved" : "toppings_skipped"] +=
+          list.toppings.length;
       }
     });
     return { status: 200, body };

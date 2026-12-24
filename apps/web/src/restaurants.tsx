@@ -61,7 +61,14 @@ function Cell({ id, row }: { id: ColumnId; row: BrowseRow }) {
     case "restaurant":
       return row.restaurant;
     case "item":
-      return row.item;
+      return (
+        <>
+          {row.item}
+          {row.savings_line && (
+            <small className="restaurants-savings">{row.savings_line}</small>
+          )}
+        </>
+      );
     case "variant":
       return row.variant || "-";
     case "price":

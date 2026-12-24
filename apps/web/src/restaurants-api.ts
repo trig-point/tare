@@ -25,6 +25,7 @@ export const catalogRowSchema = z.object({
   provenance: z.enum(["measured", "published", "estimated"]).nullable(),
   source_note: z.string().nullable(),
   label: z.string().nullable(),
+  savings_line: z.string().nullable(),
 });
 export type CatalogRow = z.infer<typeof catalogRowSchema>;
 const catalogSchema = z.object({
