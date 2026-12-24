@@ -138,7 +138,6 @@ async function view(chat: FoodChat, online = true) {
         send: () => {},
         edit: () => {},
         editDish: async () => {},
-        recheck: () => {},
         retry: () => {},
         discard: () => {},
         pick: () => {},

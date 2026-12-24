@@ -39,7 +39,6 @@ type Actions = {
   send: (text: string) => void;
   edit: FoodChat["edit"];
   editDish: FoodChat["editDish"];
-  recheck: (id: string) => void;
   retry: () => void;
   discard: () => void;
   pick: (id: string, food: FoodChoice) => void;
@@ -89,7 +88,6 @@ export function FoodChatPanel({
         if (chat.remove(id)) mealUnsure();
       }}
       editDish={(id, patch) => chat.editDish(id, patch)}
-      recheck={(id) => void chat.readDishes([id])}
       retry={async () => {
         const names = await chat.retryDishes(mealUnsure);
         if (names) logged(names);
@@ -372,13 +370,12 @@ function DishRow({
   dish,
   locked,
   editDish,
-  recheck,
   remove,
 }: {
   row: CardRow;
   dish: CardDish;
   locked: boolean;
-} & Pick<Actions, "editDish" | "recheck" | "remove">) {
+} & Pick<Actions, "editDish" | "remove">) {
   const id = useId();
   const published = dish.read?.published;
   const fixed = fixedKcal(dish);
@@ -445,19 +442,7 @@ function DishRow({
         {amount("of", "Out of", dish.of)}
       </div>
       {share && <p className="numeric m-0 text-sm">Your share: {share}</p>}
-      {row.refusal && (
-        <>
-          <p role="alert">{row.refusal}</p>
-          <Button
-            type="button"
-            variant="secondary"
-            className="justify-self-start"
-            onClick={() => recheck(row.id)}
-          >
-            Check again
-          </Button>
-        </>
-      )}
+      {row.refusal && <p role="alert">{row.refusal}</p>}
       <Button
         type="button"
         variant="ghost"

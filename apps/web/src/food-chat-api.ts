@@ -381,15 +381,16 @@ export class FoodChat {
           typed: dish.typed || ranged,
           ...(renamed && { read: null }),
         };
-        if (renamed) changed.push(row.id);
+        // Any edit also retries a lookup that failed.
+        if (next.read === null) changed.push(row.id);
         return { ...row, dish: next, refusal: undefined };
       }),
     });
-    await this.readDishes(changed);
+    await this.#readDishes(changed);
   }
 
   /** Looks dishes up again; a reply for a place or name since edited is ignored. */
-  async readDishes(ids: string[]) {
+  async #readDishes(ids: string[]) {
     const asked = ids.flatMap((id) => {
       const row = this.#row(id);
       if (!row?.dish) return [];
