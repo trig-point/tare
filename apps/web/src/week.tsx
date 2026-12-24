@@ -7,6 +7,7 @@ import { payersQuery } from "./day-delivery-api.ts";
 import { dayName } from "./goals-api.ts";
 import { Prep } from "./prep.tsx";
 import { formatPrice } from "./restaurant-browse.ts";
+import { accountKey, readAccount } from "./settings-api.ts";
 import { cn } from "./shared/ui/index.ts";
 import { Badge, itemName } from "./slots.tsx";
 import { displayNumber } from "./today-api.ts";
@@ -53,6 +54,11 @@ export function Week({ person, online }: { person: number; online: boolean }) {
   const view = useQuery({ ...weekViewQuery(person, start), enabled: online });
   const weeks = useQuery({ ...openWeeksQuery(person), enabled: online });
   const payers = useQuery({ ...payersQuery(person), enabled: online });
+  const account = useQuery({
+    queryKey: accountKey(person),
+    queryFn: ({ signal }) => readAccount(signal),
+    enabled: online,
+  });
   const open = view.data?.status === "open_week" ? view.data : undefined;
   return (
     <section aria-label="Week" className="p-0">
@@ -84,7 +90,8 @@ export function Week({ person, online }: { person: number; online: boolean }) {
                 online={online}
                 view={open}
                 entry={entry}
-                payers={payers.data ?? []}
+                payers={payers.data}
+                account={account.data}
               />
             </Day>
           ))}

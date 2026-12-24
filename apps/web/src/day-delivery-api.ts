@@ -1,5 +1,10 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { z } from "zod";
+import {
+  calendarDayMs,
+  supportedZone,
+  wallInstant,
+} from "../../../packages/engine/src/calendar/time.ts";
 import { ApiError, api, liveRefresh } from "./api.ts";
 import { refreshAnswered } from "./questions-api.ts";
 import { type OpenWeekView, weekViewsKey } from "./week-api.ts";
@@ -44,11 +49,41 @@ export interface DayMove {
 
 const settled = ["placed", "failed", "cancelled"];
 
+export interface Clock {
+  now: Date;
+  timezone: string;
+  day_start_hour: number;
+}
+
+/** The engine's window rule: it must not cross the day start, and it closes at its end instant. */
+function windowOpen(
+  day: string,
+  { start, end }: MovingOrder["window"],
+  clock: Clock,
+) {
+  const minutes = (text: string) =>
+    Number(text.slice(0, 2)) * 60 + Number(text.slice(3));
+  const boundary = clock.day_start_hour * 60;
+  if (minutes(start) < boundary && minutes(end) > boundary) return false;
+  const midnight =
+    Date.parse(`${day}T00:00:00.000Z`) +
+    (minutes(start) < boundary ? calendarDayMs : 0);
+  return (
+    clock.now <
+    wallInstant(
+      new Date(midnight + minutes(end) * 60_000),
+      supportedZone(clock.timezone),
+      "boundary",
+    )
+  );
+}
+
 /** What a day can move, preferring home, or null. The engine still decides whether it may. */
 export function dayMove(
   view: OpenWeekView,
   entry: OpenWeekView["week"]["days"][number],
   payers: Payer[],
+  clock: Clock,
 ): DayMove | null {
   const { state, closed } = view.week;
   if (state !== "approved" || closed || entry.day < view.today) return null;
@@ -60,13 +95,14 @@ export function dayMove(
     .toLocaleDateString("en-US", { weekday: "long", timeZone: "UTC" })
     .toLowerCase();
   const { lunch } = entry;
+  // The day's stored lunch payer moves too, even with no lunch order.
   const plannedLunch =
     lunch &&
-    live.length === 0 &&
     ["lunch", "toss_up"].includes(entry.budget_use) &&
     !intents.some(
       ({ purpose, state }) => purpose === "lunch" && state === "placed",
-    )
+    ) &&
+    windowOpen(entry.day, lunch.window, clock)
       ? lunch
       : null;
   for (const delivery of ["home", "work"] as const) {
@@ -80,7 +116,13 @@ export function dayMove(
         ordered: true,
       }));
     const lunchPayer = payers.find(({ name }) => name === plannedLunch?.payer);
-    if (plannedLunch && lunchPayer && lunchPayer.delivery !== delivery)
+    // A lunch order that moves carries the stored payer with it.
+    if (
+      plannedLunch &&
+      lunchPayer &&
+      lunchPayer.delivery !== delivery &&
+      !moving.some(({ purpose }) => purpose === "lunch")
+    )
       moving.push({
         purpose: "lunch",
         window: plannedLunch.window,

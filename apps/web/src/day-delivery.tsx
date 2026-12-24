@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import {
+  type Clock,
   type DayMove,
   dayMove,
   type MoveResult,
@@ -15,6 +16,7 @@ import {
   DialogContent,
   DialogFooter,
   DialogTitle,
+  DialogTrigger,
 } from "./shared/ui/index.ts";
 import type { OpenWeekView } from "./week-api.ts";
 
@@ -30,21 +32,31 @@ export function DayDelivery({
   view,
   entry,
   payers,
+  account,
 }: {
   person: number;
   online: boolean;
   view: OpenWeekView;
   entry: OpenWeekView["week"]["days"][number];
-  payers: Payer[];
+  payers: Payer[] | undefined;
+  account: Omit<Clock, "now"> | undefined;
 }) {
   const client = useQueryClient();
-  const [asking, setAsking] = useState(false);
+  // Frozen at opening, so a reread cannot change what Confirm sends.
+  const [asked, setAsked] = useState<{
+    move: DayMove;
+    revision: number;
+  } | null>(null);
   const [chosen, setChosen] = useState("");
   const change = useMutation({
     mutationFn: (input: Parameters<typeof moveDay>[2]) =>
       moveDay(client, person, input),
   });
-  const move = dayMove(view, entry, payers);
+  const move =
+    payers && account
+      ? dayMove(view, entry, payers, { ...account, now: new Date() })
+      : null;
+  const shown = asked?.move ?? move;
   return (
     <>
       {change.data && <MoveSummary result={change.data} />}
@@ -53,47 +65,63 @@ export function DayDelivery({
           {moveFailureText(change.error)}
         </p>
       )}
-      {move && (
-        <Button
-          variant="outline"
-          className="mt-3"
-          disabled={!online || change.isPending}
-          onClick={() => {
+      {shown && (
+        <Dialog
+          open={asked !== null}
+          onOpenChange={(open) => {
+            if (!open) return setAsked(null);
             change.reset();
             setChosen("");
-            setAsking(true);
+            setAsked({ move: shown, revision: view.week.revision });
           }}
         >
-          {label[move.delivery]}
-        </Button>
+          <DialogTrigger asChild>
+            {/* Not `disabled`: focus returns here while the change is still sending. */}
+            <Button
+              variant="outline"
+              className="mt-3 aria-disabled:opacity-50"
+              aria-label={`${label[shown.delivery]}, ${dayName(entry.day)}`}
+              aria-disabled={!online || change.isPending}
+              onClick={(event) => {
+                if (!online || change.isPending) event.preventDefault();
+              }}
+            >
+              {label[shown.delivery]}
+            </Button>
+          </DialogTrigger>
+          {asked && (
+            <DialogContent showCloseButton={false} aria-describedby={undefined}>
+              <DialogTitle>{`${label[asked.move.delivery]}, ${dayName(entry.day)}`}</DialogTitle>
+              <MovePlan
+                move={asked.move}
+                chosen={chosen}
+                onChoose={setChosen}
+              />
+              <DialogFooter>
+                <Button variant="outline" onClick={() => setAsked(null)}>
+                  Cancel
+                </Button>
+                <Button
+                  disabled={
+                    !online || (asked.move.choices.length > 0 && !chosen)
+                  }
+                  onClick={() => {
+                    setAsked(null);
+                    change.mutate({
+                      day: entry.day,
+                      revision: asked.revision,
+                      delivery: asked.move.delivery,
+                      ...(chosen ? { payer: chosen } : {}),
+                    });
+                  }}
+                >
+                  Confirm
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          )}
+        </Dialog>
       )}
-      <Dialog open={asking && move !== null} onOpenChange={setAsking}>
-        {move && (
-          <DialogContent showCloseButton={false} aria-describedby={undefined}>
-            <DialogTitle>{`${label[move.delivery]}, ${dayName(entry.day)}`}</DialogTitle>
-            <MovePlan move={move} chosen={chosen} onChoose={setChosen} />
-            <DialogFooter>
-              <Button variant="outline" onClick={() => setAsking(false)}>
-                Cancel
-              </Button>
-              <Button
-                disabled={!online || (move.choices.length > 0 && !chosen)}
-                onClick={() => {
-                  setAsking(false);
-                  change.mutate({
-                    day: entry.day,
-                    revision: view.week.revision,
-                    delivery: move.delivery,
-                    ...(chosen ? { payer: chosen } : {}),
-                  });
-                }}
-              >
-                Confirm
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        )}
-      </Dialog>
     </>
   );
 }
@@ -158,9 +186,10 @@ export function MoveSummary({ result }: { result: MoveResult }) {
         <p className="m-0">Already placed: {list(placed)}</p>
       )}
       {result.nothing_ordered && <p className="m-0">Only the plan changed</p>}
-      {result.nothing_ordered && result.lunch_payer && (
-        <p className="m-0">Lunch is now paid by {result.lunch_payer}</p>
-      )}
+      {result.lunch_payer &&
+        !result.moved.some(({ purpose }) => purpose === "lunch") && (
+          <p className="m-0">Lunch, not ordered yet: {result.lunch_payer}</p>
+        )}
     </output>
   );
 }

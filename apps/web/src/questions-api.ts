@@ -253,7 +253,8 @@ export function orderView(question: Question) {
         ]
       : []),
     `Deliver to ${extras.delivery}`,
-    ...(extras.delivery === "home"
+    // An uncertain order was already sent, so there is nothing to select.
+    ...(extras.delivery === "home" && question.kind !== "order_uncertain"
       ? ["Select the home address in DoorDash"]
       : []),
   ];
