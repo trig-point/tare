@@ -3,6 +3,7 @@ import { z as zod } from "zod";
 import { intakeRead } from "../logging/eating-out.ts";
 import { intakeReadRow, type intakeRow } from "../logging/schemas.ts";
 import { selectLedgerEntries } from "../queries/select-ledger-entries.ts";
+import { entryBounds } from "../target/adaptive.ts";
 import type { targetSchema } from "../target/reader.ts";
 
 const totalSchema = zod.strictObject({
@@ -18,6 +19,36 @@ export const ledgerTotalsSchema = zod.strictObject({
   fat_g: totalSchema,
   fiber_g: totalSchema,
 });
+export const kcalRangeSchema = zod
+  .strictObject({ low: zod.number(), high: zod.number() })
+  .nullable();
+
+/** A day is a range only once an estimated entry carries its own bounds. */
+export function dayRange(
+  entries: ReadonlyArray<
+    Pick<
+      zod.infer<typeof intakeRow>,
+      "kcal" | "kcal_low" | "kcal_high" | "provenance"
+    >
+  >,
+  defaultRange: number,
+): zod.infer<typeof kcalRangeSchema> {
+  if (
+    !entries.some(
+      (entry) => entry.provenance === "estimated" && entry.kcal_low !== null,
+    )
+  )
+    return null;
+  const range = { low: 0, high: 0 };
+  for (const entry of entries) {
+    if (entry.kcal === null) return null;
+    const bounds = entryBounds({ ...entry, kcal: entry.kcal }, defaultRange);
+    range.low += bounds.low;
+    range.high += bounds.high;
+  }
+  return range;
+}
+
 export const ledgerSchema = zod.strictObject({
   day: zod.string(),
   entries: zod.array(intakeReadRow),
