@@ -75,8 +75,6 @@ const { GuideFailures, GuideHeader, GuideListRows } = await import(
   "../src/workout-guide-pages.tsx"
 );
 
-const { GuideSets } = await import("../src/workout-guide-sets.tsx");
-
 const card = {
   equipment: null,
   rest_seconds: 45,
@@ -255,17 +253,32 @@ test("a planned range opens at the last load in its unit, else at its low end", 
   }
 });
 
+/** A page's set rows as drawn, with nothing failed, open or resting unless given. */
+function drawSets(
+  page: ReturnType<typeof supersetPage>,
+  sets: Map<string, SavedWorkout["sets"]>,
+  failed: { kind: "undo"; row: string; id: string } | null = null,
+) {
+  const nothing = () => {};
+  return renderToStaticMarkup(
+    createElement(GuideSets, {
+      ...{ page, sets, rounds: guideRounds(page, sets), next: undefined },
+      ...{ pick: nothing, done: nothing, undo: nothing, retry: nothing },
+      ...{ forward: nothing, save: nothing, cancel: nothing, rest: null },
+      ...{ fallbackUnit: "kg", saving: false, failed },
+      ...{ locked: failed !== null, retryLocked: false },
+      changes: {
+        ...{ open: null, drafts: {}, closed: null },
+        ...{ start: nothing, type: nothing, leave: nothing },
+      },
+    }),
+  );
+}
+
 test("a later row keeps the planned range", () => {
   const [page] = guidePages([{ ...movement, load: "20-25 kg" }], []);
   assert.ok(page);
-  const html = renderToStaticMarkup(
-    createElement(GuideSets, {
-      ...{ page, next: undefined, sets: new Map(), fallbackUnit: "kg" },
-      ...{ rounds: guideRounds(page, new Map()), failed: null, rest: null },
-      ...{ locked: false, retryLocked: false, pick() {}, done() {} },
-      ...{ undo() {}, retry() {}, forward() {} },
-    }),
-  );
+  const html = drawSets(page, new Map());
   assert.match(html, /guide-words">20-25 kg</);
 });
 
@@ -1167,7 +1180,8 @@ test("a change keeps the rest, its own set and a stored range, and reads back by
   assert.deepEqual([values.rir_low, values.rir_high], [1, 3]);
   assert.equal(sameSetValues(second, values), true);
   const unloaded = { ...second, load: null, load_unit: null };
-  assert.equal(changeRow(movement, unloaded, "kg").load_unit, "kg");
+  const inKilos = { ...movement, load: "20 kg" };
+  assert.equal(changeRow(inKilos, unloaded, "lb").load_unit, "kg");
 
   const action = {
     ...{ kind: "change" as const, id: "second" },
@@ -1183,21 +1197,8 @@ test("a change keeps the rest, its own set and a stored range, and reads back by
 test("a saved row with a failed Undo cannot be opened to change it", () => {
   const page = supersetPage(2, 2, true);
   const sets = new Map([["A", [savedSet("first", 1)]]]);
-  const nothing = () => {};
-  const html = renderToStaticMarkup(
-    createElement(GuideSets, {
-      ...{ page, sets, rounds: guideRounds(page, sets), next: undefined },
-      ...{ pick: nothing, done: nothing, undo: nothing, retry: nothing },
-      ...{ forward: nothing, save: nothing, cancel: nothing, rest: null },
-      ...{ fallbackUnit: "kg", saving: false },
-      failed: { kind: "undo", row: '["A",0]', id: "first" },
-      ...{ locked: true, retryLocked: false },
-      changes: {
-        ...{ open: null, drafts: {}, closed: null },
-        ...{ start: nothing, type: nothing, leave: nothing },
-      },
-    }),
-  );
+  const failed = { kind: "undo" as const, row: '["A",0]', id: "first" };
+  const html = drawSets(page, sets, failed);
   const values = /<button[^>]*class="guide-cells"[^>]*>/.exec(html)?.[0];
   assert.match(values ?? "", /disabled=""/);
 });
