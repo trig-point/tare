@@ -22,6 +22,7 @@ import { selectActivityByClient } from "../queries/select-activity-by-client.ts"
 import { selectActivityProposals } from "../queries/select-activity-proposals.ts";
 import { selectActivitySetRemoval } from "../queries/select-activity-set-removal.ts";
 import { selectActivitySets } from "../queries/select-activity-sets.ts";
+import { updateActivitySet as updateSet } from "../queries/update-activity-set.ts";
 import { proposal } from "../workout/coach.ts";
 import { checkLoggedSession } from "../workout/operations.ts";
 import { sessionKey } from "../workout/schedule.ts";
@@ -41,27 +42,44 @@ const text = (max: number) =>
     .min(1)
     .max(max)
     .refine((value) => !value.includes("\u0000"));
-const setInput = zod
-  .strictObject({
+// The values a saved set can be changed to; a new set may leave any of them out.
+const setValues = {
+  reps: zod.number().int().min(0).max(1000).nullable(),
+  load: zod.number().min(0).max(1000).nullable(),
+  load_unit: zod.enum(["kg", "lb", "pin"]).nullable(),
+  rir_low: zod.number().int().min(0).max(10).nullable(),
+  rir_high: zod.number().int().min(0).max(10).nullable(),
+};
+type SetPairs = {
+  load?: number | null;
+  load_unit?: string | null;
+  rir_low?: number | null;
+  rir_high?: number | null;
+};
+const paired = <Schema extends zod.ZodType<SetPairs>>(schema: Schema) =>
+  schema
+    .refine(
+      (set) =>
+        ((set.load ?? null) === null) === ((set.load_unit ?? null) === null),
+    )
+    .refine(
+      (set) =>
+        ((set.rir_low ?? null) === null) === ((set.rir_high ?? null) === null),
+    )
+    .refine((set) => (set.rir_low ?? 0) <= (set.rir_high ?? 10));
+const setInput = paired(
+  zod.strictObject({
     exercise: text(80),
     set_type: zod.enum(["warmup", "working", "drop", "failure"]).optional(),
-    reps: zod.number().int().min(0).max(1000).nullable().optional(),
-    load: zod.number().min(0).max(1000).nullable().optional(),
-    load_unit: zod.enum(["kg", "lb", "pin"]).nullable().optional(),
+    reps: setValues.reps.optional(),
+    load: setValues.load.optional(),
+    load_unit: setValues.load_unit.optional(),
     duration_seconds: zod.number().int().positive().max(86_400).nullish(),
-    rir_low: zod.number().int().min(0).max(10).nullable().optional(),
-    rir_high: zod.number().int().min(0).max(10).nullable().optional(),
+    rir_low: setValues.rir_low.optional(),
+    rir_high: setValues.rir_high.optional(),
     notes: text(200).nullable().optional(),
-  })
-  .refine(
-    (set) =>
-      ((set.load ?? null) === null) === ((set.load_unit ?? null) === null),
-  )
-  .refine(
-    (set) =>
-      ((set.rir_low ?? null) === null) === ((set.rir_high ?? null) === null),
-  )
-  .refine((set) => (set.rir_low ?? 0) <= (set.rir_high ?? 10));
+  }),
+);
 const clientSetIdMaxLength = 40;
 const clientSetId = text(clientSetIdMaxLength).refine((id) =>
   id.isWellFormed(),
@@ -178,6 +196,9 @@ function ownedLoggedSession(
 }
 type SetOwner = { user_id: number; session_id: number };
 
+const loadKg = (load: number | null, unit: string | null | undefined) =>
+  load === null ? null : unit === "lb" ? poundsToKg(load) : load;
+
 function insertSet(
   database: Database,
   owner: SetOwner,
@@ -191,8 +212,7 @@ function insertSet(
     exercise: set.exercise,
     set_type: set.set_type ?? "working",
     reps: set.reps ?? null,
-    load_kg:
-      load === null ? null : set.load_unit === "lb" ? poundsToKg(load) : load,
+    load_kg: loadKg(load, set.load_unit),
     load_unit: load === null ? null : (set.load_unit ?? null),
     duration_seconds: set.duration_seconds ?? null,
     rir_low: set.rir_low ?? null,
@@ -358,6 +378,19 @@ const setIdentity = {
   client_set_id: clientSetId,
 };
 
+const setWriteOutput = zod
+  .strictObject({
+    set: setOutput.nullable(),
+    repeat: zod.boolean().optional(),
+    removed: zod.literal(true).optional(),
+    sets: zod.array(setOutput),
+  })
+  .refine(({ set, repeat, removed }) =>
+    set === null
+      ? removed === true && repeat === undefined
+      : removed === undefined && repeat !== undefined,
+  );
+
 const addActivitySet = defineOperation({
   ...base,
   bodyLimit: activityBodyLimit,
@@ -367,18 +400,7 @@ const addActivitySet = defineOperation({
   method: "POST",
   path: "/api/activity-sets",
   input: zod.strictObject({ ...setIdentity, set: setInput }),
-  output: zod
-    .strictObject({
-      set: setOutput.nullable(),
-      repeat: zod.boolean().optional(),
-      removed: zod.literal(true).optional(),
-      sets: zod.array(setOutput),
-    })
-    .refine(({ set, repeat, removed }) =>
-      set === null
-        ? removed === true && repeat === undefined
-        : removed === undefined && repeat !== undefined,
-    ),
+  output: setWriteOutput,
   handler(input, context) {
     const { database } = context;
     const user_id = operationPerson(context).id;
@@ -409,6 +431,50 @@ const addActivitySet = defineOperation({
       const set = updated.at(-1);
       if (set?.client_set_id !== client_set_id)
         throw new Error("Activity set insert returned no row");
+      return { status: 200, body: { set, repeat: false, sets: updated } };
+    });
+  },
+});
+
+const updateActivitySet = defineOperation({
+  ...base,
+  bodyLimit: activityBodyLimit,
+  name: "update_activity_set",
+  description:
+    "Change a set only after it is saved, by its original client_set_id. Always send all five of reps, load, load_unit, rir_low and rir_high: repeat the ones that stay, and null clears one. Send one session write at a time and close and clear the workout on stale_session without retrying.",
+  method: "POST",
+  path: "/api/activity-sets/update",
+  input: paired(zod.strictObject({ ...setIdentity, ...setValues })),
+  output: setWriteOutput,
+  handler(input, context) {
+    const { database } = context;
+    const user_id = operationPerson(context).id;
+    const { session_id, session_client_id, client_set_id, ...values } = input;
+    const identity = { user_id, session_id, client_set_id };
+    return writeTransaction(database, () => {
+      const session = ownedLoggedSession(
+        database,
+        user_id,
+        session_id,
+        session_client_id,
+      );
+      const removed = selectActivitySetRemoval(database, identity);
+      const sets = sessionSets(database, user_id, session_id, session.day);
+      if (removed)
+        return { status: 200, body: { set: null, removed: true, sets } };
+      const existing = sets.find((set) => set.client_set_id === client_set_id);
+      if (!existing) throw new OperationError(404, "not_found");
+      // Compared as the read API shows it, so an unchanged value is never rounded again.
+      const fields = Object.keys(values) as (keyof typeof values)[];
+      if (fields.every((field) => existing[field] === values[field]))
+        return { status: 200, body: { set: existing, repeat: true, sets } };
+      const { load, ...stored } = values;
+      const data = { ...stored, load_kg: loadKg(load, values.load_unit) };
+      updateSet(database, data, identity);
+      voidProposal(database, { user_id, session_id });
+      const updated = sessionSets(database, user_id, session_id, session.day);
+      const set = updated.find((row) => row.client_set_id === client_set_id);
+      if (!set) throw new Error("Activity set update lost its row");
       return { status: 200, body: { set, repeat: false, sets: updated } };
     });
   },
@@ -550,6 +616,7 @@ const readActivities = defineOperation({
 export const activityOperations = [
   replaceActivitySets,
   addActivitySet,
+  updateActivitySet,
   removeActivitySet,
   discardActivity,
   deleteActivity,

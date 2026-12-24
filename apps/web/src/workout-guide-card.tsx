@@ -25,6 +25,7 @@ export function GuideCard({
     sets.sets,
     picked,
     sets.failed?.kind === "done" ? sets.failed.row : null,
+    sets.changes.open,
   );
   const movements = sets.page.movements.map(({ movement }) => movement);
   const tabs = guideTabs(session, movements);
@@ -55,7 +56,15 @@ export function GuideCard({
           <ChevronRight aria-hidden="true" />
         </button>
       )}
-      <GuideSets {...sets} rounds={rounds} pick={setPicked} />
+      <GuideSets
+        {...sets}
+        rounds={rounds}
+        pick={(row) => {
+          // One row is open at a time; a change left this way keeps what was typed.
+          sets.changes.leave();
+          setPicked(row);
+        }}
+      />
       {tabs.length > 0 && (
         <Tabs
           className="guide-tabs"

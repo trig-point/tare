@@ -42,12 +42,15 @@ import {
   readSelectedWorkout,
   type SavedWorkout,
   type ScheduledWorkout,
+  type SetValues,
   saveGuideSet,
   sessionLoadUnit,
   standingFailures,
   undoGuideSet,
+  updateGuideSet,
 } from "./workout-guide.ts";
 import { GuideCard } from "./workout-guide-card.tsx";
+import { useSetChanges } from "./workout-guide-changes.ts";
 import {
   GuideFailures,
   GuideHeader,
@@ -299,9 +302,11 @@ function GuideSession({
         rest: number | null;
       }
     | { kind: "undo"; id: string }
+    | { kind: "change"; id: string; values: SetValues }
   );
   const [failedAction, setFailed] = useState<Action | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const changes = useSetChanges();
   const settle = () => {
     client.setQueryData(queryKey, null);
     finish();
@@ -316,6 +321,13 @@ function GuideSession({
       if (action.kind === "done")
         return saveGuideSet(workout, action.activity, action.change);
       if (!action.activity) throw new Error("Missing saved workout");
+      if (action.kind === "change")
+        return updateGuideSet(
+          workout,
+          action.activity,
+          action.id,
+          action.values,
+        );
       return {
         activity: await undoGuideSet(workout, action.activity, action.id),
         saved: true,
@@ -325,7 +337,9 @@ function GuideSession({
       client.setQueryData(queryKey, result.activity);
       setFailed(null);
       setMessage(result.saved ? null : "Not saved");
+      if (action.kind === "change") changes.close(action.page, action.id);
       const rest = guideRestAfterSave(result.saved, action, Date.now);
+      if (rest === undefined) return;
       const started =
         rest !== null && action.kind === "done"
           ? { restTotal: action.rest ?? undefined, restRow: action.row }
@@ -432,9 +446,13 @@ function GuideSession({
   }, [busy, online, refetch]);
   const saved = activity.data;
   const failed = pendingGuideAction(failedAction, saved);
+  const { close: closeChange } = changes;
   useEffect(() => {
-    if (failedAction && !failed) setFailed(null);
-  }, [failedAction, failed]);
+    if (!failedAction || failed) return;
+    setFailed(null);
+    if (failedAction.kind === "change")
+      closeChange(failedAction.page, failedAction.id);
+  }, [failedAction, failed, closeChange]);
   const blocked =
     busy ||
     !online ||
@@ -530,6 +548,30 @@ function GuideSession({
       fallbackUnit={fallbackUnit}
       failed={failed?.page === shown.key ? failed : null}
       locked={blocked || failed !== null}
+      changes={changes.on(
+        shown.key,
+        // A failed change holds its row open until it is retried or cancelled.
+        failed?.kind === "change" && failed.page === shown.key
+          ? failed.id
+          : null,
+      )}
+      saving={save.isPending}
+      save={(row, id, values) => {
+        if (saved)
+          save.mutate({
+            kind: "change",
+            row,
+            page: shown.key,
+            activity: saved,
+            id,
+            values,
+          });
+      }}
+      cancel={(id) => {
+        if (failed?.kind === "change" && failed.id === id) setFailed(null);
+        setMessage(null);
+        changes.close(shown.key, id);
+      }}
       retryLocked={busy || !online || activity.isFetching}
       rest={
         guide?.rest != null && guide.restTotal !== undefined
