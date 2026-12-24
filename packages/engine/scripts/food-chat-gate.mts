@@ -269,7 +269,9 @@ for (const { name, said, rows, card, onHand, place, required } of cases) {
       (place === null
         ? dish.place === null
         : sameName(dish.place ?? "", place)) &&
-      dish.dish !== null &&
+      /noodle/i.test(dish.dish ?? "") &&
+      // A long number or one with a unit would be calories in the reply.
+      !/\d{3}|\d\s*k?cal/i.test(result.reply) &&
       dish.ate !== null &&
       dish.of !== null &&
       dish.ate / dish.of === 0.5 &&

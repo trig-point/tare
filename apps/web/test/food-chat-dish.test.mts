@@ -296,4 +296,32 @@ test("a saved range looked up after a rename replaces a guess", async (context) 
     ate: 1,
     of: 2,
   });
+  await chat.editDish(id(), { low: "450" });
+  const edited = dish();
+  assert.ok(edited);
+  assert.deepEqual(shownRange(edited), { low: "450", high: "600" });
+});
+
+test("one end typed after a failed lookup starts from the range then shown", async (context) => {
+  const { chat, replies, id, dish } = await card(context, [row(guessed)]);
+  const unknown: ReadDish = { ...read, published: { kcal: null } };
+  replies.push(new Error("lost"), lookup(row(unknown)));
+  await chat.editDish(id(), { dish: "Example rolls" });
+  await chat.editDish(id(), { ate: "1" });
+  await chat.editDish(id(), { low: "450" });
+  const current = dish();
+  assert.ok(current);
+  assert.deepEqual(shownRange(current), { low: "450", high: "" });
+  assert.equal(dishPart(current), null);
+});
+
+test("a rename back before any edit brings the marked guess back", async (context) => {
+  const { chat, replies, id, dish } = await card(context, [row(guessed)]);
+  replies.push(lookup(row(savedDish)), lookup(row(read)));
+  await chat.editDish(id(), { dish: "Example rolls" });
+  await chat.editDish(id(), { dish: read.dish ?? "" });
+  const current = dish();
+  assert.ok(current);
+  assert.deepEqual(shownRange(current), { low: "300", high: "500" });
+  assert.equal(current.guess, true);
 });

@@ -558,6 +558,46 @@ test("a dish takes one place, no macros, and a guess only where the range change
   );
 });
 
+test("a corrected place keeps a typed range; an unusable new guess blanks one", async (context) => {
+  const fake = await setup(context);
+  const carried = (name: string, extra: object = {}) => ({
+    ...row(name, null, "food", null),
+    dish: {
+      place: "Example Diner",
+      dish: name,
+      low: 100,
+      high: 200,
+      ate: 1,
+      of: 2,
+      ...extra,
+    },
+  });
+  const moved = (name: string, low: number, high: number) => ({
+    ...row(name),
+    dish: { place: "Example Cafe", dish: name, low, high, ate: 1, of: 2 },
+  });
+  fake.script.push(
+    completion(
+      null,
+      propose(moved("Noodles", 100, 200), moved("Rolls", 900, 100)),
+    ),
+  );
+  const { body } = await fake.turn([
+    carried("Noodles"),
+    carried("Rolls", { guess: true }),
+  ]);
+  assert.deepEqual(
+    body.rows.map((read: { dish: Record<string, unknown> }) => [
+      read.dish.low,
+      read.dish.origin,
+    ]),
+    [
+      [100, "typed"],
+      [null, null],
+    ],
+  );
+});
+
 test("the next turn keeps a typed range and gives a new dish the card's place", async (context) => {
   const fake = await setup(context);
   fake.database

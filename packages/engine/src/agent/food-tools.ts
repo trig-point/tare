@@ -209,15 +209,14 @@ function proposedDishes(
   const earlier = carried.flatMap(({ dish }) => (dish ? [dish] : []));
   // One card is one place, so a new dish takes the card's.
   const cardPlace = earlier.find((dish) => dish.place)?.place;
-  return dishes.map((dish): RowDish | null => {
+  return dishes.map((dish, position): RowDish | null => {
     if (!dish) return null;
     const place = dish.place ?? only ?? cardPlace ?? null;
     const index = earlier.findIndex(
       (other) =>
         dish.dish !== null &&
         other.dish !== null &&
-        sameName(other.dish, dish.dish) &&
-        (!other.place || !place || sameName(other.place, place)),
+        sameName(other.dish, dish.dish),
     );
     const [kept] = index < 0 ? [] : earlier.splice(index, 1);
     // A zero side is no estimate; a missing or reversed one is already blank.
@@ -228,8 +227,13 @@ function proposedDishes(
       guessed &&
       !(kept?.origin === "published" && (kept.low ?? kept.high) !== null) &&
       (guessed.low !== kept?.low || guessed.high !== kept.high);
-    // A saved range is looked up again, never carried.
-    const carry = kept && kept.origin !== "saved" ? kept : null;
+    const { low, high } = Object(Object(rows[position]).dish);
+    const unusable = !guessed && (low ?? high ?? null) !== null;
+    // A saved range is looked up again; a guess the model failed to replace is dropped.
+    const carry =
+      kept && kept.origin !== "saved" && !(unusable && kept.origin === "guess")
+        ? kept
+        : null;
     return {
       ...dish,
       place,
