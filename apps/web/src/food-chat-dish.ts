@@ -67,6 +67,14 @@ export const shownRange = (row: CardDish) => {
       };
 };
 
+/** The shown range widened to whole numbers, which is all a typed one may hold. */
+export function wholeRange(row: CardDish) {
+  const { low, high } = shownRange(row);
+  const whole = (value: string, round: (value: number) => number) =>
+    value.trim() ? String(round(Number(value))) : value;
+  return { low: whole(low, Math.floor), high: whole(high, Math.ceil) };
+}
+
 /** What goes back to the server: a range only when the person typed one. */
 export const sentDish = (row: CardDish): RowDish =>
   cleanDish({
@@ -126,11 +134,16 @@ const written = z.object({
 const refused = z.object({ error: z.object({ code: z.string() }) });
 
 /** `unknown` means the meal may have been saved. */
-export async function postDishes(body: string, timeoutMs: number) {
+export async function postDishes(
+  body: string,
+  person: number,
+  timeoutMs: number,
+) {
   const unknown = { type: "unknown" } as const;
   try {
     const response = await request("/api/intake/meal-parts", {
       method: "POST",
+      headers: { "X-Tare-Person": String(person) },
       body,
       signal: AbortSignal.timeout(timeoutMs),
     });

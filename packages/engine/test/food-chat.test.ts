@@ -536,3 +536,26 @@ test("a dish keeps only the typed range, one place and no model numbers", async 
   const [stew] = (await fake.turn()).body.rows;
   assert.deepEqual([stew.dish.low, stew.dish.origin], [null, null]);
 });
+
+test("the next turn keeps a typed range and gives a new dish the card's place", async (context) => {
+  const fake = await setup(context);
+  fake.database
+    .prepare(
+      "INSERT INTO foods (user_id, name, restaurant, serving_size, serving_unit, provenance) VALUES (?, 'Noodles', 'Example Diner', 1, 'dish', 'label')",
+    )
+    .run(fake.admin.user.id);
+  const dish = (name: string, place: string | null) => ({
+    ...row(name, null, "food", null),
+    dish: { place, dish: name, low: null, high: null, ate: 1, of: 2 },
+  });
+  const noodles = dish("Noodles", "Example Diner");
+  fake.script.push(
+    completion(null, propose(dish("Noodles", null), dish("Rolls", null))),
+  );
+  const { body } = await fake.turn([
+    { ...noodles, dish: { ...noodles.dish, low: 100, high: 200 } },
+  ]);
+  const [kept, added] = body.rows;
+  assert.deepEqual([kept.dish.origin, kept.dish.low], ["published", 100]);
+  assert.equal(added.dish.place, "Example Diner");
+});

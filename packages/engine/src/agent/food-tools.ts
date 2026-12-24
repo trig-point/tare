@@ -190,12 +190,9 @@ export function readRow(
   };
 }
 
-const samePlace = (left: string | null, right: string | null) =>
-  left === null || right === null || sameName(left, right);
-
 /**
  * The dishes of one proposal, or null when they name two places. The model's calorie
- * numbers are dropped; a range the person typed stays with its dish and place.
+ * numbers are dropped; a range the person typed stays with its dish.
  */
 function proposedDishes(
   rows: readonly unknown[],
@@ -210,21 +207,23 @@ function proposedDishes(
   const [only] = places;
   if (only && places.some((place) => !sameName(place, only))) return null;
   const earlier = carried.flatMap(({ dish }) => (dish ? [dish] : []));
+  // One card is one place, so a new dish takes the card's.
+  const cardPlace = earlier.find((dish) => dish.place)?.place;
   return dishes.map((dish): RowDish | null => {
     if (!dish) return null;
-    const place = dish.place ?? only ?? null;
+    const place = dish.place ?? only ?? cardPlace ?? null;
     const index = earlier.findIndex(
       (other) =>
         dish.dish !== null &&
         other.dish !== null &&
-        sameName(other.dish, dish.dish) &&
-        samePlace(other.place, place),
+        sameName(other.dish, dish.dish),
     );
     const [kept] = index < 0 ? [] : earlier.splice(index, 1);
-    const typed = kept?.origin === "typed";
+    // A published dish with unknown calories can carry a typed range too.
+    const typed = kept !== undefined && kept.origin !== "saved";
     return {
       ...dish,
-      place: place ?? kept?.place ?? null,
+      place,
       low: typed ? kept.low : null,
       high: typed ? kept.high : null,
     };

@@ -14,6 +14,7 @@ import {
   type FoodChatState,
   mealHeld,
   rowServings,
+  sameDishTwice,
 } from "./food-chat-api.ts";
 import {
   type CardDish,
@@ -190,6 +191,7 @@ export function FoodChatView({
               ),
             )}
           </ul>
+          {sameDishTwice(rows) && <p role="alert">Same dish twice</p>}
           <p className={hint}>Logs as now</p>
           {dishWrite?.unsure ? (
             <div className="grid gap-2">

@@ -5,6 +5,7 @@ import {
   foodRowsResult,
   foodTurnResult,
 } from "../../../packages/engine/src/agent/food-contract.ts";
+import { foldName } from "../../../packages/nutrition/src/identity.ts";
 import {
   type ChatEntry,
   type ChatLine,
@@ -21,7 +22,7 @@ import {
   noMatch,
   postDishes,
   sentDish,
-  shownRange,
+  wholeRange,
 } from "./food-chat-dish.ts";
 import { clientId } from "./outbox-store.ts";
 
@@ -146,6 +147,14 @@ export function canLogMeal(row: CardRow, { rows, turn }: FoodChatState) {
   );
 }
 
+export function sameDishTwice(rows: CardRow[]) {
+  const names = dishRows(rows).flatMap((row) => {
+    const name = foldName(row.dish?.dish ?? "");
+    return name ? [`${foldName(row.dish?.place ?? "")}\n${name}`] : [];
+  });
+  return new Set(names).size < names.length;
+}
+
 /** A card with a dish needs a connection; ordinary rows are queued without one. */
 export function canConfirm(
   { rows, turn, confirming, dishWrite }: FoodChatState,
@@ -159,6 +168,7 @@ export function canConfirm(
     !dishWrite &&
     waiting.length + dishes.length > 0 &&
     (dishes.length === 0 || online) &&
+    !sameDishTwice(rows) &&
     dishes.every((row) => row.dish && dishPart(row.dish)) &&
     waiting.every(
       (row) => !row.checking && row.food !== null && rowServings(row) !== null,
@@ -224,6 +234,7 @@ const refusals: Record<string, string> = {
   meal_nutrition_pending: "Needs label values",
   meal_nutrition_missing: "Needs label values",
   mutation_conflict: "Already logged",
+  meal_part_deleted: "Already logged",
 };
 
 export async function sendFoodTurn(
@@ -245,6 +256,12 @@ export async function sendFoodTurn(
   return parsed.data;
 }
 
+/** Chats with an unconfirmed dish write, by person, so leaving the screen keeps them. */
+const held = new Map<number, FoodChat>();
+
+export const foodChatFor = (person: number) =>
+  held.get(person) ?? new FoodChat(person);
+
 /** The chat and its card, in memory only. Changes apply at once, so a second tap sees the first. */
 export class FoodChat {
   #state: FoodChatState = {
@@ -260,6 +277,11 @@ export class FoodChat {
   #lastId = 0;
   /** Counts cleared cards, so a reply for one of them is dropped. */
   #card = 0;
+  #person: number;
+
+  constructor(person: number) {
+    this.#person = person;
+  }
 
   state = () => this.#state;
 
@@ -272,6 +294,8 @@ export class FoodChat {
 
   #set(patch: Partial<FoodChatState>) {
     this.#state = { ...this.#state, ...patch };
+    if (this.#state.dishWrite) held.set(this.#person, this);
+    else if (held.get(this.#person) === this) held.delete(this.#person);
     for (const listener of this.#listeners) listener();
   }
 
@@ -373,7 +397,7 @@ export class FoodChat {
         const { dish } = row;
         if (!dish || (row.id !== id && patch.place === undefined)) return row;
         // Typing one end keeps the saved other end.
-        const start = ranged && !dish.typed ? shownRange(dish) : {};
+        const start = ranged && !dish.typed ? wholeRange(dish) : {};
         const next = {
           ...dish,
           ...start,
@@ -432,7 +456,7 @@ export class FoodChat {
     if (!write || write.sending) return null;
     this.#set({ dishWrite: { ...write, sending: true } });
     const names = dishRows(this.#state.rows).map((row) => row.dish?.dish ?? "");
-    const result = await postDishes(write.body, turnTimeoutMs);
+    const result = await postDishes(write.body, this.#person, turnTimeoutMs);
     if (
       result.type === "unknown" ||
       (result.type === "refused" && write.unsure)

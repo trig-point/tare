@@ -98,7 +98,7 @@ function turns(
 
 async function proposed(context: TestContext, ...rows: FoodTurnRow[]) {
   const sent = turns(context, answer(rows));
-  const chat = new FoodChat();
+  const chat = new FoodChat(person.id);
   await chat.send("I ate example things", true);
   return { chat, sent };
 }
@@ -285,7 +285,7 @@ test("a follow-up before Confirm sends the edited rows; after it, only rows stil
     answer([found, onHand]),
     answer([], "Sure"),
   );
-  const chat = new FoodChat();
+  const chat = new FoodChat(person.id);
   await chat.send("first", true);
   const [first] = chat.state().rows;
   assert.ok(first);
@@ -322,7 +322,7 @@ test("a row logged by the manual form starts the history fresh; Remove does not"
     }),
     answer([], "Sure"),
   );
-  const chat = new FoodChat();
+  const chat = new FoodChat(person.id);
   await chat.send("a bun and more", true);
   chat.remove(chat.state().rows[2]?.id ?? "");
   await chat.send("thanks", true);
@@ -349,7 +349,7 @@ test("Continue is not offered once Confirm has started the history fresh", async
       rows: [],
     }),
   );
-  const chat = new FoodChat();
+  const chat = new FoodChat(person.id);
   await chat.send("first", true);
   await chat.send("more", true);
   assert.match(await view(chat), />Continue</);
@@ -363,7 +363,7 @@ test("Continue is not offered once Confirm has started the history fresh", async
 
 test("a failed turn keeps the card", async (context) => {
   turns(context, answer([found]), failure(), Promise.reject(new Error("down")));
-  const chat = new FoodChat();
+  const chat = new FoodChat(person.id);
   await chat.send("first", true);
   const rows = chat.state().rows;
   for (const text of ["second", "third"]) {
@@ -376,7 +376,7 @@ test("a failed turn keeps the card", async (context) => {
 test("rows are locked during a turn and editable after it fails", async (context) => {
   const late = Promise.withResolvers<Response>();
   turns(context, answer([found]), late.promise);
-  const chat = new FoodChat();
+  const chat = new FoodChat(person.id);
   await chat.send("first", true);
   const rows = chat.state().rows;
   const id = rows[0]?.id ?? "";
@@ -400,7 +400,7 @@ test("rows are locked during a turn and editable after it fails", async (context
 test("a reply for a card cleared meanwhile is dropped", async (context) => {
   const late = Promise.withResolvers<Response>();
   turns(context, answer([unmatched]), late.promise);
-  const chat = new FoodChat();
+  const chat = new FoodChat(person.id);
   await chat.send("first", true);
   const pending = chat.send("second", true);
   chat.queued(chat.state().rows[0]?.id ?? "");
@@ -456,7 +456,7 @@ test("offline nothing is sent, the draft and card stay, and the card still confi
   assert.match(html, /<button[^>]*type="submit"[^>]*disabled=""/);
   assert.doesNotMatch(confirmButton(html), /disabled=""/);
   const { store, log } = await queue(context);
-  await chat.confirm(log, true, () => {});
+  await chat.confirm(log, false, () => {});
   assert.equal((await store.entries(person.id)).length, 1);
 });
 
@@ -493,7 +493,7 @@ test("after a reload a pending queue sends each row once", async (context) => {
     readSession: async () => ({ type: "person", session: session() }),
   });
   context.after(() => reloaded.close());
-  assert.equal(canConfirm(new FoodChat().state(), true), false);
+  assert.equal(canConfirm(new FoodChat(person.id).state(), true), false);
   await reloaded.wake();
   assert.deepEqual(await store.entries(person.id), []);
   assert.deepEqual(
@@ -555,7 +555,7 @@ async function addFoodOver(context: TestContext, chat: FoodChat) {
         specifier === "./food-chat-api.ts"
       ) {
         const source = `export { foodChatProbeQuery, savedFoodChatProbe } from "${real}";
-          export function FoodChat() { return globalThis.heldChat; }`;
+          export function foodChatFor() { return globalThis.heldChat; }`;
         return {
           url: `data:text/javascript,${encodeURIComponent(source)}`,
           shortCircuit: true,

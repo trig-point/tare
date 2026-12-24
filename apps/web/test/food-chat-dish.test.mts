@@ -4,7 +4,7 @@ import type {
   FoodTurnRow,
   ReadDish,
 } from "../../../packages/engine/src/agent/food-contract.ts";
-import { canConfirm, FoodChat } from "../src/food-chat-api.ts";
+import { canConfirm, FoodChat, foodChatFor } from "../src/food-chat-api.ts";
 import { dishPart, sentDish, shownRange } from "../src/food-chat-dish.ts";
 import { test } from "./support.mts";
 
@@ -59,6 +59,7 @@ const saved = (parts: number) =>
 const refused = (status: number, code: string) =>
   Response.json({ error: { code } }, { status });
 
+let people = 0;
 type Reply = Response | Error | Promise<Response>;
 
 async function card(context: TestContext, rows: FoodTurnRow[]) {
@@ -75,13 +76,14 @@ async function card(context: TestContext, rows: FoodTurnRow[]) {
       return reply;
     },
   );
-  const chat = new FoodChat();
+  // A person per card, so a held chat never reaches another test.
+  const chat = new FoodChat(++people);
   await chat.send("we shared example things", true);
   const id = () => chat.state().rows.find((item) => item.dish)?.id ?? "";
   const dish = () => chat.state().rows.find((item) => item.dish)?.dish;
   const writes = () =>
     sent.filter(([path]) => path === "/api/intake/meal-parts");
-  return { chat, replies, sent, id, dish, writes };
+  return { chat, replies, sent, id, dish, writes, person: people };
 }
 
 const queued: unknown[] = [];
@@ -179,6 +181,38 @@ test("an unconfirmed dish write is retried byte for byte, even after a 401", asy
   assert.equal(bodies.length, 3);
   assert.equal(new Set(bodies).size, 1);
   assert.deepEqual(chat.state().rows, []);
+});
+
+test("leaving the chat keeps an unconfirmed write for that person only", async (context) => {
+  const { chat, replies, person, writes } = await card(context, [
+    row(savedDish),
+  ]);
+  replies.push(new Error("lost"), saved(1));
+  await chat.confirm(log, true, refresh);
+  assert.notEqual(
+    foodChatFor(person + 1000).state().dishWrite,
+    chat.state().dishWrite,
+  );
+  const back = foodChatFor(person);
+  assert.deepEqual(await back.retryDishes(refresh), [read.dish]);
+  const [first, second] = writes();
+  assert.deepEqual(second, first);
+  assert.notEqual(foodChatFor(person), back);
+});
+
+test("the same dish twice at one place blocks Confirm", async (context) => {
+  const twice = row({ ...savedDish, dish: "example NOODLES" });
+  const { chat } = await card(context, [row(savedDish), twice]);
+  assert.equal(canConfirm(chat.state(), true), false);
+  chat.remove(chat.state().rows[1]?.id ?? "");
+  assert.equal(canConfirm(chat.state(), true), true);
+});
+
+test("typing over one end of a decimal saved range leaves Confirm open", async (context) => {
+  const { chat, id } = await card(context, [row(savedDish)]);
+  await chat.editDish(id(), { high: "700" });
+  assert.equal(chat.state().rows[0]?.dish?.low, "400");
+  assert.equal(canConfirm(chat.state(), true), true);
 });
 
 test("a refusal that saved nothing gets a new id; a conflict ends the card", async (context) => {

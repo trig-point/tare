@@ -28,7 +28,7 @@ import {
 } from "./food-api.ts";
 import { FoodChatPanel } from "./food-chat.tsx";
 import {
-  FoodChat,
+  foodChatFor,
   foodChatProbeQuery,
   savedFoodChatProbe,
 } from "./food-chat-api.ts";
@@ -69,10 +69,13 @@ const panel =
 const hint = "text-sm text-ink-2";
 
 export function AddFood({ person, replay, online }: Props) {
+  const [chat] = useState(() => foodChatFor(person.id));
+  // An unconfirmed dish write is shown on return, whatever the connection.
   const [tab, setTab] = useState(() =>
-    online && savedFoodChatProbe(person.id) === true ? "chat" : "search",
+    chat.state().dishWrite || (online && savedFoodChatProbe(person.id) === true)
+      ? "chat"
+      : "search",
   );
-  const [chat] = useState(() => new FoodChat());
   /** The chat row the manual form was opened for. */
   const [manualRow, setManualRow] = useState<{ id: string; words: string }>();
   const card = useSyncExternalStore(chat.subscribe, chat.state, chat.state);
