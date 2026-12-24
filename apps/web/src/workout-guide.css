@@ -1109,6 +1109,7 @@
 }
 .guide-stepper label {
   position: relative;
+  container-type: inline-size;
   margin: 0;
   background: var(--color-surface);
   box-shadow: inset 0 0 0 1.5px var(--color-well);
@@ -1122,7 +1123,8 @@
   border-radius: 0;
   color: inherit;
   background: none;
-  font-size: 35px;
+  /* Shrinks only for a value too wide for its field. */
+  font-size: min(var(--stepper-size, 35px), calc(100cqw / var(--ems)));
   text-align: center;
   appearance: textfield;
 }
@@ -1333,10 +1335,14 @@
     padding: 10px 12px 12px;
   }
   .guide-stepper {
+    grid-template-columns: 44px minmax(0, 1fr) 44px;
     grid-template-rows: 70px;
+    --stepper-size: 41px;
   }
-  .guide-stepper input {
-    font-size: 41px;
+  /* A load such as 102.5 is wider than any rep count. */
+  .guide-steppers:has(> :nth-child(2)) {
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+    grid-auto-flow: row;
   }
   .guide-sets .guide-rir button {
     min-height: 54px;

@@ -579,6 +579,9 @@ function Stepper({
   nudge: (by: -1 | 1) => void;
 }) {
   const id = useId();
+  // The value's width in ems of the figure font: a digit is about half, a point a quarter.
+  const digits = value.replace(/\D/g, "").length;
+  const ems = Math.max(1, digits * 0.51 + (value.length - digits) * 0.26);
   return (
     <div className="guide-stepper">
       <button
@@ -599,6 +602,7 @@ function Stepper({
           max={MAX_SET_VALUE}
           step={step}
           value={value}
+          style={{ "--ems": ems } as CSSProperties}
           disabled={disabled}
           onChange={(event) => change(event.target.value)}
         />
