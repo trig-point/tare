@@ -214,6 +214,7 @@ const orderBase = {
     over_limit_reason: z.string().nullable(),
     // Absent on a question stored before carts carried a distance.
     distance_miles: z.number().nullish(),
+    weather_extra_cents: z.number().int().nullish(),
   }),
 };
 const orderExtras = {
@@ -247,6 +248,11 @@ export function orderView(question: Question) {
       : `${cart.distance_miles.toFixed(1)} mi`;
   const facts = [
     `Total ${formatCents(cart.total_cents)}, tip ${formatCents(cart.tip_cents)} (${distance})`,
+    ...(cart.weather_extra_cents
+      ? [
+          `Tip includes ${formatCents(cart.weather_extra_cents)} for bad weather`,
+        ]
+      : []),
     `Deliver to ${extras.delivery}`,
   ];
   if ("out_of_pocket_cents" in extras) {

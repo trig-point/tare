@@ -286,6 +286,7 @@ export function lunchOrderChanges(
   settings: LunchOrderSettings,
   cap: string | undefined,
   tips: TipRow[] | undefined,
+  extra?: string,
 ): Partial<LunchOrderSettings> | null {
   const changes: Partial<LunchOrderSettings> = {};
   if (cap !== undefined) {
@@ -300,6 +301,12 @@ export function lunchOrderChanges(
     if (JSON.stringify(ranges) !== JSON.stringify(settings.tip_ranges))
       changes.tip_ranges = ranges;
   }
+  if (extra !== undefined) {
+    const amount = extra.trim() === "" ? 0 : typedCents(extra);
+    if (amount === null) return null;
+    if (amount !== settings.weather_extra_cents)
+      changes.weather_extra_cents = amount;
+  }
   return changes;
 }
 
@@ -307,7 +314,7 @@ export const lunchOrderFailure = (error: unknown) =>
   error instanceof ApiError && error.code === "invalid_amount"
     ? "Cap is out of range"
     : error instanceof ApiError && error.code === "setting_out_of_range"
-      ? "Tip ranges are out of range"
+      ? "Tips are out of range"
       : failure(error);
 
 /** The form's save; its mutation key is what keeps Save disabled while it runs. */
@@ -341,8 +348,17 @@ export function LunchOrderForm({
 }) {
   const client = useQueryClient();
   // Untouched fields show the latest read, so a save from an agent is never sent back.
-  const [edits, setEdits] = useState<{ cap?: string; tips?: TipRow[] }>({});
-  const changes = lunchOrderChanges(settings, edits.cap, edits.tips);
+  const [edits, setEdits] = useState<{
+    cap?: string;
+    tips?: TipRow[];
+    extra?: string;
+  }>({});
+  const changes = lunchOrderChanges(
+    settings,
+    edits.cap,
+    edits.tips,
+    edits.extra,
+  );
   const rows = edits.tips ?? tipRows(settings.tip_ranges);
   // Read from the cache so save.reset() on an edit cannot re-enable Save mid-request.
   const saving = useIsMutating({ mutationKey: planSettingsKey(person) }) > 0;
@@ -450,6 +466,20 @@ export function LunchOrderForm({
           </Button>
         )}
       </fieldset>
+      <div className="grid gap-1.5">
+        <label htmlFor="settings-weather">Bad weather extra ($)</label>
+        <input
+          id="settings-weather"
+          inputMode="decimal"
+          className="numeric m-0 min-h-11"
+          value={edits.extra ?? dollarsText(settings.weather_extra_cents)}
+          disabled={saving}
+          onChange={(event) => edit({ extra: event.target.value })}
+        />
+        <p className={cn(hint, "text-(length:--step--1)")}>
+          Added to the tip in rain or heavy snow
+        </p>
+      </div>
       <div className="flex min-h-11 flex-wrap items-center gap-3">
         <Button
           type="submit"

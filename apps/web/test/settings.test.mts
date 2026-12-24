@@ -236,6 +236,7 @@ test("lunch order cap and tip ranges show, save and survive a reload", async (co
   const defaults = await readPlanSettings(signal);
   assert.deepEqual(defaults, {
     overage_cap_cents: 0,
+    weather_extra_cents: 0,
     tip_ranges: defaultTips,
   });
   assert.match(form(defaults), /id="settings-cap"[^>]*value="0.00"/);
@@ -248,7 +249,18 @@ test("lunch order cap and tip ranges show, save and survive a reload", async (co
   });
   await savePlanSettings(changes ?? {});
   const reloaded = await readPlanSettings(signal);
-  assert.deepEqual(reloaded, { overage_cap_cents: 1250, tip_ranges });
+  assert.deepEqual(reloaded, {
+    overage_cap_cents: 1250,
+    weather_extra_cents: 0,
+    tip_ranges,
+  });
+  const extra = (settings: LunchOrderSettings, typed: string) =>
+    lunchOrderChanges(settings, undefined, undefined, typed);
+  await savePlanSettings(extra(reloaded, "2") ?? {});
+  const withExtra = await readPlanSettings(signal);
+  assert.match(form(withExtra), /id="settings-weather"[^>]*value="2.00"/);
+  assert.deepEqual(extra(withExtra, " "), { weather_extra_cents: 0 });
+  assert.equal(extra(withExtra, "1.234"), null);
   const html = form(reloaded);
   assert.match(html, /id="settings-miles-0"[^>]*value="2"/);
   assert.match(html, /id="settings-tip-1"[^>]*value="6.00"/);
@@ -287,7 +299,7 @@ test("lunch order fields refuse empty entries and show the engine's range error"
     await refused(
       lunchOrderChanges(settings, "0", withRow(1, { miles: "1" })) ?? {},
     ),
-    "Tip ranges are out of range",
+    "Tips are out of range",
   );
   assert.deepEqual(await readPlanSettings(signal), settings);
 });
@@ -304,6 +316,7 @@ test("an agent's save while the page is open is not sent back", async (context) 
   await savePlanSettings(changes ?? {});
   assert.deepEqual(await readPlanSettings(signal), {
     overage_cap_cents: 500,
+    weather_extra_cents: 0,
     tip_ranges: flat(350),
   });
 });
@@ -328,7 +341,11 @@ test("the form's own save keeps Save and the fields disabled until it lands", as
         { client },
         createElement(LunchOrderForm, {
           person,
-          settings: { overage_cap_cents: 0, tip_ranges: defaultTips },
+          settings: {
+            overage_cap_cents: 0,
+            weather_extra_cents: 0,
+            tip_ranges: defaultTips,
+          },
           online: true,
         }),
       ),
@@ -340,6 +357,7 @@ test("the form's own save keeps Save and the fields disabled until it lands", as
   await landed;
   assert.deepEqual(client.getQueryData(planSettingsKey(person)), {
     overage_cap_cents: 0,
+    weather_extra_cents: 0,
     tip_ranges: defaultTips,
   });
   assert.ok(cleared);
@@ -361,6 +379,7 @@ test("a failed refetch keeps the form when settings are cached", () => {
   client.setQueryData(accountKey(3), account);
   client.setQueryData(planSettingsKey(3), {
     overage_cap_cents: 0,
+    weather_extra_cents: 0,
     tip_ranges: defaultTips,
   });
   client

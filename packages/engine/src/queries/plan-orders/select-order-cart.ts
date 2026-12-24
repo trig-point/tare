@@ -14,6 +14,7 @@ export type SelectOrderCartResult = {
   restaurant_variant: string | null;
   over_limit_reason: string | null;
   distance_miles: number | null;
+  weather_extra_cents: number | null;
   approved_out_of_pocket_cents: number | null;
   cleared_at: string | null;
 };
@@ -23,7 +24,7 @@ export function selectOrderCart(
   params: SelectOrderCartParams,
 ): SelectOrderCartResult[] {
   const sql = `
-	SELECT id, subtotal_cents, tip_cents, total_cents, restaurant_item_id, restaurant_variant, over_limit_reason, distance_miles, approved_out_of_pocket_cents, cleared_at
+	SELECT id, subtotal_cents, tip_cents, total_cents, restaurant_item_id, restaurant_variant, over_limit_reason, distance_miles, weather_extra_cents, approved_out_of_pocket_cents, cleared_at
 	FROM plan_order_carts WHERE user_id = ? AND id = ?
 	
 	`;
@@ -42,8 +43,9 @@ function mapArrayToSelectOrderCartResult(data: any) {
     restaurant_variant: data[5],
     over_limit_reason: data[6],
     distance_miles: data[7],
-    approved_out_of_pocket_cents: data[8],
-    cleared_at: data[9],
+    weather_extra_cents: data[8],
+    approved_out_of_pocket_cents: data[9],
+    cleared_at: data[10],
   };
   return result;
 }

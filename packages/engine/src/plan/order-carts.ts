@@ -37,6 +37,8 @@ export interface CartContent {
   readonly restaurant_item_id: number | null;
   readonly restaurant_variant: string | null;
   readonly distance_miles: number | null;
+  /** The part of tip_cents added for bad weather. */
+  readonly weather_extra_cents: number | null;
 }
 
 export interface StoredCart extends CartContent {
@@ -45,7 +47,7 @@ export interface StoredCart extends CartContent {
   readonly cleared_at: string | null;
 }
 
-/** The over-limit reason and distance are left out: neither changes what is bought or paid. */
+/** The over-limit reason, distance and weather extra are left out: none changes what is bought or paid. */
 export function sameCart(first: CartContent, second: CartContent): boolean {
   const key = (cart: CartContent) =>
     JSON.stringify([
@@ -214,6 +216,7 @@ export function reportCart(
     restaurant_variant: cart.restaurant_variant,
     over_limit_reason: cart.over_limit_reason,
     distance_miles: cart.distance_miles,
+    weather_extra_cents: cart.weather_extra_cents,
     created_at: now,
   });
   if (!stored) throw new Error("Cart insert returned no row");

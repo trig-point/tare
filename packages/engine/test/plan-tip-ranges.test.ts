@@ -4,6 +4,7 @@ import { planDay } from "./support/plan-day.ts";
 import {
   call,
   lunchCart,
+  memberLunch,
   type Requester,
   withIntents,
 } from "./support/plan-orders.ts";
@@ -149,4 +150,70 @@ test("a cart_changed report stores its distance, and a later settings edit leave
     "SELECT max(distance_miles) FROM plan_order_carts",
   );
   assert.equal(newest.pluck().get(), 4.5);
+});
+
+test("each person's bad weather extra reaches only their own due order, and stays when omitted", async (context) => {
+  const users = await withIntents(context);
+  const { setNow, agent, memberAgent, admin, member } = users;
+  await memberLunch(users);
+  assert.equal((await save(admin, { weather_extra_cents: 200 })).status, 200);
+  assert.equal((await save(member, { keep_days: 3 })).status, 200);
+  await save(admin, { keep_days: 6 });
+  setNow(lunchTime);
+  assert.partialDeepStrictEqual(await agent("list_due_orders", {}), {
+    orders: [{ weather_extra_cents: 200 }],
+  });
+  assert.partialDeepStrictEqual(await memberAgent("list_due_orders", {}), {
+    orders: [{ weather_extra_cents: 0 }],
+  });
+});
+
+test("an extra above the tip is refused, and a claim keeps the reported one after a settings change", async (context) => {
+  const { database, setNow, agent, admin, lunchId } =
+    await withIntents(context);
+  await save(admin, { weather_extra_cents: 200 });
+  await save(admin, { weather_extra_cents: 300 });
+  setNow(lunchTime);
+  const report = (weather_extra_cents: number) =>
+    agent("report_order_cart", {
+      intent_id: lunchId,
+      ...lunchCart({ weather_extra_cents }),
+    });
+  const refused = /Invalid input/;
+  assert.match(String((await report(201)).error), refused);
+  assert.equal((await report(200)).changed, true);
+  database.exec("UPDATE plan_order_intents SET state = 'claimable'");
+  const mutation_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const claimed = await agent("claim_order", {
+    intent_id: lunchId,
+    mutation_id,
+  });
+  assert.partialDeepStrictEqual(claimed, {
+    claim: { cart: { weather_extra_cents: 200 } },
+  });
+  const changed = (
+    weather_extra_cents: number,
+    total_cents = 2200,
+    claim = mutation_id,
+  ) =>
+    agent("report_order_result", {
+      intent_id: lunchId,
+      mutation_id: claim,
+      result: {
+        kind: "cart_changed",
+        cart: lunchCart({ total_cents, weather_extra_cents }),
+      },
+    });
+  assert.match(String((await changed(201)).error), refused);
+  await changed(150);
+  database.exec("UPDATE plan_order_intents SET state = 'claimable'");
+  const next = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  assert.partialDeepStrictEqual(
+    await agent("claim_order", { intent_id: lunchId, mutation_id: next }),
+    { claim: { cart: { weather_extra_cents: 150 } } },
+  );
+  await changed(0, 2300, next);
+  const newest =
+    "SELECT weather_extra_cents FROM plan_order_carts ORDER BY id DESC";
+  assert.equal(database.prepare(newest).pluck().get(), null);
 });
