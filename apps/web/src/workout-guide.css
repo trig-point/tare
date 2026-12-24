@@ -1320,6 +1320,9 @@
     overflow-wrap: break-word;
     white-space: normal;
   }
+  .guide-cell[data-prose] .guide-range {
+    white-space: nowrap;
+  }
   .guide-cells {
     grid-template-columns: 30px minmax(max-content, 0.8fr) minmax(
         max-content,

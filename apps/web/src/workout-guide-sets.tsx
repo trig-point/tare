@@ -211,12 +211,46 @@ function Countdown({
   return trailing ? <li className="guide-gap">{chip}</li> : chip;
 }
 
+const range = /(\d+(?:\.\d+)?\s*[-–]\s*\d+(?:\.\d+)?)/;
+
 /** A written phrase, which may wrap; a number or range with a short unit may not. */
 const isProse = (text: string) =>
   /\s/.test(text.trim()) &&
   !/^(pin\s*)?\d+(\.\d+)?(\s*[-–]\s*\d+(\.\d+)?)?\s*[a-z]{0,4}$/i.test(
     text.trim(),
   );
+
+/** Every cell showing the plan's text, so that a phrase wraps and a range in it does not. */
+function PlanCell({
+  text,
+  words,
+  children,
+}: {
+  text: string;
+  words?: boolean;
+  children: (shown: ReactNode) => ReactNode;
+}) {
+  const prose = isProse(text);
+  // Only a phrase can wrap. Splitting on the captured range puts the ranges at the odd places.
+  const shown = (prose ? text.split(range) : [text]).map((part, index) =>
+    index % 2 ? (
+      // biome-ignore lint/suspicious/noArrayIndexKey: a part is its place
+      <span key={index} className="guide-range">
+        {part}
+      </span>
+    ) : (
+      part
+    ),
+  );
+  return (
+    <span
+      className={words ? "guide-cell guide-words" : "guide-cell"}
+      data-prose={prose || undefined}
+    >
+      {children(shown)}
+    </span>
+  );
+}
 
 function LoadCell({
   load,
@@ -229,12 +263,9 @@ function LoadCell({
 }) {
   if (load === null || load === "")
     return (
-      <span
-        className="guide-cell guide-words"
-        data-prose={isProse(none) || undefined}
-      >
-        {none}
-      </span>
+      <PlanCell text={none} words>
+        {(shown) => shown}
+      </PlanCell>
     );
   return (
     <span className="guide-cell">
@@ -260,7 +291,7 @@ function Cells({
 }: {
   first: ReactNode;
   load: ReactNode;
-  reps: ReactNode;
+  reps: string | number;
   unit: boolean;
   rir: string | undefined;
 }) {
@@ -268,19 +299,22 @@ function Cells({
     <>
       {first}
       {load}
-      <span
-        className="guide-cell"
-        data-prose={(!unit && isProse(String(reps))) || undefined}
-      >
-        <b>{reps}</b> {unit && <small>reps</small>}
-      </span>
-      <span className="guide-cell">
-        {rir && (
+      <PlanCell text={String(reps)}>
+        {(shown) => (
           <>
-            <small>RIR</small> <b>{rir}</b>
+            <b>{shown}</b> {unit && <small>reps</small>}
           </>
         )}
-      </span>
+      </PlanCell>
+      <PlanCell text={rir ?? ""}>
+        {(shown) =>
+          rir && (
+            <>
+              <small>RIR</small> <b>{shown}</b>
+            </>
+          )
+        }
+      </PlanCell>
     </>
   );
 }
