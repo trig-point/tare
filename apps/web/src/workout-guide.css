@@ -204,6 +204,7 @@
 .guide-ending .guide-outlined {
   border: 1.5px solid var(--color-border-strong);
   background: var(--color-surface);
+  color: var(--color-ink);
 }
 .guide-answer p {
   grid-column: 1 / -1;
@@ -221,6 +222,7 @@
   border-radius: 10px;
   background: var(--color-surface);
   font-weight: 700;
+  color: var(--color-ink);
 }
 .guide-ending {
   flex-direction: column;
