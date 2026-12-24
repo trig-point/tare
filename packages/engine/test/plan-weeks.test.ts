@@ -48,6 +48,7 @@ test("unset limits read as today's targets", async (context) => {
     free_days_per_week: 1,
     graduation_count: 5,
     overage_cap_cents: 0,
+    weather_extra_cents: 0,
     tip_ranges: [
       { up_to_miles: 2, tip_cents: 400 },
       { up_to_miles: 4, tip_cents: 500 },
