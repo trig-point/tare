@@ -77,7 +77,10 @@ test("once the window closes the job cancels an approved lunch and supersedes it
     intent_id: groceryId,
     ...groceryCart(),
   });
-  assert.equal(cart.state, "claimable");
+  assert.equal(cart.state, "awaiting_confirm");
+  database
+    .prepare("UPDATE plan_order_intents SET state = 'claimable' WHERE id = ?")
+    .run(groceryId);
   const claimed = await agent("claim_order", {
     intent_id: groceryId,
     mutation_id: claimId,

@@ -36,7 +36,7 @@ These writes take the week's revision: `set_plan_day`, `add_order_intent`, `chan
 | `overage_cap_cents` | 0 | Whole cents, 0 to 1,000,000. How far over a day's budget an order may go out of pocket |
 | `tip_ranges` | $4 up to 2 miles, $5 up to 4, $6 farther | One to six ranges of `up_to_miles` and `tip_cents`. Limits are above 0, at most 100 and strictly rising; only the last is `null`. A tip is whole cents, 0 to 1,000,000. A save replaces the whole list |
 | `weather_extra_cents` | 0 | Whole cents, 0 to 1,000,000: the bad-weather extra the driver adds to the tip. 0 turns it off |
-| `auto_order` | Off | Only the person's browser can change it, with `set_auto_order` |
+| `auto_order` | Off | Only the person's browser can change it, with `set_auto_order`. Every cart still asks the person |
 | `payers` | None | See Payers and budget days |
 
 A free day's nutrition is not checked, but a fresh grocery line ordered on a free day can still fail `order_too_early`. A week is planned on the base kcal target, since next week's activity is not known yet.
@@ -147,7 +147,7 @@ Each weekday records a budget use with `set_plan_day`:
 
 An order intent has a day, a purpose, a payer, a window and an estimated total. A grocery intent also has 1 to 60 lines. Each line has a name, quantity text, `estimate_cents` and a freshness: `staple`, `frozen`, or `fresh` with `keep_days` and an optional `freeze_on_arrival`. A grocery intent belongs to the week that contains its order day, and every line feeds the first prep day after that day. A `fresh` line whose order day plus `keep_days` falls before that prep day fails with `order_too_early`, unless it freezes on arrival. Raw chicken with a 2-day keep ordered on Tuesday for the next Sunday prep fails. Dry rice ordered on Monday passes. A capped payer's intents for one day, not counting cancelled or failed ones, cannot total more than `daily_cents` (`day_budget_exceeded`). `add_order_intent`, `change_order_intent`, `cancel_order_intent` and `read_order_intents` write and read them. Delivered groceries still enter the pantry through `record_grocery_order`.
 
-An intent starts `unapproved` and becomes `approved` when the week is approved. An intent added or changed after approval starts `approved`, flagged as changed after approval. When the driver reports its cart, Tare raises `confirm_order`, or `order_over_limit` when the cart is over the limit, and the driver cannot claim the intent until it is answered. `auto_order` is off until Alex turns it on in the browser.
+An intent starts `unapproved` and becomes `approved` when the week is approved. An intent added or changed after approval starts `approved`, flagged as changed after approval. When the driver reports its cart, Tare raises `confirm_order`, or `order_over_limit` when the cart is over the limit, and the driver cannot claim the intent until it is answered. Every cart asks, lunch or groceries, with `auto_order` on too.
 
 **The open question: can the work budget pay at a grocery store?** Until it is answered, give the work payer only the `lunch` channel and give grocery orders to a payer such as "Home card", whose channels include `groceries`. If it can, add `groceries` to the work payer's channels. This is a settings change, not a code change.
 
@@ -190,7 +190,9 @@ Every call is scoped to the token's owner. Another person's intent reads as `not
 
 The bad-weather extra is part of `tip_cents`. The driver takes the amount from the due order it built the cart from, adds it to the tip once before any limit check, and reports it as `weather_extra_cents`, omitted when none applied. Tare only checks that it is between 0 and `tip_cents`. After a claim the driver does not read the weather again; on `cart_changed` it sends the claimed cart's extra if the tip still includes it. A repeat report that differs only in this field counts as the same cart. Order questions say how much of the tip is the extra.
 
-Deploy Tare before the driver sends the field: an older Tare rejects the report, and the driver stops ordering for that window.
+A grocery report may list the planned lines the store could not supply, in `unmatched_lines`: 0 to 60, each with the planned `name`, `quantity` text and a `reason` (`no_match`, `several_matches`, `size_unclear`, `pack_too_large`, `sold_by_weight` or `refused_by_store`). The confirm and over-limit questions name them, the card of every order question lists them, and the due and claim views return them; older carts read as an empty list. A lunch cart with any is refused (`unmatched_lines_on_lunch`). Send the list again on `cart_changed`. A different set of names and quantities is a different cart; a different reason or order is not.
+
+Deploy Tare before the driver sends either field: an older Tare rejects the report, and the driver stops ordering for that window.
 
 The driver never resolves an `uncertain` order. The person does that in the app (see Window close and resolve).
 
@@ -199,7 +201,7 @@ The driver never resolves an `uncertain` order. The person does that in the app 
 | State | Meaning | Driver does |
 | --- | --- | --- |
 | `approved` | Covered by the week's approval, no cart yet | Build a cart and report it |
-| `awaiting_confirm` | Tare needs the person's answer (a lunch, a cart over the limit, a changed cart, auto-order off, or an order changed after approval) | Nothing; list again later |
+| `awaiting_confirm` | Tare needs the person's answer (a new or changed cart, or a cart over the limit) | Nothing; list again later |
 | `claimable` | The cart is confirmed and within limits | Claim it |
 | `placing` | Claimed; checkout is under way | Check out and report the result |
 | `placed` | The order went through | Nothing |
@@ -213,7 +215,7 @@ An `unapproved` intent is never listed.
 
 When a cart report, a claim or a checkout result sends an intent to `awaiting_confirm` for a reason, Tare asks the person in the same call, so the driver never raises a question itself:
 
-- `confirm_order`, for a lunch, a changed cart, auto-order turned off, or an order changed after approval. Yes makes the intent `claimable` while the cart is within limits; No cancels it.
+- `confirm_order`, for any new or changed cart within limits. Yes makes the intent `claimable` while the cart is within limits; No cancels it.
 - `order_over_limit`, for a cart or a claim over the limit. Approve once allows the shown out-of-pocket amount for that cart only; Skip cancels the intent.
 
 If a Yes finds the cart over its allowance, or an Approve once finds the amount higher than the one shown, the person gets an `order_over_limit` question with the current amount and the intent stays `awaiting_confirm`. A different cart closes the open question, and replaces it when the new cart needs an answer; an identical report leaves it open. Only the person can answer; an agent token gets `person_only`. The driver does nothing while a question is open; list due orders again later.

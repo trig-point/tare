@@ -10,6 +10,7 @@ import {
   cartReasons,
   intentPayer,
   reportCart,
+  unmatchedReasons,
 } from "./order-carts.ts";
 import { claimOrder, requireIntent } from "./order-claims.ts";
 import { listDueOrders } from "./order-due.ts";
@@ -40,9 +41,16 @@ const consistentCart = (cart: {
 }) =>
   (cart.restaurant_item_id == null) === (cart.restaurant_variant == null) &&
   (cart.weather_extra_cents ?? 0) <= cart.tip_cents;
-// 60 items of these lengths plus a reason stay under the body limit even with every character escaped.
+const unmatchedLine = zod.strictObject({
+  name: cartItem.shape.name,
+  quantity: cartItem.shape.quantity,
+  reason: zod.enum(unmatchedReasons),
+});
+// 60 items and 60 unmatched lines stay under this even with every character escaped.
+const cartBodyLimit = 131_072;
 const cartFields = {
   items: zod.array(cartItem).min(1).max(60),
+  unmatched_lines: zod.array(unmatchedLine).max(60).default([]),
   subtotal_cents: money,
   tip_cents: money,
   total_cents: money,
@@ -70,6 +78,13 @@ const storedCart = zod.strictObject({
       name: zod.string(),
       quantity: zod.string(),
       price_cents: zod.number().int(),
+    }),
+  ),
+  unmatched_lines: zod.array(
+    zod.strictObject({
+      name: zod.string(),
+      quantity: zod.string(),
+      reason: zod.enum(unmatchedReasons),
     }),
   ),
   subtotal_cents: zod.number().int(),
@@ -157,9 +172,8 @@ export const planOrderDriverOperations = [
     modes: ["access", "fallback"],
     callerClass: "browser_and_agent",
     admin: false,
-    bodyLimit: 65_536,
-    description:
-      "Report the cart the driver built for an approved, awaiting_confirm or claimable order intent while its window is open. It stores the exact cart: items (1 to 60, each with name, quantity text and price_cents), subtotal, tip and total in cents, for a lunch the restaurant item (restaurant_item_id and restaurant_variant, the empty variant being the item itself), an over_limit_reason and distance_miles (the delivery distance, 0 to 100; omit it or send null when unknown) and weather_extra_cents (the part of tip_cents added for bad weather, at most tip_cents). payer and delivery are the labels of the due order the cart was built for; a mismatch is refused (cart_payer_mismatch), and a home delivery order needs both (cart_payer_required). For the extra: take the amount from the due order the cart was built from, add it to the tip once before any limit check, and report it; omit it when none applied. It never enters placing. An identical current cart changes nothing and returns reason null (distance_miles, weather_extra_cents and over_limit_reason are not compared); any other cart replaces the current one. The reply gives the intent's state (claimable, or awaiting_confirm when the cart is over the limit, needs confirmation or differs from a cart stored before), the reason for it, and the cart's out-of-pocket amount. For any reason the person is asked, and the intent stays awaiting_confirm until they answer.",
+    bodyLimit: cartBodyLimit,
+    description: `Report the cart the driver built for an approved, awaiting_confirm or claimable order intent while its window is open. It stores the exact cart: items (1 to 60, each with name, quantity text and price_cents), subtotal, tip and total in cents, for a lunch the restaurant item (restaurant_item_id and restaurant_variant, the empty variant being the item itself), an over_limit_reason and distance_miles (the delivery distance, 0 to 100; omit it or send null when unknown) and weather_extra_cents (the part of tip_cents added for bad weather, at most tip_cents). payer and delivery are the labels of the due order the cart was built for; a mismatch is refused (cart_payer_mismatch), and a home delivery order needs both (cart_payer_required). For the extra: take the amount from the due order the cart was built from, add it to the tip once before any limit check, and report it; omit it when none applied. It never enters placing. For groceries, unmatched_lines lists the planned lines the store could not supply (0 to 60, each with name, quantity text and reason: ${unmatchedReasons.join(", ")}); a lunch cart with any is refused (unmatched_lines_on_lunch). An identical current cart changes nothing and returns reason null (distance_miles, weather_extra_cents, over_limit_reason, the unmatched reasons and the order of unmatched lines are not compared; which lines are unmatched, by name and quantity, is); any other cart replaces the current one. Every new cart, lunch or groceries, waits for the person, with auto_order on too. The reply gives the intent's state (awaiting_confirm with over_limit or needs_confirmation for a new cart; unchanged, with a null reason, for an identical one), the reason for it, and the cart's out-of-pocket amount. For any reason the person is asked, and the intent stays awaiting_confirm until they answer.`,
     input: cartInput,
     output: zod.strictObject({
       intent_id: zod.number().int(),
@@ -298,9 +312,9 @@ export const planOrderDriverOperations = [
     modes: ["access", "fallback"],
     callerClass: "browser_and_agent",
     admin: false,
-    bodyLimit: 65_536,
+    bodyLimit: cartBodyLimit,
     description:
-      "Report how a claimed checkout ended, keyed by the claim's mutation_id and its intent_id. result is one of: placed (total_cents, out_of_pocket_cents, external_order_id; Tare judges the out-of-pocket amount itself, so a total over the allowance leaves the intent uncertain and the claim's overage_cents says by how much), failed (reason; nothing was bought), or cart_changed (cart, the checkout cart as for report_order_cart; nothing was bought). After a claim do not read the weather again: on cart_changed send the claimed cart's weather_extra_cents if the tip still includes it. The first result for a claim wins: a later report returns applied false with the stored result. It also reports applied false once the person resolved the claim. A cart_changed result that needs an answer asks the person, and so does a placed result that leaves the intent uncertain. A failed result inside the window returns the intent to approved; after the window, or on an uncertain intent, it is failed. Errors: 404 not_found, restaurant_item_not_found; 400 restaurant_item_on_groceries; 409 mutation_conflict, order_transition_not_allowed.",
+      "Report how a claimed checkout ended, keyed by the claim's mutation_id and its intent_id. result is one of: placed (total_cents, out_of_pocket_cents, external_order_id; Tare judges the out-of-pocket amount itself, so a total over the allowance leaves the intent uncertain and the claim's overage_cents says by how much), failed (reason; nothing was bought), or cart_changed (cart, the checkout cart as for report_order_cart, with its unmatched_lines again; nothing was bought). After a claim do not read the weather again: on cart_changed send the claimed cart's weather_extra_cents if the tip still includes it. The first result for a claim wins: a later report returns applied false with the stored result. It also reports applied false once the person resolved the claim. A cart_changed result that needs an answer asks the person, and so does a placed result that leaves the intent uncertain. A failed result inside the window returns the intent to approved; after the window, or on an uncertain intent, it is failed. Errors: 404 not_found, restaurant_item_not_found; 400 restaurant_item_on_groceries, unmatched_lines_on_lunch; 409 mutation_conflict, order_transition_not_allowed.",
     input: zod.strictObject({
       intent_id: intentId,
       mutation_id: mutationId,

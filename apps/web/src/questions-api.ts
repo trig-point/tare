@@ -197,6 +197,15 @@ function mealNutrition(
   return `${subject}${values}${scope}. ${provenanceLabels[nutrition.provenance]}`;
 }
 
+const unmatchedWords = {
+  no_match: "no match",
+  several_matches: "several matches",
+  size_unclear: "size unclear",
+  pack_too_large: "pack too large",
+  sold_by_weight: "sold by weight",
+  refused_by_store: "store refused",
+};
+
 const orderBase = {
   intent_id: z.number().int(),
   // Absent for a cart with no restaurant item and on a question stored before it was sent.
@@ -207,6 +216,18 @@ const orderBase = {
     items: z.array(
       z.object({ name: z.string(), quantity: z.string(), price_cents: cents }),
     ),
+    // Absent on a question stored before carts listed them.
+    unmatched_lines: z
+      .array(
+        z.object({
+          name: z.string(),
+          quantity: z.string(),
+          reason: z.enum(
+            Object.keys(unmatchedWords) as (keyof typeof unmatchedWords)[],
+          ),
+        }),
+      )
+      .optional(),
     subtotal_cents: cents,
     tip_cents: cents,
     total_cents: cents,
@@ -281,6 +302,10 @@ export function orderView(question: Question) {
     lines: cart.items.map(
       (item) =>
         `${item.quantity} x ${item.name}, ${formatCents(item.price_cents)}`,
+    ),
+    unmatched: (cart.unmatched_lines ?? []).map(
+      (line) =>
+        `${line.name} (${line.quantity}), ${unmatchedWords[line.reason]}`,
     ),
     facts,
     totalCents: cart.total_cents,

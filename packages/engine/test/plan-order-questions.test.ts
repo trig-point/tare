@@ -120,6 +120,13 @@ const reportGrocery = (setup: Setup, cart = groceryCart()) =>
 const claim = (setup: Setup, intentId: number) =>
   setup.agent("claim_order", { intent_id: intentId, mutation_id: firstClaim });
 
+/** Reports the grocery cart and taps Yes, which leaves it claimable. */
+async function confirmedGrocery(setup: Setup) {
+  await reportGrocery(setup);
+  const asked = firstQuestion(setup.database, setup.groceryId);
+  await answer(setup, groceryTime, asked.id, "yes");
+}
+
 test("a lunch is confirmed with a real Yes, claimed and placed", async (context) => {
   const setup = await withIntents(context);
   const { database, setNow, agent, lunchId } = setup;
@@ -190,7 +197,7 @@ const raiseRows: [string, Kind, (setup: Setup) => Promise<unknown>][] = [
     "order_over_limit",
     async (setup) => {
       setup.setNow(groceryTime);
-      await reportGrocery(setup);
+      await confirmedGrocery(setup);
       spendElsewhere(setup, setup.lunchId, groceryDay, 2100);
       await claim(setup, setup.groceryId);
     },
@@ -200,7 +207,7 @@ const raiseRows: [string, Kind, (setup: Setup) => Promise<unknown>][] = [
     "confirm_order",
     async (setup) => {
       setup.setNow(groceryTime);
-      await reportGrocery(setup);
+      await confirmedGrocery(setup);
       await claim(setup, setup.groceryId);
       await setup.agent("report_order_result", {
         intent_id: setup.groceryId,
@@ -258,7 +265,7 @@ test("an identical checkout cart that is now over the limit asks again", async (
   const setup = await withIntents(context);
   const { database, setNow, agent, lunchId, groceryId } = setup;
   setNow(groceryTime);
-  await reportGrocery(setup);
+  await confirmedGrocery(setup);
   await claim(setup, groceryId);
   spendElsewhere(setup, lunchId, groceryDay, 2100);
   const reply = await agent("report_order_result", {
@@ -447,7 +454,7 @@ test("the questions the engine raises match the shared contract fixtures", async
 /** A grocery claim whose placed total is over the allowance, which leaves the intent uncertain. */
 async function placedOverAllowance(setup: Setup) {
   setup.setNow(groceryTime);
-  await reportGrocery(setup);
+  await confirmedGrocery(setup);
   await claim(setup, setup.groceryId);
   return setup.agent("report_order_result", {
     intent_id: setup.groceryId,
@@ -497,7 +504,7 @@ test("a late placed result over the allowance on an uncertain intent replaces th
   const setup = await withIntents(context);
   const { database, agent, groceryId } = setup;
   setup.setNow(groceryTime);
-  await reportGrocery(setup);
+  await confirmedGrocery(setup);
   await claim(setup, groceryId);
   // The window closing with no result leaves the intent uncertain with its first question.
   const closedAt = new Date("2026-01-06T11:30:00.000Z");
@@ -517,9 +524,9 @@ test("a late placed result over the allowance on an uncertain intent replaces th
     intent_id: groceryId,
   });
   assert.deepEqual([reply.applied, reply.state], [true, "uncertain"]);
-  assert.deepEqual(
-    questionsFor(database, groceryId, "answered").map(({ id }) => id),
-    [first.id],
+  assert.equal(
+    questionsFor(database, groceryId, "answered").at(-1)?.id,
+    first.id,
   );
   const open = questionsFor(database, groceryId);
   assert.deepEqual(
@@ -618,4 +625,79 @@ test("a restaurant cart's question carries the meal, and only its owner can read
   const read = (user_id: number) =>
     selectCartRestaurant(database, { user_id, cart_id }).length;
   assert.deepEqual([read(admin.user.id), read(member.user.id)], [1, 0]);
+});
+
+const leftOut = (name: string, reason = "no_match") => ({
+  name,
+  quantity: "2",
+  reason,
+});
+
+test("left-out lines are asked about, stay with the cart, and only another set of them asks again", async (context) => {
+  const setup = await withIntents(context);
+  const { database, agent, memberAgent, lunchId, groceryId } = setup;
+  setup.setNow(lunchTime);
+  assert.deepEqual(
+    await agent("report_order_cart", {
+      intent_id: lunchId,
+      ...lunchCart({ unmatched_lines: [leftOut("oat milk")] }),
+    }),
+    { error: "unmatched_lines_on_lunch" },
+  );
+  setup.setNow(groceryTime);
+  const unmatched_lines = [
+    leftOut("oat milk"),
+    leftOut("sample tea", "size_unclear"),
+  ];
+  const report = (lines: object[]) =>
+    reportGrocery(setup, groceryCart({ unmatched_lines: lines }));
+  assert.equal((await report(unmatched_lines)).state, "awaiting_confirm");
+  const asked = firstQuestion(database, groceryId);
+  assert.equal(
+    asked.prompt,
+    "Place this order for $9.00? Not in the cart: oat milk (2), sample tea (2).",
+  );
+  const same = await report([
+    leftOut("sample tea"),
+    leftOut("oat milk", "refused_by_store"),
+  ]);
+  assert.equal(same.changed, false);
+  // Items and total are unchanged, so only the left-out set can make this another cart.
+  const other = await report([leftOut("oat milk"), leftOut("sample jam")]);
+  assert.deepEqual([other.changed, other.reason], [true, "needs_confirmation"]);
+  assert.notEqual(firstQuestion(database, groceryId).id, asked.id);
+  await report(unmatched_lines);
+  const again = firstQuestion(database, groceryId);
+  await answer(setup, groceryTime, again.id, "yes");
+  const due = await agent("list_due_orders", {});
+  assert.deepEqual(
+    (due.orders as { cart: { unmatched_lines: object[] } }[])[0]?.cart
+      .unmatched_lines,
+    unmatched_lines,
+  );
+  const claimed = await claim(setup, groceryId);
+  assert.deepEqual(
+    (claimed.claim as { cart: { unmatched_lines: object[] } }).cart
+      .unmatched_lines,
+    unmatched_lines,
+  );
+  const changed = await agent("report_order_result", {
+    intent_id: groceryId,
+    mutation_id: firstClaim,
+    result: {
+      kind: "cart_changed",
+      cart: groceryCart({
+        total_cents: 3600,
+        unmatched_lines: "abcdefg"
+          .split("")
+          .map((key) => leftOut(`item ${key}`)),
+      }),
+    },
+  });
+  assert.equal(changed.reason, "over_limit");
+  assert.match(
+    firstQuestion(database, groceryId).prompt,
+    /Not in the cart: item a \(2\), .*item e \(2\) and 2 more\.$/,
+  );
+  assert.deepEqual((await memberAgent("list_questions", {})).questions, []);
 });

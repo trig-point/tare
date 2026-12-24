@@ -4,7 +4,9 @@ import { clearOrderCart } from "../queries/plan-orders/clear-order-cart.ts";
 import { insertEmptyRestaurantVariant } from "../queries/plan-orders/insert-empty-restaurant-variant.ts";
 import { insertOrderCart } from "../queries/plan-orders/insert-order-cart.ts";
 import { insertOrderCartItem } from "../queries/plan-orders/insert-order-cart-item.ts";
+import { insertOrderCartUnmatched } from "../queries/plan-orders/insert-order-cart-unmatched.ts";
 import { listOrderCartItems } from "../queries/plan-orders/list-order-cart-items.ts";
+import { listOrderCartUnmatched } from "../queries/plan-orders/list-order-cart-unmatched.ts";
 import { selectLatestOrderCart } from "../queries/plan-orders/select-latest-order-cart.ts";
 import type { SelectOrderIntentResult } from "../queries/plan-orders/select-order-intent.ts";
 import { selectRestaurantVariant } from "../queries/plan-orders/select-restaurant-variant.ts";
@@ -18,12 +20,23 @@ import {
 import { type IntentState, moveIntent } from "./order-lifecycle.ts";
 import { storedPlanSettings } from "./weeks.ts";
 
-export const cartReasons = [
-  "over_limit",
-  "needs_confirmation",
-  "cart_changed",
-] as const;
+export const cartReasons = ["over_limit", "needs_confirmation"] as const;
 export type CartReason = (typeof cartReasons)[number];
+
+/** Why the store could not supply a planned line. */
+export const unmatchedReasons = [
+  "no_match",
+  "several_matches",
+  "size_unclear",
+  "pack_too_large",
+  "sold_by_weight",
+  "refused_by_store",
+] as const;
+export interface UnmatchedLine {
+  readonly name: string;
+  readonly quantity: string;
+  readonly reason: (typeof unmatchedReasons)[number];
+}
 
 export interface CartContent {
   readonly items: readonly {
@@ -31,6 +44,8 @@ export interface CartContent {
     readonly quantity: string;
     readonly price_cents: number;
   }[];
+  /** Planned grocery lines the cart leaves out; empty for lunch. */
+  readonly unmatched_lines: readonly UnmatchedLine[];
   readonly subtotal_cents: number;
   readonly tip_cents: number;
   readonly total_cents: number;
@@ -57,6 +72,10 @@ export function sameCart(first: CartContent, second: CartContent): boolean {
       cart.total_cents,
       cart.restaurant_item_id,
       cart.restaurant_variant,
+      // Which lines are left out matters, not their order or why.
+      cart.unmatched_lines
+        .map((line) => JSON.stringify([line.name, line.quantity]))
+        .sort(),
     ]);
   return key(first) === key(second);
 }
@@ -72,25 +91,29 @@ export function latestCart(
     intent_id: intentId,
   });
   if (!row) return null;
+  return { ...row, ...cartLines(database, userId, row.id) };
+}
+
+export function cartLines(database: Database, userId: number, cartId: number) {
+  const cart = { user_id: userId, cart_id: cartId };
   return {
-    ...row,
-    items: listOrderCartItems(database, { user_id: userId, cart_id: row.id }),
+    items: listOrderCartItems(database, cart),
+    unmatched_lines: listOrderCartUnmatched(database, cart).map((line) => ({
+      ...line,
+      reason: line.reason as UnmatchedLine["reason"],
+    })),
   };
 }
 
-/** The table's report-cart rows: the first that applies picks the next state and its reason. */
-export function decideCart(facts: {
-  withinLimits: boolean;
-  needsConfirmation: boolean;
-  differsFromStored: boolean;
-}): { state: "awaiting_confirm" | "claimable"; reason: CartReason | null } {
-  if (!facts.withinLimits)
-    return { state: "awaiting_confirm", reason: "over_limit" };
-  if (facts.needsConfirmation)
-    return { state: "awaiting_confirm", reason: "needs_confirmation" };
-  if (facts.differsFromStored)
-    return { state: "awaiting_confirm", reason: "cart_changed" };
-  return { state: "claimable", reason: null };
+/** The table's report-cart rows: every new cart waits for the person. */
+export function decideCart(withinLimits: boolean): {
+  state: "awaiting_confirm";
+  reason: CartReason;
+} {
+  return {
+    state: "awaiting_confirm",
+    reason: withinLimits ? "needs_confirmation" : "over_limit",
+  };
 }
 
 /** The intent's payer by id, archived payers included, so a late result still finds it. */
@@ -155,6 +178,8 @@ export function reportCart(
   now: string,
   event: "report_cart" | "report_cart_changed" = "report_cart",
 ): CartReport {
+  if (intent.purpose === "lunch" && cart.unmatched_lines.length > 0)
+    throw new OperationError(400, "unmatched_lines_on_lunch");
   const userId = intent.user_id;
   const payer = intentPayer(database, userId, intent.payer_id);
   const settings = storedPlanSettings(database, userId);
@@ -193,18 +218,13 @@ export function reportCart(
       changed: false,
     };
   }
-  const decision = decideCart({
-    withinLimits: withinLimits(
+  const decision = decideCart(
+    withinLimits(
       cart.total_cents,
       remaining,
       cartAllowance(settings.overage_cap_cents, null),
     ),
-    needsConfirmation:
-      intent.purpose === "lunch" ||
-      settings.auto_order === 0 ||
-      intent.changed_after_approval === 1,
-    differsFromStored: latest !== null && !sameCart(latest, cart),
-  });
+  );
   const owner = { user_id: userId, intent_id: intent.id };
   if (current) clearOrderCart(database, { cleared_at: now }, owner);
   const stored = insertOrderCart(database, {
@@ -226,6 +246,14 @@ export function reportCart(
       cart_id: stored.id,
       position: index + 1,
       ...item,
+    }),
+  );
+  cart.unmatched_lines.forEach((line, index) =>
+    insertOrderCartUnmatched(database, {
+      user_id: userId,
+      cart_id: stored.id,
+      position: index + 1,
+      ...line,
     }),
   );
   moveIntent(database, intent, { event, to: decision.state, at: now });

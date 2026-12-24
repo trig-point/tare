@@ -109,11 +109,11 @@ test("moving a day home keeps its ids, voids the work carts and takes only a lab
     intent_id: lunchId,
     ...lunchCart(dish),
   });
-  const claimable = await agent("report_order_cart", {
+  const asked = await agent("report_order_cart", {
     intent_id: mondayGroceryId,
     ...groceryCart(),
   });
-  assert.equal(claimable.state, "claimable");
+  assert.equal(asked.state, "awaiting_confirm");
 
   setNow(beforeIt);
   const before = users.revision();
