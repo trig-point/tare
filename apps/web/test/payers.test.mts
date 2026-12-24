@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { QueryClient } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { twoUsers } from "../../../packages/engine/test/support/two-users.ts";
@@ -6,14 +7,22 @@ import { ApiError } from "../src/api.ts";
 import {
   ChangedElsewhere,
   moveFailureText,
+  payersKey,
   readPayers,
   savePayer,
 } from "../src/day-delivery-api.ts";
 import { test } from "./support.mts";
 import "./tsx.mts";
 
-const { draftOf, draftPayer, payerFailure, PayerForm, payerSummary } =
-  await import("../src/payers.tsx");
+const {
+  draftOf,
+  draftPayer,
+  draftProblem,
+  payerFailure,
+  PayerForm,
+  payerSave,
+  payerSummary,
+} = await import("../src/payers.tsx");
 const signal = new AbortController().signal;
 const made = (name: string, limit = "") => {
   // Days and channels in the engine's order, so it reads back exactly as sent.
@@ -132,4 +141,40 @@ test("a new way to pay starts with the defaults and no rename later", () => {
     moveFailureText(new ApiError(409, "ask_agent_to_add_payer")),
     "Add a way to pay in Settings",
   );
+});
+
+test("a save whose reply is lost rereads the list", async (context) => {
+  const { admin } = await twoUsers(context, "fallback");
+  context.mock.method(
+    globalThis,
+    "fetch",
+    async (path: string, options: RequestInit) => {
+      const response = await admin.request(path, options);
+      if (options.method === "POST") throw new TypeError("Reply lost");
+      return response;
+    },
+  );
+  const client = new QueryClient();
+  client.setQueryData(payersKey(1), []);
+  const save = payerSave(client, 1, { saved: () => {}, changed: () => {} });
+  await assert.rejects(
+    client
+      .getMutationCache()
+      .build(client, save)
+      .execute({ kind: "add", payer: made("Card A") }),
+  );
+  assert.equal(client.getQueryState(payersKey(1))?.isInvalidated, true);
+});
+
+test("an entry that cannot be saved says why", () => {
+  const draft = { ...draftOf(), name: "Card A" };
+  assert.equal(draftProblem(draft), null);
+  const cases: [object, string][] = [
+    [{ limit: "$25" }, "Digits only, like 25 or 25.50"],
+    [{ limit: "1,000" }, "Digits only, like 25 or 25.50"],
+    [{ weekdays: [] }, "Pick at least one day"],
+    [{ windows: [{ start: "09:00", end: "" }] }, "Fill in both times"],
+  ];
+  for (const [change, reason] of cases)
+    assert.equal(draftProblem({ ...draft, ...change }), reason);
 });

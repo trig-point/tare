@@ -1,4 +1,8 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  type QueryClient,
+  useMutation,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { ApiError } from "./api.ts";
 import {
@@ -81,18 +85,24 @@ export const draftOf = (payer?: SavedPayer): PayerDraft => ({
   limit: payer?.daily_cents == null ? "" : dollarsText(payer.daily_cents),
 });
 
-/** The payer a draft would save, or null while an entry is missing. Range checks stay with the engine. */
+/** Why a draft cannot be saved yet, or null. Range checks stay with the engine. */
+export function draftProblem(draft: PayerDraft) {
+  if (draft.channels.length === 0) return "Pick lunch, groceries or both";
+  if (draft.weekdays.length === 0) return refusals.weekdays_required;
+  if (draft.windows.some(({ start, end }) => !start || !end))
+    return "Fill in both times";
+  const limit = draft.limit.trim();
+  return limit !== "" && typedCents(limit) === null
+    ? "Digits only, like 25 or 25.50"
+    : null;
+}
+
+/** The payer a draft would save, or null while it has no name or a problem. */
 export function draftPayer(draft: PayerDraft): SavedPayer | null {
   const name = draft.name.trim();
+  if (!name || draftProblem(draft)) return null;
   const limit = draft.limit.trim();
   const daily_cents = limit === "" ? null : typedCents(limit);
-  if (
-    !name ||
-    (limit !== "" && daily_cents === null) ||
-    draft.channels.length === 0 ||
-    draft.windows.some(({ start, end }) => !start || !end)
-  )
-    return null;
   return {
     name,
     daily_cents,
@@ -120,6 +130,37 @@ export const payerFailure = (error: unknown) =>
     : (error instanceof ApiError && error.code && refusals[error.code]) ||
       failure(error);
 
+/** The list's save. */
+export function payerSave(
+  client: QueryClient,
+  person: number,
+  after: {
+    saved: () => void;
+    changed: (change: PayerChange, payers: SavedPayer[]) => void;
+  },
+) {
+  const queryKey = payersKey(person);
+  return {
+    mutationFn: savePayer,
+    onSuccess: async (saved: SavedPayer[]) => {
+      // A refetch still in flight would otherwise land after the save.
+      await client.cancelQueries({ queryKey, exact: true });
+      client.setQueryData(queryKey, saved);
+      after.saved();
+    },
+    onError: async (error: unknown, change: PayerChange) => {
+      if (!(error instanceof ChangedElsewhere)) {
+        // The write may have landed with its reply lost. Not awaited: offline, a refetch pauses.
+        void client.invalidateQueries({ queryKey, exact: true });
+        return;
+      }
+      await client.cancelQueries({ queryKey, exact: true });
+      client.setQueryData(queryKey, error.payers);
+      after.changed(change, error.payers);
+    },
+  };
+}
+
 /** Which form is open: a new payer, or one as it read when the person opened it. */
 type Open = { before: SavedPayer | null; draft: PayerDraft };
 
@@ -135,33 +176,27 @@ export function PayerList({
   const client = useQueryClient();
   const [open, setOpen] = useState<Open | null>(null);
   const [removing, setRemoving] = useState<SavedPayer | null>(null);
-  const queryKey = payersKey(person);
   const section = useRef<HTMLElement>(null);
   // Closing a form or removing a row takes the focused control with it.
   const back = useRef<string | null>(null);
-  const save = useMutation({
-    mutationFn: savePayer,
-    onSuccess: async (saved) => {
-      // A refetch still in flight would otherwise land after the save.
-      await client.cancelQueries({ queryKey, exact: true });
-      client.setQueryData(queryKey, saved);
-      setOpen(null);
-    },
-    onError: async (error, change) => {
-      if (!(error instanceof ChangedElsewhere) || change.kind === "add") return;
-      await client.cancelQueries({ queryKey, exact: true });
-      client.setQueryData(queryKey, error.payers);
-      const now = error.payers.find(({ name }) => name === change.before.name);
-      // The open form restarts from the new values, or closes when the payer is gone.
-      setOpen(
-        change.kind === "change" && now
-          ? { before: now, draft: draftOf(now) }
-          : null,
-      );
-    },
-  });
+  const save = useMutation(
+    payerSave(client, person, {
+      saved: () => setOpen(null),
+      changed: (change, latest) => {
+        if (change.kind === "add") return;
+        const now = latest.find(({ name }) => name === change.before.name);
+        // The open form restarts from the new values, or closes when the payer is gone.
+        setOpen(
+          change.kind === "change" && now
+            ? { before: now, draft: draftOf(now) }
+            : null,
+        );
+      },
+    }),
+  );
   const busy = !online || save.isPending;
   const restoreFocus = () => {
+    if (!back.current) return;
     const targets = [
       ...(section.current?.querySelectorAll<HTMLElement>("[data-focus]") ?? []),
     ];
@@ -172,7 +207,7 @@ export function PayerList({
     back.current = null;
   };
   useEffect(() => {
-    if (!open && !removing && !save.isPending && back.current) restoreFocus();
+    if (!open && !removing && !save.isPending) restoreFocus();
   });
   const show = (next: Open | null) => {
     save.reset();
@@ -211,8 +246,8 @@ export function PayerList({
               {form}
             </li>
           ) : (
-            <li key={payer.name} className={cn(row, "flex-wrap")}>
-              <div className="grid min-w-0 flex-1 basis-64 gap-0.5">
+            <li key={payer.name} className={row}>
+              <div className="grid min-w-0 flex-1 gap-0.5">
                 <strong className="font-medium">{payer.name}</strong>
                 {payerSummary(payer).map((line) => (
                   <span key={line} className={hint}>
@@ -220,35 +255,37 @@ export function PayerList({
                   </span>
                 ))}
               </div>
-              <Button
-                type="button"
-                variant="ghost"
-                className="min-h-11 px-3"
-                aria-label={`Edit ${payer.name}`}
-                data-focus={`edit:${payer.name}`}
-                disabled={busy}
-                onClick={() => {
-                  back.current = `edit:${payer.name}`;
-                  show({ before: payer, draft: draftOf(payer) });
-                }}
-              >
-                Edit
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                className={quietDanger}
-                aria-label={`Remove ${payer.name}`}
-                data-focus={`remove:${payer.name}`}
-                disabled={busy}
-                onClick={() => {
-                  back.current = `remove:${payer.name}`;
-                  show(null);
-                  setRemoving(payer);
-                }}
-              >
-                Remove
-              </Button>
+              <div className="flex shrink-0">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="min-h-11 min-w-11 px-2"
+                  aria-label={`Edit ${payer.name}`}
+                  data-focus={`edit:${payer.name}`}
+                  disabled={busy}
+                  onClick={() => {
+                    back.current = `edit:${payer.name}`;
+                    show({ before: payer, draft: draftOf(payer) });
+                  }}
+                >
+                  Edit
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className={cn(quietDanger, "min-w-11 px-2")}
+                  aria-label={`Remove ${payer.name}`}
+                  data-focus={`remove:${payer.name}`}
+                  disabled={busy}
+                  onClick={() => {
+                    back.current = `remove:${payer.name}`;
+                    show(null);
+                    setRemoving(payer);
+                  }}
+                >
+                  Remove
+                </Button>
+              </div>
             </li>
           ),
         )}
@@ -299,6 +336,7 @@ export function PayerList({
                 Cancel
               </Button>
               <Button
+                variant="destructive"
                 disabled={busy}
                 onClick={() => {
                   back.current = "heading";
@@ -334,6 +372,15 @@ export function PayerForm({
   children?: React.ReactNode;
 }) {
   const payer = draftPayer(draft);
+  const problem = draftProblem(draft);
+  // Save is disabled while it runs, which drops focus to the page.
+  const submitButton = useRef<HTMLButtonElement>(null);
+  const sent = useRef(false);
+  useEffect(() => {
+    if (pending || !sent.current) return;
+    sent.current = false;
+    submitButton.current?.focus();
+  }, [pending]);
   const change = (next: Partial<PayerDraft>) => onDraft({ ...draft, ...next });
   const editWindow = (index: number, next: object) =>
     change({
@@ -344,6 +391,7 @@ export function PayerForm({
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!payer || busy) return;
+    sent.current = true;
     onSave(before ? { kind: "change", before, payer } : { kind: "add", payer });
   }
   const boxes = (
@@ -437,6 +485,11 @@ export function PayerForm({
                 {edge === "start" ? "From" : "To"}
                 <input
                   type="time"
+                  aria-label={
+                    draft.windows.length > 1
+                      ? `${edge === "start" ? "From" : "To"}, hours ${index + 1}`
+                      : undefined
+                  }
                   className="numeric m-0 min-h-11 w-full"
                   value={window[edge]}
                   disabled={busy}
@@ -451,6 +504,7 @@ export function PayerForm({
                 type="button"
                 variant="ghost"
                 className="min-h-11"
+                aria-label={`Remove hours ${index + 1}`}
                 disabled={busy}
                 onClick={() =>
                   change({
@@ -488,12 +542,11 @@ export function PayerForm({
           onChange={(event) => change({ limit: event.target.value })}
         />
       </label>
-      {draft.channels.length === 0 && (
-        <p className={hint}>Pick lunch, groceries or both</p>
-      )}
+      {problem && <p className={hint}>{problem}</p>}
       {children}
       <div className="flex flex-wrap gap-3">
         <Button
+          ref={submitButton}
           type="submit"
           className={cn(press, "min-h-11 px-5")}
           disabled={busy || !payer}
