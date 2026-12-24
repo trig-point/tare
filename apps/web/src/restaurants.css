@@ -125,6 +125,10 @@ main:has(.restaurants-screen) {
   display: block;
   color: var(--color-ink-2);
 }
+/* The item cell is bold on a phone card. */
+.restaurants-table .restaurants-savings {
+  font-weight: 400;
+}
 .restaurants-table .restaurants-estimate {
   color: var(--color-needs-human);
 }

@@ -63,3 +63,14 @@ Prices are whole cents in the install's own currency; Tare does not convert curr
 #### Scenario: Size-specific price
 - **WHEN** an item has a small variant at one price and a large variant at a higher price, each with nutrition
 - **THEN** each variant's value is computed from its own price
+
+### Requirement: Variants keep published topping lists
+The import SHALL accept an optional topping list per variant with published numbers only. A missing list SHALL keep the stored one, an empty list SHALL clear it, and a list SHALL replace it. A list SHALL NOT create a variant, and an invalid list SHALL reject the whole batch.
+
+#### Scenario: A later batch without the list
+- **WHEN** a variant with a stored list is imported again without one
+- **THEN** the list is kept
+
+#### Scenario: A variant that is not stored
+- **WHEN** a list is sent for a variant with no price or nutrition
+- **THEN** its toppings are counted as skipped and nothing is stored for it

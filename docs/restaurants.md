@@ -28,6 +28,7 @@ Each item has `source_id` (stable in your source) and `name`, optional `descript
 | `variant` | The variant name, such as `Regular` or `Large`. An empty string means the item itself, for an item with no sizes. |
 | `price_cents` | Optional whole number of cents in your own currency. Tare does not convert currencies. |
 | `nutrition` | Optional. See below. |
+| `toppings` | Optional list. See [Toppings](#toppings). |
 
 Nutrition requires `kcal`, `provenance` and `source_note`, with optional `protein_g`, `carbs_g`, `fat_g` and `fiber_g`. To give a range, send both `kcal_low` and `kcal_high`; `kcal` must sit between them. `source_note` is a non-empty line saying where the numbers came from, such as "label on the menu page" or "weighed order, scale and photo".
 
@@ -66,7 +67,18 @@ This batch has two made-up restaurants. The first sends its whole menu, with a s
                 "fat_g": 20,
                 "provenance": "published",
                 "source_note": "Nutrition table on the restaurant's menu page"
-              }
+              },
+              "toppings": [
+                {
+                  "name": "herb mayo",
+                  "serving": "1 packet, 30 g",
+                  "kcal": 210,
+                  "fat_g": 23,
+                  "provenance": "published",
+                  "source_note": "Maple Street Grill nutrition guide",
+                  "on_by_default": true
+                }
+              ]
             },
             {
               "variant": "Large",
@@ -131,7 +143,9 @@ A successful import returns the counts of what it did:
   "items": 3,
   "items_gone": 0,
   "nutrition_saved": 3,
-  "nutrition_skipped": 0
+  "nutrition_skipped": 0,
+  "toppings_saved": 1,
+  "toppings_skipped": 0
 }
 ```
 
@@ -163,6 +177,29 @@ Every nutrition record says how trustworthy it is:
 The order is measured over published over estimated. A write replaces the stored record for the same item and variant when its provenance is the same or higher. A lower one is skipped, so a routine nightly import can never overwrite a weighed number with an estimate. A skipped record does not fail the batch; it is counted in `nutrition_skipped` and the rest of the batch applies. Different variants of one item are independent.
 
 A batch with no `nutrition` on a variant leaves existing nutrition alone, and one with no `price_cents` leaves the existing price alone. A new named variant is stored only when it carries a price or nutrition; one with neither is not saved.
+
+## Toppings
+
+A variant may list its toppings, so that picks can say what leaving one off, or asking for half, would save. Each entry has:
+
+| Field | Meaning |
+| --- | --- |
+| `name` | The topping, such as `herb mayo`. Unique within the list. |
+| `serving` | The published serving the numbers are for. |
+| `kcal` | Calories in the full default amount on this exact variant. |
+| `protein_g`, `carbs_g`, `fat_g` | Optional. |
+| `provenance` | Always `published`. |
+| `source_note` | The guide the numbers come from. |
+| `on_by_default` | See below. |
+
+- Set `on_by_default` to `true` only when your source confirms that the topping comes on this exact variant and is counted in the calories the source lists for that variant, whether or not this batch repeats the nutrition.
+- Send numbers for the full default amount on that exact variant. A named variant never borrows the empty variant's toppings. Leave out a topping whose published serving does not match.
+- A batch with no `toppings` on a variant keeps its list, `[]` clears it, and a list replaces it. If one batch sends several lists for a variant, the last one wins. Lists are saved after the batch's prices and nutrition, even when its nutrition is skipped.
+- A list is saved only when the variant is already stored; it never creates one. The response counts toppings in `toppings_saved` and `toppings_skipped`.
+- Toppings of a gone variant stay stored and hidden, and return with it.
+- A batch that leaves out `toppings` keeps the old list even if the recipe changed. When your importer sees that a default topping or its portion changed, send a new list, or `[]`.
+
+Picks and the Restaurants page name up to two default toppings of 50 kcal or more, largest first, for example "No herb mayo saves 210 kcal, half saves 105". The score, the order and the listed calories are still those of the item as stored.
 
 ## How ranking works
 
