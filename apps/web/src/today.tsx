@@ -152,6 +152,17 @@ export function Today({
             {(today.data || (online && !today.isError)) && (
               <div className="order-1 md:col-start-1">
                 <Remaining today={today.data} />
+                {today.data?.kcal_range && (
+                  <p className="m-0 mt-2 text-step--1 text-ink-2">
+                    <span className="numeric">
+                      {kcalRangeText(
+                        today.data.kcal_range.low,
+                        today.data.kcal_range.high,
+                      )}
+                    </span>{" "}
+                    eaten
+                  </p>
+                )}
                 <RoughDay kcal={today.data?.rough_day_kcal} />
               </div>
             )}
@@ -301,11 +312,6 @@ function Remaining({ today }: { today: TodayData | undefined }) {
                   </>
                 ))}
             </p>
-            {key === "kcal" && today?.kcal_range && (
-              <p className="numeric m-0 text-step--1 text-ink-2">
-                {kcalRangeText(today.kcal_range.low, today.kcal_range.high)}
-              </p>
-            )}
             <p className="m-0 min-h-[1.45em] text-step--1 text-ink-2">
               {today &&
                 (target === false ? (

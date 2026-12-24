@@ -22,6 +22,7 @@ import {
   kcalRangeText,
   nutrientLabels,
   nutrients,
+  todayKey,
   totalText,
 } from "./today-api.ts";
 
@@ -458,10 +459,11 @@ function SignOffForm({
       client.setQueryData<DayData>(dayKey(person, day.day), (previous) =>
         previous ? { ...previous, ...saved } : previous,
       );
-      // Signing closes an open request for the day.
+      // Signing closes an open request for the day and can move Today's average line.
       await Promise.all([
         refreshDays(client, person),
         client.invalidateQueries({ queryKey: questionsKey(person) }),
+        client.invalidateQueries({ queryKey: todayKey(person) }),
       ]);
     },
   });

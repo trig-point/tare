@@ -383,7 +383,7 @@ test("a day with a range shows it beside an unchanged calories left", async (con
   data.rough_day_kcal = 12.4;
   const ranged = await render(setupData.person, data);
   for (const shown of [
-    /1,150 to 2,250 kcal/,
+    /1,150 to 2,250 kcal<\/span> eaten/,
     /150 to 1,250 kcal/,
     /average by.*>12</,
   ])

@@ -308,9 +308,7 @@ export function displayNumber(value: number) {
   );
 }
 export function kcalRangeText(low: number | null, high: number | null) {
-  const text = rangeText(low, high, (value) =>
-    displayNumber(Math.round(value)),
-  );
+  const text = rangeText(low, high, displayNumber);
   return text && `${text} kcal`;
 }
 export function sourceName(source: string) {
