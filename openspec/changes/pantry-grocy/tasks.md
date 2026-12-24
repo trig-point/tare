@@ -50,8 +50,8 @@ Tasks 2.3 to 2.8 let agents add groceries through a confirmed plan that can crea
 - [x] 2.4 Add typed Grocy provisioning reads and writes with a disposable smoke; builds on the 1.2 client (MHA-288) (depends on: 1.2) (complexity: judgment) (gate: approach review)
 - [x] 2.5 Persist durable grocery request state; builds on WriteScope, TypeSQL and backup-marker recovery (MHA-289) (depends on: 1.5, 2.3, 2.4) (complexity: judgment) (gate: approach review)
 - [x] 2.6 Add grocery adopt, abandon and binding decisions (MHA-291) (depends on: 2.5) (complexity: judgment) (gate: approach review)
-- [ ] 2.7 Expose the read-only grocery proposal and status to agents, with the private-address guard (MHA-290) (depends on: 2.6) (complexity: judgment) (gate: approach review)
-- [ ] 2.8 Run confirmed grocery plans: execute, adopt and abandon, with the connected smoke (MHA-292) (depends on: 2.7) (complexity: judgment) (gate: approach review)
+- [x] 2.7 Expose the read-only grocery proposal and status to agents, with the private-address guard (MHA-290) (depends on: 2.6) (complexity: judgment) (gate: approach review) Done: #164, merge 974d479 (MHA-290). `propose_grocery` and the request status read, writing nothing. Open: execution is 2.8.
+- [x] 2.8 Run confirmed grocery plans: execute, adopt and abandon, with the connected smoke (MHA-292) (depends on: 2.7) (complexity: judgment) (gate: approach review) Done: #165, merge 0ce3728 (MHA-292). `execute_grocery`, adopt and abandon, with each Grocy write sent at most once. Open: nothing for this row.
 
 ## 3. Dependencies and sizing
 

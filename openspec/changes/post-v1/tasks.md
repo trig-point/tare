@@ -1,0 +1,40 @@
+## 1. Workout screen
+
+- [x] 1.1 Workout screen layouts for an unfolded foldable phone and a wall tablet. CSS over the existing set rows and tabs; no package, no new behavior. (complexity: standard) (gate: none) Done: #420, merge 25f39b5 (MHA-537). Open: nothing for this row.
+- [ ] 1.2 Phone alert when a workout rest ends; a PR in the owner's separate private home automation repository, not this one. Built and switched on; not yet tried during a workout. Builds on the rest end time Tare already publishes and the home automation platform's notifications. (complexity: standard) (gate: none)
+
+## 2. Food logging
+
+- [ ] 2.1 Log a shared restaurant meal by dishes and the person's share, kept as a calorie range; two-user test. Builds on the existing estimated amounts, meal part logging and intake ranges; no package. (complexity: judgment) (gate: none)
+
+## 3. Groceries
+
+- [ ] 3.1 Send the shopping list to a delivery service as a link over HTTP and MCP; two-user test. Builds on the delivery service's shopping list link API and the existing Grocy shopping list; no client library for one request. (complexity: standard) (gate: none)
+- [ ] 3.2 External food-source plugin interface with one grocery adapter; two-user test. The first step is finding a grocery source whose developer terms allow self-hosted use. No package chosen: it depends on that source. (complexity: judgment) (gate: none)
+
+## 4. Health signals
+
+- [ ] 4.1 Import water from the bottle app with no drink counted twice; two-user test. Builds on the existing water signal; no package known until the app's export is confirmed. (complexity: standard) (gate: none)
+
+## 5. Daily target
+
+- [ ] 5.1 SPIKE (no PR): compare the inferred expenditure with a reference app. Done when a few weeks run side by side are compared and the decision to tune the smoothing or window, or keep them, is recorded. Builds on the existing daily target reader; no package. (complexity: standard) (gate: none)
+- [ ] 5.2 Eating-out calorie ratio fitted from the weight trend, after a simulation proves it; two-user test. Builds on the existing expenditure fit and eating-out tag; no package chosen. (complexity: judgment) (gate: none)
+
+## Keel
+
+```json keel
+{
+  "version": 1,
+  "tasks": [
+    { "task": "1.1", "ticket": "MHA-537", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "1.2", "ticket": "MHA-536", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none", "waitsFor": "the owner's try on a phone with another app open and with the screen locked" },
+    { "task": "2.1", "ticket": "MHA-504", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "3.1", "ticket": "MHA-310", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none", "waitsFor": "the owner's delivery-service developer key" },
+    { "task": "3.2", "ticket": "MHA-155", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "4.1", "ticket": "MHA-420", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "5.1", "ticket": "MHA-126", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none", "waitsFor": "the owner runs the reference app beside Tare for a few weeks" },
+    { "task": "5.2", "ticket": "MHA-346", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none", "waitsFor": "a simulation that passes the gate in MHA-346 (precision bar, several true ratios, capped false known)" }
+  ]
+}
+```
