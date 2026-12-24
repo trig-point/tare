@@ -662,7 +662,13 @@ test("left-out lines are asked about, stay with the cart, and only another set o
     leftOut("oat milk", "refused_by_store"),
   ]);
   assert.equal(same.changed, false);
-  await answer(setup, groceryTime, asked.id, "yes");
+  // Items and total are unchanged, so only the left-out set can make this another cart.
+  const other = await report([leftOut("oat milk"), leftOut("sample jam")]);
+  assert.deepEqual([other.changed, other.reason], [true, "needs_confirmation"]);
+  assert.notEqual(firstQuestion(database, groceryId).id, asked.id);
+  await report(unmatched_lines);
+  const again = firstQuestion(database, groceryId);
+  await answer(setup, groceryTime, again.id, "yes");
   const due = await agent("list_due_orders", {});
   assert.deepEqual(
     (due.orders as { cart: { unmatched_lines: object[] } }[])[0]?.cart
