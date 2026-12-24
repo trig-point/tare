@@ -403,6 +403,16 @@ test("a cart with no distance, or none recorded, says so and keeps its buttons",
   }
 });
 
+test("the bad weather line shows only for a cart whose tip includes an extra", () => {
+  const confirm = orderFixture("confirm_order", 1);
+  const line = />Tip includes \$2\.00 for bad weather</;
+  assert.match(deck([confirm], 1), line);
+  const cart = { ...confirm.answer_schema.cart, weather_extra_cents: null };
+  const answer_schema = { ...confirm.answer_schema, cart };
+  const without = deck([{ ...confirm, answer_schema }], 1);
+  assert.doesNotMatch(without, /bad weather/);
+});
+
 test("an order_over_limit question shows the amount and reason, with Approve once and Skip", () => {
   const over = orderFixture("order_over_limit", 2);
   const markup = deck([over], 2);

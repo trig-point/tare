@@ -31,10 +31,14 @@ const cartItem = zod.strictObject({
   quantity: zod.string().trim().min(1).max(40),
   price_cents: money,
 });
-const restaurantPair = (cart: {
+const consistentCart = (cart: {
   restaurant_item_id?: number | null;
   restaurant_variant?: string | null;
-}) => (cart.restaurant_item_id == null) === (cart.restaurant_variant == null);
+  tip_cents: number;
+  weather_extra_cents?: number | null;
+}) =>
+  (cart.restaurant_item_id == null) === (cart.restaurant_variant == null) &&
+  (cart.weather_extra_cents ?? 0) <= cart.tip_cents;
 // 60 items of these lengths plus a reason stay under the body limit even with every character escaped.
 const cartFields = {
   items: zod.array(cartItem).min(1).max(60),
@@ -45,11 +49,12 @@ const cartFields = {
   restaurant_variant: zod.string().max(80).nullish(),
   over_limit_reason: zod.string().trim().min(1).max(200).optional(),
   distance_miles: zod.number().min(0).max(100).nullish(),
+  weather_extra_cents: money.nullish(),
 };
 const intentId = zod.number().int().min(1);
 const cartInput = zod
   .strictObject({ intent_id: intentId, ...cartFields })
-  .refine(restaurantPair);
+  .refine(consistentCart);
 const mutationId = zod.uuid().transform((value) => value.toLowerCase());
 
 const storedCart = zod.strictObject({
@@ -68,6 +73,7 @@ const storedCart = zod.strictObject({
   restaurant_variant: zod.string().nullable(),
   over_limit_reason: zod.string().nullable(),
   distance_miles: zod.number().nullable(),
+  weather_extra_cents: zod.number().int().nullable(),
 });
 const claimSchema = zod.strictObject({
   mutation_id: zod.string(),
@@ -108,7 +114,7 @@ const resultInput = zod.discriminatedUnion("kind", [
   }),
   zod.strictObject({
     kind: zod.literal("cart_changed"),
-    cart: zod.strictObject(cartFields).refine(restaurantPair),
+    cart: zod.strictObject(cartFields).refine(consistentCart),
   }),
 ]);
 const dueOrder = zod.strictObject({
@@ -132,6 +138,7 @@ const dueOrder = zod.strictObject({
   remaining_cents: zod.number().int().nullable(),
   allowance_cents: zod.number().int(),
   tip_ranges: zod.array(tipRangeSchema),
+  weather_extra_cents: zod.number().int(),
   cart: storedCart.nullable(),
   last_failure: zod.string().nullable(),
 });
@@ -146,7 +153,7 @@ export const planOrderDriverOperations = [
     admin: false,
     bodyLimit: 65_536,
     description:
-      "Report the cart the driver built for an approved, awaiting_confirm or claimable order intent while its window is open. It stores the exact cart: items (1 to 60, each with name, quantity text and price_cents), subtotal, tip and total in cents, for a lunch the restaurant item (restaurant_item_id and restaurant_variant, the empty variant being the item itself), an over_limit_reason and distance_miles (the delivery distance, 0 to 100; omit it or send null when unknown). It never enters placing. An identical current cart changes nothing and returns reason null (distance_miles and over_limit_reason are not compared); any other cart replaces the current one. The reply gives the intent's state (claimable, or awaiting_confirm when the cart is over the limit, needs confirmation or differs from a cart stored before), the reason for it, and the cart's out-of-pocket amount. For any reason the person is asked, and the intent stays awaiting_confirm until they answer.",
+      "Report the cart the driver built for an approved, awaiting_confirm or claimable order intent while its window is open. It stores the exact cart: items (1 to 60, each with name, quantity text and price_cents), subtotal, tip and total in cents, for a lunch the restaurant item (restaurant_item_id and restaurant_variant, the empty variant being the item itself), an over_limit_reason and distance_miles (the delivery distance, 0 to 100; omit it or send null when unknown) and weather_extra_cents (the part of tip_cents added for bad weather, at most tip_cents). For the extra: take the amount from the due order the cart was built from, add it to the tip once before any limit check, and report it; omit it when none applied. It never enters placing. An identical current cart changes nothing and returns reason null (distance_miles, weather_extra_cents and over_limit_reason are not compared); any other cart replaces the current one. The reply gives the intent's state (claimable, or awaiting_confirm when the cart is over the limit, needs confirmation or differs from a cart stored before), the reason for it, and the cart's out-of-pocket amount. For any reason the person is asked, and the intent stays awaiting_confirm until they answer.",
     input: cartInput,
     output: zod.strictObject({
       intent_id: zod.number().int(),
@@ -193,6 +200,7 @@ export const planOrderDriverOperations = [
             restaurant_variant: variant,
             over_limit_reason: input.over_limit_reason ?? null,
             distance_miles: input.distance_miles ?? null,
+            weather_extra_cents: input.weather_extra_cents || null,
           },
           now.toISOString(),
         );
@@ -216,7 +224,7 @@ export const planOrderDriverOperations = [
     callerClass: "browser_and_agent",
     admin: false,
     description:
-      "List today's order intents the driver can act on: approved or claimable, window open now, and the payer still allowing the channel, weekday and window. Each is needs_cart (report a cart) or claimable (claim it), with its purpose, lines or lunch estimate, payer and delivery labels, window and window_end (its end as an ISO instant), the payer's remaining budget (null for an uncapped payer), the cart's allowance in cents, the tip ranges (up_to_miles, null on the farthest, and tip_cents), the current cart (claimable only) and the reason of the last failed attempt.",
+      "List today's order intents the driver can act on: approved or claimable, window open now, and the payer still allowing the channel, weekday and window. Each is needs_cart (report a cart) or claimable (claim it), with its purpose, lines or lunch estimate, payer and delivery labels, window and window_end (its end as an ISO instant), the payer's remaining budget (null for an uncapped payer), the cart's allowance in cents, the tip ranges (up_to_miles, null on the farthest, and tip_cents), the bad-weather extra to add to the tip when the driver finds bad weather (weather_extra_cents, 0 when off), the current cart (claimable only) and the reason of the last failed attempt.",
     input: zod.strictObject({}),
     output: zod.strictObject({ orders: zod.array(dueOrder) }),
     handler(_input, context) {
@@ -273,7 +281,7 @@ export const planOrderDriverOperations = [
     admin: false,
     bodyLimit: 65_536,
     description:
-      "Report how a claimed checkout ended, keyed by the claim's mutation_id and its intent_id. result is one of: placed (total_cents, out_of_pocket_cents, external_order_id; Tare judges the out-of-pocket amount itself, so a total over the allowance leaves the intent uncertain and the claim's overage_cents says by how much), failed (reason; nothing was bought), or cart_changed (cart, the checkout cart as for report_order_cart; nothing was bought). The first result for a claim wins: a later report returns applied false with the stored result. It also reports applied false once the person resolved the claim. A cart_changed result that needs an answer asks the person, and so does a placed result that leaves the intent uncertain. A failed result inside the window returns the intent to approved; after the window, or on an uncertain intent, it is failed. Errors: 404 not_found, restaurant_item_not_found; 400 restaurant_item_on_groceries; 409 mutation_conflict, order_transition_not_allowed.",
+      "Report how a claimed checkout ended, keyed by the claim's mutation_id and its intent_id. result is one of: placed (total_cents, out_of_pocket_cents, external_order_id; Tare judges the out-of-pocket amount itself, so a total over the allowance leaves the intent uncertain and the claim's overage_cents says by how much), failed (reason; nothing was bought), or cart_changed (cart, the checkout cart as for report_order_cart; nothing was bought). After a claim do not read the weather again: on cart_changed send the claimed cart's weather_extra_cents if the tip still includes it. The first result for a claim wins: a later report returns applied false with the stored result. It also reports applied false once the person resolved the claim. A cart_changed result that needs an answer asks the person, and so does a placed result that leaves the intent uncertain. A failed result inside the window returns the intent to approved; after the window, or on an uncertain intent, it is failed. Errors: 404 not_found, restaurant_item_not_found; 400 restaurant_item_on_groceries; 409 mutation_conflict, order_transition_not_allowed.",
     input: zod.strictObject({
       intent_id: intentId,
       mutation_id: mutationId,
@@ -309,6 +317,8 @@ export const planOrderDriverOperations = [
                         result.cart.restaurant_variant ?? null,
                       over_limit_reason: result.cart.over_limit_reason ?? null,
                       distance_miles: result.cart.distance_miles ?? null,
+                      weather_extra_cents:
+                        result.cart.weather_extra_cents || null,
                     },
                   }
                 : result,

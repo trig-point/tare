@@ -55,6 +55,7 @@ export function cartView(database: Database, userId: number, cartId: number) {
     restaurant_variant: cart.restaurant_variant,
     over_limit_reason: cart.over_limit_reason,
     distance_miles: cart.distance_miles ?? null,
+    weather_extra_cents: cart.weather_extra_cents ?? null,
   };
 }
 

@@ -52,7 +52,8 @@
       "restaurant_item_id": null,
       "restaurant_variant": null,
       "over_limit_reason": "Over the lunch budget",
-      "distance_miles": null
+      "distance_miles": null,
+      "weather_extra_cents": null
     },
     "cart_id": 32,
     "out_of_pocket_cents": 1100

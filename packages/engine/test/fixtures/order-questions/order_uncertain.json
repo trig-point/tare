@@ -68,7 +68,8 @@
       "restaurant_item_id": null,
       "restaurant_variant": null,
       "over_limit_reason": "Over the lunch budget",
-      "distance_miles": null
+      "distance_miles": null,
+      "weather_extra_cents": null
     },
     "placed_total_cents": 3650,
     "overage_cents": 1150

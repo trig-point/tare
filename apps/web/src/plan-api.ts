@@ -122,6 +122,7 @@ export async function acceptShares(
 const planSettingsBody = z.object({
   settings: z.object({
     overage_cap_cents: z.number().int(),
+    weather_extra_cents: z.number().int(),
     tip_ranges: z.array(
       z.object({
         up_to_miles: z.number().nullable(),

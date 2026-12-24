@@ -35,6 +35,7 @@ These writes take the week's revision: `set_plan_day`, `add_order_intent`, `chan
 | `graduation_count` | 5 | 1 to 20 |
 | `overage_cap_cents` | 0 | Whole cents, 0 to 1,000,000. How far over a day's budget an order may go out of pocket |
 | `tip_ranges` | $4 up to 2 miles, $5 up to 4, $6 farther | One to six ranges of `up_to_miles` and `tip_cents`. Limits are above 0, at most 100 and strictly rising; only the last is `null`. A tip is whole cents, 0 to 1,000,000. A save replaces the whole list |
+| `weather_extra_cents` | 0 | Whole cents, 0 to 1,000,000: the bad-weather extra the driver adds to the tip. 0 turns it off |
 | `auto_order` | Off | Only the person's browser can change it, with `set_auto_order` |
 | `payers` | None | See Payers and budget days |
 
@@ -171,10 +172,14 @@ Every call is scoped to the token's owner. Another person's intent reads as `not
 
 | Operation | Use |
 | --- | --- |
-| `list_due_orders` | Today's intents the driver can act on: approved or claimable, window open now, and the payer still allowing that channel, weekday and window. Each is `needs_cart` or `claimable`, with its lines or lunch estimate, payer and delivery labels, the window and its end as an ISO instant (`window_end`), remaining budget, allowance, tip ranges, the current cart and the reason the last attempt failed. |
-| `report_order_cart` | The cart the driver built, with `distance_miles` (0 to 100) when known, while the window is open. It never starts checkout. The reply gives the next state and the reason for it. |
+| `list_due_orders` | Today's intents the driver can act on: approved or claimable, window open now, and the payer still allowing that channel, weekday and window. Each is `needs_cart` or `claimable`, with its lines or lunch estimate, payer and delivery labels, the window and its end as an ISO instant (`window_end`), remaining budget, allowance, tip ranges, `weather_extra_cents` (0 when off), the current cart and the reason the last attempt failed. |
+| `report_order_cart` | The cart the driver built, with `distance_miles` (0 to 100) when known and `weather_extra_cents` when an extra applied, while the window is open. It never starts checkout. The reply gives the next state and the reason for it. |
 | `claim_order` | Starts checkout on a `claimable` intent, with the `intent_id` and a UUID `mutation_id`. The reply's `claim` holds the cart, labels, `window_end` and `expired`. |
 | `report_order_result` | How a claimed checkout ended: `placed`, `failed` or `cart_changed`, keyed by the claim's `mutation_id` and the intent id. |
+
+The bad-weather extra is part of `tip_cents`. The driver takes the amount from the due order it built the cart from, adds it to the tip once before any limit check, and reports it as `weather_extra_cents`, omitted when none applied. Tare only checks that it is between 0 and `tip_cents`. After a claim the driver does not read the weather again; on `cart_changed` it sends the claimed cart's extra if the tip still includes it. A repeat report that differs only in this field counts as the same cart. Order questions say how much of the tip is the extra.
+
+Deploy Tare before the driver sends the field: an older Tare rejects the report, and the driver stops ordering for that window.
 
 The driver never resolves an `uncertain` order. The person does that in the app (see Window close and resolve).
 

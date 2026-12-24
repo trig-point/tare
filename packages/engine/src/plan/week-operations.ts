@@ -71,6 +71,7 @@ const settingsSchema = zod.strictObject({
   free_days_per_week: zod.number().int(),
   graduation_count: zod.number().int(),
   overage_cap_cents: zod.number().int(),
+  weather_extra_cents: zod.number().int(),
   tip_ranges: zod.array(tipRangeSchema),
   auto_order: zod.boolean(),
 });
@@ -114,6 +115,7 @@ const saveSettingsInput = zod.strictObject({
   free_days_per_week: zod.number().optional(),
   graduation_count: zod.number().optional(),
   overage_cap_cents: zod.number().optional(),
+  weather_extra_cents: zod.number().optional(),
   tip_ranges: zod.array(tipRangeSchema).optional(),
   payers: zod.array(payerInput).max(10).optional(),
 });
@@ -222,7 +224,7 @@ export const planWeekOperations = [
     name: "save_plan_settings",
     path: "/api/plan/settings",
     description:
-      "Save plan settings; omitted fields keep their value and null clears a limit. A new prep weekday applies after every open week has ended. Money is in integer cents. tip_ranges, when given, replaces the whole tip list: one to six ranges of up_to_miles and tip_cents, limits above 0, at most 100 and strictly rising, with up_to_miles null on the last one only. payers, when given, is the full list: payers match by name, a missing name is removed, and a payer a day from today on uses (a lunch day or a live order intent) cannot be removed or narrowed (payer_in_use), a lowered or newly set daily amount cannot sit below a day's intent estimates (day_budget_exceeded), and one only past days or finished intents used is archived. Weekdays are names, windows are local HH:MM. auto_order is not saved here.",
+      "Save plan settings; omitted fields keep their value and null clears a limit. A new prep weekday applies after every open week has ended. Money is in integer cents. tip_ranges, when given, replaces the whole tip list: one to six ranges of up_to_miles and tip_cents, limits above 0, at most 100 and strictly rising, with up_to_miles null on the last one only. payers, when given, is the full list: payers match by name, a missing name is removed, and a payer a day from today on uses (a lunch day or a live order intent) cannot be removed or narrowed (payer_in_use), a lowered or newly set daily amount cannot sit below a day's intent estimates (day_budget_exceeded), and one only past days or finished intents used is archived. weather_extra_cents (0 to 1000000, 0 for off) is what the driver adds to the tip in bad weather. Weekdays are names, windows are local HH:MM. auto_order is not saved here.",
     input: saveSettingsInput,
     output: settingsOutput,
     handler(input, context) {
@@ -257,6 +259,11 @@ export const planWeekOperations = [
             input.overage_cap_cents === undefined
               ? current.overage_cap_cents
               : cents(input.overage_cap_cents),
+          weather_extra_cents: integerWithin(
+            input.weather_extra_cents ?? current.weather_extra_cents,
+            0,
+            1_000_000,
+          ),
           auto_order: current.auto_order,
         };
         if (input.prep_weekday !== undefined) {

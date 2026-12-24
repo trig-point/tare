@@ -10,6 +10,7 @@ export type InsertOrderCartParams = {
   restaurant_variant: string | null;
   over_limit_reason: string | null;
   distance_miles: number | null;
+  weather_extra_cents: number | null;
   created_at: string;
 };
 
@@ -22,8 +23,8 @@ export function insertOrderCart(
   params: InsertOrderCartParams,
 ): InsertOrderCartResult | null {
   const sql = `
-	INSERT INTO plan_order_carts (user_id, intent_id, subtotal_cents, tip_cents, total_cents, restaurant_item_id, restaurant_variant, over_limit_reason, distance_miles, created_at)
-	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	INSERT INTO plan_order_carts (user_id, intent_id, subtotal_cents, tip_cents, total_cents, restaurant_item_id, restaurant_variant, over_limit_reason, distance_miles, weather_extra_cents, created_at)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	RETURNING id
 	
 	`;
@@ -40,6 +41,7 @@ export function insertOrderCart(
       params.restaurant_variant,
       params.over_limit_reason,
       params.distance_miles,
+      params.weather_extra_cents,
       params.created_at,
     ]);
 

@@ -52,7 +52,8 @@
       "restaurant_item_id": null,
       "restaurant_variant": null,
       "over_limit_reason": null,
-      "distance_miles": 3.1
+      "distance_miles": 3.1,
+      "weather_extra_cents": 200
     },
     "cart_id": 31
   }

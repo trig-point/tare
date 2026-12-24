@@ -90,6 +90,7 @@ export function listDueOrders(database: Database, person: Person, now: Date) {
         cart?.approved_out_of_pocket_cents ?? null,
       ),
       tip_ranges: tipRanges,
+      weather_extra_cents: settings.weather_extra_cents,
       cart: cart ? cartView(database, userId, cart.id) : null,
       last_failure:
         selectLastFailure(database, { user_id: userId, intent_id: intent.id })
