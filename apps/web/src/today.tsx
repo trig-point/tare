@@ -239,7 +239,7 @@ function RoughDay({ kcal }: { kcal: number | null | undefined }) {
   if (rounded === 0) return null;
   return (
     <p className="m-0 mt-2 text-step--1 text-ink-2">
-      Moves your average up to{" "}
+      Could shift your average by{" "}
       <span className="numeric">{displayNumber(rounded)}</span> kcal
     </p>
   );
