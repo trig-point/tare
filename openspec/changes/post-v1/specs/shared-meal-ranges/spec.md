@@ -18,10 +18,40 @@ A shared or unlabeled restaurant meal SHALL be logged in one step as its dishes 
 
 `log_meal_parts` SHALL accept dish parts with one restaurant for the meal. A dish part SHALL name the dish and a share `ate` of `of`, with an optional unit of pieces or g, where 0 < `ate` <= `of`, and MAY state an interval `ate_low` to `ate_high` that widens the entry's bounds. It MAY carry the whole dish's `kcal_low`, `kcal_high` and `source` (all three or none), with optional kcal (the midpoint when absent) and macros (missing ones stay unknown). A range needs a source and the person's confirmation. Entries SHALL be tagged as eating out, and the whole meal SHALL be written or none of it.
 
+#### Scenario: Half of a dish
+
+- **WHEN** a dish part has a range of 600 to 900 kcal and a share of 1 of 2
+- **THEN** its entry keeps 300 to 450 kcal, with 375 as its number
+
+#### Scenario: One part refused
+
+- **WHEN** one part of the meal is refused
+- **THEN** nothing from the meal is logged
+
 ### Requirement: Saved dishes
 
 History SHALL be the person's saved foods matched on dish and restaurant, published numbers first, then newest. An estimated food SHALL be reused only when its serving is 1 "dish", a published one when it is 1 "dish" or "order"; source-linked and regular-meal foods SHALL be skipped. With no match, a sent range SHALL save a 1 "dish" food, and no range SHALL refuse the meal with `dish_range_needed`, naming the dish. A sent range SHALL update a saved estimate without bounds. An uncertain share of a published dish SHALL give the meal a range, since the share is what is uncertain. A new range SHALL replace an estimated match's numbers and source together. With no range sent, only a published food with a known kcal or an estimate with both bounds SHALL match. A published match SHALL NOT be changed, and the reply SHALL list the part in `range_not_used`. `search_foods` SHALL return each food's restaurant, `kcal_low` and `kcal_high`.
 
+#### Scenario: No range known
+
+- **WHEN** a dish with no usable saved food is sent without a range
+- **THEN** the meal is refused with `dish_range_needed`, naming the dish
+
+#### Scenario: Published numbers win
+
+- **WHEN** a range is sent for a dish with published numbers
+- **THEN** the published numbers stay and the part is listed in `range_not_used`
+
 ### Requirement: Day range
 
 `today` and `read_day` SHALL return `kcal_range` beside the totals, bounded as the adaptive fit bounds each entry, only when an estimated entry has stored bounds, and null when any entry's kcal is unknown. In a meal with a dish part, the meal's own `kcal_range` SHALL count published parts at their kcal; a meal without one SHALL answer as before. `today` SHALL return `rough_day_kcal`: the larger distance from the day's kcal to either bound, divided by the signed-day count in the window with this day counted, and null while the fit is learning or the day has no range.
+
+#### Scenario: One rough entry
+
+- **WHEN** a day holds an estimated entry with bounds and every entry's kcal is known
+- **THEN** `today` and `read_day` return a `kcal_range`
+
+#### Scenario: Unknown calories
+
+- **WHEN** any entry's kcal is unknown
+- **THEN** `kcal_range` is null
