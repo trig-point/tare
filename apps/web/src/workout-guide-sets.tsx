@@ -17,6 +17,7 @@ import {
   type GuideRow,
   isBodyweight,
   isLoadRange,
+  lastSetText,
   MAX_SET_VALUE,
   openLoad,
   pageTitle,
@@ -210,8 +211,46 @@ function Countdown({
   return trailing ? <li className="guide-gap">{chip}</li> : chip;
 }
 
-const amount = (load: number, unit: string | null) =>
-  unit === "pin" ? `pin ${load}` : unit ? `${load} ${unit}` : String(load);
+const range = /(\d+(?:\.\d+)?\s*[-–]\s*\d+(?:\.\d+)?)/;
+
+/** A written phrase, which may wrap; a number or range with a short unit may not. */
+const isProse = (text: string) =>
+  /\s/.test(text.trim()) &&
+  !/^(pin\s*)?\d+(\.\d+)?(\s*[-–]\s*\d+(\.\d+)?)?\s*[a-z]{0,4}$/i.test(
+    text.trim(),
+  );
+
+/** Every cell showing the plan's text, so that a phrase wraps and a range in it does not. */
+function PlanCell({
+  text,
+  words,
+  children,
+}: {
+  text: string;
+  words?: boolean;
+  children: (shown: ReactNode) => ReactNode;
+}) {
+  const prose = isProse(text);
+  // Only a phrase can wrap. Splitting on the captured range puts the ranges at the odd places.
+  const shown = (prose ? text.split(range) : [text]).map((part, index) =>
+    index % 2 ? (
+      // biome-ignore lint/suspicious/noArrayIndexKey: a part is its place
+      <span key={index} className="guide-range">
+        {part}
+      </span>
+    ) : (
+      part
+    ),
+  );
+  return (
+    <span
+      className={words ? "guide-cell guide-words" : "guide-cell"}
+      data-prose={prose || undefined}
+    >
+      {children(shown)}
+    </span>
+  );
+}
 
 function LoadCell({
   load,
@@ -223,7 +262,11 @@ function LoadCell({
   none: string;
 }) {
   if (load === null || load === "")
-    return <span className="guide-cell guide-words">{none}</span>;
+    return (
+      <PlanCell text={none} words>
+        {(shown) => shown}
+      </PlanCell>
+    );
   return (
     <span className="guide-cell">
       {unit === "pin" ? (
@@ -248,7 +291,7 @@ function Cells({
 }: {
   first: ReactNode;
   load: ReactNode;
-  reps: ReactNode;
+  reps: string | number;
   unit: boolean;
   rir: string | undefined;
 }) {
@@ -256,16 +299,22 @@ function Cells({
     <>
       {first}
       {load}
-      <span className="guide-cell">
-        <b>{reps}</b> {unit && <small>reps</small>}
-      </span>
-      <span className="guide-cell">
-        {rir && (
+      <PlanCell text={String(reps)}>
+        {(shown) => (
           <>
-            <small>RIR</small> <b>{rir}</b>
+            <b>{shown}</b> {unit && <small>reps</small>}
           </>
         )}
-      </span>
+      </PlanCell>
+      <PlanCell text={rir ?? ""}>
+        {(shown) =>
+          rir && (
+            <>
+              <small>RIR</small> <b>{shown}</b>
+            </>
+          )
+        }
+      </PlanCell>
     </>
   );
 }
@@ -456,14 +505,7 @@ function Row({
       ? String(Math.min(low, RIR_CHOICES[RIR_CHOICES.length - 1] ?? low))
       : "";
   const last = movement.last?.sets[row.position];
-  const lastText =
-    last &&
-    [
-      last.reps === null ? "" : String(last.reps),
-      last.load === null ? "" : `@ ${amount(last.load, last.load_unit)}`,
-    ]
-      .filter(Boolean)
-      .join(" ");
+  const lastText = last && lastSetText(last);
   const change = (field: "reps" | "load", value: string) =>
     setDraft({
       ...draft,
@@ -588,6 +630,9 @@ function Stepper({
   nudge: (by: -1 | 1) => void;
 }) {
   const id = useId();
+  // The figure font's tabular digit and point, in ems. An empty field takes any width that keeps full size.
+  const digits = value.replace(/\D/g, "").length;
+  const ems = digits * 0.498 + (value.length - digits) * 0.223 || 0.5;
   return (
     <div className="guide-stepper">
       <button
@@ -608,6 +653,7 @@ function Stepper({
           max={MAX_SET_VALUE}
           step={step}
           value={value}
+          style={{ "--ems": ems } as CSSProperties}
           disabled={disabled}
           onChange={(event) => change(event.target.value)}
         />

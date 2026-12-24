@@ -176,6 +176,26 @@ export function restOnSave(rounds: GuideRow[][], row: GuideRow) {
   return completes || round.at(-1)?.key === row.key ? roundRest(round) : null;
 }
 
+type LastSet = NonNullable<PlannedMovement["last"]>["sets"][number];
+
+/** A set from the last session as "reps @ load", leaving out what was not logged. */
+export function lastSetText({ reps, load, load_unit: unit }: LastSet) {
+  const amount =
+    unit === "pin" ? `pin ${load}` : unit ? `${load} ${unit}` : String(load);
+  return [reps === null ? "" : String(reps), load === null ? "" : `@ ${amount}`]
+    .filter(Boolean)
+    .join(" ");
+}
+
+/** Each exercise on a page that has a last session to show, once. */
+export function lastSessions(movements: PlannedMovement[]) {
+  const once = new Map(movements.map((movement) => [movement.name, movement]));
+  return [...once.values()].flatMap(({ name, last }) => {
+    const sets = last?.sets.map(lastSetText).filter(Boolean) ?? [];
+    return last && sets.length ? [{ name, day: last.day, sets }] : [];
+  });
+}
+
 export function pageTitle(page: GuidePage) {
   return (
     page.movements.map(({ movement }) => movement.name).join(" + ") || "Finish"

@@ -58,6 +58,7 @@ import {
   GuideFailures,
   GuideHeader,
   GuideList,
+  GuideListRows,
   GuideNav,
   GuidePager,
   turnTo,
@@ -763,6 +764,17 @@ function GuideSession({
           </Button>
         )}
       </GuideHeader>
+      {/* The side list of a wide screen; hidden, and so unfocusable, below it. */}
+      {!finished && (
+        <nav className="guide-rail" aria-label="Exercises">
+          <GuideListRows
+            pages={pages}
+            index={index}
+            failed={failed?.page ?? null}
+            choose={jump}
+          />
+        </nav>
+      )}
       {finished ? (
         <div className="guide-after" ref={after} tabIndex={-1}>
           {proposal}
