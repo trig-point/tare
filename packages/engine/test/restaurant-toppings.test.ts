@@ -133,7 +133,10 @@ test("a bad topping list rejects the whole batch", async (context) => {
     const sent = await call("/import", {
       restaurants: [wrap(sized("", list))],
     });
-    assert.deepEqual([sent.status, sent.body.error.code], [400, "invalid_batch"]);
+    assert.deepEqual(
+      [sent.status, sent.body.error.code],
+      [400, "invalid_batch"],
+    );
     assert.match(JSON.stringify(sent.body), /variants\.0\.toppings\.\d\./);
   }
   const count = "SELECT count(*) AS total FROM restaurants";
