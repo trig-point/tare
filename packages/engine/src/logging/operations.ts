@@ -24,7 +24,12 @@ import {
   isOrderEntry,
   takesMenuNumbers,
 } from "./eating-out.ts";
-import { insertIntake, readServingRange, referenceSnapshot } from "./intake.ts";
+import {
+  insertIntake,
+  readReferenceFood,
+  readServingRange,
+  referenceSnapshot,
+} from "./intake.ts";
 import { logMealParts } from "./meal-parts.ts";
 import { resolveProvenance } from "./provenance.ts";
 import {
@@ -39,6 +44,7 @@ import {
   validateNumbers,
   weightRow,
 } from "./schemas.ts";
+import { toppingChangedFood } from "./topping-changes.ts";
 import { insertWeight } from "./weight.ts";
 
 const shared = {
@@ -51,7 +57,7 @@ const logFood = defineOperation({
   ...base,
   name: "log_food",
   description:
-    "Use eat_meal for meal kits. If a meal-kit meal is already logged, use link_meal_entry instead. Ask with ask_entry_nutrition for missing label values. Never estimate nutrition. Use one food_id or source_food_id with servings and no name, source or nutrients. For ad hoc food, omit servings and provide a name and at least one of kcal, protein_g, carbs_g, fat_g or fiber_g. For an ad hoc food, optionally send serving_size and serving_unit together to set its saved serving. With both set, an optional barcode attaches to the saved food in the same write. Use amount_estimated: true for a guessed portion, with both servings bounds or neither. Omit provenance for an estimated amount. Eligible restaurant meals default to eating out. Use eating_out to override. For ad hoc entries, send packaged_food for a package or kcal_basis with non-null kcal for a posted menu. An ad hoc entry is also saved as a food with restaurant if sent, and links to it; the same name with the same values reuses that food. saved_food is name_taken when another food already has the name, and the entry stays unlinked.",
+    "Use eat_meal for meal kits. If a meal-kit meal is already logged, use link_meal_entry instead. Ask with ask_entry_nutrition for missing label values. Never estimate nutrition. Use one food_id or source_food_id with servings and no name, source or nutrients. To log a restaurant item with a default topping left off or halved, send topping_changes with its food_id: promote the item first with promote_restaurant_variant, take topping names from the pick's savings line or from the refusal, and note that the change applies to every serving. For ad hoc food, omit servings and provide a name and at least one of kcal, protein_g, carbs_g, fat_g or fiber_g. For an ad hoc food, optionally send serving_size and serving_unit together to set its saved serving. With both set, an optional barcode attaches to the saved food in the same write. Use amount_estimated: true for a guessed portion, with both servings bounds or neither. Omit provenance for an estimated amount. Eligible restaurant meals default to eating out. Use eating_out to override. For ad hoc entries, send packaged_food for a package or kcal_basis with non-null kcal for a posted menu. An ad hoc entry is also saved as a food with restaurant if sent, and links to it; the same name with the same values reuses that food. saved_food is name_taken when another food already has the name, and the entry stays unlinked.",
   method: "POST",
   path: "/api/intake",
   input: logFoodInput,
@@ -239,6 +245,12 @@ const editIntake = defineOperation({
                 )
               : keptRange
             : undefined;
+        const food =
+          ref.kind === "food" ? readReferenceFood(scope, person, ref) : null;
+        const changed =
+          food && "user_id" in food
+            ? toppingChangedFood(context.database, stored, food)
+            : null;
         merged = {
           ...merged,
           ...referenceSnapshot(
@@ -249,7 +261,9 @@ const editIntake = defineOperation({
             {},
             estimatedRange,
             isOrderEntry(context.database, stored),
+            changed ?? undefined,
           ),
+          ...(changed && { kcal_basis: stored.kcal_basis }),
         };
       } else if (changesNumbers) {
         merged.provenance = resolveProvenance(input, null);

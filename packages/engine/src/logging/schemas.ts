@@ -49,6 +49,11 @@ const common = {
   eaten_at: zod.string().optional(),
   portion_note: text.nullable().optional(),
 };
+const toppingChange = zod.strictObject({
+  name: text,
+  amount: zod.enum(["none", "half"]),
+});
+export type ToppingChange = zod.infer<typeof toppingChange>;
 const servingBounds = {
   servings_low: zod.number().positive().optional(),
   servings_high: zod.number().positive().optional(),
@@ -66,6 +71,7 @@ export const logFoodInput = zod
     servings: zod.number().positive().optional(),
     amount_estimated: zod.literal(true).optional(),
     ...servingBounds,
+    topping_changes: zod.array(toppingChange).optional(),
     serving_size: zod.number().positive().optional(),
     serving_unit: text.max(200).optional(),
     barcode: barcodeInput.optional(),
@@ -87,6 +93,15 @@ export const logFoodInput = zod
         message: input.amount_estimated
           ? "An estimated amount needs a food reference and no provenance"
           : "servings_low and servings_high need amount_estimated: true",
+      });
+    if (
+      input.topping_changes?.length &&
+      (input.food_id === undefined || input.amount_estimated)
+    )
+      context.addIssue({
+        code: "custom",
+        message:
+          "topping_changes needs a food_id saved from a restaurant item and a measured amount",
       });
     if (references === 0 && input.servings !== undefined)
       context.addIssue({

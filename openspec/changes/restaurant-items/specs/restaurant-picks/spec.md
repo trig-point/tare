@@ -28,3 +28,14 @@ Each pick SHALL carry up to two default toppings of 50 kcal or more, largest fir
 #### Scenario: A heavy default topping
 - **WHEN** a picked variant has a default topping of 250 kcal
 - **THEN** the pick says leaving it off saves 250 kcal and half saves 125
+
+### Requirement: Log a pick with a topping left off or halved
+Logging a food saved from a restaurant item SHALL accept default toppings to leave off or halve, only while the item's numbers are published. The entry SHALL hold the item's published per-serving values less the named amounts, never below zero, keep its link to the food and note what changed. When a changed topping lacks protein, carbs or fat that the item states, that value SHALL stay the full item's and the note SHALL say so. A later servings edit SHALL scale the values stored for the entry.
+
+#### Scenario: A topping left off
+- **WHEN** a person logs two servings of a 600 kcal item without a 200 kcal default topping
+- **THEN** the entry has 800 kcal and its note names the topping
+
+#### Scenario: The menu changes after logging
+- **WHEN** the topping list and the saved food change and the person then edits the entry's servings
+- **THEN** the entry scales the values it was logged with

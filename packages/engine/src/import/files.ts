@@ -37,6 +37,7 @@ const intake = zod
     kcal_basis: true,
     packaged_food: true,
     restaurant: true,
+    topping_changes: true,
   });
 const weight = logWeightInput.extend({
   client_id: logWeightInput.shape.client_id.max(200),
