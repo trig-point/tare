@@ -5,12 +5,13 @@
 
 ## 2. Food logging
 
-- [ ] 2.1 Log a shared restaurant meal by dishes and the person's share, kept as a calorie range; two-user test. Builds on the existing estimated amounts, meal part logging and intake ranges; no package. (complexity: judgment) (gate: none)
+- [x] 2.1 Log a shared restaurant meal by dishes and the person's share, kept as a calorie range; two-user test. Builds on the existing estimated amounts, meal part logging and intake ranges; no package. (complexity: judgment) (gate: none) Done: #423, merge 062354d (MHA-504). The engine half: dish parts in `log_meal_parts`, saved ranges by dish and restaurant, the day's `kcal_range` and `rough_day_kcal`. Open: the screens are 2.2.
+- [ ] 2.2 Shared restaurant meal on the screens: the day's calorie range on Today and the sign-off, one line on how much a rough day moves the average, and an editable dish row in the food chat that cannot be confirmed without a range. Split from 2.1 by its approach gate. Builds on 2.1's dish parts and ranges and the food chat card; no package. (depends on: 2.1) (complexity: judgment) (gate: none)
 
 ## 3. Groceries
 
 - [ ] 3.1 Send the shopping list to a delivery service as a link over HTTP and MCP; two-user test. Builds on the delivery service's shopping list link API and the existing Grocy shopping list; no client library for one request. (complexity: standard) (gate: none)
-- [ ] 3.2 External food-source plugin interface with one grocery adapter; two-user test. The first step is finding a grocery source whose developer terms allow self-hosted use. No package chosen: it depends on that source. (complexity: judgment) (gate: none)
+- [x] 3.2 CANCELED, not built: no grocery source was found whose developer terms allow self-hosted use (MHA-155 canceled). Original task: External food-source plugin interface with one grocery adapter; two-user test. The first step is finding a grocery source whose developer terms allow self-hosted use. No package chosen: it depends on that source. (complexity: judgment) (gate: none)
 
 ## 4. Health signals
 
@@ -30,9 +31,10 @@
     { "task": "1.1", "ticket": "MHA-537", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "1.2", "ticket": "MHA-536", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none", "waitsFor": "the owner's try on a phone with another app open and with the screen locked" },
     { "task": "2.1", "ticket": "MHA-504", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "3.1", "ticket": "MHA-310", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none", "waitsFor": "the owner's delivery-service developer key" },
+    { "task": "2.2", "ticket": "MHA-544", "noPr": null, "dependsOn": ["2.1"], "complexity": "judgment", "gate": "none", "waitsFor": "the owner's answer on whether a model may estimate a dish's calorie range" },
+    { "task": "3.1", "ticket": "MHA-310", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none", "waitsFor": "the owner receiving a delivery-service developer key; applications are closed for now" },
     { "task": "3.2", "ticket": "MHA-155", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "4.1", "ticket": "MHA-420", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.1", "ticket": "MHA-420", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none", "waitsFor": "the owner seeing a drink from the bottle app in Health Connect" },
     { "task": "5.1", "ticket": "MHA-126", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none", "waitsFor": "the owner runs the reference app beside Tare for a few weeks" },
     { "task": "5.2", "ticket": "MHA-346", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none", "waitsFor": "a simulation that passes the gate in MHA-346 (precision bar, several true ratios, capped false known)" }
   ]
