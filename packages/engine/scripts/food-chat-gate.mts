@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { sameName } from "@tare/nutrition";
 import type { FoodTurnRow } from "../src/agent/food-contract.ts";
 // Real-provider gate for the food chat turn: set the three TARE_AGENT_MODEL settings and run it.
 import { runFoodTurn } from "../src/agent/food-turn.ts";
@@ -18,7 +19,7 @@ import { insertFood } from "../src/queries/insert-food.ts";
 import { insertSourceFood } from "../src/queries/insert-source-food.ts";
 import { questionOperations } from "../src/questions/operations.ts";
 
-const passCount = 11;
+const passCount = 13;
 const config = loadConfig({ ...process.env, DATABASE_URL: ":memory:" });
 if (!config.agentModel) {
   console.error(
@@ -131,6 +132,8 @@ interface Case {
   /** A food already on the card, one serving of it. */
   card?: string;
   onHand?: boolean;
+  /** A shared dish: one row with this place, half the dish and no range. */
+  place?: string;
 }
 const cases: Case[] = [
   {
@@ -187,6 +190,17 @@ const cases: Case[] = [
     ],
     onHand: true,
   },
+  {
+    name: "shared dish",
+    said: "We split the noodles at Example Bistro, I had about half of it.",
+    rows: [[null]],
+    place: "Example Bistro",
+  },
+  {
+    name: "saved food at home",
+    said: "At home I had a serving of example rice.",
+    rows: [["Example rice", 1]],
+  },
 ];
 
 const riceId = database
@@ -201,7 +215,8 @@ const describe = (rows: Expected[]) =>
   );
 
 let passed = 0;
-for (const { name, said, rows, card, onHand } of cases) {
+let dishFailed = false;
+for (const { name, said, rows, card, onHand, place } of cases) {
   const result = await runFoodTurn({
     deps,
     identity: { person, credential: "session" },
@@ -229,15 +244,32 @@ for (const { name, said, rows, card, onHand } of cases) {
       servings,
     ],
   );
+  const dishes = result.rows.flatMap(({ dish }) => (dish ? [dish] : []));
+  const [dish] = dishes;
+  const dishOk = place
+    ? dishes.length === 1 &&
+      dish !== undefined &&
+      sameName(dish.place ?? "", place) &&
+      dish.dish !== null &&
+      dish.ate !== null &&
+      dish.of !== null &&
+      dish.ate / dish.of === 0.5 &&
+      dish.low === null &&
+      dish.high === null &&
+      result.rows[0]?.reference === null
+    : dishes.length === 0;
   const ok =
+    dishOk &&
     result.status === "ok" &&
     describe(got) === describe(rows) &&
     (!onHand || result.rows.every((row) => row.on_hand !== null));
   if (ok) passed++;
+  // Not one of the misses the pass count allows.
+  else if (place) dishFailed = true;
   console.log(
-    `${ok ? "PASS" : "FAIL"} ${name}${ok ? "" : `: ${result.status} ${JSON.stringify(got)}`}`,
+    `${ok ? "PASS" : "FAIL"} ${name}${ok ? "" : `: ${result.status} ${JSON.stringify(got)} ${JSON.stringify(dishes)}`}`,
   );
 }
 close();
 console.log(`${passed} of ${cases.length} passed; ${passCount} needed`);
-process.exit(passed >= passCount ? 0 : 1);
+process.exit(passed >= passCount && !dishFailed ? 0 : 1);
