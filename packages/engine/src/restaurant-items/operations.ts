@@ -26,7 +26,13 @@ import {
   text,
 } from "./nutrition-input.ts";
 import { listRestaurantPicks } from "./picks.ts";
-import { replaceToppings, type ToppingList, toppingList } from "./toppings.ts";
+import {
+  onByDefaultRule,
+  replaceToppings,
+  type ToppingList,
+  toppingList,
+  toppingListRule,
+} from "./toppings.ts";
 
 const count = zod.number().int().nonnegative();
 
@@ -40,7 +46,7 @@ const variant = zod.strictObject({
   variant: zod.string().trim(),
   price_cents: count.optional(),
   nutrition: nutrition.optional(),
-  toppings: toppingList.optional(),
+  toppings: toppingList.optional().describe(toppingListRule),
 });
 const item = zod.strictObject({
   source_id: text,
@@ -62,8 +68,7 @@ const batch = zod.strictObject({ restaurants: zod.array(restaurant) });
 // The provenance order (measured, published, estimated) is enforced in the nutrition upsert's SQL.
 export const importRestaurantItems = defineOperation({
   name: "import_restaurant_items",
-  description:
-    "Import restaurant menu items in a batch. Send complete only when the batch lists the restaurant's whole menu.",
+  description: `Import restaurant menu items in a batch. Send complete only when the batch lists the restaurant's whole menu. ${onByDefaultRule} ${toppingListRule}`,
   method: "POST",
   path: "/api/restaurant-items/import",
   modes: ["access", "fallback"],

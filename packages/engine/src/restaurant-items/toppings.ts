@@ -10,6 +10,11 @@ import { amount, text } from "./nutrition-input.ts";
 const toppingSavingMinKcal = 50;
 const toppingSavingLimit = 2;
 
+export const onByDefaultRule =
+  "on_by_default is true only when the topping comes on this exact variant and is counted in its listed calories.";
+export const toppingListRule =
+  "Leaving toppings out keeps the stored list, and [] clears it.";
+
 const topping = zod.strictObject({
   name: text,
   serving: text,
@@ -19,7 +24,7 @@ const topping = zod.strictObject({
   fat_g: amount.optional(),
   provenance: zod.literal("published"),
   source_note: text,
-  on_by_default: zod.boolean(),
+  on_by_default: zod.boolean().describe(onByDefaultRule),
 });
 
 export const toppingList = zod.array(topping).superRefine((list, context) => {
