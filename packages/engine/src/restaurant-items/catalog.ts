@@ -9,6 +9,7 @@ import {
   proteinPerDollar,
   valueScore,
 } from "./picks.ts";
+import { toppingSavings } from "./toppings.ts";
 
 const number = zod.number().nullable();
 const catalogRow = zod.strictObject({
@@ -34,6 +35,7 @@ const catalogRow = zod.strictObject({
   provenance: zod.enum(["measured", "published", "estimated"]).nullable(),
   source_note: zod.string().nullable(),
   label: zod.string().nullable(),
+  savings_line: zod.string().nullable(),
 });
 
 export const listRestaurantCatalog = defineOperation({
@@ -58,42 +60,47 @@ export const listRestaurantCatalog = defineOperation({
   }),
   handler(_request, context) {
     const user_id = operationPerson(context).id;
-    const rows = selectRestaurantCatalog(context.database, { user_id }).map(
-      (row) => {
-        const { price_cents, uses_base_price } = priceWithFallback(
-          row.price_cents,
-          row.base_price_cents,
-        );
-        return {
-          restaurant_id: row.restaurant_id,
-          restaurant: row.restaurant_name,
-          item_id: row.item_id,
-          item: row.item_name,
-          category: row.category,
-          description: row.description,
-          last_seen: row.last_seen,
-          variant: row.variant ?? "",
-          price_cents,
-          uses_base_price,
-          kcal: row.kcal,
-          kcal_low: row.kcal_low,
-          kcal_high: row.kcal_high,
-          protein_g: row.protein_g,
-          carbs_g: row.carbs_g,
-          fat_g: row.fat_g,
-          protein_per_100_kcal: proteinPer100Kcal(row.protein_g, row.kcal),
-          protein_per_dollar: proteinPerDollar(row.protein_g, price_cents),
-          value_score: valueScore(row.protein_g, row.kcal, price_cents),
-          provenance: row.provenance as
-            | "measured"
-            | "published"
-            | "estimated"
-            | null,
-          source_note: row.source_note,
-          label: row.provenance === "estimated" ? estimateLabel : null,
-        };
-      },
+    const stored = selectRestaurantCatalog(context.database, { user_id });
+    const savingsFor = toppingSavings(
+      context.database,
+      user_id,
+      stored.map((row) => row.item_id),
     );
+    const rows = stored.map((row) => {
+      const { price_cents, uses_base_price } = priceWithFallback(
+        row.price_cents,
+        row.base_price_cents,
+      );
+      return {
+        restaurant_id: row.restaurant_id,
+        restaurant: row.restaurant_name,
+        item_id: row.item_id,
+        item: row.item_name,
+        category: row.category,
+        description: row.description,
+        last_seen: row.last_seen,
+        variant: row.variant ?? "",
+        price_cents,
+        uses_base_price,
+        kcal: row.kcal,
+        kcal_low: row.kcal_low,
+        kcal_high: row.kcal_high,
+        protein_g: row.protein_g,
+        carbs_g: row.carbs_g,
+        fat_g: row.fat_g,
+        protein_per_100_kcal: proteinPer100Kcal(row.protein_g, row.kcal),
+        protein_per_dollar: proteinPerDollar(row.protein_g, price_cents),
+        value_score: valueScore(row.protein_g, row.kcal, price_cents),
+        provenance: row.provenance as
+          | "measured"
+          | "published"
+          | "estimated"
+          | null,
+        source_note: row.source_note,
+        label: row.provenance === "estimated" ? estimateLabel : null,
+        savings_line: savingsFor(row.item_id, row.variant ?? "").savings_line,
+      };
+    });
     const distances = selectRestaurantCatalogDistances(context.database, {
       user_id,
     });

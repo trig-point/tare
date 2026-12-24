@@ -44,7 +44,7 @@ History SHALL be the person's saved foods matched on dish and restaurant, publis
 
 ### Requirement: Shared meal in the food chat
 
-The food chat SHALL show a shared restaurant dish as its own row with an editable place, dish, whole-dish calorie range and share, and SHALL block Confirm while any of these is missing. One card SHALL name one place. The model MAY name the place, dish and share and SHALL NOT supply a calorie number. A saved estimate SHALL fill a blank range, a typed range SHALL be kept, and a published dish with known calories SHALL show them as fixed. Dish rows SHALL be written together and only while online; when the outcome is unknown the retry SHALL send the identical request.
+The food chat SHALL show a shared restaurant dish as its own row with an editable place, dish, whole-dish calorie range and share, and SHALL block Confirm while any of these is missing. One card SHALL name one place. The model MAY name the place, dish and share and SHALL NOT supply a calorie number. A saved estimate SHALL fill a blank range, a typed range SHALL be kept (except beside a published dish with unknown calories and a saved estimate, where the saved range is used), and a published dish with known calories SHALL show them as fixed. Dish rows SHALL be written together and only while online; when the outcome is unknown the retry SHALL send the identical request.
 
 #### Scenario: No range yet
 

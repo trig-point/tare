@@ -65,7 +65,17 @@ test("read_week_context returns the week and marks pantry, shopping and restaura
 test("read_week_context returns a planned week with its change note", async (context) => {
   const users = await setup(context);
   const { admin, database } = users;
-  await importer(users)([menu([bowl("Chicken bowl", 45, 600, 10)])]);
+  const chicken = bowl("Chicken bowl", 45, 600, 10);
+  const oil = {
+    name: "Oil",
+    serving: "1 portion",
+    kcal: 120,
+    provenance: "published",
+    source_note: "guide",
+    on_by_default: true,
+  };
+  Object.assign(chicken.variants[0] as object, { toppings: [oil] });
+  await importer(users)([menu([chicken])]);
   seedBatch(database, admin.user.id, { containers: 2 });
   database
     .prepare("UPDATE recipes SET state = 'approved' WHERE user_id = ?")
@@ -107,6 +117,10 @@ test("read_week_context returns a planned week with its change note", async (con
   assert.deepEqual(
     body.restaurant_picks.data.map((pick: { item: string }) => pick.item),
     ["Chicken bowl"],
+  );
+  assert.equal(
+    body.restaurant_picks.data[0].savings_line,
+    "No Oil saves 120 kcal, half saves 60",
   );
 });
 

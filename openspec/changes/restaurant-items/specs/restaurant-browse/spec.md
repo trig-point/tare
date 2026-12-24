@@ -14,3 +14,10 @@ The web app SHALL have a page listing the owner's live restaurant items in a tab
 #### Scenario: Empty catalog
 - **WHEN** the owner has no restaurant items
 - **THEN** the page says no restaurant items have been imported
+
+### Requirement: Savings line under the item
+The browse page SHALL show the same savings line as picks under the item name, whatever the item's provenance.
+
+#### Scenario: An item with a heavy default topping
+- **WHEN** a listed variant has a saving
+- **THEN** the line shows in the item cell

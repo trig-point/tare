@@ -21,3 +21,10 @@ Tare SHALL provide an MCP tool that returns live items ranked by value score, fi
 #### Scenario: Empty catalog
 - **WHEN** the owner has no restaurant items
 - **THEN** the tool says the catalog is empty, distinct from a search with no matches
+
+### Requirement: Picks say what a topping change saves
+Each pick SHALL carry up to two default toppings of 50 kcal or more, largest first, with the calories saved by leaving each off and by halving it. Toppings SHALL NOT change the score, order or filters.
+
+#### Scenario: A heavy default topping
+- **WHEN** a picked variant has a default topping of 250 kcal
+- **THEN** the pick says leaving it off saves 250 kcal and half saves 125
