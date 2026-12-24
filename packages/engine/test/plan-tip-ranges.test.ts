@@ -191,17 +191,28 @@ test("an extra above the tip is refused, and a claim keeps the reported one afte
   assert.partialDeepStrictEqual(claimed, {
     claim: { cart: { weather_extra_cents: 200 } },
   });
-  const changed = (weather_extra_cents: number) =>
+  const changed = (
+    weather_extra_cents: number,
+    total_cents = 2200,
+    claim = mutation_id,
+  ) =>
     agent("report_order_result", {
       intent_id: lunchId,
-      mutation_id,
+      mutation_id: claim,
       result: {
         kind: "cart_changed",
-        cart: lunchCart({ total_cents: 2200, weather_extra_cents }),
+        cart: lunchCart({ total_cents, weather_extra_cents }),
       },
     });
   assert.match(String((await changed(201)).error), refused);
-  await changed(0);
+  await changed(150);
+  database.exec("UPDATE plan_order_intents SET state = 'claimable'");
+  const next = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  assert.partialDeepStrictEqual(
+    await agent("claim_order", { intent_id: lunchId, mutation_id: next }),
+    { claim: { cart: { weather_extra_cents: 150 } } },
+  );
+  await changed(0, 2300, next);
   const newest =
     "SELECT weather_extra_cents FROM plan_order_carts ORDER BY id DESC";
   assert.equal(database.prepare(newest).pluck().get(), null);

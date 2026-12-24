@@ -407,7 +407,7 @@ test("the bad weather line shows only for a cart whose tip includes an extra", (
   const confirm = orderFixture("confirm_order", 1);
   const line = />Tip includes \$2\.00 for bad weather</;
   assert.match(deck([confirm], 1), line);
-  const cart = { ...confirm.answer_schema.cart, weather_extra_cents: null };
+  const { weather_extra_cents: _stored, ...cart } = confirm.answer_schema.cart;
   const answer_schema = { ...confirm.answer_schema, cart };
   const without = deck([{ ...confirm, answer_schema }], 1);
   assert.doesNotMatch(without, /bad weather/);
