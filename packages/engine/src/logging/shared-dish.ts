@@ -1,9 +1,13 @@
 import { sameName } from "@tare/nutrition";
 import { z as zod } from "zod";
+import { dishCaps } from "../agent/food-contract.ts";
 import type { Person } from "../auth/middleware.ts";
 import { scopeDatabase, type WriteScope } from "../db.ts";
 import { editOwnedFood, insertOwnedFood } from "../foods/create.ts";
-import { OperationError } from "../operations/registry.ts";
+import {
+  type OperationDependencies,
+  OperationError,
+} from "../operations/registry.ts";
 import { selectOwnFoodCandidates } from "../queries/select-own-food-candidates.ts";
 import { selectRegularMealFood } from "../queries/select-regular-meal-food.ts";
 import { sameRestaurant } from "./saved-food.ts";
@@ -13,10 +17,10 @@ const macro = kcal.optional();
 const amount = zod.number().positive();
 
 // Short enough that 12 dishes fit the request body limit. No defaults: they would change request hashes.
-export const placeName = zod.string().trim().min(1).max(120);
+export const placeName = zod.string().trim().min(1).max(dishCaps.text);
 export const dishPart = zod
   .strictObject({
-    dish: zod.string().trim().min(1).max(120),
+    dish: zod.string().trim().min(1).max(dishCaps.text),
     kcal_low: kcal.optional(),
     kcal_high: kcal.optional(),
     source: zod.string().trim().min(1).max(200).optional(),
@@ -64,14 +68,13 @@ export function shareNote({ ate, of, unit, ate_low, ate_high }: DishPart) {
 }
 
 /** The person's saved food for this dish at this restaurant, published numbers first, then newest. */
-function savedDish(
-  scope: WriteScope,
+export function savedDish(
+  database: OperationDependencies["database"],
   userId: number,
   name: string,
   restaurant: string,
   rangeSent: boolean,
 ) {
-  const database = scopeDatabase(scope);
   const matches = selectOwnFoodCandidates(database, { user_id: userId })
     .filter(
       (food) =>
@@ -104,7 +107,13 @@ export function dishFood(
 ) {
   const { kcal_low, kcal_high, source } = part;
   const rangeSent = kcal_low !== undefined && kcal_high !== undefined;
-  const saved = savedDish(scope, person.id, part.dish, restaurant, rangeSent);
+  const saved = savedDish(
+    scopeDatabase(scope),
+    person.id,
+    part.dish,
+    restaurant,
+    rangeSent,
+  );
   if (kcal_low === undefined || kcal_high === undefined) {
     if (saved) return saved.id;
     throw new OperationError(
