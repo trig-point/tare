@@ -211,7 +211,7 @@ The arguments for step 6:
 
 ## How the app uses the cards
 
-Select Start on the Body tab to open today's workout guide. A movement with three or more logged sessions opens in the short view (`SHORT_CARD_SESSIONS`), and marking a set done starts the card's rest timer or a 90-second timer if no rest is set.
+Select Start on the Body tab to open today's workout guide. Each exercise shows its first two pictures and the card's text in tabs, and marking a set done starts the card's rest timer or a 90-second timer if no rest is set.
 
 ## Optional reference data
 
