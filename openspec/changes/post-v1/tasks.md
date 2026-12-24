@@ -10,7 +10,7 @@
 ## 3. Groceries
 
 - [ ] 3.1 Send the shopping list to a delivery service as a link over HTTP and MCP; two-user test. Builds on the delivery service's shopping list link API and the existing Grocy shopping list; no client library for one request. (complexity: standard) (gate: none)
-- [ ] 3.2 External food-source plugin interface with one grocery adapter; two-user test. No package chosen: it depends on which source has acceptable terms. (depends on: 3.1) (complexity: judgment) (gate: none)
+- [ ] 3.2 External food-source plugin interface with one grocery adapter; two-user test. The first step is finding a grocery source whose developer terms allow self-hosted use. No package chosen: it depends on that source. (complexity: judgment) (gate: none)
 
 ## 4. Health signals
 
@@ -31,10 +31,10 @@
     { "task": "1.2", "ticket": "MHA-536", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none", "waitsFor": "the owner's try on a phone with another app open and with the screen locked" },
     { "task": "2.1", "ticket": "MHA-504", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "3.1", "ticket": "MHA-310", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none", "waitsFor": "the owner's delivery-service developer key" },
-    { "task": "3.2", "ticket": "MHA-155", "noPr": null, "dependsOn": ["3.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "3.2", "ticket": "MHA-155", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "4.1", "ticket": "MHA-420", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": "MHA-126", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none", "waitsFor": "the owner runs the reference app beside Tare for a few weeks" },
-    { "task": "5.2", "ticket": "MHA-346", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none", "waitsFor": "a simulation that reaches the precision bar" }
+    { "task": "5.2", "ticket": "MHA-346", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none", "waitsFor": "a simulation that passes the gate in MHA-346 (precision bar, several true ratios, capped false known)" }
   ]
 }
 ```
