@@ -894,6 +894,11 @@
   grid-template-columns: minmax(0, 1fr) 58px;
   background: var(--color-bg-sunk);
 }
+.guide-saved .guide-cells {
+  width: 100%;
+  padding: 0 8px;
+  border-radius: 14px 0 0 14px;
+}
 .guide-later .guide-cells {
   grid-template-columns: 34px minmax(0, 1fr) minmax(0, 1fr) 64px 46px;
   width: 100%;
@@ -1174,6 +1179,19 @@
   width: 26px;
   height: 26px;
   stroke-width: 3;
+}
+.guide-save {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.guide-sets .guide-cancel {
+  border-radius: 10px;
+  background: var(--color-surface);
+  box-shadow: inset 0 0 0 1.5px var(--color-border-strong);
+  font-size: 18px;
+  font-weight: 700;
 }
 .guide-finished {
   margin-top: 10px;

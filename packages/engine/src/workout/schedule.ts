@@ -2,10 +2,11 @@ import { z as zod } from "zod";
 
 const text = (max: number) =>
   zod.string().max(max).regex(/\S/, "must not be blank");
+export const SESSION_KEY_LENGTH = 40;
 export const sessionKey = zod
   .string()
   .regex(/^[a-z0-9]+(_[a-z0-9]+)*$/)
-  .max(40);
+  .max(SESSION_KEY_LENGTH);
 export const weekdays = [
   "mon",
   "tue",

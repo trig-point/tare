@@ -8,6 +8,7 @@ import {
   loadUnits,
   type SetInput,
   type SetRow,
+  setInput,
   setRow,
 } from "./health-api.ts";
 
@@ -117,12 +118,13 @@ export type GuideRow = GuidePage["movements"][number] & {
   state: "finished" | "open" | "later";
 };
 
-/** A page's sets as rounds of rows. The open row is a failed save's, the picked one, or the first ready one. */
+/** A page's sets as rounds of rows. The open row is the saved set being changed, else a failed save's, the picked one, or the first ready one. */
 export function guideRounds(
   page: GuidePage,
   sets: ReadonlyMap<string, SavedWorkout["sets"]>,
   picked: string | null = null,
   failed: string | null = null,
+  changing: string | null = null,
 ) {
   const count = Math.max(
     0,
@@ -146,7 +148,12 @@ export function guideRounds(
       }),
   );
   const unsaved = rounds.flat().filter((row) => !row.marked);
+  const changed =
+    changing === null
+      ? undefined
+      : rounds.flat().find((row) => row.marked?.client_set_id === changing);
   const open =
+    changed ??
     unsaved.find((row) => row.key === failed) ??
     unsaved.find((row) => row.ready && row.key === picked) ??
     unsaved.find((row) => row.ready);
@@ -309,9 +316,11 @@ export async function openGuideChoice(workout: ScheduledWorkout, key: string) {
 }
 
 const amount = String.raw`\d+(?:\.\d+)?`;
+// Captured, so a range is told apart from a single amount.
+const rangeEnd = String.raw`(\s*[-–]\s*${amount})?`;
 const perPerson = String.raw`(?:per\s+(?:hand|side)|each(?:\s+hand)?|\/\s*hand)`;
 const plannedLoad = new RegExp(
-  `^(?:(pin(?:ned)?)\\s*(${amount})(?:\\s*each)?|(${amount})\\s*(?:(kgs?|lbs?)(?:\\s*${perPerson})?|(pin))?)$`,
+  `^(?:(pin(?:ned)?)\\s*(${amount})${rangeEnd}(?:\\s*each)?|(${amount})${rangeEnd}\\s*(?:(kgs?|lbs?)(?:\\s*${perPerson})?|(pin))?)$`,
   "i",
 );
 const namedUnit = /(?<!\p{L})(?:kgs?|lbs?|pin(?:ned)?)(?!\p{L})/giu;
@@ -325,16 +334,23 @@ const singularUnit = (unit: string) =>
 function readLoad(text: string | undefined) {
   const trimmed = text?.trim() ?? "";
   const match = plannedLoad.exec(trimmed);
-  const load = match?.[2] ?? match?.[3];
-  const unit = match?.[1] ?? match?.[4] ?? match?.[5];
-  if (load) return { load, unit: unit ? singularUnit(unit) : undefined };
+  const load = match?.[2] ?? match?.[4];
+  const unit = match?.[1] ?? match?.[6] ?? match?.[7];
+  const isRange = Boolean(match?.[3] ?? match?.[5]);
+  if (load)
+    return { load, unit: unit ? singularUnit(unit) : undefined, isRange };
   // An unreadable load still keeps the one unit it names.
   const named = new Set((trimmed.match(namedUnit) ?? []).map(singularUnit));
   // A weight unit outranks "pin" in the same text.
   const weights = [...named].filter((unit) => unit !== "pin");
   const units = weights.length ? weights : [...named];
-  return units.length === 1 ? { load: "", unit: units[0] } : null;
+  return units.length === 1
+    ? { load: "", unit: units[0], isRange: false }
+    : null;
 }
+
+export const isLoadRange = (text: string | undefined) =>
+  readLoad(text)?.isRange === true;
 
 // The schedule asks the owner to find the load: a bare pin or "find in-session", with no number.
 function isPlaceholderLoad(text: string | undefined) {
@@ -345,9 +361,11 @@ function isPlaceholderLoad(text: string | undefined) {
   );
 }
 
-/** The newest logged load, so a placeholder opens where the last session ended. */
-function loggedLoad(movement: PlannedMovement) {
-  const logged = movement.last?.sets.findLast((set) => set.load !== null);
+/** The newest logged load, so a placeholder or range opens where the last session ended. */
+function loggedLoad(movement: PlannedMovement, unit?: LoadUnit) {
+  const logged = movement.last?.sets.findLast(
+    (set) => set.load !== null && (!unit || set.load_unit === unit),
+  );
   return logged ? { load: String(logged.load), unit: logged.load_unit } : null;
 }
 
@@ -401,6 +419,10 @@ export function prescribedSet(
   const unit =
     load?.unit ??
     (keepsPin && loggedLoad(movement)?.unit === "pin" ? "pin" : undefined);
+  const opensIn = unit ? loadUnit(unit) : fallbackUnit;
+  // A range starts from history only in the unit the set opens in.
+  const latest = planned?.isRange ? loggedLoad(movement, opensIn) : null;
+  const opensAt = latest?.load ?? load?.load;
   const blank = blankSet();
   return {
     ...(rir === null ? blank : withRir(blank, rir)),
@@ -412,8 +434,8 @@ export function prescribedSet(
             .replace(/[\uD800-\uDBFF]$/, "")
             .trimEnd()}…`,
     reps: /^\d+$/.test(movement.reps.trim()) ? movement.reps.trim() : "",
-    load: load?.load ?? "",
-    load_unit: unit ? loadUnit(unit) : fallbackUnit,
+    load: opensAt ?? "",
+    load_unit: opensIn,
   };
 }
 
@@ -508,8 +530,17 @@ let restOwner: string | undefined;
 
 /** Tells Home Assistant when the screen's rest ends; best effort, so it never rejects. */
 export function publishRest(
-  workout: string,
-  end: number | null,
+  {
+    person,
+    workout,
+    end,
+    searchKey,
+  }: {
+    person: number;
+    workout: string;
+    end: number | null;
+    searchKey?: string;
+  },
   clock = Date.now,
 ) {
   // One at a time, so a clear cannot arrive before the start it follows.
@@ -522,8 +553,11 @@ export function publishRest(
       restOwner = undefined;
       await api("/api/workout-rest", {
         method: "POST",
+        // A queued send may leave after another person signs in; the engine then refuses it.
+        headers: { "X-Tare-Person": String(person) },
         body: JSON.stringify({
           seconds: end === null ? null : restSeconds(end, clock),
+          workout: end === null ? undefined : searchKey,
         }),
         keepalive: true,
         signal: AbortSignal.timeout(REST_SEND_LIMIT_MS),
@@ -536,9 +570,14 @@ export function publishRest(
 
 export function guideRestAfterSave(
   saved: boolean,
-  action: { kind: "done"; rest: number | null } | { kind: "undo" },
+  action:
+    | { kind: "done"; rest: number | null }
+    | { kind: "undo" }
+    | { kind: "change" },
   clock: () => number,
 ) {
+  // Undefined leaves the rest alone, saved and published; null clears it.
+  if (action.kind === "change") return undefined;
   return saved && action.kind === "done" && action.rest !== null
     ? clock() + action.rest * 1000
     : null;
@@ -593,6 +632,71 @@ export function newGuideSet(
   return { set, id: mint() };
 }
 
+/** A saved set as its row opens to change it; a set with no load takes the plan's unit. */
+export function changeRow(
+  movement: PlannedMovement,
+  saved: SavedWorkout["sets"][number],
+  fallbackUnit: LoadUnit,
+): SetRow {
+  const row = setRow(saved);
+  return saved.load_unit === null
+    ? { ...row, load_unit: prescribedSet(movement, fallbackUnit).load_unit }
+    : row;
+}
+
+export function setValues(row: SetRow) {
+  const { reps, load, load_unit, rir_low, rir_high } = setInput(row);
+  return { reps, load, load_unit, rir_low, rir_high };
+}
+export type SetValues = ReturnType<typeof setValues>;
+
+export function sameSetValues(
+  saved: SavedWorkout["sets"][number],
+  values: SetValues,
+) {
+  const fields = Object.keys(values) as (keyof SetValues)[];
+  return fields.every((field) => (saved[field] ?? null) === values[field]);
+}
+
+const setWrite = z
+  .object({
+    sets: setsSchema,
+    set: activitySetSchema.nullable(),
+    removed: z.literal(true).optional(),
+  })
+  .refine(({ set, removed }) => (set === null) === (removed === true));
+
+function afterSetWrite(activity: SavedWorkout, reply: unknown) {
+  const { sets, set } = setWrite.parse(reply);
+  // A set write voids only a pending proposal on the server.
+  const { proposal, ...kept } = activity;
+  return {
+    activity: {
+      ...kept,
+      ...(proposal && proposal.status !== "pending" ? { proposal } : {}),
+      sets,
+    },
+    saved: set !== null,
+  };
+}
+
+export async function updateGuideSet(
+  workout: ScheduledWorkout,
+  activity: SavedWorkout,
+  id: string,
+  values: SetValues,
+) {
+  return afterSetWrite(
+    activity,
+    await post("/api/activity-sets/update", {
+      session_id: activity.id,
+      session_client_id: guideClientId(workout),
+      client_set_id: id,
+      ...values,
+    }),
+  );
+}
+
 export async function saveGuideSet(
   workout: ScheduledWorkout,
   activity: SavedWorkout | null,
@@ -619,31 +723,15 @@ export async function saveGuideSet(
     if (activity.sets.some((set) => set.client_set_id === change.id))
       return { activity, saved: true };
   }
-  const { sets, set } = z
-    .object({
-      sets: setsSchema,
-      set: activitySetSchema.nullable(),
-      removed: z.literal(true).optional(),
-    })
-    .refine(({ set, removed }) => (set === null) === (removed === true))
-    .parse(
-      await post("/api/activity-sets", {
-        session_id: activity.id,
-        session_client_id: clientId,
-        client_set_id: change.id,
-        set: change.set,
-      }),
-    );
-  // A set write voids only a pending proposal on the server.
-  const { proposal, ...kept } = activity;
-  return {
-    activity: {
-      ...kept,
-      ...(proposal && proposal.status !== "pending" ? { proposal } : {}),
-      sets,
-    },
-    saved: set !== null,
-  };
+  return afterSetWrite(
+    activity,
+    await post("/api/activity-sets", {
+      session_id: activity.id,
+      session_client_id: clientId,
+      client_set_id: change.id,
+      set: change.set,
+    }),
+  );
 }
 
 const proposalResult = z.object({ proposal: proposalSchema.nullable() });
@@ -761,14 +849,17 @@ export function closeStaleGuide(error: unknown, close: () => void) {
 export function pendingGuideAction<
   Action extends
     | { kind: "done"; change: { id: string } }
-    | { kind: "undo"; id: string },
+    | { kind: "undo"; id: string }
+    | { kind: "change"; id: string; values: SetValues },
 >(
   action: Action | null,
   activity: SavedWorkout | null | undefined,
 ): Action | null {
   if (!action || activity === undefined) return action;
   const id = action.kind === "done" ? action.change.id : action.id;
-  const present =
-    activity?.sets.some((set) => set.client_set_id === id) ?? false;
-  return present === (action.kind === "done") ? null : action;
+  const set = activity?.sets.find((saved) => saved.client_set_id === id);
+  // A changed set was there all along, so only its values show the change landed.
+  if (action.kind === "change")
+    return !set || sameSetValues(set, action.values) ? null : action;
+  return (set !== undefined) === (action.kind === "done") ? null : action;
 }

@@ -1,13 +1,22 @@
 import { Check, ChevronRight, Minus, Plus } from "lucide-react";
 import { RadioGroup } from "radix-ui";
-import { type CSSProperties, type ReactNode, useId, useState } from "react";
+import {
+  type CSSProperties,
+  type ReactNode,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import type { LoadUnit, SetRow } from "./health-api.ts";
 import {
+  changeRow,
   FINISH_PAGE,
   filledSet,
   type GuidePage,
   type GuideRow,
   isBodyweight,
+  isLoadRange,
   MAX_SET_VALUE,
   openLoad,
   pageTitle,
@@ -18,12 +27,32 @@ import {
   rirLabel,
   roundRest,
   type SavedWorkout,
+  type SetValues,
+  sameSetValues,
+  setValues,
   stepped,
   withRir,
 } from "./workout-guide.ts";
 import { useRemaining } from "./workout-guide-pages.tsx";
 
 type SavedSet = SavedWorkout["sets"][number];
+
+/** What was typed into an open row, over what it opened with. */
+export type SetDraft = {
+  input?: { reps: string; load: string };
+  rir?: number;
+};
+
+/** The saved set open on this page to be changed, and what was typed into each. */
+export type SetChanges = {
+  open: string | null;
+  drafts: Readonly<Record<string, SetDraft>>;
+  /** The set just saved or cancelled, whose quiet row takes focus. */
+  closed: string | null;
+  start: (id: string) => void;
+  type: (id: string, draft: SetDraft) => void;
+  leave: () => void;
+};
 
 export type GuideSetsProps = {
   page: GuidePage;
@@ -36,7 +65,13 @@ export type GuideSetsProps = {
   failed:
     | { kind: "done"; row: string }
     | { kind: "undo"; row: string; id: string }
+    | { kind: "change"; row: string; id: string }
     | null;
+  changes: SetChanges;
+  /** A save is in flight, the only time a change cannot be cancelled. */
+  saving: boolean;
+  save: (row: string, id: string, values: SetValues) => void;
+  cancel: (id: string) => void;
   locked: boolean;
   retryLocked: boolean;
   rest: { end: number; total: number; row: string | undefined } | null;
@@ -55,6 +90,10 @@ export function GuideSets({
   pick,
   fallbackUnit,
   failed,
+  changes,
+  saving,
+  save,
+  cancel,
   locked,
   retryLocked,
   rest,
@@ -110,11 +149,17 @@ export function GuideSets({
           done={(input) => done(row.key, input, restOnSave(rounds, row))}
           undo={(id) => undo(row.key, id)}
           retry={retry}
+          changes={changes}
+          saving={saving}
+          save={(id, values) => save(row.key, id, values)}
+          cancel={cancel}
         />,
       );
     }
   });
-  const complete = rounds.every((round) => round.every((row) => row.marked));
+  const complete = rounds.every((round) =>
+    round.every((row) => row.marked && row.state !== "open"),
+  );
   return (
     <ol className="guide-sets" data-several={several || undefined}>
       {items}
@@ -241,6 +286,10 @@ type RowProps = {
   done: (input: SetRow) => void;
   undo: (id: string) => void;
   retry: () => void;
+  changes: SetChanges;
+  saving: boolean;
+  save: (id: string, values: SetValues) => void;
+  cancel: (id: string) => void;
 };
 
 /** One set. It holds what was typed, so it is keyed by the set it stands for. */
@@ -255,12 +304,19 @@ function Row({
   done,
   undo,
   retry,
+  changes,
+  saving,
+  save,
+  cancel,
 }: RowProps) {
-  const [input, setInput] = useState<{ reps: string; load: string } | null>(
-    null,
-  );
-  const [chosenRir, setChosenRir] = useState<number | null>(null);
+  const [typedNew, setTypedNew] = useState<SetDraft>({});
   const { movement, marked, state } = row;
+  const element = useRef<HTMLLIElement>(null);
+  const closed =
+    changes.closed !== null && changes.closed === marked?.client_set_id;
+  useEffect(() => {
+    if (closed) element.current?.focus();
+  }, [closed]);
   const number = row.setIndex + 1;
   const name = `${movement.name} set ${number}`;
   const first = several ? (
@@ -269,35 +325,53 @@ function Row({
     <span className="guide-nth">{number}</span>
   );
   const item = {
+    ref: element,
     "data-row": row.key,
     tabIndex: -1,
     "aria-label": name,
   };
-  if (marked) {
+  if (marked && state !== "open") {
     const id = marked.client_set_id ?? "";
+    const cells = (
+      <Cells
+        first={first}
+        load={
+          <LoadCell
+            load={marked.load}
+            unit={marked.load_unit}
+            none={
+              isBodyweight(movement.load)
+                ? "Bodyweight"
+                : movement.load
+                  ? "No load"
+                  : ""
+            }
+          />
+        }
+        reps={marked.reps ?? "?"}
+        unit
+        rir={savedRir(marked)}
+      />
+    );
     return (
       <li {...item} className="guide-row guide-saved">
-        <div className="guide-cells">
-          <Cells
-            first={first}
-            load={
-              <LoadCell
-                load={marked.load}
-                unit={marked.load_unit}
-                none={
-                  isBodyweight(movement.load)
-                    ? "Bodyweight"
-                    : movement.load
-                      ? "No load"
-                      : ""
-                }
-              />
-            }
-            reps={marked.reps ?? "?"}
-            unit
-            rir={savedRir(marked)}
-          />
-        </div>
+        {id ? (
+          <button
+            type="button"
+            className="guide-cells"
+            // A failed Undo's retry must not be reachable through this row.
+            disabled={locked || failed}
+            onClick={() => {
+              element.current?.focus({ preventScroll: true });
+              changes.start(id);
+            }}
+          >
+            <span className="sr-only">Change {name}</span>
+            {cells}
+          </button>
+        ) : (
+          <div className="guide-cells">{cells}</div>
+        )}
         {failed ? (
           <button
             type="button"
@@ -330,7 +404,8 @@ function Row({
           first={first}
           load={
             <LoadCell
-              load={planned.load}
+              // A later row shows the plan, so a range stays a range.
+              load={isLoadRange(movement.load) ? "" : planned.load}
               unit={planned.load_unit}
               none={movement.load ?? ""}
             />
@@ -363,10 +438,23 @@ function Row({
       </li>
     );
   }
-  const filled = filledSet(row, sets, fallbackUnit);
-  const typed = { ...filled, ...input };
-  const values = chosenRir === null ? typed : withRir(typed, chosenRir);
+  const changing = marked?.client_set_id ?? null;
+  const draft = changing ? (changes.drafts[changing] ?? {}) : typedNew;
+  const setDraft = (next: SetDraft) =>
+    changing ? changes.type(changing, next) : setTypedNew(next);
+  const filled = marked
+    ? changeRow(movement, marked, fallbackUnit)
+    : filledSet(row, sets, fallbackUnit);
+  const typed = { ...filled, ...draft.input };
+  const values = draft.rir === undefined ? typed : withRir(typed, draft.rir);
+  // Only nothing stored hides the load of a set being changed.
   const load = openLoad(movement.load, filled.load, values);
+  const { rir_low: low, rir_high: high } = values.kept;
+  // A stored range is not one of the choices, so it shows none.
+  const rir =
+    low !== null && low !== undefined && low === high
+      ? String(Math.min(low, RIR_CHOICES[RIR_CHOICES.length - 1] ?? low))
+      : "";
   const last = movement.last?.sets[row.position];
   const lastText =
     last &&
@@ -377,19 +465,30 @@ function Row({
       .filter(Boolean)
       .join(" ");
   const change = (field: "reps" | "load", value: string) =>
-    setInput({ reps: values.reps, load: values.load, [field]: value });
+    setDraft({
+      ...draft,
+      input: { reps: values.reps, load: values.load, [field]: value },
+    });
   return (
     <li {...item} className="guide-row guide-open">
       <form
         data-failed={failed || undefined}
         onSubmit={(event) => {
           event.preventDefault();
-          if (!locked && !failed) done(load.saved);
+          if (locked || failed) return;
+          if (!marked || !changing) return done(load.saved);
+          const next = setValues(load.saved);
+          if (sameSetValues(marked, next)) cancel(changing);
+          else save(changing, next);
         }}
       >
         <p className="guide-lead">
           <span className="guide-nth">{number}</span>
-          <b>{several ? movement.name : `Set ${number}`}</b>
+          <b>
+            {several
+              ? movement.name
+              : `${changing ? "Change set" : "Set"} ${number}`}
+          </b>
           {lastText && <span className="guide-last">Last {lastText}</span>}
         </p>
         <div className="guide-steppers">
@@ -423,9 +522,11 @@ function Row({
             <RadioGroup.Root
               aria-label="Reps in reserve"
               orientation="horizontal"
-              value={String(values.kept.rir_low ?? "")}
+              value={rir}
               disabled={locked || failed}
-              onValueChange={(value) => setChosenRir(Number(value))}
+              onValueChange={(value) =>
+                setDraft({ ...draft, rir: Number(value) })
+              }
             >
               {RIR_CHOICES.map((choice) => (
                 <RadioGroup.Item key={choice} value={String(choice)}>
@@ -435,21 +536,33 @@ function Row({
             </RadioGroup.Root>
           </div>
         )}
-        {failed ? (
-          <button
-            type="button"
-            className="guide-primary"
-            disabled={locked}
-            onClick={retry}
-          >
-            Retry
-          </button>
-        ) : (
-          <button type="submit" className="guide-primary" disabled={locked}>
-            <Check aria-hidden="true" />
-            Set {number} done
-          </button>
-        )}
+        <div className="guide-save">
+          {changing && (
+            <button
+              type="button"
+              className="guide-cancel"
+              disabled={saving}
+              onClick={() => cancel(changing)}
+            >
+              Cancel
+            </button>
+          )}
+          {failed ? (
+            <button
+              type="button"
+              className="guide-primary"
+              disabled={locked}
+              onClick={retry}
+            >
+              Retry
+            </button>
+          ) : (
+            <button type="submit" className="guide-primary" disabled={locked}>
+              <Check aria-hidden="true" />
+              {changing ? `Save set ${number}` : `Set ${number} done`}
+            </button>
+          )}
+        </div>
       </form>
     </li>
   );

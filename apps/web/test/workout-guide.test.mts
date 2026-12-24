@@ -14,6 +14,7 @@ import { ApiError } from "../src/api.ts";
 import { setInput, setRow } from "../src/health-api.ts";
 import { scheduledWorkoutKey } from "../src/today-api.ts";
 import {
+  changeRow,
   closeStaleGuide,
   decideGuide,
   FINISH_PAGE,
@@ -45,8 +46,10 @@ import {
   restSeconds,
   type SavedWorkout,
   type ScheduledWorkout,
+  sameSetValues,
   saveGuideSet,
   sessionLoadUnit,
+  setValues,
   standingFailures,
   stepped,
   undoGuideSet,
@@ -68,6 +71,7 @@ const { GuideTile, ProposalView, WorkoutGuideEntry } = await import(
   "../src/workout-guide-screen.tsx"
 );
 const { GuidePicture } = await import("../src/workout-guide-card.tsx");
+const { GuideSets } = await import("../src/workout-guide-sets.tsx");
 const { GuideFailures, GuideHeader, GuideListRows } = await import(
   "../src/workout-guide-pages.tsx"
 );
@@ -102,7 +106,7 @@ test("the planned load opens as a pin, pound or kilogram set", () => {
   for (const [load, expected] of [
     ["pin 10", ["10", "pin"]],
     ["pin10", ["10", "pin"]],
-    ["pin 10-12", ["", "pin"]],
+    ["pin 10-12", ["10", "pin"]],
     ["pin, find in-session", ["", "pin"]],
     ["Pin", ["", "pin"]],
     ["pin", ["", "pin"]],
@@ -226,6 +230,57 @@ test("a unit the schedule names stays, and history in another unit does not pref
     "kg",
   );
   assert.deepEqual([row.load, row.load_unit], ["", "pin"]);
+});
+
+test("a planned range opens at the last load in its unit, else at its low end", () => {
+  const pins = { ...movement, last };
+  const mixed = {
+    ...last,
+    sets: [
+      { reps: 8, load: 24, load_unit: "kg" as const },
+      { reps: 8, load: 50, load_unit: "lb" as const },
+    ],
+  };
+  for (const [planned, expected] of [
+    [{ ...pins, load: "pin 10-12" }, ["5", "pin"]],
+    [{ ...pins, load: "10-12" }, ["5", "pin"]],
+    [{ ...movement, load: "20–25 lb per hand" }, ["20", "lb"]],
+    [{ ...pins, load: "20-25 kg" }, ["20", "kg"]],
+    [{ ...pins, load: "20 kg or 45 lb" }, ["", "lb"]],
+    [{ ...movement, load: "20-25 kg", last: mixed }, ["24", "kg"]],
+  ] as const) {
+    const row = prescribedSet(planned, "lb");
+    assert.deepEqual([row.load, row.load_unit], expected, planned.load);
+  }
+});
+
+/** A page's set rows as drawn, with nothing failed, open or resting unless given. */
+function drawSets(
+  page: ReturnType<typeof supersetPage>,
+  sets: Map<string, SavedWorkout["sets"]>,
+  failed: { kind: "undo"; row: string; id: string } | null = null,
+) {
+  const nothing = () => {};
+  return renderToStaticMarkup(
+    createElement(GuideSets, {
+      ...{ page, sets, rounds: guideRounds(page, sets), next: undefined },
+      ...{ pick: nothing, done: nothing, undo: nothing, retry: nothing },
+      ...{ forward: nothing, save: nothing, cancel: nothing, rest: null },
+      ...{ fallbackUnit: "kg", saving: false, failed },
+      ...{ locked: failed !== null, retryLocked: false },
+      changes: {
+        ...{ open: null, drafts: {}, closed: null },
+        ...{ start: nothing, type: nothing, leave: nothing },
+      },
+    }),
+  );
+}
+
+test("a later row keeps the planned range", () => {
+  const [page] = guidePages([{ ...movement, load: "20-25 kg" }], []);
+  assert.ok(page);
+  const html = drawSets(page, new Map());
+  assert.match(html, /guide-words">20-25 kg</);
 });
 
 test("a load with a number is not a placeholder, whatever else it says", () => {
@@ -872,25 +927,32 @@ test("rest ends are sent one at a time and a failed send stays quiet", async (co
         ? first.promise
         : new Response(null, { status: 204 }),
   );
-  const start = publishRest("a", 90_000, () => 500);
+  const start = publishRest(
+    { person: 7, workout: "a", end: 90_000, searchKey: "2026-01-05:upper_a" },
+    () => 500,
+  );
   let now = 500;
-  const next = publishRest("a", 200_000, () => now);
-  const clear = publishRest("a", null);
+  const next = publishRest(
+    { person: 7, workout: "a", end: 200_000 },
+    () => now,
+  );
+  const clear = publishRest({ person: 7, workout: "a", end: null });
   await setImmediate();
   assert.equal(sent.length, 1);
   now = 100_000;
   first.reject(new TypeError("offline"));
   await Promise.all([start, next, clear]);
   assert.deepEqual(
-    sent.map(({ body, keepalive, signal }) => [
+    sent.map(({ body, headers, keepalive, signal }) => [
       body,
+      new Headers(headers).get("X-Tare-Person"),
       keepalive,
       signal instanceof AbortSignal,
     ]),
     [
-      ['{"seconds":90}', true, true],
-      ['{"seconds":100}', true, true],
-      ['{"seconds":null}', true, true],
+      ['{"seconds":90,"workout":"2026-01-05:upper_a"}', "7", true, true],
+      ['{"seconds":100}', "7", true, true],
+      ['{"seconds":null}', "7", true, true],
     ],
   );
 });
@@ -905,10 +967,10 @@ test("a rest clear is dropped only when another workout owns the rest", async (c
       return new Response(null, { status: 204 });
     },
   );
-  await publishRest("a", null);
-  await publishRest("b", 90_000, () => 0);
-  await publishRest("a", null);
-  await publishRest("b", null);
+  await publishRest({ person: 7, workout: "a", end: null });
+  await publishRest({ person: 7, workout: "b", end: 90_000 }, () => 0);
+  await publishRest({ person: 7, workout: "a", end: null });
+  await publishRest({ person: 7, workout: "b", end: null });
   assert.deepEqual(sent, [
     '{"seconds":null}',
     '{"seconds":90}',
@@ -926,10 +988,10 @@ test("a start whose reply fails leaves no owner, so every clear is sent", async 
       return new Response(null, { status: 204 });
     },
   );
-  await publishRest("a", 90_000, () => 0);
-  await publishRest("b", 60_000, () => 0);
-  await publishRest("b", null);
-  await publishRest("a", null);
+  await publishRest({ person: 7, workout: "a", end: 90_000 }, () => 0);
+  await publishRest({ person: 7, workout: "b", end: 60_000 }, () => 0);
+  await publishRest({ person: 7, workout: "b", end: null });
+  await publishRest({ person: 7, workout: "a", end: null });
   assert.deepEqual(sent.slice(2), ['{"seconds":null}', '{"seconds":null}']);
 });
 
@@ -1210,4 +1272,53 @@ test("a tab with nothing in it is absent, and no card means no tabs", () => {
     guideTabs([shown], [shown]).map(({ key }) => key);
   assert.deepEqual(keys(cued), ["cues"]);
   assert.deepEqual(guideTabs([movement], [{ ...movement, card: null }]), []);
+});
+
+const savedSet = (id: string, position: number) => ({
+  ...{ set_index: position, exercise: "A", set_type: "working", reps: 8 },
+  ...{ load: 20, load_unit: "lb" as const, load_kg: 9.07 },
+  ...{ duration_seconds: null, rir_low: 1, rir_high: 3, notes: null },
+  client_set_id: id,
+});
+
+test("a change keeps the rest, its own set and a stored range, and reads back by value", () => {
+  assert.equal(
+    guideRestAfterSave(true, { kind: "change" }, () => 0),
+    undefined,
+  );
+  const [first, second] = [savedSet("first", 1), savedSet("second", 2)];
+  const page = supersetPage(3, 3, true);
+  const open = (sets: (typeof first)[]) =>
+    guideRounds(page, new Map([["A", sets]]), null, null, "second")
+      .flat()
+      .filter((row) => row.state === "open")
+      .map((row) => [row.setIndex, row.marked?.client_set_id]);
+  assert.deepEqual(open([first, second]), [[1, "second"]]);
+  assert.deepEqual(open([second]), [[0, "second"]]);
+
+  const values = setValues(changeRow(movement, second, "kg"));
+  assert.deepEqual([values.rir_low, values.rir_high], [1, 3]);
+  assert.equal(sameSetValues(second, values), true);
+  const unloaded = { ...second, load: null, load_unit: null };
+  const inKilos = { ...movement, load: "20 kg" };
+  assert.equal(changeRow(inKilos, unloaded, "lb").load_unit, "kg");
+
+  const action = {
+    ...{ kind: "change" as const, id: "second" },
+    values: { ...values, reps: 9 },
+  };
+  const read = (...sets: (typeof first)[]) =>
+    pendingGuideAction(action, { ...activity, sets });
+  assert.equal(read(first, second), action);
+  assert.equal(read(first, { ...second, reps: 9 }), null);
+  assert.equal(read(first), null);
+});
+
+test("a saved row with a failed Undo cannot be opened to change it", () => {
+  const page = supersetPage(2, 2, true);
+  const sets = new Map([["A", [savedSet("first", 1)]]]);
+  const failed = { kind: "undo" as const, row: '["A",0]', id: "first" };
+  const html = drawSets(page, sets, failed);
+  const values = /<button[^>]*class="guide-cells"[^>]*>/.exec(html)?.[0];
+  assert.match(values ?? "", /disabled=""/);
 });
