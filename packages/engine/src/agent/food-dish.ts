@@ -19,8 +19,11 @@ export function readDish(
       : undefined;
   const reuse = find(false);
   const target = find(true);
+  // A published dish with unknown calories: a write with no range still reuses the estimate.
   const published =
-    target && target.provenance !== "estimated"
+    target &&
+    target.provenance !== "estimated" &&
+    reuse?.provenance !== "estimated"
       ? {
           kcal:
             reuse && reuse.provenance !== "estimated"
@@ -29,7 +32,6 @@ export function readDish(
         }
       : null;
   const saved =
-    !published &&
     reuse?.provenance === "estimated" &&
     reuse.kcal_low !== null &&
     reuse.kcal_high !== null
@@ -44,12 +46,15 @@ export function readDish(
           fiber_g: target.fiber_g,
         }
       : null;
-  const fixed = published !== null && published.kcal !== null;
+  // The writer ignores a sent range for any published dish, so one is kept only to be shown.
+  const fixed =
+    (published !== null && published.kcal !== null) ||
+    (saved !== null && overwrite === null);
   const typed = !fixed && (fields.low !== null || fields.high !== null);
   return {
     ...fields,
-    low: typed ? fields.low : fixed ? null : (saved?.low ?? null),
-    high: typed ? fields.high : fixed ? null : (saved?.high ?? null),
+    low: typed ? fields.low : (saved?.low ?? null),
+    high: typed ? fields.high : (saved?.high ?? null),
     origin: published ? "published" : typed ? "typed" : saved ? "saved" : null,
     published,
     saved,

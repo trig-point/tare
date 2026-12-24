@@ -12,6 +12,8 @@ const sent = {
   of: 2 as number | null,
 };
 const macros = { protein_g: 20, carbs_g: 30, fat_g: 10, fiber_g: null };
+/** Unlike the estimate's, so a mix-up of the two records shows. */
+const menuMacros = [1, 2, 3];
 
 async function setup(context: Parameters<typeof twoUsers>[0]) {
   const harness = await twoUsers(context, "fallback");
@@ -23,9 +25,19 @@ async function setup(context: Parameters<typeof twoUsers>[0]) {
   ) =>
     harness.database
       .prepare(
-        "INSERT INTO foods (user_id, name, restaurant, serving_size, serving_unit, provenance, kcal, kcal_low, kcal_high, protein_g, carbs_g, fat_g) VALUES (?, ?, 'Example Diner', 1, 'dish', ?, ?, ?, ?, 20, 30, 10)",
+        "INSERT INTO foods (user_id, name, restaurant, serving_size, serving_unit, provenance, kcal, kcal_low, kcal_high, protein_g, carbs_g, fat_g) VALUES (?, ?, 'Example Diner', 1, 'dish', ?, ?, ?, ?, ?, ?, ?)",
       )
-      .run(harness.admin.user.id, sent.dish, provenance, kcal, low, high);
+      .run(
+        harness.admin.user.id,
+        sent.dish,
+        provenance,
+        kcal,
+        low,
+        high,
+        ...(provenance === "label"
+          ? menuMacros
+          : [macros.protein_g, macros.carbs_g, macros.fat_g]),
+      );
   const read = async (dish: object = {}, person = harness.admin) => {
     const response = await json(person, "/api/food/agent/rows", {
       rows: Array.from({ length: 12 }, () => ({
@@ -99,4 +111,36 @@ test("a bad value is blanked instead of refusing the rows", async (context) => {
   });
   const fraction = await read({ low: 1.5, high: 10_001 });
   assert.deepEqual([fraction.low, fraction.high], [null, null]);
+});
+
+test("the rows promise what the write then logs", async (context) => {
+  const { save, read, admin } = await setup(context);
+  const write = async (client_id: string) => {
+    const response = await json(admin, "/api/intake/meal-parts", {
+      client_id,
+      restaurant: sent.place,
+      parts: [{ dish: sent.dish, ate: 1, of: 2 }],
+    });
+    assert.equal(response.status, 201, JSON.stringify(response.body));
+    const [entry] = response.body.entries;
+    return [entry.kcal, entry.kcal_low, entry.kcal_high, entry.protein_g];
+  };
+  save("estimated", 600, 1000, 800);
+  save("label", null, null, null);
+  const estimate = await read({ low: 100, high: 200 });
+  assert.deepEqual(
+    [estimate.published, estimate.overwrite, estimate.origin],
+    [null, null, "saved"],
+  );
+  assert.deepEqual([estimate.low, estimate.high], [600, 1000]);
+  assert.deepEqual(await write("estimate"), [400, 300, 500, 10]);
+  // A published dish with known calories beside one with none: the known one is logged.
+  save("label", null, null, 700);
+  save("label", null, null, null);
+  const known = await read();
+  assert.deepEqual(
+    [known.published, known.saved, known.low],
+    [{ kcal: 700 }, null, null],
+  );
+  assert.deepEqual(await write("published"), [350, null, null, 0.5]);
 });
