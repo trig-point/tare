@@ -457,6 +457,7 @@ function QuestionForm({
   onNotice?: (notice: string | null) => void;
 }) {
   const answer = useAnswer(person, question, onAnswered, onNotice);
+  const router = useRouter();
   const disabled = !online || answer.isPending;
   return (
     <>
@@ -551,7 +552,12 @@ function QuestionForm({
         // Dismissing leaves the orders stopped, so the way to Settings leads.
         <div className="question-choices">
           <Button asChild size="lg" className="w-full active:scale-[0.98]">
-            <Link to="/settings">Open Settings</Link>
+            <Link
+              to="/settings"
+              onClick={() => keepForBack(router, question.id)}
+            >
+              Open Settings
+            </Link>
           </Button>
           <Button
             size="lg"

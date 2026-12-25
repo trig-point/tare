@@ -157,6 +157,40 @@ test("the card select shows the choice, a gone card and no default before a read
   assert.doesNotMatch(form(null), /Default card/);
 });
 
+test("a picked card that left the list stays shown and is still sent", () => {
+  const before = made("Card A");
+  let sent: unknown;
+  let form: ReturnType<typeof PayerForm> | undefined;
+  const markup = renderToStaticMarkup(
+    createElement(() => {
+      // Called as a function so the test can reach the form's own submit handler.
+      form = PayerForm({
+        open: { before, draft: { ...draftOf(before), card: "card-b" } },
+        cards: {
+          cards: [{ card_id: "card-a", brand: "Visa", last_four: "0001" }],
+          choices: [{ payer: "Card A", card_id: "card-a", missing: false }],
+        },
+        busy: false,
+        pending: false,
+        onDraft: () => {},
+        onCancel: () => {},
+        onSave: (change) => {
+          sent = change;
+        },
+      });
+      return form;
+    }),
+  );
+  assert.match(markup, /disabled="" selected="">Card not on your account</);
+  form?.props.onSubmit({ preventDefault: () => {} });
+  assert.deepEqual(sent, {
+    kind: "change",
+    before,
+    payer: before,
+    card: "card-b",
+  });
+});
+
 test("a new way to pay starts with the defaults and no rename later", () => {
   const payer = draftPayer({ ...draftOf(), name: "Card A" });
   assert.ok(payer);

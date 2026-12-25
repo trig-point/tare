@@ -17,7 +17,7 @@ import {
   type SavedPayer,
   savePayer,
 } from "./day-delivery-api.ts";
-import { dollarsText, typedCents } from "./questions-api.ts";
+import { dollarsText, questionsKey, typedCents } from "./questions-api.ts";
 import {
   failure,
   heading,
@@ -150,8 +150,15 @@ export function payerSave(
   },
 ) {
   const queryKey = payersKey(person);
+  // A save can open or close a card question, so the badge is reread with the cards.
   const reloadCards = () =>
-    client.invalidateQueries({ queryKey: payerCardsKey(person), exact: true });
+    Promise.all([
+      client.invalidateQueries({
+        queryKey: payerCardsKey(person),
+        exact: true,
+      }),
+      client.invalidateQueries({ queryKey: questionsKey(person) }),
+    ]);
   return {
     mutationKey: queryKey,
     mutationFn: savePayer,
@@ -422,12 +429,10 @@ export function PayerForm({
     });
   const choice = cards?.choices.find((one) => one.payer === before?.name);
   const stored = choice?.card_id ?? null;
-  // A pick that has since left the list falls back to the stored choice.
-  const picked =
-    draft.card === null ||
-    cards?.cards.some((card) => card.card_id === draft.card)
-      ? (draft.card as string | null)
-      : stored;
+  // A pick that has since left the list is still shown and sent, so the server refuses it.
+  const picked = draft.card === undefined ? stored : draft.card;
+  const gone =
+    picked !== null && !cards?.cards.some((card) => card.card_id === picked);
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!payer || busy) return;
@@ -537,8 +542,8 @@ export function PayerForm({
                       {card.brand} {card.last_four}
                     </option>
                   ))}
-                  {choice?.missing && (
-                    <option value={choice.card_id} disabled>
+                  {gone && (
+                    <option value={picked} disabled>
                       Card not on your account
                     </option>
                   )}
