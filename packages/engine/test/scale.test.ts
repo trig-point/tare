@@ -10,7 +10,9 @@ import { pathToFileURL } from "node:url";
 import { Aedes } from "aedes";
 import Database from "better-sqlite3";
 import { connectAsync } from "mqtt";
+import type { Person } from "../src/auth/middleware.ts";
 import { loadConfig, type MqttConfig } from "../src/config.ts";
+import { markHoliday, unmarkHoliday } from "../src/days/holiday.ts";
 import { applyMigrations, openDatabase, writeTransaction } from "../src/db.ts";
 import { createHomeAssistantPublisher } from "../src/home-assistant/publisher.ts";
 import { createOrderQuestionKinds } from "../src/inbound/questions.ts";
@@ -169,6 +171,34 @@ test("weights older than 30 days do not move the trend the reading is checked ag
   scale.seed("2025-01-01T07:00:00.000Z", 120);
   scale.seed("2026-02-27T07:00:00.000Z", 80);
   assert.equal(await scale.send(fixture("2026-03-01T07:00:00Z", 81)), "logged");
+});
+
+test("the holiday entry is not food for the morning weigh-in", async () => {
+  const person = { id: 1, username: "example-alex", timezone: "UTC" };
+  for (const [food, undo, expected] of [
+    ["none", false, "logged"],
+    ["none", true, "logged"],
+    ["before", false, "question_review"],
+    ["after", false, "question_review"],
+  ] as const) {
+    const scale = setup();
+    // breakfast() is stored at 07:00, so a mark made after it comes later.
+    const at = food === "before" ? "07:30" : "06:00";
+    const marked = { now: () => new Date(`2026-03-10T${at}:00.000Z`) };
+    if (food === "before") breakfast(scale.database);
+    writeTransaction(scale.database, (scope) => {
+      const owner = { ...person, day_start_hour: 0 } as Person;
+      markHoliday(scope, owner, "2026-03-10", 3000, marked);
+      if (undo) unmarkHoliday(scope, owner, "2026-03-10");
+    });
+    if (food === "after") breakfast(scale.database);
+    assert.equal(
+      await scale.send(fixture("2026-03-10T08:00:00Z", 72)),
+      expected,
+      `${food} ${undo}`,
+    );
+    scale.database.close();
+  }
 });
 
 test("a reading after food becomes a question", async () => {

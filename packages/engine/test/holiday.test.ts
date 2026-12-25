@@ -128,3 +128,40 @@ test("goals keep only medication, and a mark stays with its owner", async (conte
   assert.equal((await read()).entries.length, 1);
   assert.deepEqual((await read(member)).entries, []);
 });
+
+test("a new total that keeps the entry's calories keeps the sign-off", async (context) => {
+  const { call, mark, read, log } = await setup(context);
+  await mark(3000);
+  await log("example-late", 500);
+  await call("/api/days/sign-off", { day });
+  await mark(3500);
+  assert.notEqual((await read()).signed_off_at, null);
+  await mark(4000);
+  assert.equal((await read()).signed_off_at, null);
+  await call("/api/days/sign-off", { day });
+  // The new total was stored above, so repeating it changes nothing.
+  await mark(4000);
+  assert.notEqual((await read()).signed_off_at, null);
+});
+
+test("the holiday entry takes no planned slot", async (context) => {
+  const { call } = await setup(context);
+  const { template } = await call("/api/plan/templates", {
+    action: "create",
+    name: "Example plan",
+    slots: [{ name: "Lunch", start_minute: 0, end_minute: 1440, share: 100 }],
+  });
+  const { day_type } = await call("/api/plan/day-types", {
+    ...{ action: "create", name: "Example type" },
+    template_id: template.id,
+  });
+  await call("/api/plan/default-day-type", { day_type_id: day_type.id });
+  await call("/api/profile", {
+    ...{ height_cm: 170, birth_date: "1990-01-01", sex: "female" },
+    ...{ activity_level: "light", goal_rate_kg_week: 0 },
+  });
+  await call("/api/weights", { client_id: "example-weight", weight_kg: 70 });
+  await call("/api/days/holiday", { day: "2026-01-01" });
+  const plan = await call("/api/plan/today", undefined, "GET");
+  assert.equal(plan.budgets.slots[0].kcal.known_subtotal, 0);
+});

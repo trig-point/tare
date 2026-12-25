@@ -6,6 +6,8 @@ import { scopeDatabase, type WriteScope } from "../db.ts";
 import { localDay } from "../logging/day.ts";
 import { type Clock, insertIntake } from "../logging/intake.ts";
 import { numbersFrom } from "../logging/schemas.ts";
+import { noSlot } from "../plan/slots.ts";
+import { deleteFirstFoodTime } from "../queries/delete-first-food-time.ts";
 import { deleteIntake } from "../queries/delete-intake.ts";
 import { saveHoliday } from "../queries/save-holiday.ts";
 import { selectHoliday } from "../queries/select-holiday.ts";
@@ -89,8 +91,8 @@ export function markHoliday(
   const difference = kcal - others;
   if (!entry) {
     addedKcal = difference > 0 ? difference : null;
-    if (difference > 0)
-      entry = insertIntake(
+    if (difference > 0) {
+      const inserted = insertIntake(
         scope,
         person,
         {
@@ -103,19 +105,35 @@ export function markHoliday(
         clock,
         "suppress",
       ).entry;
+      // Tare's own entry is not food eaten before the morning weigh-in.
+      deleteFirstFoodTime(database, {
+        user_id: person.id,
+        day,
+        created_at: inserted.created_at,
+      });
+      // An estimate for the whole day must not fill a planned meal's slot.
+      entry = { ...inserted, ...noSlot };
+      updateIntake(database, entry, { user_id: person.id, id: entry.id });
+    }
   } else if (entry.day === day && difference > 0) {
-    // Only the calories change, so a name or macros typed onto the entry stay.
-    updateIntake(
-      database,
-      {
-        ...entry,
-        kcal: difference,
-        kcal_low: null,
-        kcal_high: null,
-        updated_at: clock.now().toISOString(),
-      },
-      { user_id: person.id, id: entry.id },
-    );
+    // Any update reopens a signed-off day, so an unchanged entry is not written.
+    if (
+      entry.kcal !== difference ||
+      entry.kcal_low !== null ||
+      entry.kcal_high !== null
+    )
+      // Only the calories change, so a name or macros typed onto the entry stay.
+      updateIntake(
+        database,
+        {
+          ...entry,
+          kcal: difference,
+          kcal_low: null,
+          kcal_high: null,
+          updated_at: clock.now().toISOString(),
+        },
+        { user_id: person.id, id: entry.id },
+      );
     addedKcal = difference;
   } else if (asWritten(entry, day, addedKcal)) {
     deleteIntake(database, { user_id: person.id, id: entry.id });
