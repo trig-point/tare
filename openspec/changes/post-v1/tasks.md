@@ -18,7 +18,8 @@
 
 ## 4. Health signals
 
-- [ ] 4.1 Import water from the bottle app with no drink counted twice; two-user test. Builds on the existing water signal; no package known until the app's export is confirmed. (complexity: standard) (gate: none)
+- [x] 4.1 Store the day's water from a WaterH bottle's drink list, sent by Home Assistant over MQTT, with no drink counted twice; two-user test. Builds on the existing water signal and the scale's MQTT path; no new package. (complexity: standard) (gate: none) Done: Dec 25 (MHA-420, #443, 2075a85). It stays off until people are mapped to it.
+- [ ] 4.2 OPS (no PR): connect the bottle to Home Assistant and switch the import on, away from home included. Done when a drink reaches Tare without being typed in and the day's total matches the bottle. Builds on 4.1 and the community ha-waterh integration, pinned to a reviewed commit. (depends on: 4.1) (complexity: standard) (gate: none)
 
 ## 5. Daily target
 
@@ -40,7 +41,8 @@
     { "task": "2.5", "ticket": "MHA-551", "noPr": null, "dependsOn": ["2.2"], "complexity": "judgment", "gate": "none" },
     { "task": "3.1", "ticket": "MHA-310", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none", "waitsFor": "the owner receiving a delivery-service developer key; applications are closed for now" },
     { "task": "3.2", "ticket": "MHA-155", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "4.1", "ticket": "MHA-420", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none", "waitsFor": "the owner seeing a drink from the bottle app in Health Connect" },
+    { "task": "4.1", "ticket": "MHA-420", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.2", "ticket": "MHA-568", "noPr": "OPS", "dependsOn": ["4.1"], "complexity": "standard", "gate": "none", "waitsFor": "Home Assistant hearing the bottle well where it usually stands" },
     { "task": "5.1", "ticket": "MHA-126", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none", "waitsFor": "the owner runs the reference app beside Tare for a few weeks" },
     { "task": "5.2", "ticket": "MHA-346", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none", "waitsFor": "a simulation that passes the gate in MHA-346 (precision bar, several true ratios, capped false known)" }
   ]
