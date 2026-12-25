@@ -31,9 +31,33 @@ export async function readPayers(signal: AbortSignal) {
   return payerList.parse(await api("/api/plan/settings", { signal })).payers;
 }
 
+const payerCards = z.object({
+  cards: z.array(
+    z.object({ card_id: z.string(), brand: z.string(), last_four: z.string() }),
+  ),
+  choices: z.array(
+    z.object({ payer: z.string(), card_id: z.string(), missing: z.boolean() }),
+  ),
+});
+export type PayerCards = z.infer<typeof payerCards>;
+export const payerCardsKey = (person: number) =>
+  ["plan", person, "payer-cards"] as const;
+export const payerCardsQuery = (person: number) => ({
+  queryKey: payerCardsKey(person),
+  queryFn: async ({ signal }: { signal: AbortSignal }) =>
+    payerCards.parse(await api("/api/plan/payer-cards", { signal })),
+  ...liveRefresh,
+});
+
 export type PayerChange =
   | { kind: "add"; payer: SavedPayer }
-  | { kind: "change"; before: SavedPayer; payer: SavedPayer }
+  | {
+      kind: "change";
+      before: SavedPayer;
+      payer: SavedPayer;
+      /** Set only when the person picked another card; null is the default card. */
+      card?: string | null;
+    }
   | { kind: "remove"; before: SavedPayer };
 
 export class ChangedElsewhere extends Error {
@@ -53,6 +77,12 @@ export async function savePayer(change: PayerChange) {
     const current = latest.find(({ name }) => name === change.before.name);
     if (!current || JSON.stringify(current) !== JSON.stringify(change.before))
       throw new ChangedElsewhere(latest);
+    // The card goes first: a refusal then leaves the payer as the form opened it.
+    if (change.kind === "change" && change.card !== undefined)
+      await api("/api/plan/payer-cards", {
+        method: "POST",
+        body: JSON.stringify({ payer: current.name, card_id: change.card }),
+      });
     payers =
       change.kind === "remove"
         ? latest.filter((one) => one !== current)

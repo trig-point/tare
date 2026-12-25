@@ -22,6 +22,7 @@ import { checkWeekOperation } from "../plan/check.ts";
 import { planOperations } from "../plan/operations.ts";
 import { planOrderDriverOperations } from "../plan/order-driver-operations.ts";
 import { planOrderOperations } from "../plan/order-operations.ts";
+import { payerCardOperations } from "../plan/payer-cards.ts";
 import { submitWeekOperation } from "../plan/submit-week.ts";
 import { readWeekContext } from "../plan/week-context.ts";
 import { planWeekOperations } from "../plan/week-operations.ts";
@@ -70,6 +71,7 @@ export const operations: Operation[] = [
   ...planWeekOperations,
   ...planOrderOperations,
   ...planOrderDriverOperations,
+  ...payerCardOperations,
   checkWeekOperation,
   submitWeekOperation,
   readWeekContext,

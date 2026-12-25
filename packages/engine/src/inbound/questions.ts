@@ -7,6 +7,7 @@ import { OperationError } from "../operations/registry.ts";
 import { weekQuestionKinds } from "../plan/approval.ts";
 import { lunchQuestionKinds } from "../plan/lunch-question.ts";
 import { planOrderQuestionKinds } from "../plan/order-questions.ts";
+import { payerCardQuestionKinds } from "../plan/payer-cards.ts";
 import { freezeQuestionKinds } from "../prep/freeze-notice.ts";
 import { releaseHeldEmail } from "../queries/release-held-email.ts";
 import { selectPerson } from "../queries/select-person.ts";
@@ -76,6 +77,7 @@ export function createOrderQuestionKinds({
     ...lunchQuestionKinds(clock),
     ...freezeQuestionKinds(clock),
     ...planOrderQuestionKinds(clock),
+    ...payerCardQuestionKinds(),
     ...kinds.map(([name, answer]): [string, QuestionKind] => [
       name,
       {

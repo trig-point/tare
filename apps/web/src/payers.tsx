@@ -2,13 +2,17 @@ import {
   type QueryClient,
   useIsMutating,
   useMutation,
+  useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { ApiError } from "./api.ts";
 import {
   ChangedElsewhere,
+  type PayerCards,
   type PayerChange,
+  payerCardsKey,
+  payerCardsQuery,
   payersKey,
   type SavedPayer,
   savePayer,
@@ -75,6 +79,8 @@ export interface PayerDraft {
   weekdays: string[];
   windows: SavedPayer["windows"];
   limit: string;
+  /** The card picked in this form; unset shows the stored choice. */
+  card?: string | null;
 }
 
 export const draftOf = (payer?: SavedPayer): PayerDraft => ({
@@ -128,7 +134,8 @@ const refusals: Record<string, string> = {
 };
 
 export const payerFailure = (error: unknown) =>
-  error instanceof ChangedElsewhere
+  error instanceof ChangedElsewhere ||
+  (error instanceof ApiError && error.code === "payer_card_unavailable")
     ? "Changed elsewhere, try again"
     : (error instanceof ApiError && error.code && refusals[error.code]) ||
       failure(error);
@@ -143,6 +150,8 @@ export function payerSave(
   },
 ) {
   const queryKey = payersKey(person);
+  const reloadCards = () =>
+    client.invalidateQueries({ queryKey: payerCardsKey(person), exact: true });
   return {
     mutationKey: queryKey,
     mutationFn: savePayer,
@@ -151,8 +160,10 @@ export function payerSave(
       await client.cancelQueries({ queryKey, exact: true });
       client.setQueryData(queryKey, saved);
       after.saved();
+      void reloadCards();
     },
     onError: async (error: unknown, change: PayerChange) => {
+      void reloadCards();
       if (!(error instanceof ChangedElsewhere)) {
         // The write may have landed with its reply lost. Not awaited: offline, a refetch pauses.
         void client.invalidateQueries({ queryKey, exact: true });
@@ -198,6 +209,7 @@ export function PayerList({
       },
     }),
   );
+  const cards = useQuery({ ...payerCardsQuery(person), enabled: online });
   // Read from the cache, so a save started before leaving Settings still counts.
   const saving = useIsMutating({ mutationKey: payersKey(person) }) > 0;
   const busy = !online || saving;
@@ -227,6 +239,7 @@ export function PayerList({
   const form = open && (
     <PayerForm
       open={open}
+      cards={cards.data ?? (cards.isError ? null : undefined)}
       busy={busy}
       pending={saving}
       onDraft={(draft) => {
@@ -362,6 +375,7 @@ export function PayerList({
 
 export function PayerForm({
   open: { before, draft },
+  cards,
   busy,
   pending,
   onDraft,
@@ -370,6 +384,8 @@ export function PayerForm({
   children,
 }: {
   open: Open;
+  /** Unset while loading, null when the read failed. */
+  cards?: PayerCards | null;
   busy: boolean;
   pending: boolean;
   onDraft: (draft: PayerDraft) => void;
@@ -404,11 +420,28 @@ export function PayerForm({
         at === index ? { ...window, ...next } : window,
       ),
     });
+  const choice = cards?.choices.find((one) => one.payer === before?.name);
+  const stored = choice?.card_id ?? null;
+  // A pick that has since left the list falls back to the stored choice.
+  const picked =
+    draft.card === null ||
+    cards?.cards.some((card) => card.card_id === draft.card)
+      ? (draft.card as string | null)
+      : stored;
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!payer || busy) return;
     sent.current = true;
-    onSave(before ? { kind: "change", before, payer } : { kind: "add", payer });
+    onSave(
+      before
+        ? {
+            kind: "change",
+            before,
+            payer,
+            ...(picked === stored ? {} : { card: picked }),
+          }
+        : { kind: "add", payer },
+    );
   }
   const boxes = (
     legend: string,
@@ -482,6 +515,40 @@ export function PayerForm({
           ))}
         </select>
       </label>
+      {before &&
+        (cards === null ? (
+          <p role="alert" className="m-0 text-sm">
+            Couldn’t load cards
+          </p>
+        ) : (
+          <label className="grid gap-1.5">
+            Card
+            <select
+              className="m-0 min-h-11"
+              value={picked ?? ""}
+              disabled={busy || !cards}
+              onChange={(event) => change({ card: event.target.value || null })}
+            >
+              {cards ? (
+                <>
+                  <option value="">Default card</option>
+                  {cards.cards.map((card) => (
+                    <option key={card.card_id} value={card.card_id}>
+                      {card.brand} {card.last_four}
+                    </option>
+                  ))}
+                  {choice?.missing && (
+                    <option value={choice.card_id} disabled>
+                      Card not on your account
+                    </option>
+                  )}
+                </>
+              ) : (
+                <option value="">Loading...</option>
+              )}
+            </select>
+          </label>
+        ))}
       {boxes("Buys", channels, draft.channels, (next) =>
         change({ channels: next }),
       )}

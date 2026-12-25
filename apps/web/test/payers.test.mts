@@ -7,6 +7,7 @@ import { ApiError } from "../src/api.ts";
 import {
   ChangedElsewhere,
   moveFailureText,
+  payerCardsQuery,
   payersKey,
   readPayers,
   savePayer,
@@ -114,6 +115,46 @@ test("each refusal shows its own sentence", async (context) => {
     ["day_budget_exceeded", "A day already plans more than that"],
   ])
     assert.equal(payerFailure(new ApiError(409, code)), sentence);
+});
+
+test("the card select shows the choice, a gone card and no default before a read", async (context) => {
+  const { admin } = await twoUsers(context, "fallback");
+  context.mock.method(globalThis, "fetch", admin.request);
+  const before = made("Card A");
+  await savePayer({ kind: "add", payer: before });
+  await admin.request("/api/plan/payment-cards", {
+    method: "POST",
+    body: JSON.stringify({
+      cards: [{ card_id: "card-a", brand: "Visa", last_four: "0001" }],
+    }),
+  });
+  await savePayer({ kind: "change", before, payer: before, card: "card-a" });
+  const read = payerCardsQuery(1).queryFn;
+  const cards = await read({ signal });
+  assert.deepEqual(cards.choices, [
+    { payer: "Card A", card_id: "card-a", missing: false },
+  ]);
+  const form = (shown: typeof cards | null | undefined) =>
+    renderToStaticMarkup(
+      createElement(PayerForm, {
+        open: { before, draft: draftOf(before) },
+        cards: shown,
+        busy: false,
+        pending: false,
+        onDraft: () => {},
+        onCancel: () => {},
+        onSave: () => {},
+      }),
+    );
+  assert.match(form(cards), /Default card.*selected="">Visa 0001</);
+  const gone = {
+    cards: [],
+    choices: [{ payer: "Card A", card_id: "card-a", missing: true }],
+  };
+  assert.match(form(gone), /disabled="" selected="">Card not on your account</);
+  assert.doesNotMatch(form(undefined), /Default card/);
+  assert.match(form(null), /Couldn’t load cards/);
+  assert.doesNotMatch(form(null), /Default card/);
 });
 
 test("a new way to pay starts with the defaults and no rename later", () => {

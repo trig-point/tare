@@ -345,6 +345,7 @@ const noticeKinds = [
   "order_lunch_today",
   "freeze_container",
   "sign_off_day",
+  "payer_card_missing",
   ...Object.keys(orderExtras),
 ];
 
@@ -363,7 +364,9 @@ export function answerNotice(question: Question, error: unknown) {
         ? "No longer needed"
         : question.kind === "sign_off_day"
           ? "Day changed"
-          : "Order changed";
+          : question.kind === "payer_card_missing"
+            ? "Card choice changed"
+            : "Order changed";
   if (error.code === "already_answered") return "Question closed";
   return null;
 }

@@ -8,6 +8,7 @@ import { cartAllowance, remainingOnDay } from "./order-budget.ts";
 import { latestCart } from "./order-carts.ts";
 import { cartView } from "./order-claims.ts";
 import { openWindowEnd } from "./order-window.ts";
+import { payerCards, payerKey } from "./payer-cards.ts";
 import { type payerChannels, payerRejection, readPayers } from "./payers.ts";
 import { readTipRanges } from "./tip-ranges.ts";
 import { personToday, storedPlanSettings, weekdayOf } from "./weeks.ts";
@@ -24,6 +25,7 @@ export function listDueOrders(database: Database, person: Person, now: Date) {
   const payers = new Map(
     readPayers(database, userId).map((payer) => [payer.id, payer]),
   );
+  const cards = payerCards(database, userId);
   const linesByWeek = new Map<number, ReturnType<typeof listOrderLines>>();
   const due = [];
   for (const intent of listDayIntents(database, {
@@ -78,6 +80,7 @@ export function listDueOrders(database: Database, person: Person, now: Date) {
         })),
       payer: payer.name,
       delivery: payer.delivery,
+      card_id: cards.get(payerKey(payer.name))?.card_id ?? null,
       remaining_cents: remainingOnDay(
         database,
         userId,

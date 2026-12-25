@@ -24,6 +24,7 @@ import {
 import { askAboutUncertainOrder, askForReason } from "./order-questions.ts";
 import { reportResult, resolveUncertain } from "./order-results.ts";
 import { windowOpenNow } from "./order-window.ts";
+import { reconcilePayerCards } from "./payer-cards.ts";
 import { deliveryLabels, payerChannels } from "./payers.ts";
 import {
   paymentCards,
@@ -106,6 +107,7 @@ const claimSchema = zod.strictObject({
   cart: storedCart,
   payer: zod.string(),
   delivery: zod.enum(deliveryLabels),
+  card_id: zod.string().nullable(),
   window_end: zod.string(),
   expired: zod.boolean(),
   result: zod
@@ -161,6 +163,7 @@ const dueOrder = zod.strictObject({
   ),
   payer: zod.string(),
   delivery: zod.enum(deliveryLabels),
+  card_id: zod.string().nullable(),
   remaining_cents: zod.number().int().nullable(),
   allowance_cents: zod.number().int(),
   tip_ranges: zod.array(tipRangeSchema),
@@ -185,14 +188,20 @@ export const planOrderDriverOperations = [
     handler(input, context) {
       const person = operationPerson(context);
       const reported_at = context.clock.now().toISOString();
-      writeTransaction(context.database, () =>
+      writeTransaction(context.database, () => {
         storePaymentCards(
           context.database,
           person.id,
           input.cards,
           reported_at,
-        ),
-      );
+        );
+        reconcilePayerCards(
+          context.database,
+          person.id,
+          new Date(reported_at),
+          context.questionKinds,
+        );
+      });
       return { status: 200, body: { reported_at } };
     },
   }),
@@ -288,7 +297,7 @@ export const planOrderDriverOperations = [
     callerClass: "browser_and_agent",
     admin: false,
     description:
-      "List today's order intents the driver can act on: approved or claimable, window open now, and the payer still allowing the channel, weekday and window. Each is needs_cart (report a cart) or claimable (claim it), with its purpose, lines or lunch estimate, payer and delivery labels, window and window_end (its end as an ISO instant), the payer's remaining budget (null for an uncapped payer), the cart's allowance in cents, the tip ranges (up_to_miles, null on the farthest, and tip_cents), the bad-weather extra to add to the tip when the driver finds bad weather (weather_extra_cents, 0 when off), the current cart (claimable only) and the reason of the last failed attempt.",
+      "List today's order intents the driver can act on: approved or claimable, window open now, and the payer still allowing the channel, weekday and window. Each is needs_cart (report a cart) or claimable (claim it), with its purpose, lines or lunch estimate, payer and delivery labels, the id of the card chosen for the payer (card_id, null for the account's default), window and window_end (its end as an ISO instant), the payer's remaining budget (null for an uncapped payer), the cart's allowance in cents, the tip ranges (up_to_miles, null on the farthest, and tip_cents), the bad-weather extra to add to the tip when the driver finds bad weather (weather_extra_cents, 0 when off), the current cart (claimable only) and the reason of the last failed attempt.",
     input: zod.strictObject({}),
     output: zod.strictObject({ orders: zod.array(dueOrder) }),
     handler(_input, context) {
@@ -309,7 +318,7 @@ export const planOrderDriverOperations = [
     admin: false,
     bodyLimit: 1024,
     description:
-      "Claim a claimable order intent for checkout with a UUID mutation_id. Within limits it moves to placing and the reply carries the claim: the cart, payer and delivery labels and the window end, after which checkout is void (expired true). Over the limit it returns over_limit true with no claim and the intent awaits the person (out_of_pocket_cents says by how much) and the person is asked; list due orders again later. A retry with the same mutation_id returns the first claim with its current state, result and resolution. Another claim of a placing intent fails with 409 order_claimed. Errors: 404 not_found; 409 order_claimed, order_window_closed, order_transition_not_allowed, mutation_conflict.",
+      "Claim a claimable order intent for checkout with a UUID mutation_id. Within limits it moves to placing and the reply carries the claim: the cart, payer and delivery labels, the card to pay with (card_id, null for the account's default) and the window end, after which checkout is void (expired true). Over the limit it returns over_limit true with no claim and the intent awaits the person (out_of_pocket_cents says by how much) and the person is asked; list due orders again later. A retry with the same mutation_id returns the first claim with its current state, result and resolution. Another claim of a placing intent fails with 409 order_claimed. A chosen card that is not in the last reported list fails with 409 payer_card_missing, writes nothing and leaves the intent claimable. Errors: 404 not_found; 409 payer_card_missing, order_claimed, order_window_closed, order_transition_not_allowed, mutation_conflict.",
     input: zod.strictObject({ intent_id: intentId, mutation_id: mutationId }),
     output: zod.strictObject({
       intent_id: zod.number().int(),

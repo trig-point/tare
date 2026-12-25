@@ -127,6 +127,7 @@ const kindLabels: Record<string, string> = {
   confirm_order: "Confirm order",
   order_over_limit: "Over limit",
   order_uncertain: "Order check",
+  payer_card_missing: "Card",
 };
 const kindLabel = (question: Question) =>
   kindLabels[question.kind] ?? "Question";
@@ -543,6 +544,20 @@ function QuestionForm({
               ["Yes", { action: "yes" }],
               ["No", { action: "no" }],
             ]}
+            answer={answer}
+          />
+        </>
+      ) : question.kind === "payer_card_missing" ? (
+        <>
+          <Link
+            to="/settings"
+            className="inline-flex min-h-11 items-center text-accent underline underline-offset-2"
+          >
+            Open Settings
+          </Link>
+          <Choices
+            disabled={disabled}
+            choices={[["Dismiss", { action: "dismiss" }]]}
             answer={answer}
           />
         </>
