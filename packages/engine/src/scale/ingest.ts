@@ -10,6 +10,7 @@ import {
   writeTransaction,
 } from "../db.ts";
 import { canonicalInstant, personDayAt } from "../logging/day.ts";
+import { resolveTopicUsers } from "../logging/topic-users.ts";
 import { insertWeight } from "../logging/weight.ts";
 import { OperationError } from "../operations/registry.ts";
 import { insertScaleReading } from "../queries/scale/insert-scale-reading.ts";
@@ -21,7 +22,6 @@ import { selectSubjectQuestion } from "../queries/scale/select-subject-question.
 import { selectWeightsBefore } from "../queries/scale/select-weights-before.ts";
 import { selectPerson } from "../queries/select-person.ts";
 import { selectTodayWeights } from "../queries/select-today-weights.ts";
-import { selectUserByUsername } from "../queries/select-user-by-username.ts";
 import { selectWeightByClient } from "../queries/select-weight-by-client.ts";
 import { createQuestion, type QuestionKind } from "../questions/kinds.ts";
 import { weightTrend } from "../trend/weight-trend.ts";
@@ -228,13 +228,7 @@ export function scaleQuestionKinds(
 }
 
 export function resolveScaleUsers(database: Database, scale: ScaleConfig) {
-  const users = new Map<string, number>();
-  for (const [slug, username] of Object.entries(scale.users)) {
-    const user = selectUserByUsername(database, { username });
-    if (!user) throw new Error("TARE_SCALE_USERS names an unknown username");
-    users.set(slug, user.id);
-  }
-  return users;
+  return resolveTopicUsers(database, scale.users, "TARE_SCALE_USERS");
 }
 
 export function createScaleSubscriber({

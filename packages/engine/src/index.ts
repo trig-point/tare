@@ -24,6 +24,7 @@ import { workoutProvider } from "./home-assistant/workout.ts";
 import { createOrderEmailParseJob } from "./inbound/job.ts";
 import { createOrderQuestionKinds } from "./inbound/questions.ts";
 import { createJobRunner } from "./jobs.ts";
+import { resolveTopicUsers } from "./logging/topic-users.ts";
 import { generateAll } from "./medications/store.ts";
 import { createOrderMaintenanceJob } from "./orders/maintenance.ts";
 import { createOura } from "./oura/service.ts";
@@ -38,6 +39,7 @@ import { createContainerSweepJob } from "./prep/sweep.ts";
 import { deleteExpiredSessions } from "./queries/delete-expired-sessions.ts";
 import { createScaleSubscriber, resolveScaleUsers } from "./scale/ingest.ts";
 import { createTargetRecomputeJob } from "./target/job.ts";
+import { createWaterSubscriber } from "./water/ingest.ts";
 
 const config = loadStartupConfig(process.env) ?? process.exit(1);
 const connection = openDatabase(config.databaseUrl);
@@ -51,16 +53,29 @@ await ensureFirstUser(
 )
   .then(() => ensureSignInCapableUsers(connection.database, config.identity))
   .then(() =>
-    config.scale ? resolveScaleUsers(connection.database, config.scale) : null,
+    startEngine(
+      config.scale
+        ? resolveScaleUsers(connection.database, config.scale)
+        : null,
+      config.water
+        ? resolveTopicUsers(
+            connection.database,
+            config.water.users,
+            "TARE_WATER_USERS",
+          )
+        : null,
+    ),
   )
-  .then(startEngine)
   .catch((error: unknown) => {
     reportStartupError(error, config.grocy?.apiKey);
     connection.close();
     process.exitCode = 1;
   });
 
-async function startEngine(scaleUsers: Map<string, number> | null) {
+async function startEngine(
+  scaleUsers: Map<string, number> | null,
+  waterUsers: Map<string, number> | null,
+) {
   const clock = { now: () => new Date() };
   recoverRequests(connection.database, clock);
   const grocyOwner = resolveGrocyOwner(connection.database, config.grocy);
@@ -178,6 +193,17 @@ async function startEngine(scaleUsers: Map<string, number> | null) {
     });
     homeAssistant.subscribe(`${config.scale.topic}/+`, handleReading);
     homeAssistant.subscribe(config.scale.topic, handleReading);
+  }
+  if (homeAssistant && config.water && waterUsers) {
+    const handleDrinks = createWaterSubscriber({
+      database: connection.database,
+      topic: config.water.topic,
+      users: waterUsers,
+      clock,
+      onStored: () => homeAssistant.refreshAll(),
+    });
+    homeAssistant.subscribe(`${config.water.topic}/+`, handleDrinks);
+    homeAssistant.subscribe(config.water.topic, handleDrinks);
   }
   const runner = createJobRunner({
     database: connection.database,

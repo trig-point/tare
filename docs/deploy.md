@@ -133,6 +133,8 @@ Relative filesystem paths resolve from `/app/packages/engine` in the image.
 | `TARE_HA_STATUS_TOPIC` | `homeassistant/status` | Topic where Home Assistant publishes `online` on start, set apart from the discovery prefix. Same topic rules; empty uses the default. |
 | `TARE_SCALE_USERS` | Unset (scale weigh-ins disabled) | JSON map from scale user to Tare username, for example `{"alex":"alex"}`. Requires `TARE_MQTT_URL`. Keys are single topic levels other than `status`; usernames must exist and be distinct. Empty or `{}` counts as unset; invalid values prevent startup. |
 | `TARE_SCALE_TOPIC` | `scale/body-composition` | Base topic of the scale's readings; Tare reads `<topic>/<scale user>`. Same topic rules as the discovery prefix; used only when `TARE_SCALE_USERS` is set. |
+| `TARE_WATER_USERS` | Unset (bottle water disabled) | JSON map from water topic name to Tare username, for example `{"alex":"alex"}`. Same rules as `TARE_SCALE_USERS`. |
+| `TARE_WATER_TOPIC` | `water/drinks` | Base topic of the bottle's drink lists; Tare reads `<topic>/<name>`. Used only when `TARE_WATER_USERS` is set. |
 | `TARE_USDA_API_KEY` | Unset (USDA disabled) | USDA FoodData Central API key. Trimmed; empty disables USDA requests. |
 | `TARE_OFF_USER_AGENT` | Unset (Open Food Facts disabled) | Must follow `AppName/Version (ContactEmail)`, for example `Tare/1.0 (support@example.com)`. Trimmed; empty disables requests. |
 | `TARE_GROCY_URL` | Unset | Pantry client base URL, for example `http://grocy:80`. Set all three Grocy settings or none. |

@@ -65,6 +65,7 @@ export interface Config {
   ouraTokenKey: Buffer | undefined;
   mqtt: MqttConfig | null;
   scale: ScaleConfig | null;
+  water: WaterConfig | null;
   identity:
     | { mode: "access"; teamDomain: string; audience: string }
     | { mode: "fallback" };
@@ -84,6 +85,11 @@ export interface MqttConfig {
 }
 
 export interface ScaleConfig {
+  topic: string;
+  users: Record<string, string>;
+}
+
+export interface WaterConfig {
   topic: string;
   users: Record<string, string>;
 }
@@ -342,11 +348,15 @@ function parseMqtt(env: Record<string, string | undefined>): Config["mqtt"] {
   return { url, username, password, discoveryPrefix, statusTopic };
 }
 
-function parseScale(
+function parseTopicUsers(
   env: Record<string, string | undefined>,
   mqtt: Config["mqtt"],
-): Config["scale"] {
-  const text = env.TARE_SCALE_USERS?.trim();
+  usersName: string,
+  topicName: string,
+  defaultTopic: string,
+  what: string,
+) {
+  const text = env[usersName]?.trim();
   if (!text) return null;
   let users: Record<string, string>;
   try {
@@ -365,15 +375,12 @@ function parseScale(
       .parse(JSON.parse(text));
   } catch {
     throw new Error(
-      "TARE_SCALE_USERS must map single-level scale users to distinct usernames",
+      `${usersName} must map single-level ${what} to distinct usernames`,
     );
   }
   if (Object.keys(users).length === 0) return null;
-  if (!mqtt) throw new Error("TARE_SCALE_USERS requires TARE_MQTT_URL");
-  return {
-    topic: parseTopic(env, "TARE_SCALE_TOPIC", "scale/body-composition"),
-    users,
-  };
+  if (!mqtt) throw new Error(`${usersName} requires TARE_MQTT_URL`);
+  return { topic: parseTopic(env, topicName, defaultTopic), users };
 }
 
 export function parsePort(value: string | undefined): number {
@@ -592,7 +599,22 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     oura: parseOura(env),
     ouraTokenKey: parseOuraKey(env.TARE_OURA_TOKEN_KEY),
     mqtt,
-    scale: parseScale(env, mqtt),
+    scale: parseTopicUsers(
+      env,
+      mqtt,
+      "TARE_SCALE_USERS",
+      "TARE_SCALE_TOPIC",
+      "scale/body-composition",
+      "scale users",
+    ),
+    water: parseTopicUsers(
+      env,
+      mqtt,
+      "TARE_WATER_USERS",
+      "TARE_WATER_TOPIC",
+      "water/drinks",
+      "water users",
+    ),
     identity:
       teamDomain !== undefined && audience !== undefined
         ? { mode: "access", teamDomain, audience }

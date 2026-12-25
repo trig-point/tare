@@ -489,3 +489,23 @@ test("a habit note is logged and undone", async (context) => {
   await health.deleteHabit(today.day, "late_caffeine");
   assert.deepEqual(await habits(), []);
 });
+
+test("Body adds up water from every source and keeps one for other metrics", () => {
+  const row = (metric: "water" | "steps", value: number, source: string) => ({
+    ...{ metric, value, source, unit: "ml", why: [] },
+  });
+  const rows = health.bodyRows([
+    row("water", 250, "agent"),
+    row("water", 500, "waterh"),
+    row("steps", 10, "agent"),
+    row("steps", 20, "manual"),
+  ]);
+  assert.deepEqual(
+    rows.map((entry) => [entry.metric, entry.value, entry.source]),
+    [
+      ["steps", 20, "manual"],
+      ["water", 750, "agent+waterh"],
+    ],
+  );
+  assert.equal(health.sourceLabel("agent+waterh"), "Agent + WaterH");
+});
