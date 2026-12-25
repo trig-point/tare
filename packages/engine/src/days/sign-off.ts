@@ -13,6 +13,8 @@ import { selectDay } from "../queries/select-day.ts";
 import { selectUnsignedDays } from "../queries/select-unsigned-days.ts";
 import { signOffDay } from "../queries/sign-off-day.ts";
 import { skipDay } from "../queries/skip-day.ts";
+import { isHoliday, markHoliday, unmarkHoliday } from "./holiday.ts";
+import { holidayDefaultKcal } from "./holiday-total.ts";
 import {
   dayRange,
   kcalRangeSchema,
@@ -49,7 +51,56 @@ function rejectFuture(day: string, context: OperationContext) {
   if (day > today(context)) throw new OperationError(400, "day_in_future");
 }
 
+const holidayOutput = zod.strictObject({
+  day: zod.iso.date(),
+  holiday: zod.boolean(),
+});
+
 export const daySignOffOperations = [
+  defineOperation({
+    ...shared,
+    name: "mark_holiday",
+    description:
+      "Mark today or a past day as a holiday with a total in kcal (default 3000). Adds one estimated entry named Holiday for the difference between the total and what is logged. A new total changes that entry; the same total again changes nothing. Food logged later adds on top. The day's goals then cover medication only.",
+    method: "POST",
+    path: "/api/days/holiday",
+    bodyLimit: 1024,
+    input: dayInput.extend({
+      kcal: zod.number().positive().max(20000).default(holidayDefaultKcal),
+    }),
+    output: holidayOutput,
+    handler(input, context) {
+      rejectFuture(input.day, context);
+      writeTransaction(context.database, (scope) =>
+        markHoliday(
+          scope,
+          operationPerson(context),
+          input.day,
+          input.kcal,
+          context.clock,
+        ),
+      );
+      return { status: 200, body: { day: input.day, holiday: true } };
+    },
+  }),
+  defineOperation({
+    ...shared,
+    name: "unmark_holiday",
+    description:
+      "Remove a day's holiday mark and the Holiday entry it added. An entry edited by hand is kept.",
+    method: "POST",
+    path: "/api/days/holiday/remove",
+    bodyLimit: 1024,
+    input: dayInput,
+    output: holidayOutput,
+    handler(input, context) {
+      rejectFuture(input.day, context);
+      writeTransaction(context.database, (scope) =>
+        unmarkHoliday(scope, operationPerson(context), input.day),
+      );
+      return { status: 200, body: { day: input.day, holiday: false } };
+    },
+  }),
   defineOperation({
     ...shared,
     name: "sign_off_day",
@@ -174,6 +225,7 @@ export const daySignOffOperations = [
       ...metadata.shape,
       kcal_range: kcalRangeSchema,
       doses: zod.array(doseSchema),
+      holiday: zod.boolean(),
     }),
     handler(input, context) {
       const person = operationPerson(context);
@@ -186,6 +238,7 @@ export const daySignOffOperations = [
         status: 200,
         body: {
           ...ledger,
+          holiday: isHoliday(context.database, person.id, input.day),
           kcal_range: dayRange(
             ledger.entries,
             context.config.tdee.defaultRange,

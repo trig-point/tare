@@ -95,6 +95,7 @@ export const targetSchema = z.discriminatedUnion("status", [
 export const todaySchema = z.object({
   day: z.string(),
   timezone: z.string(),
+  holiday: z.boolean(),
   entries: z.array(intakeSchema),
   kcal_range: z.object({ low: z.number(), high: z.number() }).nullable(),
   rough_day_kcal: z.number().nullable(),

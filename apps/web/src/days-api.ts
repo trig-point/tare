@@ -12,6 +12,7 @@ const metadata = z.object({
   notes: z.string().nullable(),
 });
 export const daySchema = metadata.extend({
+  holiday: z.boolean(),
   entries: z.array(intakeSchema),
   totals: todaySchema.shape.totals,
   kcal_range: todaySchema.shape.kcal_range,
@@ -49,6 +50,16 @@ export async function skipDay(day: string) {
     }),
   );
 }
+
+async function postHoliday(path: string, body: Record<string, unknown>) {
+  z.object({ holiday: z.boolean() }).parse(
+    await api(path, { method: "POST", body: JSON.stringify(body) }),
+  );
+}
+export const markHoliday = (day: string, kcal: number) =>
+  postHoliday("/api/days/holiday", { day, kcal });
+export const unmarkHoliday = (day: string) =>
+  postHoliday("/api/days/holiday/remove", { day });
 
 export function signOffValues(day: DayMetadata): SignOffValues {
   return {
