@@ -18,6 +18,7 @@ import { selectTodayWeights } from "../queries/select-today-weights.ts";
 import { targetNoticeSchema } from "../target/operations.ts";
 import { readTarget, targetSchema } from "../target/reader.ts";
 import { findFood, findFoodInput, findFoodOutput } from "./find-food.ts";
+import { isHoliday } from "./holiday.ts";
 import {
   dayRange,
   kcalRangeSchema,
@@ -52,6 +53,7 @@ export const dayReadOperations = [
       kcal_range: kcalRangeSchema,
       rough_day_kcal: zod.number().nullable(),
       doses: zod.array(doseSchema),
+      holiday: zod.boolean(),
       food_suggestions: zod.array(foodSuggestionSchema),
       weights: zod.array(weightRow),
       timezone: zod.string(),
@@ -80,6 +82,7 @@ export const dayReadOperations = [
         status: 200,
         body: {
           ...ledger,
+          holiday: isHoliday(context.database, person.id, day),
           kcal_range,
           rough_day_kcal: roughDay(
             context.database,

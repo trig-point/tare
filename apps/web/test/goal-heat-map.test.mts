@@ -17,6 +17,26 @@ import "./tsx.mts";
 
 const { GoalHeatMap } = await import("../src/goal-heat-map.tsx");
 
+test("a day with no goals is named Holiday", async (context) => {
+  const { admin } = await twoUsers(context, "fallback");
+  const client = new QueryClient();
+  const query = goalsQuery(admin.user.id, "2026-01-01");
+  client.setQueryData(query.queryKey, [{ day: "2026-01-01", goals: [] }]);
+  const html = renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(GoalHeatMap, {
+        person: admin.user.id,
+        today: "2026-01-01",
+        online: false,
+      }),
+    ),
+  );
+  assert.match(html, /· Holiday</);
+  assert.doesNotMatch(html, /0 of 0/);
+});
+
 test("the grid reads the engine's goal days and marks a day with every goal met", async (context) => {
   const now = new Date("2026-01-01T10:00:00.000Z");
   const { admin, database } = await twoUsers(context, "fallback", {

@@ -53,7 +53,11 @@ function storedSlot(slots: Slot[], entry: SlotEntry) {
   );
 }
 
+/** Stored on an entry that belongs to no meal: no template has id 0. */
+export const noSlot = { slot_template_id: 0, slot_position: 0 } as const;
+
 export function entrySlot(slots: Slot[], entry: SlotEntry, person: DayPerson) {
+  if (entry.slot_template_id === noSlot.slot_template_id) return null;
   return (
     storedSlot(slots, entry) ??
     assignSlot(slots, minuteOfDay(entry.eaten_at, person))
@@ -70,6 +74,7 @@ export function entryRank(
   entry: SlotEntry,
   person: DayPerson,
 ): 1 | 2 | 3 | null {
+  if (entry.slot_template_id === noSlot.slot_template_id) return null;
   const stored = storedSlot(slots, entry);
   if (stored) return stored === slot ? 1 : null;
   const minute = minuteOfDay(entry.eaten_at, person);

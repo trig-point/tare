@@ -5,6 +5,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { twoUsers } from "../../../packages/engine/test/support/two-users.ts";
 import { formatBodyWeight } from "../src/body-units.ts";
+import { markHoliday, unmarkHoliday } from "../src/days-api.ts";
 import { loggedByReference } from "../src/food-api.ts";
 import { OutboxReplay } from "../src/outbox-replay.ts";
 import { openOutboxStore } from "../src/outbox-store.ts";
@@ -389,4 +390,20 @@ test("a day with a range shows it beside an unchanged calories left", async (con
   ])
     assert.match(ranged, shown);
   for (const html of [plain, ranged]) assert.match(html, />1,500</);
+});
+
+test("today offers Holiday, then shows the mark and its undo", async (context) => {
+  const { person, read } = await setup(context);
+  const before = await render(person, await read());
+  assert.match(before, />Holiday<\/button>/);
+  const { day } = await read();
+  await markHoliday(day, 3000);
+  const marked = await render(person, await read());
+  assert.match(marked, /<strong>Holiday<\/strong>/);
+  assert.match(marked, /aria-label="Undo holiday"/);
+  await unmarkHoliday(day);
+  assert.deepEqual(
+    (await read()).entries.map((entry) => entry.name),
+    ["Example meal"],
+  );
 });

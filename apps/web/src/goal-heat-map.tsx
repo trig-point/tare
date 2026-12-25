@@ -133,7 +133,7 @@ function GoalSquare({
       data-slot="goal-day"
       data-touch-exempt=""
       tabIndex={chosen ? 0 : -1}
-      aria-label={`${dayName(day.day)}: ${met} of ${applied} goals met`}
+      aria-label={`${dayName(day.day)}: ${applied ? `${met} of ${applied} goals met` : "Holiday"}`}
       aria-pressed={chosen}
       className={cn(
         "grid size-3.5 place-items-center rounded-[2px] p-0 ring-1 ring-border ring-inset focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-accent",
@@ -172,7 +172,9 @@ function GoalList({
           aria-atomic="true"
           className="m-0 grow text-step--1 text-ink-2"
         >
-          {dayName(day.day)} · {met} of {applied} met
+          {/* Only a holiday has no goals: every other day has water. */}
+          {dayName(day.day)} ·{" "}
+          {applied ? `${met} of ${applied} met` : "Holiday"}
         </p>
         <Button
           variant="ghost"

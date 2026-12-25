@@ -19,6 +19,7 @@ import { loggedByReference } from "./food-api.ts";
 import { FoodSuggestions } from "./food-suggestions.tsx";
 import { GoalHeatMap } from "./goal-heat-map.tsx";
 import { BodyCard } from "./health.tsx";
+import { HolidayAction } from "./holiday.tsx";
 import type { OutboxReplay } from "./outbox-replay.ts";
 import type { QueueEntry } from "./outbox-store.ts";
 import { TargetCard } from "./profile.tsx";
@@ -398,6 +399,18 @@ function FoodLog({
               ))}
             </ul>
           )}
+          <HolidayAction
+            key={today.day}
+            day={today.day}
+            holiday={today.holiday}
+            online={online}
+            refresh={async () => {
+              await Promise.all([
+                refreshToday(client, person),
+                refreshDays(client, person),
+              ]);
+            }}
+          />
           <div className="[&_section]:pt-4 [&_section]:pb-0">
             <DaySignOff
               person={person}

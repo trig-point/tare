@@ -11,6 +11,7 @@ import {
   OperationError,
   operationPerson,
 } from "../operations/registry.ts";
+import { selectHolidayDays } from "../queries/goals/select-holiday-days.ts";
 import { selectIntakeRange } from "../queries/goals/select-intake-range.ts";
 import { selectTargetHistory } from "../queries/goals/select-target-history.ts";
 import { selectWaterDays } from "../queries/goals/select-water-days.ts";
@@ -126,6 +127,9 @@ export function readDailyGoals(
     person.timezone,
     person.day_start_hour,
   );
+  const holidays = new Set(
+    selectHolidayDays(database, owner).map((row) => row.day),
+  );
   const water = new Set(selectWaterDays(database, owner).map((row) => row.day));
   const intake = Map.groupBy(
     selectIntakeRange(database, owner),
@@ -139,6 +143,8 @@ export function readDailyGoals(
   const targetOn = dayTargets(database, person, range, today, now, config);
   const schedule = readSchedule(database, person.id);
   return daysIn(range).map((day) => {
+    // A dose still matters on a holiday; the other goals do not apply.
+    if (holidays.has(day)) return { day, goals: medications.get(day) ?? [] };
     const goals: Goal[] = [
       {
         goal: "water",
@@ -199,7 +205,7 @@ export const goalOperations = [
     admin: false,
     name: "read_daily_goals",
     description:
-      "For each day from from to to (at most 400 days, ending today or earlier), the daily goals that applied and whether each was met: water logged, each scheduled medication taken, protein at or above 95% of target (the low end of the protein range when a body scan sets one), kcal at or under target, workout on a scheduled workout day. A goal that cannot be judged is left out.",
+      "For each day from from to to (at most 400 days, ending today or earlier), the daily goals that applied and whether each was met: water logged, each scheduled medication taken, protein at or above 95% of target (the low end of the protein range when a body scan sets one), kcal at or under target, workout on a scheduled workout day. A goal that cannot be judged is left out, and a holiday keeps only its medication goals.",
     method: "GET",
     path: "/api/daily-goals/:from/:to",
     input: zod

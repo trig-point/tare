@@ -82,6 +82,7 @@ export function DaySignOff({
           <div className="flex items-center justify-between gap-3 rounded-(--radius) border border-border bg-surface p-4">
             <div className="grid min-w-0 gap-0.5">
               <span className="font-medium">{dayTitle(today)}</span>
+              {current.data?.holiday && <span className={hint}>Holiday</span>}
               <span className="min-h-5 text-sm">
                 {current.data ? (
                   <DayStatus day={current.data} timezone={timezone} />
@@ -265,6 +266,7 @@ export function DayReview({
         <h3 className="m-0 text-(length:--step-1) font-semibold">
           {dayTitle(day)}
         </h3>
+        {ledger.data?.holiday && <span className={hint}>Holiday</span>}
         <span className="min-h-5 text-sm">
           {ledger.data && <DayStatus day={ledger.data} timezone={timezone} />}
         </span>
