@@ -327,12 +327,13 @@ Each key is one topic level, so this example reads `water/drinks/alex`. It needs
 {"from":"2030-03-01T00:00:00+00:00","drinks":[{"id":"a1","time":"2030-03-02T09:15:00+00:00","ml":250}]}
 ```
 
-- `from` is where the list starts, and the list must hold every drink since then. Tare writes a day only when it starts at or after `from`, today included, so send more than one day. With a day start of 4 AM and a list that begins at midnight today, nothing is written before 4 AM.
+- `from` is where the list starts, and the list must hold every drink since then. Tare writes a day only when it starts at or after `from`, today included. With a day start of 4 AM and a list that begins at midnight today, nothing is written before 4 AM.
+- After a change of time zone or day start, the days still in the list are added up again with the new setting.
 - A drink that leaves the list is taken out of its day's total.
 - Tare ignores a message with bad JSON, a name it does not know, a time in the future, an amount below 0 or above 10,000 ml, or a day over 10,000 ml, and logs one line without its contents.
 - Publish retained, so Tare catches up after a restart.
 
-This example sends the list whenever the sensor changes. Replace the sensor id, the topic and the name with yours. It sends nothing while the sensor is unavailable or has no drink list, or when the sensor lists only one day, as the integration's cloud account mode does.
+This example sends the list whenever the sensor changes. Replace the sensor id, the topic and the name with yours. It sends nothing while the sensor is unavailable or its drink list is missing or empty. `from` is midnight on the day of the oldest listed drink, because a list starts over after the integration is removed and added again, and an earlier `from` would set the days before it to 0.
 
 ```yaml
 alias: Send bottle drinks to Tare
@@ -347,7 +348,7 @@ conditions:
     value_template: >
       {{ has_value('sensor.example_recent_drinks')
          and state_attr('sensor.example_recent_drinks', 'drinks') is not none
-         and state_attr('sensor.example_recent_drinks', 'days') | int(0) > 1 }}
+         and state_attr('sensor.example_recent_drinks', 'drinks') | count > 0 }}
 actions:
   - action: mqtt.publish
     data:
@@ -355,12 +356,12 @@ actions:
       retain: true
       qos: 1
       payload: >
-        {% set days = state_attr('sensor.example_recent_drinks', 'days') | int %}
         {% set ns = namespace(drinks=[]) %}
         {% for drink in state_attr('sensor.example_recent_drinks', 'drinks') %}
           {% set ns.drinks = ns.drinks + [{'id': drink.id | string, 'time': drink.time, 'ml': drink.ml}] %}
         {% endfor %}
-        {{ {'from': (today_at('00:00') - timedelta(days=days - 1)).isoformat(),
+        {% set oldest = ns.drinks | map(attribute='time') | map('as_datetime') | min | as_local %}
+        {{ {'from': oldest.replace(hour=0, minute=0, second=0, microsecond=0).isoformat(),
             'drinks': ns.drinks} | tojson }}
 ```
 

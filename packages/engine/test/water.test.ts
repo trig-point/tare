@@ -17,7 +17,7 @@ function setup() {
   const { database } = openDatabase(":memory:");
   database.exec(`INSERT INTO users (id, username, timezone, day_start_hour, created_at) VALUES
     (1, 'example-alex', 'UTC', 4, '2030-01-01T00:00:00.000Z'),
-    (2, 'example-sam', 'UTC', 4, '2030-01-01T00:00:00.000Z');
+    (2, 'example-sam', 'Asia/Tokyo', 4, '2030-01-01T00:00:00.000Z');
   INSERT INTO daily_signals (user_id, day, metric, value, source, updated_at)
     VALUES (1, '2030-03-02', 'water', 100, 'agent', '2030-03-02T00:00:00.000Z')`);
   const logs: string[] = [];
@@ -32,6 +32,7 @@ function setup() {
     log: (code, detail) => logs.push(`${code} ${detail}`),
   });
   return {
+    database,
     logs,
     send(drinks: unknown, from = FROM, name = "alex") {
       const text =
@@ -69,11 +70,16 @@ test("a list is totalled per Tare day, replays unchanged and follows late and re
 });
 
 test("today is left alone when the list starts after it did", () => {
-  const { send, water } = setup();
+  const { send, water, database } = setup();
+  database.exec(`INSERT INTO daily_signals (user_id, day, metric, value, source, updated_at)
+    VALUES (1, '2030-03-03', 'water', 500, 'waterh', '2030-03-03T04:00:00.000Z')`);
   // At noon on the 3rd, a list from 05:00 misses the first hour of the Tare day.
   const list = [drink("a", "03T06:00", 200)];
   assert.equal(send(list, "2030-03-03T05:00:00+00:00"), "unchanged");
-  assert.deepEqual(water(), [["02", "agent", 100]]);
+  assert.deepEqual(water(), [
+    ["02", "agent", 100],
+    ["03", "waterh", 500],
+  ]);
   assert.equal(send(list, "2030-03-03T04:00:00+00:00"), "stored");
 });
 
@@ -81,10 +87,10 @@ test("one person's list never changes the other person's water", () => {
   const { send, water } = setup();
   send([drink("a", "02T10:00", 400)]);
   const before = water();
-  assert.equal(send([drink("a", "02T10:00", 150)], FROM, "sam"), "stored");
+  assert.equal(send([drink("a", "02T22:00", 150)], FROM, "sam"), "stored");
   assert.equal(send([], FROM, "sam"), "stored");
   assert.deepEqual(water(), before);
-  assert.deepEqual(water(2), [["02", "waterh", 0]]);
+  assert.deepEqual(water(2), [["03", "waterh", 0]]);
 });
 
 test("a bad message changes nothing and logs one line without its contents", () => {
