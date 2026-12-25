@@ -179,7 +179,7 @@ export const planOrderDriverOperations = [
     admin: false,
     bodyLimit: paymentCardsBodyLimit,
     description:
-      "Report the whole list of cards on the person's ordering account; it replaces the stored list. cards holds 0 to 30, each with card_id (the vendor's opaque id, unique in the list), brand (up to 20 characters, no digits) and last_four (exactly four digits, as a string). Send an empty list only after a successful read that found none. Never send a card number. The reply gives only when the list was stored.",
+      "Report the whole list of cards on the person's ordering account; it replaces the stored list. cards holds 0 to 30, each with card_id (the vendor's opaque id, unique in the list; a value that is a card number is refused), brand (up to 20 characters, no digits) and last_four (exactly four digits, as a string). Send an empty list only after a successful read that found none. Never send a card number. The reply gives only when the list was stored.",
     input: zod.strictObject({ cards: paymentCards }),
     output: zod.strictObject({ reported_at: zod.iso.datetime() }),
     handler(input, context) {

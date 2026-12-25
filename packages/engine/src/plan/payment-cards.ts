@@ -4,8 +4,24 @@ import { deleteCards } from "../queries/plan-cards/delete-cards.ts";
 import { insertCard } from "../queries/plan-cards/insert-card.ts";
 import { upsertCardReport } from "../queries/plan-cards/upsert-card-report.ts";
 
+/** 13 to 19 digits, spaces and hyphens aside, that pass the Luhn check. */
+function isCardNumber(value: string) {
+  const digits = value.replaceAll(/[ -]/g, "");
+  if (!/^[0-9]{13,19}$/.test(digits)) return false;
+  let sum = 0;
+  for (const [index, digit] of [...digits].reverse().entries()) {
+    const weighted = Number(digit) * (index % 2 === 0 ? 1 : 2);
+    sum += weighted > 9 ? weighted - 9 : weighted;
+  }
+  return sum % 10 === 0;
+}
+
 const paymentCard = zod.strictObject({
-  card_id: zod.string().min(1).max(128),
+  card_id: zod
+    .string()
+    .min(1)
+    .max(128)
+    .refine((id) => !isCardNumber(id)),
   // Any digit is refused, so a card number can never be stored as a brand.
   brand: zod
     .string()

@@ -107,7 +107,7 @@ A private driver outside the repository places orders. Tare exposes five agent-c
 
 ## Migration Plan
 
-All migrations are additive except adding the batch source to consumption requests and the planned item link on prep containers, which may need a `-- tare:rebuild` migration if a CHECK changes. Regenerate TypeSQL output and test every query against a migrated database. With no plan settings saved, every existing operation behaves as today: `plan_slot` without `day` plans today, and no job raises a question. Rolling back the engine leaves the new tables unused. The container sweep adds one nullable column, `prep_containers.eaten_entry_client_id`, written only when the sweep marks a container eaten.
+All migrations are additive except adding the batch source to consumption requests and the planned item link on prep containers, which may need a `-- tare:rebuild` migration if a CHECK changes. Regenerate TypeSQL output and test every query against a migrated database. With no plan settings saved, every existing operation behaves as today: `plan_slot` without `day` plans today, and no job raises a question. An older engine refuses to start once a newer migration is applied, so going back needs the older image and the database copy taken before the deploy. The container sweep adds one nullable column, `prep_containers.eaten_entry_client_id`, written only when the sweep marks a container eaten.
 
 ## Open Questions
 

@@ -212,7 +212,7 @@ Tare SHALL expose owner-scoped operations for a private driver, callable by agen
 - **THEN** the person has a reported list with no cards, which differs from never reported
 
 #### Scenario: Bad card list
-- **WHEN** a list holds a repeated id, a brand with a digit or over 20 characters, last four that are not four digits, or over 30 cards
+- **WHEN** a list holds a repeated id, an id that is a card number, a brand with a digit or over 20 characters, last four that are not four digits, or over 30 cards
 - **THEN** it is refused with invalid_request and the stored list is unchanged
 
 #### Scenario: Cart before claim
