@@ -138,6 +138,7 @@ test("registry constrains public and administrator operations and inventories ev
       "change_order_intent",
       "cancel_order_intent",
       "read_order_intents",
+      "report_payment_cards",
       "report_order_cart",
       "list_due_orders",
       "claim_order",

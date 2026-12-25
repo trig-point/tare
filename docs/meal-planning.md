@@ -133,7 +133,7 @@ A payer is a named entry in the plan settings, added, changed and removed under 
 | `daily_cents` | The amount per day in whole cents, 0 to 1,000,000 (anything else is `invalid_amount`), or `null` for no cap. Unspent money does not carry over |
 | `weekdays` | Days it can spend on, such as `monday` |
 | `windows` | One to four local spending windows, each `{ "start": "10:00", "end": "11:30" }` |
-| `delivery` | `work` or `home`. Tare stores labels, never addresses or card details |
+| `delivery` | `work` or `home`. A label: Tare stores no address here (for cards see The ordering driver) |
 | `channels` | `groceries`, `lunch` or both |
 
 The `payers` list replaces the saved list. A payer used by a lunch day or a live order intent from today onward cannot be removed or changed so it no longer fits (`payer_in_use`).
@@ -175,7 +175,7 @@ In an approved week, the person can move one day's orders to home delivery, and 
 
 ## The ordering driver
 
-An order intent is a planned order (lunch or groceries) with a payer, a day and a window. A driver is a program with an agent token that does the checkout. Tare decides what is allowed; the driver builds the cart, checks out, and reports what happened. Tare never sends the driver an instruction to buy: it only answers the four operations below.
+An order intent is a planned order (lunch or groceries) with a payer, a day and a window. A driver is a program with an agent token that does the checkout. Tare decides what is allowed; the driver builds the cart, checks out, and reports what happened. Tare never sends the driver an instruction to buy: it only answers the five operations below.
 
 Every call is scoped to the token's owner. Another person's intent reads as `not_found`.
 
@@ -183,6 +183,7 @@ Every call is scoped to the token's owner. Another person's intent reads as `not
 
 | Operation | Use |
 | --- | --- |
+| `report_payment_cards` | The whole card list on the ordering account, replacing the stored one: 0 to 30 cards, each with the vendor's opaque `card_id`, a `brand` (up to 20 characters, no digits) and `last_four` (four digits as a string). Ids must be unique, and an id that is a card number (13 to 19 digits passing the Luhn check, spaces and hyphens aside) is refused. An empty list means the account has no cards, which differs from never reported. The reply holds only `reported_at`. No agent operation reads the list back. |
 | `list_due_orders` | Today's intents the driver can act on: approved or claimable, window open now, and the payer still allowing that channel, weekday and window. Each is `needs_cart` or `claimable`, with its lines or lunch estimate, payer and delivery labels, the window and its end as an ISO instant (`window_end`), remaining budget, allowance, tip ranges, `weather_extra_cents` (0 when off), the current cart and the reason the last attempt failed. |
 | `report_order_cart` | The cart the driver built, with `distance_miles` (0 to 100) when known and `weather_extra_cents` when an extra applied, while the window is open. It also takes the due order's `payer` and `delivery`: a mismatch is refused (`cart_payer_mismatch`), and a home delivery order needs both (`cart_payer_required`). It never starts checkout. The reply gives the next state and the reason for it. |
 | `claim_order` | Starts checkout on a `claimable` intent, with the `intent_id` and a UUID `mutation_id`. The reply's `claim` holds the cart, labels, `window_end` and `expired`. |
