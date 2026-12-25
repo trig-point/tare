@@ -20,5 +20,5 @@ Each section of the task list is its own workstream. Parent tickets whose child 
 - Delivery link: the delivery service was not accepting new developer applications when last checked, so no key can be had yet.
 - Food-source plugin: which grocery source has acceptable developer terms. With none, the interface is not built.
 - Food-source plugin: its order contract covers submitting an order, while the delivery link never checks out. How the two meet is undecided.
-- Water: whether the bottle app writes to the phone's health store, and if not, what it can export.
+- Water: where Home Assistant hears the bottle well, and how drinks away from home arrive.
 - Eating-out ratio: the precision bar and the error model.
