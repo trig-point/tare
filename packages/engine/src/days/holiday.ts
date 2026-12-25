@@ -30,6 +30,7 @@ function asWritten(entry: Entry, day: string, addedKcal: number | null) {
     entry.name === entryName &&
     entry.kcal === addedKcal &&
     entry.provenance === "estimated" &&
+    entry.kcal_basis === "other" &&
     !entry.eating_out &&
     [
       entry.protein_g,
@@ -117,11 +118,7 @@ export function markHoliday(
     }
   } else if (entry.day === day && difference > 0) {
     // Any update reopens a signed-off day, so an unchanged entry is not written.
-    if (
-      entry.kcal !== difference ||
-      entry.kcal_low !== null ||
-      entry.kcal_high !== null
-    )
+    if (entry.kcal !== difference)
       // Only the calories change, so a name or macros typed onto the entry stay.
       updateIntake(
         database,

@@ -86,6 +86,11 @@ test("an entry edited or deleted by hand is never doubled or deleted by Tare", a
   const { call, mark, unmark, read, rows, log } = await setup(context);
   await mark();
   const [first] = (await read()).entries;
+  const posted = { kcal: 3000, kcal_basis: "menu" };
+  await call(`/api/intake/${first.id}`, posted, "PATCH");
+  await unmark();
+  assert.deepEqual(await rows(), ["Holiday=3000"]);
+  await mark();
   await call(`/api/intake/${first.id}`, { name: "Example pie" }, "PATCH");
   await mark(3500);
   assert.deepEqual(await rows(), ["Example pie=3500"]);
@@ -133,9 +138,13 @@ test("a new total that keeps the entry's calories keeps the sign-off", async (co
   const { call, mark, read, log } = await setup(context);
   await mark(3000);
   await log("example-late", 500);
+  const [added] = (await read()).entries;
+  const range = { kcal_low: 2500, kcal_high: 3500 };
+  await call(`/api/intake/${added.id}`, range, "PATCH");
   await call("/api/days/sign-off", { day });
   await mark(3500);
   assert.notEqual((await read()).signed_off_at, null);
+  assert.equal((await read()).entries[0].kcal_low, 2500);
   await mark(4000);
   assert.equal((await read()).signed_off_at, null);
   await call("/api/days/sign-off", { day });
