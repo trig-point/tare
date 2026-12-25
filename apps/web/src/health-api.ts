@@ -236,14 +236,21 @@ const sourceLabels: Record<string, string> = {
   manual: "Manual",
   oura: "Oura",
   agent: "Agent",
+  waterh: "WaterH",
 };
-export const sourceLabel = (source: string) => sourceLabels[source] ?? source;
+// A summed row carries every source it adds up, joined with "+".
+export const sourceLabel = (source: string) =>
+  source
+    .split("+")
+    .map((name) => sourceLabels[name] ?? name)
+    .join(" + ");
 const rank = (source: string) => {
   const index = sourcePreference.indexOf(source);
   return index === -1 ? sourcePreference.length : index;
 };
 // One value per metric, never averaged: sources disagree on method, so a blend would match none of them.
 // Burn keeps every source because each carries its own why-lines.
+// Water adds up, as its goal does: each source holds different drinks.
 export function bodyRows(signals: Signals["signals"]) {
   const picked = new Map<string, Signals["signals"][number]>();
   for (const entry of signals) {
@@ -251,6 +258,14 @@ export function bodyRows(signals: Signals["signals"]) {
     if (!current || rank(entry.source) < rank(current.source))
       picked.set(entry.metric, entry);
   }
+  const water = signals.filter((entry) => entry.metric === "water");
+  const [first] = water;
+  if (first)
+    picked.set("water", {
+      ...first,
+      value: water.reduce((total, entry) => total + entry.value, 0),
+      source: water.map((entry) => entry.source).join("+"),
+    });
   return metrics.flatMap((metric) =>
     metric === "active_calories"
       ? signals

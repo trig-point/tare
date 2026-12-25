@@ -101,6 +101,7 @@ describe("engine", () => {
       ouraTokenKey: undefined,
       mqtt: null,
       scale: null,
+      water: null,
       identity: { mode: "fallback" },
       firstUser: {
         username: undefined,

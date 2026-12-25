@@ -108,6 +108,8 @@ Body card why-lines compare a signal with its recent baseline; empty values coun
 
 `TARE_SCALE_USERS` is a JSON map of scale users to Tare usernames, for example `{"alex":"alex"}`, and enables scale weigh-ins from `<TARE_SCALE_TOPIC>/<scale user>` (default topic `scale/body-composition`). It requires `TARE_MQTT_URL`; keys are single topic levels other than `status`, and usernames must exist and be distinct. Empty or `{}` counts as unset; invalid values prevent startup.
 
+`TARE_WATER_USERS` maps a water topic name to a Tare username under the same rules, and enables bottle drink lists from `<TARE_WATER_TOPIC>/<name>` (default topic `water/drinks`).
+
 `TARE_ORDER_EMAIL_SERVICES` is a JSON map of service names to `senders` and `dkim_domains` arrays, for example `{"kit-a":{"senders":["orders@kit-a.example.com"],"dkim_domains":["kit-a.example.com"]}}`. Empty or unset holds all incoming emails as unverified. Names use lowercase letters, digits and hyphens (1 to 40 characters). Each service needs at least one sender or domain. Addresses and domains are lowercased; duplicate senders and cross-service domain overlap prevent startup. Accepted DKIM domains must be controlled by the service, never shared mail provider domains.
 
 Product data from [Open Food Facts](https://world.openfoodfacts.org/) is licensed under the [Open Database License (ODbL)](https://opendatacommons.org/licenses/odbl/1-0/). Attribute Open Food Facts when using its data; ODbL share-alike terms apply to derived databases.

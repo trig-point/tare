@@ -61,6 +61,8 @@ services:
       TARE_HA_STATUS_TOPIC: ${TARE_HA_STATUS_TOPIC:-}
       TARE_SCALE_USERS: ${TARE_SCALE_USERS:-}
       TARE_SCALE_TOPIC: ${TARE_SCALE_TOPIC:-}
+      TARE_WATER_USERS: ${TARE_WATER_USERS:-}
+      TARE_WATER_TOPIC: ${TARE_WATER_TOPIC:-}
     volumes:
       - tare-data:/data
       - tare-backups:/backups
