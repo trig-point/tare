@@ -72,7 +72,7 @@ export function reconcilePayerCards(
           userId,
           kind: questionKind,
           subjectRef: key,
-          prompt: `The card for ${name} is not on your account.`,
+          prompt: `The card for ${name} is not on your account. Its orders are paused.`,
         },
         { now: () => at },
         questionKinds,

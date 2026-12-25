@@ -548,19 +548,21 @@ function QuestionForm({
           />
         </>
       ) : question.kind === "payer_card_missing" ? (
-        <>
-          <Link
-            to="/settings"
-            className="inline-flex min-h-11 items-center text-accent underline underline-offset-2"
-          >
-            Open Settings
-          </Link>
-          <Choices
+        // Dismissing leaves the orders stopped, so the way to Settings leads.
+        <div className="question-choices">
+          <Button asChild size="lg" className="w-full active:scale-[0.98]">
+            <Link to="/settings">Open Settings</Link>
+          </Button>
+          <Button
+            size="lg"
+            variant="outline"
+            className="w-full active:scale-[0.98]"
             disabled={disabled}
-            choices={[["Dismiss", { action: "dismiss" }]]}
-            answer={answer}
-          />
-        </>
+            onClick={() => answer.mutate({ action: "dismiss" })}
+          >
+            Dismiss
+          </Button>
+        </div>
       ) : question.kind === "freeze_container" ? (
         <Choices
           disabled={disabled}
