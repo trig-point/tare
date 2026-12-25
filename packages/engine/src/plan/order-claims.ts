@@ -26,6 +26,7 @@ import {
   type resultKinds,
 } from "./order-lifecycle.ts";
 import { windowInstants, windowOpenNow } from "./order-window.ts";
+import { payerCards, payerKey } from "./payer-cards.ts";
 import type { deliveryLabels } from "./payers.ts";
 import { storedPlanSettings } from "./weeks.ts";
 
@@ -70,6 +71,7 @@ export function claimView(
     cart: cartView(database, userId, claim.cart_id),
     payer: claim.payer_label,
     delivery: claim.delivery_label as (typeof deliveryLabels)[number],
+    card_id: claim.card_id,
     window_end: claim.window_end,
     expired: now.getTime() >= Date.parse(claim.window_end),
     result:
@@ -151,6 +153,9 @@ export function claimOrder(
   if (!cart || cart.cleared_at !== null)
     throw new Error("Claimable intent has no current cart");
   const payer = intentPayer(database, userId, intent.payer_id);
+  const card = payerCards(database, userId).get(payerKey(payer.name));
+  // Before the over-limit move, so a refused claim writes nothing and stays claimable.
+  if (card && !card.listed) throw new OperationError(409, "payer_card_missing");
   const settings = storedPlanSettings(database, userId);
   const remaining = remainingOnDay(
     database,
@@ -190,6 +195,7 @@ export function claimOrder(
     mutation_id: input.mutation_id,
     payer_label: payer.name,
     delivery_label: payer.delivery,
+    card_id: card?.card_id ?? null,
     window_end: windowInstants(
       person,
       intent.day,

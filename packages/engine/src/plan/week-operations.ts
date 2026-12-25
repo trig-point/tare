@@ -18,6 +18,7 @@ import { setAutoOrder } from "../queries/plan-weeks/set-auto-order.ts";
 import { setPlanWeekDay } from "../queries/plan-weeks/set-plan-week-day.ts";
 import { cents } from "./clock.ts";
 import { reconcileLunchIntent } from "./orders.ts";
+import { reconcilePayerCards } from "./payer-cards.ts";
 import {
   payerInput,
   payerSchema,
@@ -279,7 +280,7 @@ export const planWeekOperations = [
         savePlanSettings(context.database, { user_id: person.id, ...next });
         if (input.tip_ranges)
           replaceTipRanges(context.database, person.id, input.tip_ranges);
-        if (input.payers)
+        if (input.payers) {
           replacePayers(
             context.database,
             person.id,
@@ -287,6 +288,13 @@ export const planWeekOperations = [
             today,
             now.toISOString(),
           );
+          reconcilePayerCards(
+            context.database,
+            person.id,
+            now,
+            context.questionKinds,
+          );
+        }
         return next;
       });
       return {

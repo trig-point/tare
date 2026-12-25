@@ -127,6 +127,7 @@ const kindLabels: Record<string, string> = {
   confirm_order: "Confirm order",
   order_over_limit: "Over limit",
   order_uncertain: "Order check",
+  payer_card_missing: "Card",
 };
 const kindLabel = (question: Question) =>
   kindLabels[question.kind] ?? "Question";
@@ -456,6 +457,7 @@ function QuestionForm({
   onNotice?: (notice: string | null) => void;
 }) {
   const answer = useAnswer(person, question, onAnswered, onNotice);
+  const router = useRouter();
   const disabled = !online || answer.isPending;
   return (
     <>
@@ -546,6 +548,27 @@ function QuestionForm({
             answer={answer}
           />
         </>
+      ) : question.kind === "payer_card_missing" ? (
+        // Dismissing leaves the orders stopped, so the way to Settings leads.
+        <div className="question-choices">
+          <Button asChild size="lg" className="w-full active:scale-[0.98]">
+            <Link
+              to="/settings"
+              onClick={() => keepForBack(router, question.id)}
+            >
+              Open Settings
+            </Link>
+          </Button>
+          <Button
+            size="lg"
+            variant="outline"
+            className="w-full active:scale-[0.98]"
+            disabled={disabled}
+            onClick={() => answer.mutate({ action: "dismiss" })}
+          >
+            Dismiss
+          </Button>
+        </div>
       ) : question.kind === "freeze_container" ? (
         <Choices
           disabled={disabled}
