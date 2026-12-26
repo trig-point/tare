@@ -252,7 +252,7 @@ test("a malformed document or an unoffered session is refused over HTTP and MCP"
     "Legs A",
   );
   for (const [key, code] of [
-    ["push_b", "session_not_scheduled"],
+    ["pull_a", "session_not_scheduled"],
     ["Bad-Key", "invalid_request"],
   ]) {
     const response = await setup.admin.request(
@@ -601,4 +601,68 @@ test("Today shows the week label from the stored cycle", async (context) => {
   const cycle = { start: "2025-12-07", weeks: 6 };
   await replace(exampleSchedule({ cycle }));
   assert.equal((await today()).today.training_week, "Week 4 of 6");
+});
+
+test("a session picked on a rest day changes nothing until logged, then stays for the day and moves the rotation", async (context) => {
+  // 2026-01-01 is a Thursday, made a rest day here.
+  const harness = await history(context, {
+    week: { ...split().week, thu: { kind: "rest", label: "Rest" } },
+  });
+  const { log, today, call, sessionOn, member } = harness;
+  const theirs = async () => {
+    const response = await member.request("/api/workout-schedule/today");
+    return (await response.json()).today;
+  };
+  const stored = await member.request("/api/workout-schedule", {
+    method: "POST",
+    body: JSON.stringify(split()),
+  });
+  assert.equal(stored.status, 200);
+  await log("upper_a", "2025-12-29");
+  const before = (await today()).today;
+  assert.deepEqual(
+    [before.kind, before.session, before.up_next, before.last_logged],
+    ["rest", null, "lower_a", { session: "upper_a", day: "2025-12-29" }],
+  );
+  assert.equal(before.sessions.length, 4);
+  const otherBefore = await theirs();
+
+  const picked = (await call("/api/workout-schedule/today/upper_b")).today;
+  assert.deepEqual([picked.kind, picked.session], ["lift", "upper_b"]);
+  assert.deepEqual((await today()).today, before);
+  assert.deepEqual(await theirs(), otherBefore);
+
+  await log("upper_b", "2026-01-01");
+  const after = (await today()).today;
+  assert.deepEqual(
+    [after.kind, after.session, after.rotation_entry, after.up_next],
+    ["lift", "upper_b", "upper_b", "lower_b"],
+  );
+  assert.equal(sessionOn("2026-01-02"), "lower_b");
+  // Goals and Home Assistant keep following the plan.
+  assert.equal(sensorToday(harness), null);
+  const { days } = await call("/api/daily-goals/2026-01-01/2026-01-01");
+  assert.ok(
+    !days[0].goals.some(({ goal }: { goal: string }) => goal === "workout"),
+  );
+  assert.deepEqual(await theirs(), otherBefore);
+});
+
+test("an exact-session day reopens a logged session the plan did not offer, over MCP too", async (context) => {
+  const users = await twoUsers(context, "access");
+  const client = await mcpSession(context, users, users.admin.user.id);
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const result = await client.callTool({ name, arguments: args });
+    assert.equal(result.isError, undefined, name);
+    return result.structuredContent as { today: { session: string } };
+  };
+  await call("replace_workout_schedule", exampleSchedule());
+  const pick = await call("today_workout", { session: "push_b" });
+  assert.equal(pick.today.session, "push_b");
+  assert.equal((await call("today_workout", {})).today.session, "legs_a");
+  await call("log_activity", {
+    ...{ timing: "date_only", kind: "strength", day: "2026-01-01" },
+    session_key: "push_b",
+  });
+  assert.equal((await call("today_workout", {})).today.session, "push_b");
 });

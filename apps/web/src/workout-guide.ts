@@ -57,6 +57,16 @@ const today = z.object({
   alternates: z.array(
     z.object({ key: z.string(), name: z.string(), where: z.string() }),
   ),
+  sessions: z.array(
+    z.object({
+      key: z.string(),
+      name: z.string(),
+      where: z.string(),
+      movement_count: z.number().int().nonnegative(),
+    }),
+  ),
+  up_next: z.string().nullable(),
+  last_logged: z.object({ session: z.string(), day: z.iso.date() }).nullable(),
   movements: z.array(movement),
 });
 export type ScheduledWorkout = z.infer<typeof today>;

@@ -216,7 +216,7 @@ function BodySkeleton() {
   );
 }
 
-function Sheet({
+export function Sheet({
   open,
   onOpenChange,
   title,

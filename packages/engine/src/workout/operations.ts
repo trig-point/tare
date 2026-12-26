@@ -25,6 +25,7 @@ import {
   sessionAlternates,
   sessionKey,
   todayEntry,
+  upNext,
 } from "./schedule.ts";
 
 const documentLimit = 60_000;
@@ -37,6 +38,18 @@ const todayWorkout = todayEntry.extend({
       where: zod.string(),
     }),
   ),
+  sessions: zod.array(
+    zod.strictObject({
+      key: zod.string(),
+      name: zod.string(),
+      where: zod.string(),
+      movement_count: zod.number(),
+    }),
+  ),
+  up_next: zod.string().nullable(),
+  last_logged: zod
+    .strictObject({ session: zod.string(), day: zod.string() })
+    .nullable(),
   movements: zod.array(
     movement.extend({
       card: movementCard.nullable(),
@@ -78,13 +91,9 @@ function resolveOn(
 ) {
   const logged = loggedOn(database, userId, day);
   const stored = selectWorkoutSchedule(database, { user_id: userId });
-  const today = resolveToday(
-    schedule,
-    day,
-    logged,
-    stored?.next_session_at ?? null,
-  );
-  return { logged, today };
+  const nextSessionAt = stored?.next_session_at ?? null;
+  const today = resolveToday(schedule, day, logged, nextSessionAt);
+  return { logged, today, nextSessionAt };
 }
 
 /** Resolves a day with what was logged, so every reader of the schedule agrees. */
@@ -226,7 +235,7 @@ export const workoutOperations = [
     ...shared,
     name: "today_workout",
     description:
-      "Today's workout: the dated entry, else the weekday template, with movements. Each movement's card is its library card, null when none matches its name. last is the working sets of the newest earlier session that logged that name, null when none. alternates lists the sessions that can stand in for it; pass one as session to get its movements. today is null when no schedule is stored.",
+      "Today's workout: the dated entry, else the weekday template, with movements. Each movement's card is its library card, null when none matches its name. last is the working sets of the newest earlier session that logged that name, null when none. alternates lists the sessions that can stand in for it. sessions lists every session; pass any key as session to get its movements, without changing the schedule. Once a session is logged today, it is returned for the rest of the day. up_next is the session the rotation gives next, last_logged the newest logged one and its day. today is null when no schedule is stored.",
     method: "GET",
     path: "/api/workout-schedule/today/:session?",
     input: zod.strictObject({ session: sessionKey.optional() }),
@@ -263,12 +272,19 @@ export function workoutToday(
     person.timezone,
     person.day_start_hour,
   );
-  const { logged, today: scheduled } = resolveOn(
-    database,
-    person.id,
-    schedule,
-    day,
+  const {
+    logged,
+    today: planned,
+    nextSessionAt,
+  } = resolveOn(database, person.id, schedule, day);
+  const known = logged.filter((row) =>
+    Object.hasOwn(schedule.sessions, row.session_key),
   );
+  // Only this view reopens any logged session; goals and Home Assistant use resolveScheduledDay.
+  const done = known.find((row) => row.day === day);
+  const scheduled =
+    (done && chooseSession(schedule, planned, done.session_key)) || planned;
+  const last = known[0];
   const today =
     session === undefined
       ? scheduled
@@ -285,6 +301,14 @@ export function workoutToday(
         ? entry
         : null,
     alternates: sessionAlternates(schedule, scheduled),
+    sessions: Object.entries(schedule.sessions).map(([key, entry]) => ({
+      key,
+      name: entry.name,
+      where: entry.where,
+      movement_count: entry.movements.length,
+    })),
+    up_next: upNext(schedule, logged, nextSessionAt),
+    last_logged: last ? { session: last.session_key, day: last.day } : null,
     movements: today.movements.map((planned) => {
       const key = planned.name.trim();
       if (!cards.has(key)) {

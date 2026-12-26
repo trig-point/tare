@@ -238,7 +238,7 @@ export function resolveToday(
   return { day, source, training_week, ...sessionFields(document, key) };
 }
 
-function sessionFields(document: ScheduleDocument, key: string) {
+export function sessionFields(document: ScheduleDocument, key: string) {
   const picked = document.sessions[key];
   if (!picked) throw new Error("Schedule session missing");
   return {
@@ -268,8 +268,7 @@ export function chooseSession(
   key: string,
 ): TodayEntry | null {
   if (key === today.session) return today;
-  if (!sessionAlternates(document, today).some((entry) => entry.key === key))
-    return null;
+  if (!Object.hasOwn(document.sessions, key)) return null;
   return { ...today, ...sessionFields(document, key) };
 }
 
@@ -293,6 +292,17 @@ function pickSession(
   );
   if (doing) return doing.session_key;
   if (exact) return name;
+  const next = upNext(document, logged, nextSessionAt);
+  if (!next) throw new Error("Schedule rotation is empty");
+  return next;
+}
+
+/** The session the rotation gives next; null when there is no rotation to follow. */
+export function upNext(
+  document: ScheduleDocument,
+  logged: LoggedSession[],
+  nextSessionAt: string | null,
+): string | null {
   const { rotation } = document;
   const last = logged.find(
     (row) =>
@@ -311,9 +321,7 @@ function pickSession(
     if (next !== undefined) return next;
   }
   // An expired next_session is only a fallback when nothing has been logged.
-  const first = (logged.length === 0 ? override : null) ?? rotation[0];
-  if (!first) throw new Error("Schedule rotation is empty");
-  return first;
+  return (logged.length === 0 ? override : null) ?? rotation[0] ?? null;
 }
 
 /** The rotation entry a session stands for: itself, or its only parent; null when several list it. */
