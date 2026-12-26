@@ -1368,27 +1368,31 @@ test("the last session reads as reps @ load, once per exercise that has one", ()
 });
 
 test("the tile on a rest day names the day and the lift up next, with no start", () => {
+  const client = new QueryClient();
+  client.setQueryData([...scheduledWorkoutKey(1), workout.day], {
+    ...workout,
+    kind: "rest",
+    name: "Rest",
+    session: null,
+    rotation_entry: null,
+    where: null,
+    sessions: [
+      { key: "upper_a", name: "Upper A", where: "home", movement_count: 1 },
+    ],
+    up_next: "upper_a",
+    movements: [],
+  });
+  const entry = createElement(WorkoutGuideEntry, {
+    person: 1,
+    day: workout.day,
+    units: "metric",
+    online: true,
+    refresh: async () => {},
+    search: null,
+    select: () => {},
+  });
   const markup = renderToStaticMarkup(
-    createElement(GuideTile, {
-      scheduled: {
-        ...workout,
-        kind: "rest",
-        name: "Rest",
-        session: null,
-        where: null,
-        sessions: [
-          { key: "upper_a", name: "Upper A", where: "home", movement_count: 1 },
-        ],
-        up_next: "upper_a",
-        movements: [],
-      },
-      active: null,
-      online: true,
-      pending: false,
-      failed: false,
-      open: () => {},
-      choose: () => {},
-    }),
+    createElement(QueryClientProvider, { client }, entry),
   );
   assert.equal(
     markup.replace(/<[^>]*>/g, ""),
