@@ -97,6 +97,9 @@ const workout: ScheduledWorkout = {
   training_week: null,
   where: "home",
   alternates: [],
+  sessions: [],
+  up_next: null,
+  last_logged: null,
   movements: [movement],
 };
 const clientId = "guide:2026-01-05:upper_a";
@@ -476,7 +479,7 @@ test("the guide offers each version by where and logs the chosen one", async (co
         createElement(QueryClientProvider, { client }, entry),
       ),
     ),
-    ["Legs A", "example gym Start ›", "home Start ›"],
+    ["Legs A", "example gym Start ›", "home Start ›", "Change workout"],
   );
   assert.equal(await openGuideChoice(scheduled, "legs_a"), scheduled);
   const chosen = await openGuideChoice(scheduled, "legs_a_home");
@@ -493,6 +496,7 @@ test("the guide offers each version by where and logs the chosen one", async (co
     "Legs A",
     "example gym Start ›",
     "home Start ›",
+    "Change workout",
   ]);
   const [squat] = chosen.movements;
   assert.ok(squat);
@@ -1138,6 +1142,9 @@ test("versions that share a place read differently, the lighter week included", 
       version("pull_a_short", "Pull A short", "example gym"),
       version("pull_a_deload", "Pull A easy", "example gym"),
     ],
+    sessions: [],
+    up_next: null,
+    last_logged: null,
     movements: [],
   });
   assert.deepEqual(
@@ -1162,7 +1169,10 @@ test("a lighter week with no other version says so on its one start row", () => 
         training_week: null,
         where: "example gym",
         alternates: [],
-        movements: [],
+        sessions: [],
+        up_next: null,
+        last_logged: null,
+        movements: [movement],
       },
       active: null,
       online: true,
@@ -1354,5 +1364,34 @@ test("the last session reads as reps @ load, once per exercise that has one", ()
         sets: ["8 @ 20 kg", "@ pin 6", "12"],
       },
     ],
+  );
+});
+
+test("the tile on a rest day names the day and the lift up next, with no start", () => {
+  const markup = renderToStaticMarkup(
+    createElement(GuideTile, {
+      scheduled: {
+        ...workout,
+        kind: "rest",
+        name: "Rest",
+        session: null,
+        where: null,
+        sessions: [
+          { key: "upper_a", name: "Upper A", where: "home", movement_count: 1 },
+        ],
+        up_next: "upper_a",
+        movements: [],
+      },
+      active: null,
+      online: true,
+      pending: false,
+      failed: false,
+      open: () => {},
+      choose: () => {},
+    }),
+  );
+  assert.equal(
+    markup.replace(/<[^>]*>/g, ""),
+    "RestUp next: Upper AChange workout",
   );
 });

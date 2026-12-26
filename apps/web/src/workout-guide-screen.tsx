@@ -10,6 +10,7 @@ import {
 } from "react";
 import { ApiError, liveRefresh } from "./api.ts";
 import { type BodyUnits, weightUnit } from "./body-units.ts";
+import { Sheet } from "./health.tsx";
 import { setInput } from "./health-api.ts";
 import {
   Button,
@@ -132,8 +133,7 @@ export function WorkoutGuideEntry({
     enabled: online && day !== undefined,
   });
   const today = schedule.data;
-  const scheduled =
-    today && today.day === day && today.movements.length ? today : null;
+  const scheduled = today && today.day === day ? today : null;
   const session = day ? sessionFromGuideSearch(search, day) : null;
   const selected = useQuery({
     queryKey: ["selected-guide", person, day, session],
@@ -207,8 +207,12 @@ export function GuideTile({
   choose: (workout: ScheduledWorkout, key: string) => void;
   children?: ReactNode;
 }) {
+  const [listing, setListing] = useState(false);
   const workout = scheduled ?? active;
   if (!workout) return null;
+  const upNext =
+    workout.kind !== "lift" &&
+    workout.sessions.find(({ key }) => key === workout.up_next);
   const choices = scheduled ? guideChoices(scheduled) : [];
   const picture = firstPicture(workout.movements);
   return (
@@ -218,6 +222,7 @@ export function GuideTile({
         <div className="guide-caption">
           {workout.training_week && <p>{workout.training_week}</p>}
           <h2>{workout.name}</h2>
+          {upNext && <p>Up next: {upNext.name}</p>}
         </div>
       </div>
       {failed && <p role="alert">Couldn’t load workout</p>}
@@ -248,7 +253,7 @@ export function GuideTile({
                 <StartRow label={choice.label} details={choice.details} />
               </Button>
             ))
-          ) : (
+          ) : workout.movements.length ? (
             <DialogTrigger asChild>
               <Button className="guide-start guide-filled">
                 <StartRow
@@ -259,10 +264,70 @@ export function GuideTile({
                 />
               </Button>
             </DialogTrigger>
-          )}
+          ) : null}
+          <Button variant="ghost" onClick={() => setListing(true)}>
+            Change workout
+          </Button>
         </div>
         {children}
       </Dialog>
+      <Sheet open={listing} onOpenChange={setListing} title="Change workout">
+        <SessionList
+          workout={workout}
+          locked={pending || !online}
+          pick={(key) => {
+            setListing(false);
+            choose(workout, key);
+          }}
+        />
+      </Sheet>
+    </div>
+  );
+}
+
+function SessionList({
+  workout,
+  locked,
+  pick,
+}: {
+  workout: ScheduledWorkout;
+  locked: boolean;
+  pick: (key: string) => void;
+}) {
+  const { last_logged: last, sessions } = workout;
+  const lastName = sessions.find(({ key }) => key === last?.session)?.name;
+  return (
+    <div className="grid gap-2">
+      {last && (
+        <p className="body-note">
+          Last: {lastName},{" "}
+          {new Date(`${last.day}T00:00:00Z`).toLocaleDateString([], {
+            month: "short",
+            day: "numeric",
+            timeZone: "UTC",
+          })}
+        </p>
+      )}
+      {sessions.map(({ key, name, where, movement_count }) => {
+        const version = versionLabel(key, where);
+        return (
+          <Button
+            key={key}
+            variant="outline"
+            className="h-auto min-h-11 justify-between text-left whitespace-normal"
+            disabled={!movement_count || (key !== workout.session && locked)}
+            onClick={() => pick(key)}
+          >
+            <span>
+              {name}
+              <small className="block text-ink-2">
+                {[version.label, ...version.details].join(" · ")}
+              </small>
+            </span>
+            {key === workout.up_next && <em>Up next</em>}
+          </Button>
+        );
+      })}
     </div>
   );
 }
@@ -382,6 +447,8 @@ function GuideSession({
     },
     onSuccess: (result, action) => {
       client.setQueryData(queryKey, result.activity);
+      // The tile behind must reopen this session even if the guide is left with Back.
+      void client.invalidateQueries({ queryKey: scheduledWorkoutKey(person) });
       setFailed(null);
       setMessage(result.saved ? null : "Not saved");
       if (action.kind === "change") changes.close(action.page, action.id);
