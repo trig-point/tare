@@ -280,7 +280,7 @@ export function workoutToday(
   const known = logged.filter((row) =>
     Object.hasOwn(schedule.sessions, row.session_key),
   );
-  // Only this view reopens any logged session: goals and Home Assistant keep the plan.
+  // Only this view reopens any logged session; goals and Home Assistant use resolveScheduledDay.
   const done = known.find((row) => row.day === day);
   const scheduled =
     (done && chooseSession(schedule, planned, done.session_key)) || planned;
