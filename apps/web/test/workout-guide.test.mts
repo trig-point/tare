@@ -767,7 +767,8 @@ test("a step moves a load to the next multiple of its unit's step", () => {
   assert.equal(stepped("2", "lb", 1), "5");
   assert.equal(stepped("5", "lb", 1), "10");
   assert.equal(stepped("7", "lb", -1), "5");
-  assert.equal(stepped("2", "lb", -1), "0");
+  assert.equal(stepped("2", "lb", -1), "");
+  assert.equal(stepped("", "lb", -1), "");
   assert.equal(stepped("50", "lb", -1), "45");
   assert.equal(stepped("", "lb", 1), "5");
   assert.equal(stepped("", "kg", 1), "2.5");

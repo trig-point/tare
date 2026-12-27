@@ -523,6 +523,8 @@ export function stepped(value: string, unit: LoadUnit | "reps", by: -1 | 1) {
   const step = unit === "reps" ? 1 : loadSteps[unit];
   const steps = (Number(value) || 0) / step;
   const next = (by > 0 ? Math.floor(steps) + 1 : Math.ceil(steps) - 1) * step;
+  // An empty load saves as none, so stepping back down undoes a stray +.
+  if (unit !== "reps" && next <= 0) return "";
   return String(Math.min(MAX_SET_VALUE, Math.max(0, next)));
 }
 
