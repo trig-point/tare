@@ -1069,6 +1069,31 @@ test("state saved with the short card toggle keeps its rest and page", (context)
   assert.deepEqual(readGuideState("key"), { rest: 5, page: "two" });
 });
 
+test("the header strip ends at the last exercise and widens a superset", () => {
+  const html = renderToStaticMarkup(
+    createElement(GuideHeader, {
+      title: "Upper A",
+      name: "Upper A",
+      week: null,
+      pages: repeated,
+      current: repeated[2]?.key ?? "",
+      rest: null,
+      restTotal: undefined,
+    }),
+  );
+  const sections = (html.match(/<i [^>]*>/g) ?? []).map((section) => [
+    section.match(/flex-grow:(\d+)/)?.[1],
+    section.includes("data-current"),
+  ]);
+  const strip = [
+    ["1", false],
+    ["2", false],
+    ["1", true],
+  ];
+  // The header draws the strip twice: plain, and in the rest fill's colours.
+  assert.deepEqual(sections, [...strip, ...strip]);
+});
+
 test("the header fills by the rest left and the list marks a failure", (context) => {
   context.mock.timers.enable({ apis: ["Date"], now: 1_000 });
   const header = (rest: number | null, restTotal?: number) =>
@@ -1086,7 +1111,6 @@ test("the header fills by the rest left and the list marks a failure", (context)
   assert.match(header(46_000, 90), /--share:0\.5.*role="timer".*0:45/);
   assert.match(header(46_000), /--share:0".*0:45/);
   assert.match(header(1_000, 0), /data-rest="done".*Rest done/);
-  assert.equal(header(null).match(/<i /g)?.length, repeated.length * 2);
   const list = renderToStaticMarkup(
     createElement(GuideListRows, {
       pages: repeated,
