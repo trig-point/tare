@@ -32,7 +32,6 @@ import {
   newGuideSet,
   openGuideChoice,
   openingPage,
-  openLoad,
   pageTitle,
   pendingGuideAction,
   prescribedSet,
@@ -743,7 +742,7 @@ test("the open row's reps follow the plan, the set before, last time, then the r
   assert.equal(reps("AMRAP"), "");
 });
 
-test("only a plain bodyweight load is left out, and steps follow the unit", () => {
+test("a plain bodyweight load is told apart from an added one", () => {
   assert.deepEqual(
     [
       "Bodyweight",
@@ -754,15 +753,27 @@ test("only a plain bodyweight load is left out, and steps follow the unit", () =
     ].map(isBodyweight),
     [true, true, false, false, false],
   );
-  // A load typed or cached before the field was hidden is not saved.
-  const cached = { ...prescribedSet(movement), load: "20" };
-  const hidden = openLoad("Bodyweight", "", cached);
-  assert.deepEqual([hidden.hidden, hidden.saved.load], [true, ""]);
-  const shown = openLoad("Bodyweight", "10", cached);
-  assert.deepEqual([shown.hidden, shown.saved.load], [false, "20"]);
-  assert.equal(stepped("9", "pin", 1), "10");
+});
+
+test("a bodyweight set opens with an empty load field", () => {
+  const [page] = guidePages([{ ...movement, load: "bodyweight" }], []);
+  assert.ok(page);
+  const inputs = drawSets(page, new Map()).match(/<input[^>]*>/g) ?? [];
+  const field = inputs.find((input) => input.includes('"load, ')) ?? "";
+  assert.match(field, /value=""/);
+});
+
+test("a step moves a load to the next multiple of its unit's step", () => {
+  assert.equal(stepped("2", "lb", 1), "5");
+  assert.equal(stepped("5", "lb", 1), "10");
+  assert.equal(stepped("7", "lb", -1), "5");
+  assert.equal(stepped("2", "lb", -1), "");
+  assert.equal(stepped("", "lb", -1), "");
   assert.equal(stepped("50", "lb", -1), "45");
+  assert.equal(stepped("", "lb", 1), "5");
   assert.equal(stepped("", "kg", 1), "2.5");
+  assert.equal(stepped("6", "kg", 1), "7.5");
+  assert.equal(stepped("9", "pin", 1), "10");
   assert.equal(stepped("1", "reps", -1), "0");
   assert.equal(stepped("0", "reps", -1), "0");
   assert.equal(stepped("1000", "lb", 1), "1000");

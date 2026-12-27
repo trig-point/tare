@@ -510,31 +510,22 @@ export function filledSet(
   return { ...row, reps: reps === undefined ? "" : String(reps) };
 }
 
-/** A load field is left out only for a plan that is plain bodyweight with nothing to prefill. */
 export const isBodyweight = (text: string | undefined) =>
   /^(?:body\s*weight|bw)$/i.test(text?.trim() ?? "");
-
-/** Whether the open row leaves its load out, and the set it then saves. */
-export function openLoad(
-  text: string | undefined,
-  filled: string,
-  typed: SetRow,
-) {
-  const hidden = isBodyweight(text) && filled === "";
-  return { hidden, saved: hidden ? { ...typed, load: "" } : typed };
-}
 
 /** The most a set's load or reps may be; the engine refuses more. */
 export const MAX_SET_VALUE = 1000;
 
+// Weights come in these multiples, so a step up from 2 lb lands on 5, not 7.
 const loadSteps: Record<LoadUnit, number> = { pin: 1, lb: 5, kg: 2.5 };
 
 export function stepped(value: string, unit: LoadUnit | "reps", by: -1 | 1) {
   const step = unit === "reps" ? 1 : loadSteps[unit];
-  const next = (Number(value) || 0) + by * step;
-  return String(
-    Math.min(MAX_SET_VALUE, Math.max(0, Math.round(next * 100) / 100)),
-  );
+  const steps = (Number(value) || 0) / step;
+  const next = (by > 0 ? Math.floor(steps) + 1 : Math.ceil(steps) - 1) * step;
+  // An empty load saves as none, so stepping back down undoes a stray +.
+  if (unit !== "reps" && next <= 0) return "";
+  return String(Math.min(MAX_SET_VALUE, Math.max(0, next)));
 }
 
 export function restSeconds(end: number, clock: () => number) {
