@@ -165,17 +165,21 @@ export function GuideHeader({
     );
   const strip = (
     <div className="guide-strip" aria-hidden="true">
-      {pages.map((page) => (
-        <i
-          key={page.key}
-          data-current={page.key === current || undefined}
-          style={
-            {
-              "--done": page.planned ? page.done / page.planned : 0,
-            } as CSSProperties
-          }
-        />
-      ))}
+      {/* Finish has no sets, so its section would always look unfinished. */}
+      {pages
+        .filter((page) => page.key !== FINISH_PAGE)
+        .map((page) => (
+          <i
+            key={page.key}
+            data-current={page.key === current || undefined}
+            style={
+              {
+                "--done": page.planned ? page.done / page.planned : 0,
+                flexGrow: page.movements.length,
+              } as CSSProperties
+            }
+          />
+        ))}
     </div>
   );
   return (
