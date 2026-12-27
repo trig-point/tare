@@ -19,7 +19,6 @@ import {
   isLoadRange,
   lastSetText,
   MAX_SET_VALUE,
-  openLoad,
   pageTitle,
   prescribedSet,
   RIR_CHOICES,
@@ -496,8 +495,6 @@ function Row({
     : filledSet(row, sets, fallbackUnit);
   const typed = { ...filled, ...draft.input };
   const values = draft.rir === undefined ? typed : withRir(typed, draft.rir);
-  // Only nothing stored hides the load of a set being changed.
-  const load = openLoad(movement.load, filled.load, values);
   const { rir_low: low, rir_high: high } = values.kept;
   // A stored range is not one of the choices, so it shows none.
   const rir =
@@ -518,8 +515,8 @@ function Row({
         onSubmit={(event) => {
           event.preventDefault();
           if (locked || failed) return;
-          if (!marked || !changing) return done(load.saved);
-          const next = setValues(load.saved);
+          if (!marked || !changing) return done(values);
+          const next = setValues(values);
           if (sameSetValues(marked, next)) cancel(changing);
           else save(changing, next);
         }}
@@ -534,20 +531,18 @@ function Row({
           {lastText && <span className="guide-last">Last {lastText}</span>}
         </p>
         <div className="guide-steppers">
-          {!load.hidden && (
-            <Stepper
-              label={values.load_unit}
-              name={`load, ${name}`}
-              value={values.load}
-              step="any"
-              inputMode="decimal"
-              disabled={locked || failed}
-              change={(value) => change("load", value)}
-              nudge={(by) =>
-                change("load", stepped(values.load, values.load_unit, by))
-              }
-            />
-          )}
+          <Stepper
+            label={values.load_unit}
+            name={`load, ${name}`}
+            value={values.load}
+            step="any"
+            inputMode="decimal"
+            disabled={locked || failed}
+            change={(value) => change("load", value)}
+            nudge={(by) =>
+              change("load", stepped(values.load, values.load_unit, by))
+            }
+          />
           <Stepper
             label="reps"
             name={`reps, ${name}`}
