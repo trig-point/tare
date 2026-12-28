@@ -3,6 +3,17 @@ import { z as zod } from "zod";
 const word = zod.string().trim().min(1).max(60);
 const perContainer = zod.number().min(0).max(100_000);
 
+// Split here so every caller gets one rule: commas separate foods.
+const excludedFoods = zod
+  .string()
+  .transform((entry) =>
+    entry
+      .split(",")
+      .map((term) => term.trim())
+      .filter(Boolean),
+  )
+  .pipe(zod.array(word).min(1));
+
 /** The optional filters and order of `list_recipes`, all per container. */
 export const findInput = {
   text: word.optional(),
@@ -10,7 +21,13 @@ export const findInput = {
   kcal_min: perContainer.optional(),
   kcal_max: perContainer.optional(),
   protein_min: perContainer.optional(),
-  exclude: zod.array(word).min(1).max(20).optional(),
+  exclude: zod
+    .array(excludedFoods)
+    .min(1)
+    .max(20)
+    .transform((entries) => entries.flat())
+    .pipe(zod.array(word).max(20))
+    .optional(),
   sort: zod.enum(["name", "protein_per_kcal"]).optional(),
 };
 export type FindInput = zod.output<zod.ZodObject<typeof findInput>>;
@@ -72,7 +89,10 @@ export function findRecipes<Recipe extends Findable>(
     if (recipe.state === "dropped") return false;
     if (slot && fold(recipe.slot) !== slot) return false;
     const names = recipe.inputs.map((input) => fold(input.food_name ?? ""));
-    if (text && ![fold(recipe.name), ...names].some((n) => n.includes(text)))
+    if (
+      text &&
+      ![fold(recipe.name), ...names].some((name) => name.includes(text))
+    )
       return false;
     if (names.some((name) => excluded.some((item) => name.includes(item))))
       return false;

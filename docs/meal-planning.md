@@ -89,7 +89,7 @@ Once the last five drafts (`graduation_count`) have each been approved unchanged
 
 Only the person can answer these questions. An agent token gets `person_only`.
 
-`list_recipes` also searches saved recipes: `text` (recipe or ingredient name), `slot`, `kcal_min`, `kcal_max` and `protein_min` (per container), `exclude` (ingredient names; not an allergy check) and `sort` (`name` or `protein_per_kcal`). All filters must hold. A search leaves dropped recipes out, and `left_out` counts the recipes it could not judge. The Recipes page, linked from You, uses the same operation and keeps the filters in its URL.
+`list_recipes` also searches saved recipes: `text` (recipe or ingredient name), `slot`, `kcal_min`, `kcal_max` and `protein_min` (per container), `exclude` (ingredient names, commas separate foods; not an allergy check) and `sort` (`name` or `protein_per_kcal`). All filters must hold. A search leaves dropped recipes out, and `left_out` counts the recipes it could not judge. The Recipes page, linked from You, uses the same operation and keeps the filters in its URL.
 
 ## Batches and containers
 

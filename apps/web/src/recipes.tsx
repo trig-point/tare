@@ -6,7 +6,7 @@ import { RecipeMethod } from "./recipe-method.tsx";
 import {
   type RecipeSearch,
   type Recipes,
-  recipeSearch,
+  readSearch,
   recipesQuery,
 } from "./recipes-api.ts";
 import { Button, Input } from "./shared/ui/index.ts";
@@ -21,13 +21,13 @@ export function RecipesPage({
   person: number;
   online: boolean;
 }) {
-  const search = recipeSearch.parse(
-    useRouterState({ select: (state) => state.location.search }),
-  );
+  const raw = useRouterState({ select: (state) => state.location.search });
+  const read = readSearch(raw);
+  const search = read ?? {};
   const navigate = useNavigate();
   const result = useQuery({
     ...recipesQuery(person, search),
-    enabled: online,
+    enabled: online && read !== null,
   });
   function apply(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -49,13 +49,19 @@ export function RecipesPage({
   return (
     <section aria-label="Recipes" className="p-0 pb-6">
       <h1>Recipes</h1>
-      <Filters key={JSON.stringify(search)} search={search} apply={apply} />
-      <RecipeResults
-        search={search}
-        data={result.data}
-        error={result.error}
-        online={online}
-      />
+      <Filters key={JSON.stringify(raw)} search={search} apply={apply} />
+      {read ? (
+        <RecipeResults
+          search={search}
+          data={result.data}
+          error={result.error}
+          online={online}
+        />
+      ) : (
+        <p role="alert" className="mt-5">
+          Check the filter values
+        </p>
+      )}
     </section>
   );
 }
@@ -77,7 +83,7 @@ function Filters({
       <Input
         id={`recipes-${name}`}
         name={name}
-        defaultValue={search[name] ?? ""}
+        defaultValue={[search[name] ?? []].flat().join(", ")}
         {...(numeric
           ? { type: "number", min: 0, step: "any", inputMode: "decimal" }
           : { maxLength: name === "exclude" ? 1200 : 60 })}
@@ -118,6 +124,8 @@ function Filters({
           to="/recipes"
           search={{}}
           replace
+          // An unchanged URL does not remount the form, so typed values need their own reset.
+          onClick={(event) => event.currentTarget.closest("form")?.reset()}
           className="inline-flex min-h-11 items-center text-accent underline underline-offset-2"
         >
           Clear
@@ -138,14 +146,14 @@ export function RecipeResults({
   error: Error | null;
   online: boolean;
 }) {
-  if (error)
-    return (
-      <p role="alert" className="mt-5">
-        {error instanceof ApiError && error.status === 400
-          ? "Check the filter values"
-          : "Couldn’t load recipes"}
-      </p>
-    );
+  const failure = error && (
+    <p role="alert" className="mt-5">
+      {error instanceof ApiError && error.status === 400
+        ? "Check the filter values"
+        : "Couldn’t load recipes"}
+    </p>
+  );
+  if (failure && !data) return failure;
   if (!data)
     return (
       <p className="body-note mt-5">
@@ -155,10 +163,11 @@ export function RecipeResults({
   const unknownNutrition = data.left_out?.unknown_nutrition ?? 0;
   const unknownIngredient = data.left_out?.unknown_ingredient ?? 0;
   const filtered = Object.entries(search).some(
-    ([name, value]) => name !== "sort" && value?.trim(),
+    ([name, value]) => name !== "sort" && String(value ?? "").trim(),
   );
   return (
     <div className="mt-5">
+      {failure}
       {unknownNutrition > 0 && (
         <p className="body-note">{`Left out, nutrition unknown: ${unknownNutrition}`}</p>
       )}
