@@ -3,11 +3,14 @@ import { z as zod } from "zod";
 import { scopeDatabase } from "../db.ts";
 import { listRecipeDraftAnswers } from "../queries/list-recipe-draft-answers.ts";
 import { reviewRecipe } from "../queries/review-recipe.ts";
+import { selectOpenRecipeQuestion } from "../queries/select-open-recipe-question.ts";
 import type { SelectQuestionResult } from "../queries/select-question.ts";
 import { selectRecipe } from "../queries/select-recipe.ts";
+import { setRecipeQuestionSchema } from "../queries/set-recipe-question-schema.ts";
 import { setRecipeState } from "../queries/set-recipe-state.ts";
 import { supersedeRecipeQuestions as closeRecipeQuestions } from "../queries/supersede-recipe-questions.ts";
 import { createQuestion, type QuestionKind } from "../questions/kinds.ts";
+import { methodOf, methodView, type RecipeMethod } from "./method.ts";
 
 const draftAnswer = zod.discriminatedUnion("action", [
   zod.strictObject({ action: zod.literal("approve") }),
@@ -22,7 +25,7 @@ const joinedAnswer = zod.discriminatedUnion("action", [
 ]);
 const questionExtras = zod.object({ revision: zod.number().int() });
 
-export interface RecipeQuestionSnapshot {
+export interface RecipeQuestionSnapshot extends RecipeMethod {
   id: number;
   name: string;
   slot: string;
@@ -170,6 +173,29 @@ function details(recipe: RecipeQuestionSnapshot) {
   ];
 }
 
+/** An open question follows a method change, so the same question can still be answered. */
+export function moveRecipeQuestion(
+  database: Database,
+  userId: number,
+  recipe: NonNullable<ReturnType<typeof selectRecipe>>,
+) {
+  const open = selectOpenRecipeQuestion(database, {
+    user_id: userId,
+    subject_ref: String(recipe.id),
+  });
+  if (!open) return;
+  const schema = {
+    ...JSON.parse(open.answer_schema),
+    revision: recipe.revision,
+    method: methodOf(recipe),
+  };
+  setRecipeQuestionSchema(
+    database,
+    { answer_schema: JSON.stringify(schema) },
+    { user_id: userId, id: open.id },
+  );
+}
+
 /** Replaces any open question for the recipe with one for its current revision. */
 export function raiseRecipeQuestion(
   database: Database,
@@ -198,6 +224,7 @@ export function raiseRecipeQuestion(
         ...zod.toJSONSchema(answer, { target: "draft-7", io: "input" }),
         revision: recipe.revision,
         details: details(recipe),
+        method: zod.object(methodView).parse(recipe),
       },
     },
     context.clock,

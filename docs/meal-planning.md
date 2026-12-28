@@ -83,6 +83,8 @@ A new recipe starts as a draft, and a revision of an approved recipe returns it 
 
 `plan_batch` accepts only approved recipes (`recipe_not_approved`).
 
+A recipe can also hold `source_url` (https), `source_name`, `source_changes` and `steps` (1 to 30, in order). `save_recipe` keeps any of these left out and clears any sent as null. `set_recipe_method` takes `id`, `revision` and the same fields, and leaves the state, inputs and nutrition alone, so an approved recipe stays approved; an open question for the recipe stays open and shows the new values. The recipe questions and the prep card show the steps and source, including for batches already planned. Steps are written in the agent's own words from the linked source, never from memory and never copied.
+
 Once the last five drafts (`graduation_count`) have each been approved unchanged on their first question, a new recipe skips the draft. It saves as `approved` and raises `recipe_joined`, "Chicken and rice joined your rotation. Keep it?". Keep leaves it approved. Drop marks it `dropped`; batches already made from it stay. Any Change answer resets the count. An Approve counts only on a recipe's first answered question; a recipe that joined and a superseded question do not count. Restoring a dropped draft raises a new Approve question.
 
 Only the person can answer these questions. An agent token gets `person_only`.

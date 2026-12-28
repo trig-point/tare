@@ -40,7 +40,14 @@ const container = z.object({
   spoil_by: z.string().nullable(),
   planned_item_id: z.number().nullable(),
 });
-const batch = z.object({
+export const recipeMethodSchema = z.object({
+  source_url: z.string().nullish(),
+  source_name: z.string().nullish(),
+  source_changes: z.string().nullish(),
+  steps: z.array(z.string()).nullish(),
+});
+export type RecipeMethodFields = z.infer<typeof recipeMethodSchema>;
+const batch = recipeMethodSchema.extend({
   id: z.number(),
   recipe_name: z.string(),
   slot: z.string(),
