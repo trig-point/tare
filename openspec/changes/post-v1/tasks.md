@@ -19,6 +19,7 @@
 
 - [ ] 3.1 Send the shopping list to a delivery service as a link over HTTP and MCP; two-user test. Builds on the delivery service's shopping list link API and the existing Grocy shopping list; no client library for one request. (complexity: standard) (gate: none)
 - [x] 3.2 CANCELED, not built: no grocery source was found whose developer terms allow self-hosted use (MHA-155 canceled). Original task: External food-source plugin interface with one grocery adapter; two-user test. The first step is finding a grocery source whose developer terms allow self-hosted use. No package chosen: it depends on that source. (complexity: judgment) (gate: none)
+- [ ] 3.3 Agent skill that logs store groceries into the pantry from a receipt or a list, after one yes to the exact list; a PR in the owner's separate agent configuration repository, not this one. Builds on `propose_grocery`, `execute_grocery` and `save_pantry_binding`; no package. (complexity: standard) (gate: none)
 
 ## 4. Health signals
 
@@ -29,6 +30,12 @@
 
 - [ ] 5.1 SPIKE (no PR): compare the inferred expenditure with a reference app. Done when a few weeks run side by side are compared and the decision to tune the smoothing or window, or keep them, is recorded. Builds on the existing daily target reader; no package. (complexity: standard) (gate: none)
 - [ ] 5.2 Eating-out calorie ratio fitted from the weight trend, after a simulation proves it; two-user test. Builds on the existing expenditure fit and eating-out tag; no package chosen. (complexity: judgment) (gate: none)
+
+## 6. Recipes
+
+- [ ] 6.1 A recipe keeps its source link and cooking steps, shown on the recipe question and the prep card; two-user test. Builds on the existing recipe records and `save_recipe`; no package. (complexity: standard) (gate: none)
+- [ ] 6.2 Find saved recipes by calories, protein, slot and excluded foods, in the app and over MCP; two-user test. Builds on `list_recipes` and the nutrition of a recipe's foods; no package. (depends on: 6.1) (complexity: standard) (gate: none)
+- [ ] 6.3 Agent skill that finds a published recipe fitting the person's targets and saves it as a draft with its link and steps; a PR in the owner's separate agent configuration repository, not this one. Builds on 6.1 and the agent's own web search; no recipe API, whose terms do not allow keeping a full recipe. (depends on: 6.1) (complexity: standard) (gate: none)
 
 ## Keel
 
@@ -49,10 +56,14 @@
     { "task": "2.8", "ticket": "MHA-362", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none", "waitsFor": "the owner's agent tool being able to run an agent inside another app" },
     { "task": "3.1", "ticket": "MHA-310", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none", "waitsFor": "the owner receiving a delivery-service developer key; applications are closed for now" },
     { "task": "3.2", "ticket": "MHA-155", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "3.3", "ticket": "MHA-576", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.1", "ticket": "MHA-420", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.2", "ticket": "MHA-568", "noPr": "OPS", "dependsOn": ["4.1"], "complexity": "standard", "gate": "none", "waitsFor": "Home Assistant hearing the bottle well where it usually stands" },
     { "task": "5.1", "ticket": "MHA-126", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none", "waitsFor": "the owner runs the reference app beside Tare for a few weeks" },
-    { "task": "5.2", "ticket": "MHA-346", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none", "waitsFor": "a simulation that passes the gate in MHA-346 (precision bar, several true ratios, capped false known)" }
+    { "task": "5.2", "ticket": "MHA-346", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none", "waitsFor": "a simulation that passes the gate in MHA-346 (precision bar, several true ratios, capped false known)" },
+    { "task": "6.1", "ticket": "MHA-573", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "6.2", "ticket": "MHA-574", "noPr": null, "dependsOn": ["6.1"], "complexity": "standard", "gate": "none" },
+    { "task": "6.3", "ticket": "MHA-575", "noPr": null, "dependsOn": ["6.1"], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
