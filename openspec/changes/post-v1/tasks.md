@@ -19,7 +19,7 @@
 
 - [ ] 3.1 Send the shopping list to a delivery service as a link over HTTP and MCP; two-user test. Builds on the delivery service's shopping list link API and the existing Grocy shopping list; no client library for one request. (complexity: standard) (gate: none)
 - [x] 3.2 CANCELED, not built: no grocery source was found whose developer terms allow self-hosted use (MHA-155 canceled). Original task: External food-source plugin interface with one grocery adapter; two-user test. The first step is finding a grocery source whose developer terms allow self-hosted use. No package chosen: it depends on that source. (complexity: judgment) (gate: none)
-- [ ] 3.3 Agent skill that logs store groceries into the pantry from a receipt or a list, after one yes to the exact list; a PR in the owner's separate agent configuration repository, not this one. Builds on `propose_grocery`, `execute_grocery` and `save_pantry_binding`; no package. (complexity: standard) (gate: none)
+- [x] 3.3 Agent skill that logs store groceries into the pantry from a receipt or a list, after one yes to the exact list; a PR in the owner's separate agent configuration repository, not this one. Builds on `propose_grocery`, `execute_grocery` and `save_pantry_binding`; no package. (complexity: standard) (gate: none) Done: Dec 28 (MHA-576, merged in that repository). Open: its first real receipt.
 
 ## 4. Health signals
 
@@ -33,9 +33,9 @@
 
 ## 6. Recipes
 
-- [ ] 6.1 A recipe keeps its source link and cooking steps, shown on the recipe question and the prep card; two-user test. Builds on the existing recipe records and `save_recipe`; no package. (complexity: standard) (gate: none)
-- [ ] 6.2 Find saved recipes by calories, protein, slot and excluded foods, in the app and over MCP; two-user test. Builds on `list_recipes` and the nutrition of a recipe's foods; no package. (depends on: 6.1) (complexity: standard) (gate: none)
-- [ ] 6.3 Agent skill that finds a published recipe fitting the person's targets and saves it as a draft with its link and steps; a PR in the owner's separate agent configuration repository, not this one. Builds on 6.1 and the agent's own web search; no recipe API, whose terms do not allow keeping a full recipe. (depends on: 6.1) (complexity: standard) (gate: none)
+- [x] 6.1 A recipe keeps its source link and cooking steps, shown on the recipe question and the prep card; two-user test. Builds on the existing recipe records and `save_recipe`; no package. (complexity: standard) (gate: none) Done: #453, merge d6dcee6 (MHA-573). Open: nothing for this row.
+- [x] 6.2 Find saved recipes by calories, protein, slot and excluded foods, in the app and over MCP; two-user test. Builds on `list_recipes` and the nutrition of a recipe's foods; no package. (depends on: 6.1) (complexity: standard) (gate: none) Done: #454, merge 6023726 (MHA-574). Open: nothing for this row.
+- [x] 6.3 Agent skill that finds a published recipe fitting the person's targets and saves it as a draft with its link and steps; a PR in the owner's separate agent configuration repository, not this one. Builds on 6.1 and the agent's own web search; no recipe API, whose terms do not allow keeping a full recipe. (depends on: 6.1) (complexity: standard) (gate: none) Done: Dec 28 (MHA-575, merged in that repository). Open: its first real request.
 
 ## Keel
 
