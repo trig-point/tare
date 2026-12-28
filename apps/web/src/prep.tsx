@@ -9,6 +9,7 @@ import {
   prepFailureText,
   slotKey,
 } from "./prep-api.ts";
+import { RecipeMethod } from "./recipe-method.tsx";
 import { Button } from "./shared/ui/index.ts";
 import {
   type Batch,
@@ -130,6 +131,7 @@ function BatchPrep({ batch, ...shared }: { batch: Batch } & Shared) {
           </li>
         ))}
       </ul>
+      <RecipeMethod {...batch} />
       {batch.containers.some(({ state }) => state === "planned_prep") && (
         <Button
           type="button"

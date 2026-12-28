@@ -16,12 +16,15 @@ import { listRecipeInputs } from "../queries/list-recipe-inputs.ts";
 import { listRecipes } from "../queries/list-recipes.ts";
 import { selectRecipe } from "../queries/select-recipe.ts";
 import { selectRestorableRecipeJoined } from "../queries/select-restorable-recipe-joined.ts";
+import { setRecipeMethod } from "../queries/set-recipe-method.ts";
 import { setRecipeState } from "../queries/set-recipe-state.ts";
 import { updateRecipe } from "../queries/update-recipe.ts";
 import { quantityText, servingsText } from "./amount-text.ts";
+import { methodColumns, methodInput, methodOf, methodView } from "./method.ts";
 import { readInputs, recipeNutrition } from "./nutrition.ts";
 import {
   graduates,
+  moveRecipeQuestion,
   raiseRecipeQuestion,
   supersedeRecipeQuestions,
 } from "./questions.ts";
@@ -51,11 +54,13 @@ const saveInput = zod
     containers: zod.number().int().min(1).max(12),
     grocy_recipe_id: identifier.nullable().optional(),
     inputs: zod.array(inputRow).min(1).max(40),
+    ...methodInput,
   })
   .refine(
     (input) => (input.id === undefined) === (input.revision === undefined),
   );
 const stateInput = zod.strictObject({ id: identifier, revision: identifier });
+const setMethodInput = stateInput.extend(methodInput);
 
 const nutrientView = zod.strictObject({
   kcal: zod.number().nullable(),
@@ -73,6 +78,7 @@ const recipeView = zod.strictObject({
   revision: identifier,
   change_note: zod.string().nullable(),
   grocy_recipe_id: identifier.nullable(),
+  ...methodView,
   inputs: zod.array(
     zod.strictObject({
       food_id: identifier.nullable(),
@@ -130,6 +136,7 @@ function view(
     revision: recipe.revision,
     change_note: recipe.change_note,
     grocy_recipe_id: recipe.grocy_recipe_id,
+    ...methodOf(recipe),
     inputs: inputs.map((input, index) => {
       const read = reads[index];
       return {
@@ -268,10 +275,10 @@ export const recipeOperations = [
     ...shared,
     name: "save_recipe",
     description:
-      "Save a rotation recipe written as raw or dry inputs, never cooked weights. Send name, slot (the day-plan slot name it fills), containers (1 to 12) and 1 to 40 inputs. Each input has exactly one of food_id or source_food_id, exactly one of grams (the food needs a weight-based serving) or servings (of the food's own serving, so 4 servings of a 1/4 cup dry label is 1 cup dry), and an optional note up to 80 characters. Foods need known kcal and protein. Omit id and revision to create a draft; send both to replace a recipe, which returns it to draft. A stale revision is rejected. Nutrition is computed from the labels. Each save raises a question for the person, who approves it or answers with a change note; read change_note from list_recipes and save a new revision. After enough drafts approved unchanged, a new recipe joins approved with a Keep or Drop notice.",
+      "Save a rotation recipe written as raw or dry inputs, never cooked weights. Send name, slot (the day-plan slot name it fills), containers (1 to 12) and 1 to 40 inputs. Each input has exactly one of food_id or source_food_id, exactly one of grams (the food needs a weight-based serving) or servings (of the food's own serving, so 4 servings of a 1/4 cup dry label is 1 cup dry), and an optional note up to 80 characters. Foods need known kcal and protein. Omit id and revision to create a draft; send both to replace a recipe, which returns it to draft. A stale revision is rejected. Nutrition is computed from the labels. Each save raises a question for the person, who approves it or answers with a change note; read change_note from list_recipes and save a new revision. After enough drafts approved unchanged, a new recipe joins approved with a Keep or Drop notice. Optional source_url (https), source_name, source_changes and steps (1 to 30, in order) say how to cook it. Write steps in your own words from the linked source, never from memory, never copy a page's text or photos, and say in source_changes what differs. A replace keeps the stored value of any of these four left out, and null clears it. To change only the steps or source of a saved recipe, use set_recipe_method, which keeps its state.",
     method: "POST",
     path: "/api/recipes",
-    bodyLimit: 16384,
+    bodyLimit: 65_536,
     input: saveInput,
     mcpInput: zod.looseObject({
       id: zod.unknown().optional(),
@@ -281,6 +288,10 @@ export const recipeOperations = [
       containers: zod.unknown().optional(),
       grocy_recipe_id: zod.unknown().optional(),
       inputs: zod.union([zod.array(zod.unknown()), zod.unknown()]).optional(),
+      source_url: zod.unknown().optional(),
+      source_name: zod.unknown().optional(),
+      source_changes: zod.unknown().optional(),
+      steps: zod.union([zod.array(zod.unknown()), zod.unknown()]).optional(),
     }),
     inputRejection(error) {
       const index = error.issues.find(
@@ -314,6 +325,7 @@ export const recipeOperations = [
             input.grocy_recipe_id === undefined
               ? (existing?.grocy_recipe_id ?? null)
               : input.grocy_recipe_id,
+          ...methodColumns(existing, input),
           now,
         };
         if (existing) {
@@ -400,6 +412,48 @@ export const recipeOperations = [
           ),
         },
       };
+    },
+  }),
+  defineOperation({
+    ...shared,
+    name: "set_recipe_method",
+    description:
+      "Set how a saved recipe is cooked without changing its state, ingredients or nutrition, so an approved recipe stays approved. Send id and the current revision; a field left out keeps its stored value and null clears it. The revision advances. A draft with a change_note is refused with recipe_change_requested: answer the note with save_recipe, which takes the same fields. Optional source_url (https), source_name, source_changes and steps (1 to 30, in order) say how to cook it. Write steps in your own words from the linked source, never from memory, never copy a page's text or photos, and say in source_changes what differs.",
+    method: "POST",
+    path: "/api/recipes/method",
+    bodyLimit: 65_536,
+    input: setMethodInput,
+    output,
+    handler(input, context) {
+      const person = operationPerson(context);
+      return writeTransaction(context.database, (scope) => {
+        const database = scopeDatabase(scope);
+        const recipe = owned(database, person, input.id);
+        withRevision(recipe, input.revision);
+        if (recipe.state === "dropped")
+          throw new OperationError(409, "recipe_dropped");
+        // A Change answer closed the question, so only a save asks the person again.
+        if (recipe.state === "draft" && recipe.change_note !== null)
+          throw new OperationError(409, "recipe_change_requested");
+        const [updated] = setRecipeMethod(
+          database,
+          {
+            ...methodColumns(recipe, input),
+            now: context.clock.now().toISOString(),
+          },
+          { user_id: person.id, id: recipe.id, revision: recipe.revision },
+        );
+        if (!updated) throw new Error("Recipe method update returned no row");
+        moveRecipeQuestion(database, person.id, updated);
+        const inputs = listRecipeInputs(database, { user_id: person.id });
+        const shown = view(
+          database,
+          person,
+          updated,
+          inputs.filter((row) => row.recipe_id === updated.id),
+        );
+        return { status: 200, body: { recipe: shown } };
+      });
     },
   }),
   changeState(

@@ -40,6 +40,7 @@ import {
   weekRange,
   windowHint,
 } from "./questions-api.ts";
+import { RecipeMethod } from "./recipe-method.tsx";
 import {
   Button,
   Dialog,
@@ -52,6 +53,7 @@ import { itemName } from "./slots.tsx";
 import {
   type OpenWeekView,
   openWeeksQuery,
+  recipeMethodSchema,
   weekViewQuery,
 } from "./week-api.ts";
 import "./questions.css";
@@ -758,13 +760,17 @@ function OrderForm({
 }
 
 function RecipeDetails({ question }: { question: Question }) {
+  const method = recipeMethodSchema.safeParse(question.answer_schema.method);
   return (
-    <ul className="question-details">
-      {questionDetails(question).map((line, index) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: lines are plain text and can repeat
-        <li key={index}>{line}</li>
-      ))}
-    </ul>
+    <>
+      <ul className="question-details">
+        {questionDetails(question).map((line, index) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: lines are plain text and can repeat
+          <li key={index}>{line}</li>
+        ))}
+      </ul>
+      {method.success && <RecipeMethod {...method.data} />}
+    </>
   );
 }
 

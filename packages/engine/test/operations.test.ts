@@ -119,6 +119,7 @@ test("registry constrains public and administrator operations and inventories ev
       "attach_food_barcode",
       "save_recipe",
       "list_recipes",
+      "set_recipe_method",
       "drop_recipe",
       "restore_recipe",
       "save_day_template",
