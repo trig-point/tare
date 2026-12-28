@@ -175,7 +175,7 @@ In an approved week, the person can move one day's orders to home delivery, and 
 - A placed order stays, and the reply says so. The day is refused while an order is `placing` or `uncertain`. If any order cannot move, for example over a daily amount, none moves.
 - When only the stored lunch window has ended, the day's other open orders still move and the stored lunch stays as it is.
 - With no live order on a lunch or toss-up day, only the day's lunch payer changes, and nothing is ordered.
-- The driver retires the office cart and builds one for home, trying the planned dish first. It switches the DoorDash address for that cart, then switches it back. It does not build grocery carts yet (MHA-497).
+- The driver retires the office cart and builds one for home, trying the planned dish first. While it works on that cart, it makes home the default address of the whole DoorDash account, then switches it back. It does not build grocery carts yet (MHA-497).
 
 ## The ordering driver
 
