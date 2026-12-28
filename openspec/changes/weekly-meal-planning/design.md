@@ -25,7 +25,7 @@ The repository is public. Examples use made-up people and numbers, and nothing n
 
 **Non-Goals:**
 
-- A solver, optimizer or recipe search in Tare. The agent chooses; Tare scales and checks.
+- A solver or optimizer in Tare. The agent chooses; Tare scales and checks. Filters over saved recipes are in scope, asked by the operator on Dec 28, 2026: "The main feature of it would be 'Oh I have certain macronutrition goals and these are my preferences dietarily,' stuff like that, so people can filter, agents can filter, whatever." Searching the web for recipes stays with the agent.
 - A delivery-service, grocery-store or meal-kit client in the repository, or any scraping.
 - "Cook something now from the pantry" as a separate feature; `pantry_suggestion_context` already covers ad hoc ideas.
 - Planning around an occasional late-work dinner.

@@ -85,6 +85,8 @@ export interface Operation<Input extends zod.ZodType = zod.ZodType> {
   skipHomeAssistantRefresh?: boolean;
   noStoreSubpaths?: boolean;
   input: Input;
+  // A GET reads its query string only through this; without it, path parameters alone.
+  fromQuery?(query: Record<string, string[]>): unknown;
   mcpInput?: zod.ZodType;
   inputError?: "not_found";
   inputIssues?: true;
