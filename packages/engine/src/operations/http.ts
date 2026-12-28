@@ -127,7 +127,9 @@ export function mountOperations(
             }),
           ]),
       async (context) => {
-        let rawInput: unknown = context.req.param();
+        let rawInput: unknown = operation.fromQuery
+          ? operation.fromQuery(context.req.queries())
+          : context.req.param();
         if (operation.method === "POST" || operation.method === "PATCH") {
           try {
             rawInput = await context.req.json();

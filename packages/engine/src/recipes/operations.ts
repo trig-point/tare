@@ -20,6 +20,7 @@ import { setRecipeMethod } from "../queries/set-recipe-method.ts";
 import { setRecipeState } from "../queries/set-recipe-state.ts";
 import { updateRecipe } from "../queries/update-recipe.ts";
 import { quantityText, servingsText } from "./amount-text.ts";
+import { findInput, findQuery, findRecipes, leftOutView } from "./find.ts";
 import { methodColumns, methodInput, methodOf, methodView } from "./method.ts";
 import { readInputs, recipeNutrition } from "./nutrition.ts";
 import {
@@ -390,27 +391,33 @@ export const recipeOperations = [
     ...shared,
     name: "list_recipes",
     description:
-      "List the rotation recipes with their inputs in household measures, per-container nutrition computed from the inputs' labels, state and revision. Dropped recipes are included.",
+      'List the rotation recipes with their inputs in household measures, per-container nutrition computed from the inputs\' labels, state and revision. With no argument, every recipe is returned, dropped ones included. Any argument makes it a search, which leaves dropped recipes out and keeps drafts and approved ones; check state. All filters must hold. text matches the recipe name or an ingredient name, any case. slot is the whole slot name, any case. kcal_min, kcal_max and protein_min (grams) are per container. exclude is 1 to 20 foods, and commas separate foods, so "Lentils, raw" leaves out anything with "lentils" or "raw"; a recipe with an ingredient name containing one is left out, so a short word also matches longer ones. It matches ingredient names only and is not an allergy check. sort is name (the default) or protein_per_kcal, highest first. A search also returns left_out: unknown_nutrition counts recipes a calorie or protein filter could not judge, and unknown_ingredient those with an unnamed ingredient that exclude could not clear.',
     method: "GET",
     path: "/api/recipes",
-    input: zod.strictObject({}),
-    output: zod.strictObject({ recipes: zod.array(recipeView) }),
-    handler(_input, context) {
+    input: zod.strictObject(findInput),
+    fromQuery: findQuery,
+    output: zod.strictObject({
+      recipes: zod.array(recipeView),
+      left_out: leftOutView.optional(),
+    }),
+    handler(filters, context) {
       const person = operationPerson(context);
       const recipes = listRecipes(context.database, { user_id: person.id });
       const inputs = listRecipeInputs(context.database, { user_id: person.id });
+      const shown = recipes.map((recipe) =>
+        view(
+          context.database,
+          person,
+          recipe,
+          inputs.filter((input) => input.recipe_id === recipe.id),
+        ),
+      );
       return {
         status: 200,
-        body: {
-          recipes: recipes.map((recipe) =>
-            view(
-              context.database,
-              person,
-              recipe,
-              inputs.filter((input) => input.recipe_id === recipe.id),
-            ),
-          ),
-        },
+        body:
+          Object.keys(filters).length === 0
+            ? { recipes: shown }
+            : findRecipes(shown, filters),
       };
     },
   }),

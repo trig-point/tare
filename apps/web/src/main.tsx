@@ -12,6 +12,7 @@ import {
   useRouterState,
 } from "@tanstack/react-router";
 import {
+  BookOpen,
   CalendarDays,
   ChevronLeft,
   CloudCheck,
@@ -61,6 +62,7 @@ import {
 } from "./profile-api.ts";
 import { Questions } from "./questions.tsx";
 import { questionsKey, readQuestions } from "./questions-api.ts";
+import { RecipesPage } from "./recipes.tsx";
 import { Restaurants } from "./restaurants.tsx";
 import { AccountRow, AccountSettings } from "./settings.tsx";
 import {
@@ -386,6 +388,10 @@ function WeekScreen() {
   const { session, online } = useApp();
   return <Week person={session.user.id} online={online} />;
 }
+function RecipesScreen() {
+  const { session, online } = useApp();
+  return <RecipesPage person={session.user.id} online={online} />;
+}
 function YouScreen() {
   const { runtime, session, online, units } = useApp();
   return (
@@ -396,6 +402,10 @@ function YouScreen() {
           <Link to="/restaurants" className="button">
             <Utensils aria-hidden="true" size={16} />
             Restaurants
+          </Link>
+          <Link to="/recipes" className="button">
+            <BookOpen aria-hidden="true" size={16} />
+            Recipes
           </Link>
           <Link to="/week" className="button">
             <CalendarDays aria-hidden="true" size={16} />
@@ -547,6 +557,7 @@ const router = createAppRouter(App, {
   "/settings": SettingsScreen,
   "/restaurants": RestaurantsScreen,
   "/week": WeekScreen,
+  "/recipes": RecipesScreen,
 });
 const container = document.getElementById("root");
 if (!container) throw new Error("App root missing");

@@ -26,6 +26,7 @@ const screenPaths = [
   "/settings",
   "/restaurants",
   "/week",
+  "/recipes",
 ] as const;
 type ScreenPath = (typeof screenPaths)[number];
 const tabs: { path: ScreenPath; label: string; icon: LucideIcon }[] = [
@@ -78,7 +79,9 @@ export function BottomNav({ questions }: { questions: number | undefined }) {
   const pathname = useRouterState({
     select: (state) => state.location.pathname,
   });
-  const selected = ["/settings", "/restaurants", "/week"].includes(pathname)
+  const selected = ["/settings", "/restaurants", "/week", "/recipes"].includes(
+    pathname,
+  )
     ? "/you"
     : pathname;
   return (

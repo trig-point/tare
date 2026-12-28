@@ -89,6 +89,8 @@ Once the last five drafts (`graduation_count`) have each been approved unchanged
 
 Only the person can answer these questions. An agent token gets `person_only`.
 
+`list_recipes` also searches saved recipes: `text` (recipe or ingredient name), `slot`, `kcal_min`, `kcal_max` and `protein_min` (per container), `exclude` (ingredient names, commas separate foods; not an allergy check) and `sort` (`name` or `protein_per_kcal`). All filters must hold. A search leaves dropped recipes out, and `left_out` counts the recipes it could not judge. The Recipes page, linked from You, uses the same operation and keeps the filters in its URL.
+
 ## Batches and containers
 
 `plan_batch` takes a recipe, a container count, a slot (`template_id` and `position`, from `day_plans`), a `mutation_id` and the week's `week_revision`. It scales the recipe so each container is as close to the slot's kcal share as it can get without exceeding it, and rounds every input to a step: 5 g for grams, and a quarter serving for servings (never finer than a quarter of the label unit). If no rounded scale fits, it writes nothing and returns `batch_does_not_fit`. For example, with a recipe totaling 1,650 kcal at base (550 kcal per container), a batch of 3 containers and a 600 kcal lunch share, the inputs scale to about 1.09 times base and each container stays at or under 600.
