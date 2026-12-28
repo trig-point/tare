@@ -36,7 +36,13 @@ export function RecipesPage({
     );
     void navigate({
       to: "/recipes",
-      search: Object.fromEntries(entries),
+      // As numbers, or the router quotes them in the URL.
+      search: Object.fromEntries(
+        entries.map(([name, value]) => [
+          name,
+          /_(min|max)$/.test(name) ? Number(value) : value,
+        ]),
+      ),
       replace: true,
     });
   }
