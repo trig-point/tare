@@ -65,11 +65,11 @@ test("an open question survives new steps and a save keeps or clears them", asyn
   const [question] = (await json(admin, "/api/questions")).body.questions;
   assert.deepEqual(question.answer_schema.method, method);
 
-  const changed = { ...method, source_changes: null };
+  const changed = { ...method, steps: ["Steam the rice."] };
   await json(admin, "/api/recipes/method", {
     id,
     revision: 1,
-    source_changes: null,
+    steps: changed.steps,
   });
   const [kept] = (await json(admin, "/api/questions")).body.questions;
   assert.equal(kept.id, question.id);
@@ -87,4 +87,24 @@ test("an open question survives new steps and a save keeps or clears them", asyn
   assert.deepEqual(fieldsOf(left), changed);
   const cleared = await resave(3, empty);
   assert.deepEqual(fieldsOf(cleared), empty);
+});
+
+test("a recipe waiting on a change note refuses new steps", async (context) => {
+  const users = await batchSetup(context, "access");
+  const { admin, draft } = users;
+  const { id } = (await draft("Example bowl")).body.recipe;
+  const [question] = (await json(admin, "/api/questions")).body.questions;
+  await json(admin, "/api/questions/answer", {
+    id: question.id,
+    answer: { action: "change", note: "Less rice" },
+  });
+  const before = (await json(admin, "/api/recipes")).body;
+  const refused = await json(admin, "/api/recipes/method", {
+    id,
+    revision: 1,
+    ...method,
+  });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.error.code, "recipe_change_requested");
+  assert.deepEqual((await json(admin, "/api/recipes")).body, before);
 });
