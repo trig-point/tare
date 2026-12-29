@@ -39,7 +39,7 @@ A plan week SHALL be the seven days starting on the person's prep weekday. A per
 
 #### Scenario: Plan Wednesday's lunch on Saturday
 - **WHEN** an agent plans a container food in Wednesday's lunch slot of the draft week
-- **THEN** reading Wednesday's plan through `read_plan` shows it, and today's plan is unchanged
+- **THEN** Wednesday's plan in `read_week_context` shows the uncooked proposal with its item ID and revision, and `read_plan` omits it until the batch is marked prepped
 
 #### Scenario: Day outside every open week
 - **WHEN** an agent plans a slot two weeks ahead with no week started there

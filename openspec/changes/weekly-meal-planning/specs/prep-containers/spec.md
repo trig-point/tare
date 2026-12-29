@@ -19,6 +19,9 @@ A batch from `plan_batch` SHALL belong to one person and one week, record its re
 - **WHEN** an agent replaces Tuesday's planned container with a pantry food through `plan_slot`
 - **THEN** the container is unlinked, and eating Tuesday's lunch does not mark it eaten
 
+### Requirement: Uncooked placements are proposals
+A planned item linked to a `planned_prep` container SHALL be a proposal. `read_plan`, Today, Next meal and the food chat SHALL omit proposals. Today SHALL show “Nothing planned” in a slot with only a proposal. Week SHALL show the proposal as “Not cooked yet”, and `read_week_context` SHALL include its item ID and revision. The week checker and approval SHALL count the proposal. Once `mark_batch_prepped` moves the container to the fridge, the item SHALL appear in the day plan if it is still linked.
+
 ### Requirement: Marking a batch prepped
 `mark_batch_prepped` SHALL, in one transaction and idempotent by mutation id, move the batch's `planned_prep` containers to `fridge`, set each one's spoil-by to the day it is marked prepped plus the keep setting, unlink any container whose planned item is on a day before that prep day or after that spoil-by so the sweep re-places it, and create one pantry consumption request for each stored input that has a valid pantry binding, with the amount equal to the input's servings times the binding's amount per serving; a gram input SHALL first be converted to servings through the food's weight serving. The requests SHALL carry the batch in a `prep_batch_id` source column in place of an intake, with a client id derived from the batch and the input's position so a replay cannot create a second request, and SHALL then follow the existing dispatch, uncertain and reconcile rules unchanged. Inputs without a binding SHALL be reported as not consumed. The per-container food cannot be bound, so eating a container SHALL create no consumption request.
 

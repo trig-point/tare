@@ -366,3 +366,38 @@ test("MCP carries the batch id of a container that is not prepped", async (conte
     { error: { code: "container_not_prepped", issues: ["batch:1"] } },
   );
 });
+
+test("a placed batch is a week proposal until prepped", async (context) => {
+  const { admin, place, setNow } = await withBatch(context);
+  const day = "2026-01-04";
+  setNow(`${day}T12:00:00.000Z`);
+  const {
+    body: { item },
+    status,
+  } = await place(day);
+  assert.equal(status, 201);
+  const read = async (path: string) =>
+    (await json(admin, `/api/plan/${path}`)).body;
+  assert.deepEqual((await read(day)).planned_items, []);
+  const week = await read(`week-view/${day}`);
+  assert.equal(week.day_plans[0].plan.planned_items[0].proposal, true);
+  assert.ok(week.check.data.days[0].totals.kcal > 0);
+  const planning = await read(`week-context/${day}`);
+  const proposal = planning.day_plans[0].plan.planned_items[0];
+  assert.deepEqual([proposal.id, proposal.revision], [item.id, item.revision]);
+  assert.equal(
+    (
+      await json(admin, "/api/plan/batch/prepped", {
+        batch_id: planning.batches[0].id,
+        mutation_id: crypto.randomUUID(),
+      })
+    ).status,
+    201,
+  );
+  assert.equal((await read(day)).planned_items[0].id, item.id);
+  assert.equal(
+    (await read(`week-view/${day}`)).day_plans[0].plan.planned_items[0]
+      .proposal,
+    false,
+  );
+});

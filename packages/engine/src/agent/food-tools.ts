@@ -14,8 +14,8 @@ import {
   operationPerson,
 } from "../operations/registry.ts";
 import { isDue } from "../orders/index.ts";
+import { listDayPlannedItems } from "../plan/items.ts";
 import { selectedTemplate } from "../plan/reader.ts";
-import { listPlannedItems } from "../queries/list-planned-items.ts";
 import { listMealCandidates } from "../queries/orders/list-meal-candidates.ts";
 import {
   cleanDish,
@@ -79,7 +79,7 @@ function plannedToday(
   );
   const { template } = selectedTemplate(database, person, day, now);
   if (!template) return [];
-  return listPlannedItems(database, {
+  return listDayPlannedItems(database, {
     user_id: person.id,
     day,
     template_id: template.id,

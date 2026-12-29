@@ -250,6 +250,7 @@ function Day({
                 className="m-0 flex items-start justify-between gap-3 [overflow-wrap:anywhere]"
               >
                 {itemName(item)}
+                {item.proposal && <Badge>Not cooked yet</Badge>}
                 {item.state !== "planned" && <Badge>{words(item.state)}</Badge>}
               </p>
             ))}

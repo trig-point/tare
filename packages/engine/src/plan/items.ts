@@ -24,6 +24,7 @@ import { listOpenMealPlans } from "../queries/list-open-meal-plans.ts";
 import { listPlannedItems } from "../queries/list-planned-items.ts";
 import { selectOrder } from "../queries/orders/select-order.ts";
 import { selectOrderMeal } from "../queries/orders/select-order-meal.ts";
+import { listOpenDayContainers } from "../queries/prep/list-open-day-containers.ts";
 import { selectFood } from "../queries/select-food.ts";
 import { selectPlannedSlot } from "../queries/select-planned-slot.ts";
 import { updatePlannedItem } from "../queries/update-planned-item.ts";
@@ -73,24 +74,51 @@ function itemView(database: Database, row: InsertPlannedItemResult) {
   });
 }
 
+function proposalIds(database: Database, user_id: number, day: string) {
+  return new Set(
+    listOpenDayContainers(database, { user_id, day })
+      .filter(({ state }) => state === "planned_prep")
+      .map(({ item_id }) => item_id),
+  );
+}
+
+type PlannedItemKey = Parameters<typeof listPlannedItems>[1];
+
+export function listDayPlannedItems(database: Database, key: PlannedItemKey) {
+  const proposals = proposalIds(database, key.user_id, key.day);
+  return listPlannedItems(database, key).filter(({ id }) => !proposals.has(id));
+}
+
+function readItem(database: Database, row: InsertPlannedItemResult) {
+  return plannedItemSchema.parse({
+    ...itemView(database, row),
+    ...foodChoiceEatingOut(
+      database,
+      row.user_id,
+      row.food_id,
+      null,
+      row.order_meal_id !== null,
+    ),
+  });
+}
+
 export function readPlannedItems(
   database: Database,
   user_id: number,
   day: string,
   template_id: number,
 ) {
-  return listPlannedItems(database, { user_id, day, template_id }).map((row) =>
-    plannedItemSchema.parse({
-      ...itemView(database, row),
-      ...foodChoiceEatingOut(
-        database,
-        user_id,
-        row.food_id,
-        null,
-        row.order_meal_id !== null,
-      ),
-    }),
+  return listDayPlannedItems(database, { user_id, day, template_id }).map(
+    (row) => readItem(database, row),
   );
+}
+
+export function readWeekPlannedItems(database: Database, key: PlannedItemKey) {
+  const proposals = proposalIds(database, key.user_id, key.day);
+  return listPlannedItems(database, key).map((row) => ({
+    ...readItem(database, row),
+    proposal: proposals.has(row.id),
+  }));
 }
 
 export function planSlot(
