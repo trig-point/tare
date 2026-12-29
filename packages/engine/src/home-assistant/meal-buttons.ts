@@ -11,7 +11,7 @@ import {
 } from "../orders/eat.ts";
 import { listMealsOnHand } from "../orders/index.ts";
 import type { PantryStock } from "../pantry/requests.ts";
-import { readPlannedItems } from "../plan/items.ts";
+import { readWeekPlannedItems } from "../plan/items.ts";
 import { selectedTemplate } from "../plan/reader.ts";
 import { selectInstallId } from "../queries/home-assistant/select-install-id.ts";
 import { selectPerson } from "../queries/select-person.ts";
@@ -125,7 +125,11 @@ export function createMealButtons({
     const slotName = new Map(
       plan.slots.map((slot) => [slot.position, slot.name]),
     );
-    return readPlannedItems(database, person.id, day, plan.template.id)
+    return readWeekPlannedItems(database, {
+      user_id: person.id,
+      day,
+      template_id: plan.template.id,
+    })
       .filter((item) => item.state === "planned")
       .flatMap((item) =>
         planActions.map(
