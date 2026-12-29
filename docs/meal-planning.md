@@ -153,7 +153,9 @@ An order intent has a day, a purpose, a payer, a window and an estimated total. 
 
 An intent starts `unapproved` and becomes `approved` when the week is approved. An intent added or changed after approval starts `approved`, flagged as changed after approval. When the driver reports its cart, Tare raises `confirm_order`, or `order_over_limit` when the cart is over the limit, and the driver cannot claim the intent until it is answered. Every cart asks, lunch or groceries, with `auto_order` on too.
 
-**The open question: can the work budget pay at a grocery store?** Until it is answered, give the work payer only the `lunch` channel and give grocery orders to a payer such as "Home card", whose channels include `groceries`. If it can, add `groceries` to the work payer's channels. This is a settings change, not a code change.
+**The open question: can the work budget pay at a grocery store?** Until it is answered, give the work payer only the `lunch` channel. If it can, add `groceries` to the work payer's channels. This is a settings change, not a code change.
+
+**Groceries on the person's own card need no intent.** The planning agent gives the person a shopping list sorted by store and logs the receipt into the pantry after a yes. `check_week` never asks for a grocery intent. Tare still accepts one on a payer such as "Home card", whose channels include `groceries`.
 
 ## The Saturday low-staples check
 
