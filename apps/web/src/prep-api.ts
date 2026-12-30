@@ -34,6 +34,12 @@ const refusalText: Record<string, string> = {
   container_not_discardable: "Can’t discard it",
   container_not_movable: "Can’t move it",
   batch_already_prepped: "Already prepped",
+  batch_already_bought: "Groceries already confirmed",
+  batch_not_bought: "Confirm the groceries first",
+  person_only: "Confirm on the Week page",
+  purchase_not_found: "Purchase not found",
+  purchase_already_taken_back: "Already undone",
+  mutation_conflict: "Changed elsewhere, try again",
   no_containers_to_prep: "Nothing to prep",
   week_closed: "The week is over",
   day_in_past: "That day has passed",
@@ -119,6 +125,10 @@ export function prepActions(client: QueryClient, person: number) {
       ...target,
     });
   return {
+    markBought: (batchId: number) =>
+      write("/api/plan/batch/bought", { batch_id: batchId }),
+    undoBought: (purchaseId: number) =>
+      write("/api/plan/batch/bought/undo", { purchase_id: purchaseId }),
     async markPrepped(batchId: number) {
       const done = await write("/api/plan/batch/prepped", {
         batch_id: batchId,

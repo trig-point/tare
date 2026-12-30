@@ -12,6 +12,7 @@ import { currentPlanSettings, personToday, weekEnd } from "../plan/weeks.ts";
 import { insertPrepBatchPrep } from "../queries/prep/insert-prep-batch-prep.ts";
 import { listBatchContainers } from "../queries/prep/list-batch-containers.ts";
 import { listPrepBatchInputs } from "../queries/prep/list-prep-batch-inputs.ts";
+import { selectActivePurchase } from "../queries/prep/select-active-purchase.ts";
 import { selectPrepBatchPrep } from "../queries/prep/select-prep-batch-prep.ts";
 import { selectPrepBatchPrepByMutation } from "../queries/prep/select-prep-batch-prep-by-mutation.ts";
 import { selectPrepBatchWeek } from "../queries/prep/select-prep-batch-week.ts";
@@ -154,7 +155,7 @@ export const markBatchPreppedOperation = defineOperation({
   path: "/api/plan/batch/prepped",
   bodyLimit: 1024,
   description:
-    "Mark a planned batch prepped today. Send a UUID mutation_id and the batch_id. Every planned_prep container moves to the fridge with a spoil-by day of today plus the keep setting, and a container placed on a day before today or after its spoil-by day is released for the sweep: its item is skipped and its link cleared. Every stored input is queued for the pantry in full, whatever the container count; inputs that could not be queued are listed in not_consumed with a reason, and the batch is still prepped. Early prep is allowed. The week revision does not change. Returns 201 the first time and 200 on a retry of the same mutation_id, which returns the stored prep day, spoil-by day and released pairs, the containers as they stand now, and the inputs' current request states. Errors: 404 batch_not_found (also for another person's batch); 409 mutation_conflict, batch_already_prepped, week_closed, no_containers_to_prep; 400 invalid_request when a stored amount cannot be queued.",
+    "Mark a batch prepped today only after the person said they cooked it. The batch must have an active grocery purchase. Send a UUID mutation_id and the batch_id. Every planned_prep container moves to the fridge with a spoil-by day of today plus the keep setting, and a container placed on a day before today or after its spoil-by day is released for the sweep: its item is skipped and its link cleared. Every stored input is queued for the pantry in full, whatever the container count; inputs that could not be queued are listed in not_consumed with a reason, and the batch is still prepped. Early prep is allowed. The week revision does not change. Returns 201 the first time and 200 on a retry of the same mutation_id, which returns the stored prep day, spoil-by day and released pairs, the containers as they stand now, and the inputs' current request states. Errors: 404 batch_not_found (also for another person's batch); 409 mutation_conflict, batch_already_prepped, week_closed, no_containers_to_prep, batch_not_bought; 400 invalid_request when a stored amount cannot be queued.",
   input: zod.strictObject({ mutation_id: zod.uuid(), batch_id: identifier }),
   output: markPreppedOutput,
   handler(input, context) {
@@ -205,6 +206,13 @@ export const markBatchPreppedOperation = defineOperation({
       }).filter((container) => container.state === "planned_prep");
       if (planned.length === 0)
         throw new OperationError(409, "no_containers_to_prep");
+      if (
+        selectActivePurchase(database, {
+          user_id: person.id,
+          batch_id: batch.id,
+        }).length === 0
+      )
+        throw new OperationError(409, "batch_not_bought");
 
       const spoilBy = shiftDay(
         prepDay,

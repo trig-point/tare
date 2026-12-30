@@ -18,6 +18,9 @@ export interface OperationIdentity {
   sessionToken?: string;
 }
 
+export const isPersonCredential = ({ credential }: OperationIdentity) =>
+  credential === "session" || credential === "access";
+
 export interface OperationDependencies extends AppOptions {
   signInLimiter: { waiting: number };
 }
@@ -132,8 +135,7 @@ export function authorizeCaller(
     throw new OperationError(401, "unauthenticated");
   if (
     !(
-      identity.credential === "session" ||
-      identity.credential === "access" ||
+      isPersonCredential(identity) ||
       (identity.credential === "service" &&
         operation.callerClass === "browser_and_agent")
     )
@@ -151,7 +153,7 @@ export function authorizeOperation(
     throw new OperationError(404, "not_found");
   if (
     operation.admin &&
-    (!(identity.credential === "session" || identity.credential === "access") ||
+    (!isPersonCredential(identity) ||
       !identity.person ||
       !selectUser(deps.database, { id: identity.person.id })?.is_admin)
   )

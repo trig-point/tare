@@ -22,11 +22,18 @@ A batch from `plan_batch` SHALL belong to one person and one week, record its re
 ### Requirement: Uncooked placements are proposals
 A planned item linked to a `planned_prep` container SHALL be a proposal. `read_plan`, Today, Next meal, the food chat and Home Assistant meal buttons SHALL omit proposals. The day read SHALL also omit skipped items whose food belongs to a batch that has not been marked prepped. Today SHALL show “Nothing planned” in a slot with only a proposal. Week SHALL show the proposal as “Not cooked yet”, and `read_week_context` SHALL include its item ID and revision. The week checker and approval SHALL count the proposal. Once `mark_batch_prepped` moves the container to the fridge, the item SHALL appear in the day plan if it is still linked.
 
+### Requirement: Confirming groceries for a batch
+
+A person SHALL confirm an owned batch's groceries with `mark_batch_bought` and a mutation ID. A new confirmation requires an open week, an unprepped batch with at least one `planned_prep` container, and no existing active purchase. Agents SHALL receive `person_only` and be directed to the Week page. A browser user can undo by the exact purchase ID with `unmark_batch_bought` until the batch is prepped. Undo SHALL keep the original receipt for replay. Retrying either operation SHALL leave any newer receipt untouched. Neither operation SHALL advance the week revision.
+
+The Week page and `read_week_context` SHALL return `step` and the active `bought` receipt (`id`, `source`, `at`) or null. A prep receipt takes precedence over an active purchase when deriving the step. An uncooked batch with a purchase remains a proposal. Week SHALL offer Got the groceries for a planned batch and Mark prepped for a bought batch when a planned container exists. It SHALL offer Undo for an uncooked batch with an active purchase.
+
 ### Requirement: Marking a batch prepped
+A new prep with no active purchase SHALL return `batch_not_bought` before writing. Existing prep receipts SHALL remain replayable.
 `mark_batch_prepped` SHALL, in one transaction and idempotent by mutation id, move the batch's `planned_prep` containers to `fridge`, set each one's spoil-by to the day it is marked prepped plus the keep setting, unlink any container whose planned item is on a day before that prep day or after that spoil-by so the sweep re-places it, and create one pantry consumption request for each stored input that has a valid pantry binding, with the amount equal to the input's servings times the binding's amount per serving; a gram input SHALL first be converted to servings through the food's weight serving. The requests SHALL carry the batch in a `prep_batch_id` source column in place of an intake, with a client id derived from the batch and the input's position so a replay cannot create a second request, and SHALL then follow the existing dispatch, uncertain and reconcile rules unchanged. Inputs without a binding SHALL be reported as not consumed. The per-container food cannot be bound, so eating a container SHALL create no consumption request.
 
 #### Scenario: Prep on Sunday
-- **WHEN** a person marks a 4-container batch prepped on a Sunday with the default keep of 4 days
+- **WHEN** a person marks a bought 4-container batch prepped on a Sunday with the default keep of 4 days
 - **THEN** the containers are in the fridge with a spoil-by of Thursday, and each bound input has one pending consumption request
 
 #### Scenario: Retry

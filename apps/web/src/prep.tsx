@@ -114,7 +114,20 @@ function PrepSection({ view, starts, person, online }: PrepProps) {
 
 function BatchPrep({ batch, ...shared }: { batch: Batch } & Shared) {
   const actions = prepActions(useQueryClient(), shared.person);
-  const prep = useMutation({ mutationFn: () => actions.markPrepped(batch.id) });
+  const prep = useMutation({
+    async mutationFn(action: "buy" | "prep" | { undo: number }) {
+      if (action === "prep") return actions.markPrepped(batch.id);
+      if (action === "buy") await actions.markBought(batch.id);
+      else await actions.undoBought(action.undo);
+      return null;
+    },
+  });
+  const hasPlanned = batch.containers.some(
+    ({ state }) => state === "planned_prep",
+  );
+  const canBuy = hasPlanned && batch.step === "planned";
+  const disabled = !shared.online || prep.isPending;
+  const purchase = batch.step === "bought" ? batch.bought : null;
   return (
     <div className="mt-3">
       <h3 className="m-0">{batch.recipe_name}</h3>
@@ -132,16 +145,39 @@ function BatchPrep({ batch, ...shared }: { batch: Batch } & Shared) {
         ))}
       </ul>
       <RecipeMethod {...batch} />
-      {batch.containers.some(({ state }) => state === "planned_prep") && (
-        <Button
-          type="button"
-          variant="secondary"
-          className="mt-2"
-          disabled={!shared.online || prep.isPending}
-          onClick={() => prep.mutate()}
-        >
-          Mark prepped
-        </Button>
+      {(canBuy || purchase) && (
+        <div className="mt-2 flex flex-wrap gap-2">
+          {canBuy && (
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={disabled}
+              onClick={() => prep.mutate("buy")}
+            >
+              Got the groceries
+            </Button>
+          )}
+          {hasPlanned && purchase && (
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={disabled}
+              onClick={() => prep.mutate("prep")}
+            >
+              Mark prepped
+            </Button>
+          )}
+          {purchase && (
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={disabled}
+              onClick={() => prep.mutate({ undo: purchase.id })}
+            >
+              Undo
+            </Button>
+          )}
+        </div>
       )}
       {prep.isError && <Failure error={prep.error} />}
       {prep.data?.map((item) => (
