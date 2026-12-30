@@ -7,7 +7,7 @@ import {
 } from "./auth-support.ts";
 import { test } from "./support/hang-ceiling.ts";
 import { json, pantryHarness } from "./support/pantry-fake.ts";
-import { prepare, setup } from "./support/prep-batch.ts";
+import { buyBatch, prepare, setup } from "./support/prep-batch.ts";
 
 /** A planned 4-container batch whose rice and chicken inputs are both bound in the pantry. */
 async function withBatch(
@@ -22,6 +22,7 @@ async function withBatch(
   assert.equal(planned.status, 201);
   const batchId = planned.body.batch.id as number;
   const containerIds = planned.body.batch.container_ids as number[];
+  await buyBatch(users.admin, batchId);
   const prep = (body: object = {}, person = users.admin) =>
     json(person, "/api/plan/batch/prepped", {
       mutation_id: crypto.randomUUID(),
@@ -345,6 +346,7 @@ test("a second person preps their own batch and cannot prep the owner's", async 
   const planned = await member.batch();
   assert.equal(planned.status, 201);
 
+  await buyBatch(users.member, planned.body.batch.id);
   const own = await users.prep(
     { batch_id: planned.body.batch.id },
     users.member,

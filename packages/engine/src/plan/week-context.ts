@@ -10,6 +10,7 @@ import {
 import { orderOperations } from "../orders/operations.ts";
 import { shoppingContext } from "../pantry/shopping.ts";
 import { pantrySuggestionContext } from "../pantry/suggestions.ts";
+import { boughtSchema } from "../prep/mark-bought.ts";
 import { listWeekBatches } from "../queries/prep/list-week-batches.ts";
 import { listWeekContainers } from "../queries/prep/list-week-containers.ts";
 import { recipeOperations } from "../recipes/operations.ts";
@@ -86,6 +87,8 @@ export const batchSchema = zod.strictObject({
   recipe_name: zod.string(),
   slot: zod.string(),
   prep_day: zod.iso.date(),
+  step: zod.enum(["planned", "bought", "cooked"]),
+  bought: boughtSchema.nullable(),
   scale: zod.number().positive(),
   food_id: identifier,
   per_container: zod.strictObject({
@@ -125,6 +128,15 @@ export function weekBatches(
     recipe_name: batch.recipe_name,
     slot: batch.slot,
     prep_day: batch.prep_day,
+    step: batch.step,
+    bought:
+      batch.purchase_id === null
+        ? null
+        : {
+            id: batch.purchase_id,
+            source: batch.purchase_source,
+            at: batch.purchase_at,
+          },
     scale: batch.scale,
     food_id: batch.food_id,
     per_container: {

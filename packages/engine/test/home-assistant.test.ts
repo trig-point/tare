@@ -41,7 +41,7 @@ import { brokerPresses } from "./support/broker-presses.ts";
 import { test } from "./support/hang-ceiling.ts";
 import { orderMeal } from "./support/order-meals.ts";
 import { planDay } from "./support/plan-day.ts";
-import { seedBatch } from "./support/prep-batch.ts";
+import { buyBatch, seedBatch } from "./support/prep-batch.ts";
 import { disabledStock } from "./support/stock.ts";
 import { twoUsers } from "./support/two-users.ts";
 import { exampleSchedule } from "./support/workout-schedule.ts";
@@ -865,6 +865,7 @@ test("uncooked containers have no button, reject late presses, and get a button 
       .get(item),
     "planned",
   );
+  await buyBatch(admin, batchId);
   const prepped = await admin.request("/api/plan/batch/prepped", {
     method: "POST",
     body: JSON.stringify({

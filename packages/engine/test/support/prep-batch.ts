@@ -211,3 +211,11 @@ export function seedBatch(
   );
   return { foodId, batchId, containerIds };
 }
+
+export async function buyBatch(person: Person, batchId: number) {
+  const bought = await json(person, "/api/plan/batch/bought", {
+    batch_id: batchId,
+    mutation_id: crypto.randomUUID(),
+  });
+  assert.equal(bought.status, 201);
+}

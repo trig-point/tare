@@ -2,6 +2,7 @@ import { z as zod } from "zod";
 import { writeTransaction } from "../db.ts";
 import {
   defineOperation,
+  isPersonCredential,
   type OperationContext,
   OperationError,
   operationPerson,
@@ -24,9 +25,6 @@ function visibility(context: OperationContext) {
     ),
   };
 }
-
-const isPersonCredential = ({ credential }: OperationContext) =>
-  credential === "session" || credential === "access";
 
 const questionOutput = zod.strictObject({
   id: zod.number().int(),
