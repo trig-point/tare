@@ -36,7 +36,13 @@ async function setup(context: Parameters<typeof twoUsers>[0]) {
   const plan = (body: object) =>
     call(users.admin, "POST", "/api/plan/slot", body);
   const wednesday = (week_revision: number) =>
-    plan({ position: 1, food_id: soup, day: "2026-01-07", week_revision });
+    plan({
+      position: 1,
+      needs_buying: false,
+      food_id: soup,
+      day: "2026-01-07",
+      week_revision,
+    });
   const planned = () =>
     users.database.prepare("SELECT COUNT(*) FROM planned_items").pluck().get();
   return { ...users, soup, start, revisionOf, plan, wednesday, planned };
@@ -84,7 +90,13 @@ test("rejects past days, days outside open weeks and stale revisions", async (co
     ["2026-01-17", "day_outside_open_weeks"],
     ["2026-01-02", "day_in_past"],
   ] as const) {
-    const body = { position: 1, food_id: soup, day, week_revision: 1 };
+    const body = {
+      position: 1,
+      needs_buying: false,
+      food_id: soup,
+      day,
+      week_revision: 1,
+    };
     assert.deepEqual(await plan(body), failure(409, code));
     for (const path of [`/api/plan/${day}`, `/api/plan/today/${day}`])
       assert.deepEqual(await call(admin, "GET", path), failure(409, code));
@@ -95,13 +107,19 @@ test("rejects past days, days outside open weeks and stale revisions", async (co
     await plan({
       position: 0,
       food_id: soup,
+      needs_buying: false,
       day: "2026-01-07",
       week_revision: 1,
     }),
     failure(409, "stale_revision"),
   );
   assert.deepEqual(
-    await plan({ position: 0, food_id: soup, day: "2026-01-07" }),
+    await plan({
+      position: 0,
+      needs_buying: false,
+      food_id: soup,
+      day: "2026-01-07",
+    }),
     failure(400, "week_revision_required"),
   );
   assert.equal(await planned(), 1);
@@ -110,7 +128,7 @@ test("rejects past days, days outside open weeks and stale revisions", async (co
 test("a call without a day needs no revision and advances today's week; reads do not", async (context) => {
   const { admin, soup, start, revisionOf, plan } = await setup(context);
   await start("2025-12-28");
-  const first = await plan({ position: 1, food_id: soup });
+  const first = await plan({ position: 1, needs_buying: false, food_id: soup });
   assert.deepEqual([first.status, first.body.week_revision], [201, 2]);
   for (const path of ["/api/plan", "/api/plan/today", "/api/plan/2026-01-03"])
     assert.equal((await call(admin, "GET", path)).status, 200);
@@ -180,7 +198,13 @@ test("another person's week is not visible or changed", async (context) => {
   await planDay(database, member, "UTC");
   await start("2026-01-04");
   await wednesday(1);
-  const body = { position: 1, food_id: 1, day: "2026-01-07", week_revision: 2 };
+  const body = {
+    position: 1,
+    needs_buying: false,
+    food_id: 1,
+    day: "2026-01-07",
+    week_revision: 2,
+  };
   const outside = failure(409, "day_outside_open_weeks");
   assert.deepEqual(await call(member, "POST", "/api/plan/slot", body), outside);
   assert.deepEqual(await call(member, "GET", "/api/plan/2026-01-07"), outside);

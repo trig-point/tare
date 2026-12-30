@@ -181,6 +181,7 @@ test("a planned lunch with no container stays planned after Yes", async (context
     .get();
   const placed = await json(lunch.admin, "/api/plan/slot", {
     food_id: soup,
+    needs_buying: false,
     position: 0,
     day: wednesday,
     week_revision: lunch.weekRevision(lunch.admin),

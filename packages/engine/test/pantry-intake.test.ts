@@ -147,7 +147,7 @@ test("meal actions consume planned grocery food only and replay the current stoc
 
   const plan = async (
     position: number,
-    reference: object = { food_id: soup },
+    reference: object = { needs_buying: false, food_id: soup },
   ) =>
     (await send(admin, "/api/plan/slot", { position, ...reference })).body.item;
   const item = await plan(0);

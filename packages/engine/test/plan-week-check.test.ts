@@ -45,7 +45,11 @@ async function setup(context: Parameters<typeof twoUsers>[0]) {
       ...body,
     });
   };
-  const plate = { food_id: Number(lastInsertRowid), servings: 2 };
+  const plate = {
+    needs_buying: false,
+    food_id: Number(lastInsertRowid),
+    servings: 2,
+  };
   const check = async (person = admin) => {
     const { status, body } = await call(
       person,

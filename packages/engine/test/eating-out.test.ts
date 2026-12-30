@@ -281,7 +281,7 @@ test("planned restaurant logs accept overrides, preserve receipts, and reject ov
     [0, undefined, 1],
     [1, false, 0],
   ] as const) {
-    const args = { position, food_id: meal.id };
+    const args = { position, needs_buying: false, food_id: meal.id };
     const { item } = await send("/api/plan/slot", args, 201);
     const action = {
       item_id: item.id,
@@ -355,7 +355,11 @@ test("food choices report the default of a fresh log, independent of past overri
     eating_out: false,
   });
   const { entry: fresh } = await log({ ...body, client_id: "choice-default" });
-  await send("/api/plan/slot", { position: 0, ...body }, 201);
+  await send(
+    "/api/plan/slot",
+    { position: 0, needs_buying: false, ...body },
+    201,
+  );
   const plan = await send("/api/plan");
   const catalog = await send("/api/foods/find", { name: menu.name });
   const search = await send("/api/foods/search", { name: menu.name });
