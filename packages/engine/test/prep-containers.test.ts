@@ -401,3 +401,34 @@ test("a placed batch is a week proposal until prepped", async (context) => {
     false,
   );
 });
+
+test("the day hides a skipped batch item until the batch is prepped", async (context) => {
+  const { admin, act, links, place, setNow, soup } = await withBatch(context);
+  const day = "2026-01-04";
+  setNow(`${day}T12:00:00.000Z`);
+  const batch = (await place(day)).body.item;
+  const pantry = (await place(day, 1, { food_id: soup })).body.item;
+  for (const item of [batch, pantry])
+    assert.equal((await act(item, "skip")).status, 200);
+  assert.ok(links().every((link) => link === null));
+  const read = async () =>
+    (await json(admin, `/api/plan/${day}`)).body.planned_items;
+  assert.deepEqual(
+    (await read()).map(({ id }: { id: number }) => id),
+    [pantry.id],
+  );
+  const { body } = await json(admin, `/api/plan/week-context/${day}`);
+  assert.equal(
+    (
+      await json(admin, "/api/plan/batch/prepped", {
+        batch_id: body.batches[0].id,
+        mutation_id: crypto.randomUUID(),
+      })
+    ).status,
+    201,
+  );
+  assert.deepEqual(
+    (await read()).map(({ id }: { id: number }) => id),
+    [batch.id, pantry.id],
+  );
+});

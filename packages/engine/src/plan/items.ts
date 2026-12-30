@@ -25,6 +25,8 @@ import { listPlannedItems } from "../queries/list-planned-items.ts";
 import { selectOrder } from "../queries/orders/select-order.ts";
 import { selectOrderMeal } from "../queries/orders/select-order-meal.ts";
 import { listOpenDayContainers } from "../queries/prep/list-open-day-containers.ts";
+import { selectPrepBatchByFood } from "../queries/prep/select-prep-batch-by-food.ts";
+import { selectPrepBatchPrep } from "../queries/prep/select-prep-batch-prep.ts";
 import { selectFood } from "../queries/select-food.ts";
 import { selectPlannedSlot } from "../queries/select-planned-slot.ts";
 import { updatePlannedItem } from "../queries/update-planned-item.ts";
@@ -86,7 +88,16 @@ type PlannedItemKey = Parameters<typeof listPlannedItems>[1];
 
 export function listDayPlannedItems(database: Database, key: PlannedItemKey) {
   const proposals = proposalIds(database, key.user_id, key.day);
-  return listPlannedItems(database, key).filter(({ id }) => !proposals.has(id));
+  return listPlannedItems(database, key).filter(({ id, state, food_id }) => {
+    if (proposals.has(id)) return false;
+    if (state !== "skipped" || food_id === null) return true;
+    const { user_id } = key;
+    const batch = selectPrepBatchByFood(database, { user_id, food_id });
+    return (
+      batch === null ||
+      selectPrepBatchPrep(database, { user_id, batch_id: batch.id }).length > 0
+    );
+  });
 }
 
 function readItem(database: Database, row: InsertPlannedItemResult) {
