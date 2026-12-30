@@ -54,15 +54,14 @@ test("plan_slot rechecks a bound food against the fetch start without reserving 
   const soup = await planDay(database, admin, "UTC");
   const memberSoup = await planDay(database, member, "UTC");
   harness.bind("food", soup, 7);
-  const plan = (body: object) => json(admin, "/api/plan/slot", body);
-  let item = (await plan({ position: 0, needs_buying: false, food_id: soup }))
-    .body.item;
+  const plan = (body: object) =>
+    json(admin, "/api/plan/slot", { ...body, needs_buying: false });
+  let item = (await plan({ position: 0, food_id: soup })).body.item;
   // Same servings is a no-op return, which still reports the current caveat.
   const recheck = async (servings = 1) => {
     const result = await plan({
       position: 0,
       food_id: soup,
-      needs_buying: false,
       servings,
       item_id: item.id,
       revision: item.revision,
@@ -159,7 +158,7 @@ test("plan_slot rechecks a bound food against the fetch start without reserving 
       .run(admin.user.id).lastInsertRowid,
   );
   harness.bind("food", oats, 8);
-  const empty = await plan({ position: 1, food_id: oats, needs_buying: false });
+  const empty = await plan({ position: 1, food_id: oats });
   const { raw, shortfall, reasons } = empty.body.pantry;
   assert.deepEqual([raw, shortfall, reasons], [0, 0.5, ["short"]]);
   // An unresolved request in an older unit is still unresolved.
