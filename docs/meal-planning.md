@@ -47,7 +47,7 @@ A free day's nutrition is not checked, but a fresh grocery line ordered on a fre
 
 - `today`, `settings`, `limits` and `payers`.
 - `week`: the state, revision, change note and the seven days with their free flag, budget use and lunch details. `submitted_revision` is the revision the week was last submitted at, or `null` if it never was.
-- `day_plans`: each day's template, slots with their shares and budgets, and planned items. To replace a filled slot, copy the item's `id` and `revision` into `plan_slot` as `item_id` and `revision`. This includes uncooked proposals. A day before today reads `plan: null`.
+- `day_plans`: each day's template, slots with their shares and budgets, and planned items. To replace a filled slot, copy the item's `id` and `revision` into `plan_slot` as `item_id` and `revision`. This includes proposals for food to buy or cook. A day before today reads `plan: null`.
 - `recipes`, with per-container nutrition and any change note.
 - `batches`, with stored inputs in household measures and each container's state, revision and planned item.
 - `order_intents` for the week.
@@ -71,6 +71,14 @@ Build the week in this order:
 `check_week` judges each non-free day from today on. It returns each day's totals and reasons: `protein_short`, `kcal_over`, `unknown_nutrition` and `empty_slot`. A lunch day with no lunch intent also fails with `lunch_order_missing`. The `orders` list names each fresh grocery line that would spoil before the prep day it feeds (`order_too_early`). `pass` is true when no day fails and `orders` is empty. Days before today read `not_judged`. A lunch day counts its lunch at the ordered item's known nutrition, or else at the slot's share with `lunch_estimated`. A toss-up day must pass with its planned lunch and with an ordered lunch at the slot's share. Approval does not run the checks again.
 
 After a missed slot or a moved container, the agent replans with the same operations and runs `check_week` again.
+
+## Ready-to-eat food
+
+For an ordinary food, send `needs_buying: true` for an added row, extra servings or doubt. Send false only if the person said they have enough, the pantry shows enough, or these servings move off a `bought` row for that food. Omit the field for meal-kit meals and batch foods. A proposal to buy food needs a plan week.
+
+The Week check and submit count food still to buy. Today, `read_plan`, the food chat and Home Assistant leave it out until confirmed. You can skip the proposal or log the food directly. An eat action on the proposal returns `food_not_bought`.
+
+On Week, To buy lists servings and days. Tap Got it when you have the food, or Undo to put those servings back on the list. Both actions apply to the food's open rows from today on under each day's selected template. They update item revisions and leave the week revision alone. Replanning the same food keeps a bought row bought. A placed order can confirm groceries for a batch. Ready-to-eat items still need confirmation on Week.
 
 ## Recipes, drafts and graduation
 

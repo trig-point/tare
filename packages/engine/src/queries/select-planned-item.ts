@@ -18,6 +18,7 @@ export type SelectPlannedItemResult = {
   revision: number;
   created_at: string;
   updated_at: string;
+  purchase: string | null;
 };
 
 export function selectPlannedItem(
@@ -47,6 +48,7 @@ function mapArrayToSelectPlannedItemResult(data: any) {
     revision: data[9],
     created_at: data[10],
     updated_at: data[11],
+    purchase: data[12],
   };
   return result;
 }

@@ -449,7 +449,7 @@ export const planOperations = [
     name: "plan_slot",
     path: "/api/plan/slot",
     description:
-      "Plan a food or meal in a slot, replacing the slot's open item when its id and revision are sent. read_plan omits uncooked proposals; take their item_id and revision from read_week_context. A prep batch's food takes one free container of that batch and needs servings 1. Errors: 400 container_servings; 409 batch_fully_placed (no free container), container_spoils (past its spoil-by day), before_prep_day.",
+      "Plan a food or meal in a slot. Use item_id and revision to replace an open item. Find proposals in read_week_context. For an ordinary food, send needs_buying: false only if the person said they have enough, the pantry shows enough, or these servings move off a bought row of that food. Send true for an added row, extra servings or doubt. A to_buy item stays out of read_plan until confirmed on Week. Replanning the same bought food keeps it bought. Omit needs_buying for meals and prep batch foods. A batch food takes one free container and needs servings 1. Errors: 400 needs_buying_required, needs_buying_not_allowed, container_servings; 403 person_only; 409 purchase_requires_week, batch_fully_placed, container_spoils, before_prep_day.",
     input: planSlotInput,
     output: zod.strictObject({
       item: plannedItemSchema,
@@ -462,7 +462,7 @@ export const planOperations = [
     ...write,
     name: "planned_item_action",
     description:
-      'Eat or skip a planned item. Eligible restaurant items default to eating out. Use eating_out only when eating. A prep container\'s item cannot be eaten while the container is still planned_prep: 409 container_not_prepped with issues ["batch:<id>"]. Eating it from the fridge marks the container eaten; skipping unlinks it.',
+      'Eat or skip a planned item. Eligible restaurant items default to eating out. Use eating_out only when eating. Eating a to_buy item returns 409 food_not_bought. A prep container\'s item cannot be eaten while the container is still planned_prep: 409 container_not_prepped with issues ["batch:<id>"]. Eating it from the fridge marks the container eaten; skipping unlinks it.',
     path: "/api/plan/items/action",
     bodyLimit: 8192,
     input: plannedItemActionInput,

@@ -98,13 +98,12 @@ export function prepFailureText(error: unknown) {
   );
 }
 
-/** Every write carries a fresh mutation id and rereads the week, plan and days afterward, refused or not. */
 export function prepActions(client: QueryClient, person: number) {
   const write = async (path: string, body: object) => {
     try {
       return await api(path, {
         method: "POST",
-        body: JSON.stringify({ mutation_id: clientId(crypto), ...body }),
+        body: JSON.stringify(body),
       });
     } finally {
       await Promise.all([
@@ -114,23 +113,30 @@ export function prepActions(client: QueryClient, person: number) {
       ]);
     }
   };
+  const mutate = (path: string, body: object) =>
+    write(path, { mutation_id: clientId(crypto), ...body });
   const onContainer = (
     action: string,
     { id, revision }: Container,
     target: object = {},
   ) =>
-    write(`/api/prep/containers/${action}`, {
+    mutate(`/api/prep/containers/${action}`, {
       container_id: id,
       revision,
       ...target,
     });
   return {
+    foodBought: (week_start: string, food_id: number, undo: boolean) =>
+      write(undo ? "/api/plan/food/bought/undo" : "/api/plan/food/bought", {
+        week_start,
+        food_id,
+      }),
     markBought: (batchId: number) =>
-      write("/api/plan/batch/bought", { batch_id: batchId }),
+      mutate("/api/plan/batch/bought", { batch_id: batchId }),
     undoBought: (purchaseId: number) =>
-      write("/api/plan/batch/bought/undo", { purchase_id: purchaseId }),
+      mutate("/api/plan/batch/bought/undo", { purchase_id: purchaseId }),
     async markPrepped(batchId: number) {
-      const done = await write("/api/plan/batch/prepped", {
+      const done = await mutate("/api/plan/batch/prepped", {
         batch_id: batchId,
       });
       return markPreppedResult

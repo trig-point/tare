@@ -4,6 +4,7 @@ export type UpdatePlannedItemData = {
   order_meal_id: number | null;
   food_id: number | null;
   servings: number | null;
+  purchase: string | null;
   updated_at: string;
 };
 
@@ -29,6 +30,7 @@ export type UpdatePlannedItemResult = {
   revision: number;
   created_at: string;
   updated_at: string;
+  purchase: string | null;
 };
 
 export function updatePlannedItem(
@@ -37,7 +39,7 @@ export function updatePlannedItem(
   params: UpdatePlannedItemParams,
 ): UpdatePlannedItemResult[] {
   const sql = `
-	UPDATE planned_items SET order_meal_id = ?, food_id = ?, servings = ?,
+	UPDATE planned_items SET order_meal_id = ?, food_id = ?, servings = ?, purchase = ?,
 	revision = revision + 1, updated_at = ?
 	WHERE user_id = ? AND day = ? AND template_id = ? AND position = ?
 	AND state = 'planned' AND id = ? AND revision = ?
@@ -51,6 +53,7 @@ export function updatePlannedItem(
       data.order_meal_id,
       data.food_id,
       data.servings,
+      data.purchase,
       data.updated_at,
       params.user_id,
       params.day,
@@ -77,6 +80,7 @@ function mapArrayToUpdatePlannedItemResult(data: any) {
     revision: data[9],
     created_at: data[10],
     updated_at: data[11],
+    purchase: data[12],
   };
   return result;
 }

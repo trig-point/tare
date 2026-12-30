@@ -7,6 +7,9 @@ import { OperationError } from "../src/operations/registry.ts";
 import { insertAgentToken } from "../src/queries/insert-agent-token.ts";
 import * as auth from "./auth-support.ts";
 import { test } from "./support/hang-ceiling.ts";
+import { orderMeal } from "./support/order-meals.ts";
+import { planDay } from "./support/plan-day.ts";
+import { call as http } from "./support/submit-week.ts";
 import { twoUsers } from "./support/two-users.ts";
 
 const rpc = (method: string, params = {}) =>
@@ -191,4 +194,79 @@ test("MCP DELETE, idle expiry and the ninth session remove stored sessions", asy
   for (const id of ids.filter((_sessionId, index) => index !== 1)) {
     assert.equal((await request(list, id, end)).status, 200);
   }
+});
+
+test("MCP requires a purchase choice and cannot undo a person's purchase", async (context) => {
+  const { admin, database, initialize, result } = await setupMcp(context);
+  const food_id = await planDay(database, admin, "UTC");
+  const meal_id = await orderMeal(
+    database,
+    admin,
+    "2026-01-01",
+    1,
+    "2026-01-01T00:00:00.000Z",
+  );
+  const id = await initialize();
+  const slot = { position: 0, food_id };
+  const tool = (name: string, input: object) => result(call(name, input), id);
+  const place = (input: object) => tool("plan_slot", input);
+  const error = async (input: object, code: string) => {
+    const reply = await place(input);
+    assert.equal(reply.isError, true);
+    assert.deepEqual(JSON.parse(reply.content[0].text), { error: { code } });
+  };
+  await error(slot, "needs_buying_required");
+  const malformed = await place({ ...slot, needs_buying: "true" });
+  assert.equal(malformed.isError, true);
+  assert.match(malformed.content[0].text, /needs_buying/);
+  await error({ ...slot, needs_buying: true }, "purchase_requires_week");
+  await error(
+    { position: 0, meal_id, needs_buying: false },
+    "needs_buying_not_allowed",
+  );
+  const week_start = "2025-12-28";
+  assert.equal(
+    (await http(admin, "POST", "/api/plan/weeks", { start: week_start }))
+      .status,
+    201,
+  );
+  const { item } = (await place({ ...slot, needs_buying: true }))
+    .structuredContent;
+  const edit = { ...slot, item_id: item.id, revision: item.revision };
+  assert.equal(item.purchase, "to_buy");
+  await error({ ...edit, needs_buying: false }, "person_only");
+  for (const name of ["mark_food_bought", "unmark_food_bought"])
+    assert.equal((await tool(name, { week_start, food_id })).isError, true);
+  assert.equal(
+    (
+      await http(admin, "POST", "/api/plan/food/bought", {
+        week_start,
+        food_id,
+      })
+    ).status,
+    200,
+  );
+  edit.revision += 1;
+  const repeat = (await place({ ...edit, needs_buying: true }))
+    .structuredContent.item;
+  assert.equal(repeat.purchase, "bought");
+  assert.equal(repeat.revision, edit.revision);
+  const changed = (await place({ ...edit, needs_buying: true, servings: 2 }))
+    .structuredContent.item;
+  assert.equal(changed.purchase, "bought");
+  assert.equal(changed.revision, edit.revision + 1);
+  const otherFood = database
+    .prepare(
+      "INSERT INTO foods (user_id, name, kcal, provenance) VALUES (?, 'Example bar', 70, 'label')",
+    )
+    .run(admin.user.id);
+  const replacement = (
+    await place({
+      ...edit,
+      revision: changed.revision,
+      food_id: Number(otherFood.lastInsertRowid),
+      needs_buying: false,
+    })
+  ).structuredContent;
+  assert.equal(replacement.item.purchase, null);
 });

@@ -309,7 +309,7 @@ test("a move to a later slot places the food, skips the slot it left, bumps the 
   );
   const ordinary = await place(soup, "2026-01-07", 0, {
     servings: 2,
-    needs_buying: false,
+    needs_buying: true,
   });
   assert.equal(ordinary.status, 201);
   const weekRevision = revision();
@@ -326,10 +326,10 @@ test("a move to a later slot places the food, skips the slot it left, bumps the 
   assert.deepEqual(
     database
       .prepare(
-        "SELECT food_id, servings, state FROM planned_items WHERE id = ?",
+        "SELECT food_id, servings, state, purchase FROM planned_items WHERE id = ?",
       )
       .get(ordinary.body.item.id),
-    { food_id: foodId, servings: 1, state: "planned" },
+    { food_id: foodId, servings: 1, state: "planned", purchase: null },
   );
   assert.equal(itemState(itemId), "skipped");
   assert.equal(revision(), weekRevision);

@@ -8,6 +8,7 @@ export type InsertPlannedItemParams = {
   order_meal_id: number | null;
   food_id: number | null;
   servings: number | null;
+  purchase: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -25,6 +26,7 @@ export type InsertPlannedItemResult = {
   revision: number;
   created_at: string;
   updated_at: string;
+  purchase: string | null;
 };
 
 export function insertPlannedItem(
@@ -32,8 +34,8 @@ export function insertPlannedItem(
   params: InsertPlannedItemParams,
 ): InsertPlannedItemResult | null {
   const sql = `
-	INSERT INTO planned_items (user_id, day, template_id, position, order_meal_id, food_id, servings, created_at, updated_at)
-	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	INSERT INTO planned_items (user_id, day, template_id, position, order_meal_id, food_id, servings, purchase, created_at, updated_at)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	RETURNING *;
 	
 	`;
@@ -48,6 +50,7 @@ export function insertPlannedItem(
       params.order_meal_id,
       params.food_id,
       params.servings,
+      params.purchase,
       params.created_at,
       params.updated_at,
     ]);
@@ -69,6 +72,7 @@ function mapArrayToInsertPlannedItemResult(data: any) {
     revision: data[9],
     created_at: data[10],
     updated_at: data[11],
+    purchase: data[12],
   };
   return result;
 }
