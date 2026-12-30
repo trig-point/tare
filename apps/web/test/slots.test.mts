@@ -53,7 +53,11 @@ async function withPlan(context: TestContext) {
   );
   for (const [position, kcal] of [400, 200, 600].entries()) {
     const row = insert.run(setup.admin.user.id, itemNames[position], kcal);
-    await send("plan/slot", { position, food_id: row.lastInsertRowid });
+    await send("plan/slot", {
+      position,
+      food_id: row.lastInsertRowid,
+      needs_buying: false,
+    });
   }
   return setup;
 }
