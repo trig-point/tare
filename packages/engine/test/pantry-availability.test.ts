@@ -22,6 +22,7 @@ test("a missing pantry service blocks only the owner's food planning", async (co
   const owned = await json(admin, "/api/plan/slot", {
     position: 0,
     food_id: adminSoup,
+    needs_buying: false,
   });
   assert.deepEqual(
     [owned.status, owned.body.error.code],
@@ -30,6 +31,7 @@ test("a missing pantry service blocks only the owner's food planning", async (co
   const other = await json(member, "/api/plan/slot", {
     position: 0,
     food_id: memberSoup,
+    needs_buying: false,
   });
   assert.deepEqual([other.status, "pantry" in other.body], [201, false]);
   const meal = await orderMeal(
@@ -52,7 +54,8 @@ test("plan_slot rechecks a bound food against the fetch start without reserving 
   const soup = await planDay(database, admin, "UTC");
   const memberSoup = await planDay(database, member, "UTC");
   harness.bind("food", soup, 7);
-  const plan = (body: object) => json(admin, "/api/plan/slot", body);
+  const plan = (body: object) =>
+    json(admin, "/api/plan/slot", { ...body, needs_buying: false });
   let item = (await plan({ position: 0, food_id: soup })).body.item;
   // Same servings is a no-op return, which still reports the current caveat.
   const recheck = async (servings = 1) => {
@@ -70,6 +73,7 @@ test("plan_slot rechecks a bound food against the fetch start without reserving 
   const other = await json(member, "/api/plan/slot", {
     position: 0,
     food_id: memberSoup,
+    needs_buying: false,
   });
   assert.deepEqual([other.status, "pantry" in other.body], [201, false]);
 

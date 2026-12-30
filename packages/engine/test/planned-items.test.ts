@@ -44,7 +44,18 @@ for (const mode of ["fallback", "access"] as const) {
       { name: "Dinner", start_minute: 0, end_minute: 1440, share: 100 },
     ];
     assert.deepEqual((await read()).planned_items, []);
-    await plan({ position: 0, food_id: 1 }, 409, "no_day_type");
+    const food = Number(
+      database
+        .prepare(
+          "INSERT INTO foods (user_id, name, kcal, provenance) VALUES (?, 'Example soup', 100, 'estimated')",
+        )
+        .run(admin.user.id).lastInsertRowid,
+    );
+    await plan(
+      { position: 0, food_id: food, needs_buying: false },
+      409,
+      "no_day_type",
+    );
     const { template } = await send(
       "plan/templates",
       { action: "create", name: "Example day", slots },
@@ -64,13 +75,6 @@ for (const mode of ["fallback", "access"] as const) {
       goal_rate_kg_week: -0.5,
     });
     await send("weights", { client_id: "example", weight_kg: 80 }, 201);
-    const food = Number(
-      database
-        .prepare(
-          "INSERT INTO foods (user_id, name, kcal, provenance) VALUES (?, 'Example soup', 100, 'estimated')",
-        )
-        .run(admin.user.id).lastInsertRowid,
-    );
     const meal = (delivery_date: string, quantity = 2) =>
       writeTransaction(database, (scope) => {
         const order = createOrder(
@@ -103,13 +107,23 @@ for (const mode of ["fallback", "access"] as const) {
       { position: 0, food_id: food, servings: 0 },
     ])
       await plan(body, 400, "invalid_request");
-    await plan({ position: 1, food_id: food }, 400, "slot_not_found");
+    await plan(
+      { position: 1, food_id: food, needs_buying: false },
+      400,
+      "slot_not_found",
+    );
     await plan({ position: 0, food_id: 999999 }, 404, "food_not_found");
     await plan({ position: 0, meal_id: 999999 }, 404, "meal_not_found");
     await plan({ position: 0, meal_id: empty }, 409, "meal_out_of_stock");
     await plan({ position: 0, meal_id: future }, 409, "meal_not_due");
     await plan(
-      { position: 0, food_id: food, item_id: 999999, revision: 1 },
+      {
+        position: 0,
+        needs_buying: false,
+        food_id: food,
+        item_id: 999999,
+        revision: 1,
+      },
       409,
       "stale_revision",
     );
@@ -127,6 +141,7 @@ for (const mode of ["fallback", "access"] as const) {
       position: 0,
       reference: { kind: "meal", id: due, name: "Example bowl" },
       servings: null,
+      purchase: null,
       nutrition: { status: "pending" },
     });
     assert.deepEqual(await read(), {
@@ -160,10 +175,15 @@ for (const mode of ["fallback", "access"] as const) {
     const replace = {
       position: 0,
       food_id: food,
+      needs_buying: false,
       item_id: first.id,
       revision: first.revision,
     };
-    await plan({ position: 0, food_id: food }, 409, "stale_revision");
+    await plan(
+      { position: 0, needs_buying: false, food_id: food },
+      409,
+      "stale_revision",
+    );
     const { item: second } = await plan(replace);
     assert.equal(second.id, first.id);
     assert.equal(second.revision, 2);
@@ -186,7 +206,10 @@ for (const mode of ["fallback", "access"] as const) {
     const yesterday = rows()[0];
     await plan({ ...replace, revision: 2 }, 409, "stale_revision");
     assert.deepEqual(rows()[0], yesterday);
-    const { item: today } = await plan({ position: 0, food_id: food }, 201);
+    const { item: today } = await plan(
+      { position: 0, needs_buying: false, food_id: food },
+      201,
+    );
     assert.notEqual(today.id, first.id);
     assert.deepEqual(rows()[0], yesterday);
     const foodChoice = { eating_out_default: false, can_tag_eating_out: true };
@@ -243,7 +266,10 @@ for (const mode of ["fallback", "access"] as const) {
       position: null,
       revision: 3,
     });
-    const { item: third } = await plan({ position: 0, food_id: food }, 201);
+    const { item: third } = await plan(
+      { position: 0, needs_buying: false, food_id: food },
+      201,
+    );
     assert.notEqual(third.id, first.id);
     await plan({ ...replace, revision: 1 }, 409, "stale_revision");
     assert.deepEqual((await read()).planned_items, [
@@ -252,7 +278,10 @@ for (const mode of ["fallback", "access"] as const) {
     database
       .prepare("UPDATE planned_items SET state = 'eaten' WHERE id = ?")
       .run(third.id);
-    const { item: fourth } = await plan({ position: 0, food_id: food }, 201);
+    const { item: fourth } = await plan(
+      { position: 0, needs_buying: false, food_id: food },
+      201,
+    );
     assert.notEqual(fourth.id, third.id);
     assert.deepEqual((await read()).planned_items, [
       { ...third, ...foodChoice, state: "eaten" },
@@ -300,9 +329,10 @@ for (const mode of ["fallback", "access"] as const) {
     );
     await send("plan/day-type", { day_type_id: actionType.id });
     const place = async (
-      reference = { food_id: food, servings: 2 } as {
+      reference = { food_id: food, servings: 2, needs_buying: false } as {
         food_id?: number;
         servings?: number;
+        needs_buying?: boolean;
         meal_id?: number;
       },
     ) => (await plan({ position: 1, ...reference }, 201)).item;
@@ -358,8 +388,13 @@ for (const mode of ["fallback", "access"] as const) {
     const mealReference = { meal_id: due };
     let receipt: Awaited<ReturnType<typeof act>> | undefined;
     for (const [reference, action, kcal, quantity] of [
-      [{ food_id: food, servings: 2 }, "ate", 200, null],
-      [{ food_id: food, servings: 2 }, "ate_three_quarters", 150, null],
+      [{ food_id: food, servings: 2, needs_buying: false }, "ate", 200, null],
+      [
+        { food_id: food, servings: 2, needs_buying: false },
+        "ate_three_quarters",
+        150,
+        null,
+      ],
       [mealReference, "ate", 800, 1],
       [mealReference, "ate_three_quarters", 600, 0],
     ] as const) {

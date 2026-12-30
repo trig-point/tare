@@ -463,3 +463,37 @@ test("Move offers a placed container only slots after its own", async (context) 
     ["2026-01-09:0", "2026-01-09:1", "2026-01-10:0", "2026-01-10:1"],
   );
 });
+
+test("To buy groups servings and distinct days by food and purchase state", async () => {
+  const { groupFoodPurchases } = await import("../src/week-api.ts");
+  const first = {
+    food_id: 1,
+    name: "Example cup",
+    day: "2026-01-05",
+    servings: 1,
+    purchase: "to_buy",
+  } as const;
+  const second = { ...first, food_id: 2, name: "Example bar" };
+  const groups = groupFoodPurchases([
+    first,
+    { ...first, servings: 0.5 },
+    { ...first, day: "2026-01-06", servings: 2 },
+    { ...first, purchase: "bought" },
+    second,
+  ]);
+  assert.deepEqual(groups, [
+    {
+      food_id: 1,
+      name: first.name,
+      to_buy: { servings: 3.5, days: ["2026-01-05", "2026-01-06"] },
+      bought: { servings: 1, days: ["2026-01-05"] },
+    },
+    {
+      food_id: 2,
+      name: second.name,
+      to_buy: { servings: 1, days: ["2026-01-05"] },
+      bought: { servings: 0, days: [] },
+    },
+  ]);
+  assert.deepEqual(groupFoodPurchases([]), []);
+});

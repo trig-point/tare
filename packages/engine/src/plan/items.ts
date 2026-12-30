@@ -5,6 +5,7 @@ import { resolveGrocyOwner } from "../grocy/config.ts";
 import { foodChoiceEatingOut } from "../logging/eating-out.ts";
 import { mealNutritionState } from "../meal-nutrition/index.ts";
 import {
+  isPersonCredential,
   type OperationContext,
   OperationError,
   type OperationResult,
@@ -72,6 +73,7 @@ function itemView(database: Database, row: InsertPlannedItemResult) {
     position: row.position,
     reference,
     servings: row.servings,
+    purchase: row.purchase,
     nutrition: { status },
   });
 }
@@ -88,16 +90,19 @@ type PlannedItemKey = Parameters<typeof listPlannedItems>[1];
 
 export function listDayPlannedItems(database: Database, key: PlannedItemKey) {
   const proposals = proposalIds(database, key.user_id, key.day);
-  return listPlannedItems(database, key).filter(({ id, state, food_id }) => {
-    if (proposals.has(id)) return false;
-    if (state !== "skipped" || food_id === null) return true;
-    const { user_id } = key;
-    const batch = selectPrepBatchByFood(database, { user_id, food_id });
-    return (
-      batch === null ||
-      selectPrepBatchPrep(database, { user_id, batch_id: batch.id }).length > 0
-    );
-  });
+  return listPlannedItems(database, key).filter(
+    ({ id, state, food_id, purchase }) => {
+      if (purchase === "to_buy" || proposals.has(id)) return false;
+      if (state !== "skipped" || food_id === null) return true;
+      const { user_id } = key;
+      const batch = selectPrepBatchByFood(database, { user_id, food_id });
+      return (
+        batch === null ||
+        selectPrepBatchPrep(database, { user_id, batch_id: batch.id }).length >
+          0
+      );
+    },
+  );
 }
 
 function readItem(database: Database, row: InsertPlannedItemResult) {
@@ -128,7 +133,9 @@ export function readWeekPlannedItems(database: Database, key: PlannedItemKey) {
   const proposals = proposalIds(database, key.user_id, key.day);
   return listPlannedItems(database, key).map((row) => ({
     ...readItem(database, row),
-    proposal: proposals.has(row.id),
+    proposal:
+      row.state === "planned" &&
+      (row.purchase === "to_buy" || proposals.has(row.id)),
   }));
 }
 
@@ -147,6 +154,24 @@ export function planSlot(
       instant,
       input.day,
     );
+    const { needs_buying } = input;
+    let containerFood = false;
+    if (input.food_id !== undefined) {
+      const food = selectFood(database, {
+        user_id: person.id,
+        id: input.food_id,
+      });
+      if (!food) throw new OperationError(404, "food_not_found");
+      containerFood = isContainerFood(database, person.id, food.id);
+      if (containerFood && needs_buying !== undefined)
+        throw new OperationError(400, "needs_buying_not_allowed");
+      if (!containerFood && needs_buying === undefined)
+        throw new OperationError(400, "needs_buying_required");
+      if (needs_buying && !week)
+        throw new OperationError(409, "purchase_requires_week");
+    } else if (needs_buying !== undefined) {
+      throw new OperationError(400, "needs_buying_not_allowed");
+    }
     if (input.day !== undefined && week) {
       if (input.week_revision === undefined)
         throw new OperationError(400, "week_revision_required");
@@ -166,13 +191,6 @@ export function planSlot(
       if (order.delivered_at === null && day < order.delivery_date)
         throw new OperationError(409, "meal_not_due");
     } else {
-      if (
-        !selectFood(database, {
-          user_id: person.id,
-          id: input.food_id as number,
-        })
-      )
-        throw new OperationError(404, "food_not_found");
       // The owner's food cannot be checked against the pantry without its service.
       const { grocy } = context.config;
       if (
@@ -189,7 +207,16 @@ export function planSlot(
       position: input.position,
     };
     const current = selectPlannedSlot(database, key);
+    const sameFood =
+      needs_buying !== undefined && current?.food_id === input.food_id;
+    const purchase =
+      sameFood && current?.purchase === "bought"
+        ? "bought"
+        : needs_buying
+          ? "to_buy"
+          : null;
     const values = {
+      purchase,
       order_meal_id: input.meal_id ?? null,
       food_id: input.food_id ?? null,
       servings: input.food_id === undefined ? null : (input.servings ?? 1),
@@ -214,16 +241,21 @@ export function planSlot(
         : current?.id !== input.item_id || current.revision !== input.revision
     )
       throw new OperationError(409, "stale_revision");
-    const containerFood =
-      values.food_id !== null &&
-      isContainerFood(database, person.id, values.food_id);
+    if (
+      sameFood &&
+      current?.purchase === "to_buy" &&
+      !needs_buying &&
+      !isPersonCredential(context)
+    )
+      throw new OperationError(403, "person_only");
     if (containerFood && values.servings !== 1)
       throw new OperationError(400, "container_servings");
     if (
       current &&
       current.order_meal_id === values.order_meal_id &&
       current.food_id === values.food_id &&
-      current.servings === values.servings
+      current.servings === values.servings &&
+      current.purchase === values.purchase
     ) {
       if (containerFood && !itemContainer(scope, person.id, current.id))
         throw new Error("Planned container item has no container");

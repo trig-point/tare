@@ -1,4 +1,4 @@
-import { useMutation, useQueries, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { dayName } from "./goals-api.ts";
 import {
@@ -11,12 +11,7 @@ import {
 } from "./prep-api.ts";
 import { RecipeMethod } from "./recipe-method.tsx";
 import { Button } from "./shared/ui/index.ts";
-import {
-  type Batch,
-  type Container,
-  type OpenWeekView,
-  weekViewQuery,
-} from "./week-api.ts";
+import type { Batch, Container, OpenWeekView } from "./week-api.ts";
 
 type Slot = {
   day: string;
@@ -43,7 +38,7 @@ const stateText = {
 
 type PrepProps = {
   view: OpenWeekView;
-  starts: string[];
+  others: OpenWeekView[];
   person: number;
   online: boolean;
 };
@@ -53,19 +48,8 @@ export function Prep(props: PrepProps) {
   return <PrepSection {...props} />;
 }
 
-function PrepSection({ view, starts, person, online }: PrepProps) {
-  // A container can move into any open week, not just the one on screen.
-  const others = useQueries({
-    queries: starts
-      .filter((start) => start !== view.week.start_day)
-      .map((start) => ({ ...weekViewQuery(person, start), enabled: online })),
-  });
-  const plans = [
-    view,
-    ...others.flatMap(({ data }) =>
-      data?.status === "open_week" ? [data] : [],
-    ),
-  ]
+function PrepSection({ view, others, person, online }: PrepProps) {
+  const plans = [view, ...others]
     .sort((left, right) =>
       left.week.start_day.localeCompare(right.week.start_day),
     )
@@ -179,7 +163,7 @@ function BatchPrep({ batch, ...shared }: { batch: Batch } & Shared) {
           )}
         </div>
       )}
-      {prep.isError && <Failure error={prep.error} />}
+      {prep.isError && <PrepFailure error={prep.error} />}
       {prep.data?.map((item) => (
         <p key={item.position} className="m-0 mt-1 text-step--1 text-ink-2">
           {`Not taken from pantry: ${item.text}`}
@@ -294,12 +278,12 @@ function ContainerRow({
           </Button>
         </div>
       )}
-      {act.isError && <Failure error={act.error} />}
+      {act.isError && <PrepFailure error={act.error} />}
     </li>
   );
 }
 
-function Failure({ error }: { error: unknown }) {
+export function PrepFailure({ error }: { error: unknown }) {
   return (
     <p role="alert" className="m-0 mt-2 text-caution">
       {prepFailureText(error)}

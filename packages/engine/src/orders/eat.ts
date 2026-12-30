@@ -297,6 +297,8 @@ function applyMealAction(
       throw new OperationError(409, "mutation_conflict");
     if (item && (item.template_id === null || item.position === null))
       throw new OperationError(400, "slot_not_found");
+    if (item?.purchase === "to_buy")
+      throw new OperationError(409, "food_not_bought");
     if (container?.state === "planned_prep")
       throw new OperationError(409, "container_not_prepped", {}, [
         `batch:${container.batch_id}`,

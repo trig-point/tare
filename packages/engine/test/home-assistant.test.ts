@@ -362,7 +362,13 @@ test("planned-item buttons and the next-slot sensor follow presses, entries, pla
   const soup = await planDay(database, admin, "UTC");
   const memberSoup = await planDay(database, member, "UTC");
   const plan = async (person: typeof admin, position: number, food_id = soup) =>
-    (await send(person.request, "/api/plan/slot", { position, food_id })).item;
+    (
+      await send(person.request, "/api/plan/slot", {
+        position,
+        food_id,
+        needs_buying: false,
+      })
+    ).item;
   const breakfast = await plan(admin, 0);
   const dinner = await plan(admin, 1);
   const foreign = await plan(member, 1, memberSoup);
@@ -395,7 +401,13 @@ test("planned-item buttons and the next-slot sensor follow presses, entries, pla
   assert.equal(name, "Dinner: Example soup ate 3/4");
   assert.equal(button(first, foreign.id), null);
 
-  const edit = { position: 1, food_id: soup, servings: 2, revision: 1 };
+  const edit = {
+    position: 1,
+    needs_buying: false,
+    food_id: soup,
+    servings: 2,
+    revision: 1,
+  };
   await send(admin.request, "/api/plan/slot", { ...edit, item_id: dinner.id });
   await flushed();
   const edited = button(await harness.retained(), dinner.id).payload_press;

@@ -71,6 +71,15 @@ const batch = recipeMethodSchema.extend({
   ),
 });
 
+const foodPurchase = z.enum(["to_buy", "bought"]);
+const purchaseRow = z.object({
+  food_id: z.number().int().positive(),
+  name: z.string(),
+  day: z.iso.date(),
+  servings: z.number().positive(),
+  purchase: foodPurchase,
+});
+
 const weekViewSchema = z.discriminatedUnion("status", [
   z.object({ status: z.literal("no_open_week") }),
   z.object({
@@ -97,6 +106,7 @@ const weekViewSchema = z.discriminatedUnion("status", [
         }),
       ),
     }),
+    food_purchases: z.array(purchaseRow),
     day_plans: z.array(
       z.object({
         day: z.string(),
@@ -115,7 +125,10 @@ const weekViewSchema = z.discriminatedUnion("status", [
               ),
             }),
             planned_items: z.array(
-              plannedItemSchema.extend({ proposal: z.boolean() }),
+              plannedItemSchema.extend({
+                proposal: z.boolean(),
+                purchase: foodPurchase.nullable(),
+              }),
             ),
           })
           .nullable(),
@@ -181,3 +194,31 @@ export const openWeeksQuery = (person: number) => ({
   queryFn: ({ signal }: { signal: AbortSignal }) => readOpenWeeks(signal),
   ...liveRefresh,
 });
+
+type PurchaseRows = OpenWeekView["food_purchases"];
+type PurchaseTotals = { servings: number; days: string[] };
+
+export function groupFoodPurchases(rows: PurchaseRows) {
+  const groups = new Map<
+    number,
+    {
+      food_id: number;
+      name: string;
+      to_buy: PurchaseTotals;
+      bought: PurchaseTotals;
+    }
+  >();
+  for (const { food_id, name, day, servings, purchase } of rows) {
+    const group = groups.get(food_id) ?? {
+      food_id,
+      name,
+      to_buy: { servings: 0, days: [] },
+      bought: { servings: 0, days: [] },
+    };
+    const totals = group[purchase];
+    totals.servings += servings;
+    if (!totals.days.includes(day)) totals.days.push(day);
+    groups.set(food_id, group);
+  }
+  return [...groups.values()];
+}

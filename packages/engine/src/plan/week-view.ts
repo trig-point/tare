@@ -10,6 +10,7 @@ import { listBatchContainers } from "../queries/prep/list-batch-containers.ts";
 import { selectRecipe } from "../queries/select-recipe.ts";
 import { methodOf, methodView } from "../recipes/method.ts";
 import { checkWeekAndOrders, checkWeekShape } from "./check.ts";
+import { readWeekFoodPurchases, weekFoodPurchase } from "./food-purchases.ts";
 import {
   available,
   batchSchema,
@@ -102,6 +103,7 @@ export const readWeekView = defineOperation({
       today: zod.iso.date(),
       week: weekShape,
       day_plans: dayPlansSchema,
+      food_purchases: zod.array(weekFoodPurchase),
       check: checkSchema,
       batches: zod.array(viewBatchSchema),
       order_intents: field(readIntents, "intents"),
@@ -145,6 +147,12 @@ export const readWeekView = defineOperation({
         today,
         week,
         day_plans: weekDayPlans(context, week.days, today),
+        food_purchases: readWeekFoodPurchases(
+          context.database,
+          person,
+          now,
+          stored.id,
+        ),
         check: checkPart(context, stored),
         batches: weekBatches(context.database, person.id, week.start_day).map(
           (batch) => viewBatch(context, person.id, keepDays, batch),

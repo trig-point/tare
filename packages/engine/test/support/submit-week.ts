@@ -51,6 +51,7 @@ export async function passingWeek(
       day: "2026-01-05",
       position,
       week_revision: await weekRevision(admin),
+      needs_buying: false,
       ...plate,
     });
   for (const day of [

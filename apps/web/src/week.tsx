@@ -1,17 +1,24 @@
-import { useQuery } from "@tanstack/react-query";
+import {
+  useMutation,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { Link, useRouterState } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { z } from "zod";
 import { DayDelivery } from "./day-delivery.tsx";
 import { payersQuery } from "./day-delivery-api.ts";
 import { dayName } from "./goals-api.ts";
-import { Prep } from "./prep.tsx";
+import { Prep, PrepFailure } from "./prep.tsx";
+import { prepActions } from "./prep-api.ts";
 import { formatPrice } from "./restaurant-browse.ts";
 import { accountKey, readAccount } from "./settings-api.ts";
-import { cn } from "./shared/ui/index.ts";
+import { Button, cn } from "./shared/ui/index.ts";
 import { Badge, itemName } from "./slots.tsx";
 import { displayNumber } from "./today-api.ts";
 import {
+  groupFoodPurchases,
   type OpenWeekView,
   type OrderIntent,
   openWeeksQuery,
@@ -60,13 +67,19 @@ export function Week({ person, online }: { person: number; online: boolean }) {
     enabled: online,
   });
   const open = view.data?.status === "open_week" ? view.data : undefined;
+  const starts = weeks.data?.map((week) => week.start_day) ?? [];
+  const others = useQueries({
+    queries: starts
+      .filter((other) => other !== open?.week.start_day)
+      .map((other) => ({
+        ...weekViewQuery(person, other),
+        enabled: online && !!open,
+      })),
+  }).flatMap(({ data }) => (data?.status === "open_week" ? [data] : []));
   return (
     <section aria-label="Week" className="p-0">
       <h1>Week</h1>
-      <WeekSwitch
-        starts={weeks.data?.map((week) => week.start_day) ?? []}
-        selected={open?.week.start_day ?? start}
-      />
+      <WeekSwitch starts={starts} selected={open?.week.start_day ?? start} />
       {view.isError && <p role="alert">Couldn’t load the week</p>}
       {!view.data && !view.isError && (
         <p className="text-ink-2">
@@ -83,6 +96,7 @@ export function Week({ person, online }: { person: number; online: boolean }) {
           </p>
           <WeekCheck view={open} />
           <Approval view={open} />
+          <ToBuy view={open} others={others} person={person} online={online} />
           {open.week.days.map((entry) => (
             <Day key={entry.day} view={open} entry={entry}>
               <DayDelivery
@@ -95,14 +109,87 @@ export function Week({ person, online }: { person: number; online: boolean }) {
               />
             </Day>
           ))}
-          <Prep
-            view={open}
-            starts={weeks.data?.map((week) => week.start_day) ?? []}
-            person={person}
-            online={online}
-          />
+          <Prep view={open} others={others} person={person} online={online} />
         </>
       )}
+    </section>
+  );
+}
+
+function ToBuy({
+  view,
+  others,
+  person,
+  online,
+}: {
+  view: OpenWeekView;
+  others: OpenWeekView[];
+  person: number;
+  online: boolean;
+}) {
+  const actions = prepActions(useQueryClient(), person);
+  const confirm = useMutation({
+    mutationFn: ({ food_id, undo }: { food_id: number; undo: boolean }) =>
+      actions.foodBought(view.week.start_day, food_id, undo),
+  });
+  const groups = groupFoodPurchases(view.food_purchases);
+  const elsewhere = others.flatMap(({ week, food_purchases }) => {
+    const names = groupFoodPurchases(food_purchases)
+      .filter(({ to_buy }) => to_buy.servings > 0)
+      .map(({ name }) => name);
+    return names.length ? [{ start: week.start_day, names }] : [];
+  });
+  if (!groups.length && !elsewhere.length) return null;
+  return (
+    <section aria-label="To buy" className="mt-5 border-t border-border pt-5">
+      <h2 className="m-0">To buy</h2>
+      <ul className="m-0 list-none p-0">
+        {groups.map(({ food_id, name, to_buy, bought }) => (
+          <li key={food_id} className="mt-2 [overflow-wrap:anywhere]">
+            <h3 className="m-0">{name}</h3>
+            {(
+              [
+                ["Got it", to_buy, false],
+                ["Undo", bought, true],
+              ] as const
+            )
+              .filter(([, totals]) => totals.servings > 0)
+              .map(([label, totals, undo]) => (
+                <div
+                  key={label}
+                  className="mt-1 flex flex-wrap items-center gap-2"
+                >
+                  <span>
+                    {undo && "Bought · "}
+                    {displayNumber(totals.servings)}{" "}
+                    {totals.servings === 1 ? "serving" : "servings"}
+                    {" · "}
+                    {totals.days.map(dayName).join(", ")}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    aria-label={`${label}: ${name}`}
+                    disabled={!online || confirm.isPending}
+                    onClick={() => confirm.mutate({ food_id, undo })}
+                  >
+                    {label}
+                  </Button>
+                </div>
+              ))}
+          </li>
+        ))}
+      </ul>
+      {elsewhere.map(({ start, names }) => (
+        <p key={start} className="m-0 mt-2 [overflow-wrap:anywhere]">
+          <Link to="/week" search={{ start }} replace>
+            Week of {dayName(start)}
+          </Link>
+          {": "}
+          {names.join(", ")}
+        </p>
+      ))}
+      {confirm.isError && <PrepFailure error={confirm.error} />}
     </section>
   );
 }
@@ -250,7 +337,13 @@ function Day({
                 className="m-0 flex items-start justify-between gap-3 [overflow-wrap:anywhere]"
               >
                 {itemName(item)}
-                {item.proposal && <Badge>Not cooked yet</Badge>}
+                {item.proposal && (
+                  <Badge>
+                    {item.purchase === "to_buy"
+                      ? "Not bought yet"
+                      : "Not cooked yet"}
+                  </Badge>
+                )}
                 {item.state !== "planned" && <Badge>{words(item.state)}</Badge>}
               </p>
             ))}

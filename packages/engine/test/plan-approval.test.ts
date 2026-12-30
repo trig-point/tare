@@ -121,6 +121,7 @@ const writers: Record<
     const { status } = await call(admin, "POST", "/api/plan/slot", {
       position: 1,
       food_id: soup,
+      needs_buying: false,
       day: "2026-01-07",
       week_revision: seeded.revision,
     });
@@ -131,6 +132,7 @@ const writers: Record<
     const { status } = await call(admin, "POST", "/api/plan/slot", {
       position: 1,
       food_id: soup,
+      needs_buying: false,
     });
     return { seeded, status, expected: 201 };
   },
@@ -211,6 +213,7 @@ test("a write supersedes only its own week's approval question", async (context)
   const planned = await call(admin, "POST", "/api/plan/slot", {
     position: 1,
     food_id: soup,
+    needs_buying: false,
     day: "2026-01-07",
     week_revision: target.revision,
   });
@@ -236,6 +239,7 @@ test("changes_requested and approved weeks keep their state and note through a w
     const planned = await call(admin, "POST", "/api/plan/slot", {
       position,
       food_id: soup,
+      needs_buying: false,
       day: "2026-01-07",
       week_revision: revisionOf(admin, "2026-01-04"),
     });
@@ -253,6 +257,7 @@ test("a no-op plan_slot and a day template save leave a submitted week submitted
     call(admin, "POST", "/api/plan/slot", {
       position: 1,
       food_id: soup,
+      needs_buying: false,
       day: "2026-01-07",
       week_revision: revision,
       ...(current && { item_id: current.id, revision: current.revision }),
@@ -598,6 +603,7 @@ test("a meal action leaves a submitted week submitted", async (context) => {
   const planned = await call(admin, "POST", "/api/plan/slot", {
     position: 1,
     food_id: soup,
+    needs_buying: false,
   });
   assert.equal(planned.status, 201);
   const seeded = seedSubmitted(database, admin.user.id, "2025-12-28");

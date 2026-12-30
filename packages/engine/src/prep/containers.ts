@@ -367,6 +367,7 @@ export function moveContainer(
     order_meal_id: null,
     food_id: batch.food_id,
     servings: 1,
+    purchase: null,
     updated_at: now,
   };
   const target = occupant

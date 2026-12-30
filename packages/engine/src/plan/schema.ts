@@ -3,6 +3,7 @@ import { foodChoiceFields } from "../logging/eating-out.ts";
 import { OperationError } from "../operations/registry.ts";
 
 export const identifier = zod.number().int().positive();
+export const foodPurchase = zod.enum(["to_buy", "bought"]);
 const dayDescription =
   "Today or a later day inside a plan week. Defaults to today.";
 export const planSlotInput = zod
@@ -11,6 +12,7 @@ export const planSlotInput = zod
     meal_id: identifier.optional(),
     food_id: identifier.optional(),
     servings: zod.number().positive().optional(),
+    needs_buying: zod.boolean().optional(),
     item_id: identifier.optional(),
     revision: identifier.optional(),
     day: zod.iso.date().optional().describe(dayDescription),
@@ -45,6 +47,7 @@ export const plannedItemSchema = zod.strictObject({
   }),
   ...foodChoiceFields,
   servings: zod.number().positive().nullable(),
+  purchase: foodPurchase.nullable(),
   nutrition: zod.strictObject({
     status: zod.enum(["known", "pending", "unknown"]),
   }),

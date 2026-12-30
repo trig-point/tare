@@ -188,7 +188,9 @@ test("calendar selection: manual first, exact cache key and expiry, plan, item, 
       )
       .run(person.id).lastInsertRowid,
   );
-  const planned = (await run("plan_slot", { food_id, position: 0 })).body as {
+  const planned = (
+    await run("plan_slot", { food_id, position: 0, needs_buying: false })
+  ).body as {
     item: { template_id: number };
   };
   assert.equal(planned.item.template_id, plan.template?.id);

@@ -284,7 +284,7 @@ async function suggestionContext(context: OperationContext) {
 export const pantrySuggestionContext = defineOperation({
   name: "pantry_suggestion_context",
   description:
-    "Read the pantry owner's meal ideas: bound groceries with advisory stock, unbound stock, meals on hand, Grocy recipes and today's slot budgets. Stock is as of the last refresh and nothing is reserved; binding status is as of its save or the last refresh. Plan foods and meals with plan_slot; log source foods directly. Cooking a recipe never deducts its ingredients.",
+    "Read the pantry owner's meal ideas: bound groceries with advisory stock, unbound stock, meals on hand, Grocy recipes and today's slot budgets. Stock is as of the last refresh and nothing is reserved; binding status is as of its save or the last refresh. Plan foods and meals with plan_slot. For ordinary foods, use needs_buying: true for an added row, extra servings or doubt. Send false only when the person said they have enough, the pantry shows enough, or these servings move off a bought row of that food. Log source foods directly. Cooking a recipe never deducts its ingredients.",
   method: "GET",
   path: "/api/pantry/suggestions",
   modes: ["access", "fallback"],

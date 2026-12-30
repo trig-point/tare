@@ -219,9 +219,10 @@ test("replacing a container's food unlinks it, and a replacement that cannot lin
     name: "Example other",
     state: "discarded",
   });
-  const replace = (food_id: number) =>
+  const replace = (food_id: number, needs_buying?: boolean) =>
     json(admin, "/api/plan/slot", {
       food_id,
+      needs_buying,
       position: 0,
       day: "2026-01-06",
       week_revision: revision(),
@@ -238,7 +239,7 @@ test("replacing a container's food unlinks it, and a replacement that cannot lin
     tuesday.body.item.reference.id,
   );
 
-  const replaced = await replace(soup);
+  const replaced = await replace(soup, false);
   assert.equal(replaced.status, 200);
   assert.deepEqual(containers()[0], ["planned_prep", 3, null]);
   setNow("2026-01-06T09:00:00.000Z");
@@ -409,7 +410,8 @@ test("the day hides a skipped batch item until the batch is prepped", async (con
   const day = "2026-01-04";
   setNow(`${day}T12:00:00.000Z`);
   const batch = (await place(day)).body.item;
-  const pantry = (await place(day, 1, { food_id: soup })).body.item;
+  const pantry = (await place(day, 1, { food_id: soup, needs_buying: false }))
+    .body.item;
   for (const item of [batch, pantry])
     assert.equal((await act(item, "skip")).status, 200);
   assert.ok(links().every((link) => link === null));
