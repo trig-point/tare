@@ -49,7 +49,7 @@ A free day's nutrition is not checked, but a fresh grocery line ordered on a fre
 - `week`: the state, revision, change note and the seven days with their free flag, budget use and lunch details. `submitted_revision` is the revision the week was last submitted at, or `null` if it never was.
 - `day_plans`: each day's template, slots with their shares and budgets, and planned items. To replace a filled slot, copy the item's `id` and `revision` into `plan_slot` as `item_id` and `revision`. This includes uncooked proposals. A day before today reads `plan: null`.
 - `recipes`, with per-container nutrition and any change note.
-- `batches`, with each container's state, revision and planned item.
+- `batches`, with stored inputs in household measures and each container's state, revision and planned item.
 - `order_intents` for the week.
 - `placed_grocery_orders` from the seven days before prep, with the placed cart's items and a `has_unmatched_lines` flag.
 - `meals_on_hand`.
@@ -63,7 +63,7 @@ Build the week in this order:
 2. Save recipes that are missing and wait for the person to approve them.
 3. Set each day: `set_plan_day` for free days and budget use, `set_day_type` where the day needs a different template.
 4. Plan batches with `plan_batch`, then place their containers and fill every other slot with `plan_slot` and a `day`.
-5. For each batch, check `placed_grocery_orders` from `read_week_context`. Compare the placed cart's items and known stock with the batch's inputs. If they cover the batch and the cart has no unmatched lines, call `mark_batch_bought` with its `order_intent_id`. The same order can cover several batches. Otherwise, leave confirmation to the person on Week.
+5. For each batch whose `step` is `planned`, check `placed_grocery_orders` from `read_week_context`. Compare the placed cart's items and known stock with the batch's inputs. If they cover the batch and the cart has no unmatched lines, call `mark_batch_bought` with its `order_intent_id`. The same order can cover several batches. Otherwise, leave confirmation to the person on Week.
 6. Check which staples are low (see The Saturday low-staples check), then write order intents with `add_order_intent`.
 7. Call `check_week` and repeat steps 3 to 6 until it passes.
 8. Call `submit_week` and check that `submitted` is true.
@@ -174,7 +174,7 @@ With a Sunday prep day, the agent builds and submits next week on Saturday, and 
 3. **Order the staples.** The agent adds the low staples as `staple` lines to a grocery intent. A staple passes the timing check on any weekday.
 4. **Update Grocy's list, if needed.** `refresh_shopping_list` is a separate operation. It adds products below their minimum to Grocy's shopping list and then reads the list grouped by store.
 
-The check is only as good as the stock. Grocy supplies the barcode scanner and product lookup (see [deploy.md](deploy.md)). Scanning items in and out keeps Grocy's stock right, and while the pantry is connected Tare reads that stock into its snapshot every 5 minutes. A wrong count in Grocy shows up as a wrong "low" or "not low" here. Tare runs no Saturday job for this; it is part of step 5 of the build loop.
+The check is only as good as the stock. Grocy supplies the barcode scanner and product lookup (see [deploy.md](deploy.md)). Scanning items in and out keeps Grocy's stock right, and while the pantry is connected Tare reads that stock into its snapshot every 5 minutes. A wrong count in Grocy shows up as a wrong "low" or "not low" here. Tare runs no Saturday job for this; it is part of step 6 of the build loop.
 
 ## A day at home
 

@@ -7,7 +7,6 @@ import {
 import { effectiveSpoilBy } from "../prep/containers.ts";
 import { selectOpenWeekApprovalQuestion } from "../queries/plan-weeks/select-open-week-approval-question.ts";
 import { listBatchContainers } from "../queries/prep/list-batch-containers.ts";
-import { listPrepBatchInputs } from "../queries/prep/list-prep-batch-inputs.ts";
 import { selectRecipe } from "../queries/select-recipe.ts";
 import { methodOf, methodView } from "../recipes/method.ts";
 import { checkWeekAndOrders, checkWeekShape } from "./check.ts";
@@ -46,20 +45,12 @@ const containerSchema = batchSchema.shape.containers.element.extend({
 const viewBatchSchema = batchSchema.extend({
   ...methodView,
   containers: zod.array(containerSchema),
-  inputs: zod.array(
-    zod.strictObject({
-      position: zod.number().int().nonnegative(),
-      food_name: zod.string(),
-      amount: zod.string(),
-      note: zod.string().nullable(),
-    }),
-  ),
 });
 const weekShape = (field(readWeek, "week") as zod.ZodNullable).unwrap();
 
 type WeekBatch = ReturnType<typeof weekBatches>[number];
 
-/** Adds each container's spoil-by (planned prep counts from its prep day) and the batch's inputs in household measures. */
+/** Adds each container's spoil-by, which for planned prep counts from the batch's prep day. */
 function viewBatch(
   context: Parameters<typeof run>[2],
   userId: number,
@@ -88,12 +79,6 @@ function viewBatch(
             : null,
       };
     }),
-    inputs: listPrepBatchInputs(context.database, key).map((input) => ({
-      position: input.position,
-      food_name: input.food_name,
-      amount: input.amount_text,
-      note: input.note,
-    })),
   };
 }
 

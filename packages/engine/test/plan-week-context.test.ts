@@ -11,7 +11,7 @@ import { bowl, importer, menu } from "./support/menu.ts";
 import { grocy, grocyFetch, json } from "./support/pantry-fake.ts";
 import { planDay } from "./support/plan-day.ts";
 import { day, workPayer } from "./support/plan-orders.ts";
-import { seedBatch } from "./support/prep-batch.ts";
+import { seedBatch, setup as setupPrepBatch } from "./support/prep-batch.ts";
 import { disabledStock } from "./support/stock.ts";
 import {
   call,
@@ -271,6 +271,44 @@ test("read_week_context batches and containers belong to the caller", async (con
   assert.deepEqual(
     listWeekContainers(database, key).map((container) => container.batch_id),
     [first.batchId, first.batchId, batches[1].id],
+  );
+});
+
+test("read_week_context returns the batch's stored inputs after the recipe changes", async (context) => {
+  const { admin, batch, rice } = await setupPrepBatch(context);
+  const planned = await batch();
+  assert.equal(planned.status, 201);
+  const original = planned.body.batch;
+  const edited = await json(admin, "/api/recipes", {
+    id: original.recipe_id,
+    revision: original.recipe_revision,
+    name: original.recipe_name,
+    slot: original.slot,
+    containers: 4,
+    inputs: [{ food_id: rice, servings: 1 }],
+  });
+  assert.equal(edited.status, 200);
+  assert.equal(edited.body.recipe.inputs.length, 1);
+
+  const { status, body } = await read(admin);
+  assert.equal(status, 200);
+  const [stored] = body.batches;
+  assert.equal(stored.id, original.id);
+  assert.deepEqual(
+    stored.inputs,
+    original.inputs.map(
+      ({
+        position,
+        food_name,
+        amount,
+        note,
+      }: {
+        position: number;
+        food_name: string;
+        amount: string;
+        note: string | null;
+      }) => ({ position, food_name, amount, note }),
+    ),
   );
 });
 

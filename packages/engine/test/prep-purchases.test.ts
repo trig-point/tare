@@ -242,6 +242,8 @@ test("purchase and week context use the same placed grocery claim for the prep d
       unmatched = false,
       foreign = false,
       resolved = false,
+      overLimit = false,
+      olderClaim = false,
     } = {},
   ) => {
     const owner = foreign ? member.user.id : admin.user.id;
@@ -267,7 +269,7 @@ test("purchase and week context use the same placed grocery claim for the prep d
       day,
       purpose,
       foreign ? memberPayer : ownerPayer,
-      placed ? "placed" : "approved",
+      overLimit ? "uncertain" : placed ? "placed" : "approved",
       stamp,
       owner,
       weekStart,
@@ -288,14 +290,28 @@ test("purchase and week context use the same placed grocery claim for the prep d
         .run(owner, cartId, name);
       return cartId;
     };
-    const claimedCart = cart("Example claimed line", stamp);
-    cart("Example other cart line", null);
-    database
-      .prepare(
+    const claim = (cartId: number) =>
+      insert(
         `INSERT INTO plan_order_claims (user_id, intent_id, cart_id, mutation_id, payer_label, delivery_label, window_end, claimed_at)
        VALUES (?, ?, ?, ?, 'Example payer', 'home', ?, ?)`,
-      )
-      .run(owner, intent, claimedCart, crypto.randomUUID(), stamp, stamp);
+        owner,
+        intent,
+        cartId,
+        crypto.randomUUID(),
+        stamp,
+        stamp,
+      );
+    if (olderClaim) {
+      const earlier = claim(cart("Example earlier claim line", stamp));
+      database
+        .prepare(
+          "UPDATE plan_order_claims SET result_kind = 'failed', failure_reason = 'Example failure', result_at = ? WHERE id = ?",
+        )
+        .run(stamp, earlier);
+    }
+    const claimedCart = cart("Example claimed line", stamp);
+    cart("Example other cart line", null);
+    claim(claimedCart);
     if (resolved) {
       database
         .prepare(
@@ -305,9 +321,9 @@ test("purchase and week context use the same placed grocery claim for the prep d
     } else {
       database
         .prepare(
-          "UPDATE plan_order_claims SET result_kind = 'placed', result_total_cents = 900, result_out_of_pocket_cents = 900, overage_cents = 0, external_order_id = 'example-order', result_at = ? WHERE cart_id = ?",
+          "UPDATE plan_order_claims SET result_kind = 'placed', result_total_cents = 900, result_out_of_pocket_cents = 900, overage_cents = ?, external_order_id = 'example-order', result_at = ? WHERE cart_id = ?",
         )
-        .run(stamp, claimedCart);
+        .run(overLimit ? 100 : 0, stamp, claimedCart);
     }
     if (unmatched)
       database
@@ -324,7 +340,8 @@ test("purchase and week context use the same placed grocery claim for the prep d
   const prepDay = seedOrder("2026-01-04");
   const foreign = seedOrder("2025-12-31", { foreign: true });
   const unmatched = seedOrder("2025-12-31", { unmatched: true });
-  const firstDay = seedOrder("2025-12-28");
+  const overLimit = seedOrder("2026-01-02", { overLimit: true });
+  const firstDay = seedOrder("2025-12-28", { olderClaim: true });
   const lastDay = seedOrder("2026-01-03", { resolved: true });
   const client = await mcpSession(context, users, admin.user.id);
   const headers = assertionHeader(
@@ -385,6 +402,7 @@ test("purchase and week context use the same placed grocery claim for the prep d
       for (const order_intent_id of [
         lunch,
         unplaced,
+        overLimit,
         tooEarly,
         prepDay,
         foreign,
