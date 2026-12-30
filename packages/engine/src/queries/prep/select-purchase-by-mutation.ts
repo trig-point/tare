@@ -9,6 +9,7 @@ export type SelectPurchaseByMutationResult = {
   id: number;
   batch_id: number;
   source: string;
+  order_intent_id: number | null;
   created_at: string;
   taken_back_at: string | null;
 };
@@ -18,7 +19,7 @@ export function selectPurchaseByMutation(
   params: SelectPurchaseByMutationParams,
 ): SelectPurchaseByMutationResult[] {
   const sql = `
-	SELECT id, batch_id, source, created_at, taken_back_at FROM prep_batch_purchases
+	SELECT id, batch_id, source, order_intent_id, created_at, taken_back_at FROM prep_batch_purchases
 	WHERE user_id = ? AND mutation_id = ?
 	
 	`;
@@ -35,8 +36,9 @@ function mapArrayToSelectPurchaseByMutationResult(data: any) {
     id: data[0],
     batch_id: data[1],
     source: data[2],
-    created_at: data[3],
-    taken_back_at: data[4],
+    order_intent_id: data[3],
+    created_at: data[4],
+    taken_back_at: data[5],
   };
   return result;
 }

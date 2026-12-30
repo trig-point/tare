@@ -1,13 +1,15 @@
 import type { Database } from "better-sqlite3";
 
-export type InsertPersonPurchaseParams = {
+export type InsertBatchPurchaseParams = {
   user_id: number;
   batch_id: number;
   mutation_id: string;
+  source: string;
+  order_intent_id: number | null;
   created_at: string;
 };
 
-export type InsertPersonPurchaseResult = {
+export type InsertBatchPurchaseResult = {
   id: number;
   batch_id: number;
   source: string;
@@ -15,13 +17,13 @@ export type InsertPersonPurchaseResult = {
   taken_back_at: string | null;
 };
 
-export function insertPersonPurchase(
+export function insertBatchPurchase(
   db: Database,
-  params: InsertPersonPurchaseParams,
-): InsertPersonPurchaseResult | null {
+  params: InsertBatchPurchaseParams,
+): InsertBatchPurchaseResult | null {
   const sql = `
-	INSERT INTO prep_batch_purchases (user_id, batch_id, mutation_id, source, created_at)
-	VALUES (?, ?, ?, 'person', ?)
+	INSERT INTO prep_batch_purchases (user_id, batch_id, mutation_id, source, order_intent_id, created_at)
+	VALUES (?, ?, ?, ?, ?, ?)
 	RETURNING id, batch_id, source, created_at, taken_back_at
 	
 	`;
@@ -32,14 +34,16 @@ export function insertPersonPurchase(
       params.user_id,
       params.batch_id,
       params.mutation_id,
+      params.source,
+      params.order_intent_id,
       params.created_at,
     ]);
 
-  return res ? mapArrayToInsertPersonPurchaseResult(res) : null;
+  return res ? mapArrayToInsertBatchPurchaseResult(res) : null;
 }
 
-function mapArrayToInsertPersonPurchaseResult(data: any) {
-  const result: InsertPersonPurchaseResult = {
+function mapArrayToInsertBatchPurchaseResult(data: any) {
+  const result: InsertBatchPurchaseResult = {
     id: data[0],
     batch_id: data[1],
     source: data[2],

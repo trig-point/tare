@@ -6,8 +6,9 @@ import {
   OperationError,
   operationPerson,
 } from "../operations/registry.ts";
+import { placedGroceryOrders } from "../plan/prep-grocery-orders.ts";
 import { personToday, weekEnd } from "../plan/weeks.ts";
-import { insertPersonPurchase } from "../queries/prep/insert-person-purchase.ts";
+import { insertBatchPurchase } from "../queries/prep/insert-batch-purchase.ts";
 import { listBatchContainers } from "../queries/prep/list-batch-containers.ts";
 import { selectActivePurchase } from "../queries/prep/select-active-purchase.ts";
 import { selectPrepBatchPrep } from "../queries/prep/select-prep-batch-prep.ts";
@@ -18,6 +19,7 @@ import {
 } from "../queries/prep/select-purchase.ts";
 import { selectPurchaseByMutation } from "../queries/prep/select-purchase-by-mutation.ts";
 import { selectPurchaseByTakeBack } from "../queries/prep/select-purchase-by-take-back.ts";
+import { selectTakenBackPurchase } from "../queries/prep/select-taken-back-purchase.ts";
 import { takeBackPurchase } from "../queries/prep/take-back-purchase.ts";
 
 const identifier = zod.number().int().positive();
@@ -44,12 +46,16 @@ export const markBatchBoughtOperation = defineOperation({
   path: "/api/plan/batch/bought",
   bodyLimit: 1024,
   description:
-    "The person confirms they got the groceries for a batch on the Week page. Send a UUID mutation_id and the batch_id. If you are an agent, ask the person to use Got the groceries on the Week page. The week revision does not change. Returns 201 for a new purchase and 200 for a retry, including taken_back_at if it was undone. Errors: 403 person_only; 404 batch_not_found; 409 mutation_conflict, batch_already_prepped, week_closed, no_containers_to_prep, batch_already_bought.",
-  input: zod.strictObject({ mutation_id: zod.uuid(), batch_id: identifier }),
+    "Record that a batch's groceries were bought. Send a UUID mutation_id, batch_id and optional order_intent_id. An agent needs a placed grocery order from read_week_context's placed_grocery_orders with no unmatched lines. Compare its cart items and known stock with the stored batch inputs in read_week_context's batches[].inputs. If they do not cover the batch, the order has unmatched lines, or the person has undone a purchase for the batch, leave confirmation to the person on Week. One order can cover several batches. The person can use Got the groceries without an order. The week revision stays the same. Returns 201 for a new purchase and 200 for a retry, including taken_back_at if it was undone. Errors: 403 person_only; 404 batch_not_found; 409 mutation_conflict, batch_already_prepped, week_closed, no_containers_to_prep, batch_already_bought, order_not_for_batch, order_lines_unmatched.",
+  input: zod.strictObject({
+    mutation_id: zod.uuid(),
+    batch_id: identifier,
+    order_intent_id: identifier.optional(),
+  }),
   output: purchaseReceipt,
   handler(input, context) {
-    if (!isPersonCredential(context))
-      throw new OperationError(403, "person_only");
+    const isPerson = isPersonCredential(context);
+    const orderId = input.order_intent_id ?? null;
     const person = operationPerson(context);
     const now = context.clock.now();
     const mutation = {
@@ -59,10 +65,16 @@ export const markBatchBoughtOperation = defineOperation({
     return writeTransaction(context.database, (scope) => {
       const database = scopeDatabase(scope);
       const [prior] = selectPurchaseByMutation(database, mutation);
+      if (
+        prior &&
+        (prior.batch_id !== input.batch_id || prior.order_intent_id !== orderId)
+      )
+        throw new OperationError(409, "mutation_conflict");
+      if (!isPerson && orderId === null)
+        throw new OperationError(403, "person_only");
       if (prior) {
-        if (prior.batch_id !== input.batch_id)
-          throw new OperationError(409, "mutation_conflict");
-        return { status: 200, body: purchaseView(prior) };
+        const { order_intent_id: _orderId, ...receipt } = prior;
+        return { status: 200, body: purchaseView(receipt) };
       }
       const [batch] = selectPrepBatchWeek(database, {
         user_id: person.id,
@@ -82,9 +94,23 @@ export const markBatchBoughtOperation = defineOperation({
         throw new OperationError(409, "no_containers_to_prep");
       if (selectActivePurchase(database, key).length > 0)
         throw new OperationError(409, "batch_already_bought");
-      const body = insertPersonPurchase(database, {
+      if (!isPerson && selectTakenBackPurchase(database, key))
+        throw new OperationError(403, "person_only");
+      if (orderId !== null) {
+        const order = placedGroceryOrders(
+          database,
+          person.id,
+          batch.prep_day,
+        ).find(({ order_intent_id }) => order_intent_id === orderId);
+        if (!order) throw new OperationError(409, "order_not_for_batch");
+        if (order.has_unmatched_lines)
+          throw new OperationError(409, "order_lines_unmatched");
+      }
+      const body = insertBatchPurchase(database, {
         ...mutation,
         batch_id: batch.id,
+        source: orderId === null ? "person" : "plan_order",
+        order_intent_id: orderId,
         created_at: now.toISOString(),
       });
       if (!body) throw new Error("Purchase insert returned no receipt");
