@@ -44,7 +44,18 @@ for (const mode of ["fallback", "access"] as const) {
       { name: "Dinner", start_minute: 0, end_minute: 1440, share: 100 },
     ];
     assert.deepEqual((await read()).planned_items, []);
-    await plan({ position: 0, food_id: 1 }, 409, "no_day_type");
+    const food = Number(
+      database
+        .prepare(
+          "INSERT INTO foods (user_id, name, kcal, provenance) VALUES (?, 'Example soup', 100, 'estimated')",
+        )
+        .run(admin.user.id).lastInsertRowid,
+    );
+    await plan(
+      { position: 0, food_id: food, needs_buying: false },
+      409,
+      "no_day_type",
+    );
     const { template } = await send(
       "plan/templates",
       { action: "create", name: "Example day", slots },
@@ -64,13 +75,6 @@ for (const mode of ["fallback", "access"] as const) {
       goal_rate_kg_week: -0.5,
     });
     await send("weights", { client_id: "example", weight_kg: 80 }, 201);
-    const food = Number(
-      database
-        .prepare(
-          "INSERT INTO foods (user_id, name, kcal, provenance) VALUES (?, 'Example soup', 100, 'estimated')",
-        )
-        .run(admin.user.id).lastInsertRowid,
-    );
     const meal = (delivery_date: string, quantity = 2) =>
       writeTransaction(database, (scope) => {
         const order = createOrder(
@@ -103,7 +107,11 @@ for (const mode of ["fallback", "access"] as const) {
       { position: 0, food_id: food, servings: 0 },
     ])
       await plan(body, 400, "invalid_request");
-    await plan({ position: 1, food_id: food }, 400, "slot_not_found");
+    await plan(
+      { position: 1, food_id: food, needs_buying: false },
+      400,
+      "slot_not_found",
+    );
     await plan({ position: 0, food_id: 999999 }, 404, "food_not_found");
     await plan({ position: 0, meal_id: 999999 }, 404, "meal_not_found");
     await plan({ position: 0, meal_id: empty }, 409, "meal_out_of_stock");
