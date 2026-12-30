@@ -216,3 +216,238 @@ test("an authenticated agent gets person_only and cannot undo", async (context) 
     refused(403, "forbidden"),
   );
 });
+
+test("purchase and week context use the same placed grocery claim for the prep day", async (context) => {
+  const users = await plannedBatch(context, "access");
+  const { admin, member, app, database, act, batchId, count, revision } = users;
+  const secondBatch = await users.batch({ week_revision: revision() });
+  assert.equal(secondBatch.status, 201);
+  const otherBatch = secondBatch.body.batch.id as number;
+  const weekRevision = revision();
+  const stamp = "2026-01-01T00:00:00.000Z";
+  const insert = (sql: string, ...values: unknown[]) =>
+    Number(database.prepare(sql).run(...values).lastInsertRowid);
+  const payer = (userId: number) =>
+    insert(
+      "INSERT INTO plan_payers (user_id, name, weekday_mask, delivery, groceries, lunch) VALUES (?, 'Example payer', 127, 'home', 1, 1)",
+      userId,
+    );
+  const ownerPayer = payer(admin.user.id);
+  const memberPayer = payer(member.user.id);
+  const seedOrder = (
+    day: string,
+    {
+      purpose = "groceries",
+      placed = true,
+      unmatched = false,
+      foreign = false,
+      resolved = false,
+    } = {},
+  ) => {
+    const owner = foreign ? member.user.id : admin.user.id;
+    const weekStart =
+      day < "2025-12-28"
+        ? "2025-12-21"
+        : day < "2026-01-04"
+          ? "2025-12-28"
+          : "2026-01-04";
+    database
+      .prepare(
+        "INSERT OR IGNORE INTO plan_weeks (user_id, start_day, created_at) VALUES (?, ?, ?)",
+      )
+      .run(owner, weekStart, stamp);
+    database
+      .prepare(
+        "INSERT OR IGNORE INTO plan_week_days (user_id, week_id, day) SELECT user_id, id, ? FROM plan_weeks WHERE user_id = ? AND start_day = ?",
+      )
+      .run(day, owner, weekStart);
+    const intent = insert(
+      `INSERT INTO plan_order_intents (user_id, week_id, day, purpose, payer_id, start_minute, end_minute, estimate_cents, state, created_at)
+       SELECT user_id, id, ?, ?, ?, 600, 660, 900, ?, ? FROM plan_weeks WHERE user_id = ? AND start_day = ?`,
+      day,
+      purpose,
+      foreign ? memberPayer : ownerPayer,
+      placed ? "placed" : "approved",
+      stamp,
+      owner,
+      weekStart,
+    );
+    if (!placed) return intent;
+    const cart = (name: string, clearedAt: string | null) => {
+      const cartId = insert(
+        "INSERT INTO plan_order_carts (user_id, intent_id, subtotal_cents, tip_cents, total_cents, created_at, cleared_at) VALUES (?, ?, 900, 0, 900, ?, ?)",
+        owner,
+        intent,
+        stamp,
+        clearedAt,
+      );
+      database
+        .prepare(
+          "INSERT INTO plan_order_cart_items (user_id, cart_id, position, name, quantity, price_cents) VALUES (?, ?, 1, ?, '2 packs', 900)",
+        )
+        .run(owner, cartId, name);
+      return cartId;
+    };
+    const claimedCart = cart("Example claimed line", stamp);
+    cart("Example other cart line", null);
+    database
+      .prepare(
+        `INSERT INTO plan_order_claims (user_id, intent_id, cart_id, mutation_id, payer_label, delivery_label, window_end, claimed_at)
+       VALUES (?, ?, ?, ?, 'Example payer', 'home', ?, ?)`,
+      )
+      .run(owner, intent, claimedCart, crypto.randomUUID(), stamp, stamp);
+    if (resolved) {
+      database
+        .prepare(
+          "UPDATE plan_order_claims SET resolution = 'placed', resolved_total_cents = 900, resolved_at = ? WHERE cart_id = ?",
+        )
+        .run(stamp, claimedCart);
+    } else {
+      database
+        .prepare(
+          "UPDATE plan_order_claims SET result_kind = 'placed', result_total_cents = 900, result_out_of_pocket_cents = 900, overage_cents = 0, external_order_id = 'example-order', result_at = ? WHERE cart_id = ?",
+        )
+        .run(stamp, claimedCart);
+    }
+    if (unmatched)
+      database
+        .prepare(
+          "INSERT INTO plan_order_cart_unmatched (user_id, cart_id, position, name, quantity, reason) VALUES (?, ?, 1, 'Missing sample', '1 bag', 'no_match')",
+        )
+        .run(owner, claimedCart);
+    return intent;
+  };
+
+  const lunch = seedOrder("2025-12-29", { purpose: "lunch" });
+  const unplaced = seedOrder("2025-12-30", { placed: false });
+  const tooEarly = seedOrder("2025-12-27");
+  const prepDay = seedOrder("2026-01-04");
+  const foreign = seedOrder("2025-12-31", { foreign: true });
+  const unmatched = seedOrder("2025-12-31", { unmatched: true });
+  const firstDay = seedOrder("2025-12-28");
+  const lastDay = seedOrder("2026-01-03", { resolved: true });
+  const client = await mcpSession(context, users, admin.user.id);
+  const headers = assertionHeader(
+    await signAccessToken({ sub: "", common_name: "example-agent" }),
+  );
+  const agentMark = async (body: object) => {
+    const response = await app.request("/api/plan/batch/bought", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        batch_id: batchId,
+        mutation_id: crypto.randomUUID(),
+        ...body,
+      }),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  await context.test(
+    "week context lists the previous week's placed carts",
+    async () => {
+      const week = await client.callTool({
+        name: "read_week_context",
+        arguments: { week_start: "2026-01-04" },
+      });
+      assert.notEqual(week.isError, true);
+      const content = week.structuredContent;
+      assert.ok(
+        typeof content === "object" &&
+          content !== null &&
+          "placed_grocery_orders" in content,
+      );
+      const orders = content.placed_grocery_orders;
+      assert.deepEqual(orders, [
+        {
+          order_intent_id: firstDay,
+          day: "2025-12-28",
+          has_unmatched_lines: false,
+          items: [{ name: "Example claimed line", quantity: "2 packs" }],
+        },
+        {
+          order_intent_id: unmatched,
+          day: "2025-12-31",
+          has_unmatched_lines: true,
+          items: [{ name: "Example claimed line", quantity: "2 packs" }],
+        },
+        {
+          order_intent_id: lastDay,
+          day: "2026-01-03",
+          has_unmatched_lines: false,
+          items: [{ name: "Example claimed line", quantity: "2 packs" }],
+        },
+      ]);
+    },
+  );
+  await context.test(
+    "wrong orders and unmatched claims write no purchase",
+    async () => {
+      for (const order_intent_id of [
+        lunch,
+        unplaced,
+        tooEarly,
+        prepDay,
+        foreign,
+      ]) {
+        assert.deepEqual(
+          await agentMark({ order_intent_id }),
+          refused(409, "order_not_for_batch"),
+        );
+      }
+      assert.deepEqual(
+        await agentMark({ order_intent_id: unmatched }),
+        refused(409, "order_lines_unmatched"),
+      );
+      assert.deepEqual(
+        await act("bought", { batch_id: batchId, order_intent_id: unmatched }),
+        refused(409, "order_lines_unmatched"),
+      );
+      assert.equal(count("prep_batch_purchases"), 0);
+    },
+  );
+  await context.test(
+    "agent and person receipts, replay, shared order and Undo",
+    async () => {
+      const mutation = {
+        mutation_id: crypto.randomUUID(),
+        order_intent_id: firstDay,
+      };
+      const first = await agentMark(mutation);
+      assert.equal(first.status, 201);
+      assert.equal(first.body.source, "plan_order");
+      assert.equal(
+        (await agentMark({ ...mutation, order_intent_id: lastDay })).body.error
+          .code,
+        "mutation_conflict",
+      );
+      assert.deepEqual(
+        await agentMark({ order_intent_id: lunch }),
+        refused(409, "batch_already_bought"),
+      );
+      const other = await agentMark({
+        batch_id: otherBatch,
+        order_intent_id: firstDay,
+      });
+      assert.equal(other.status, 201);
+      assert.equal(
+        (await act("bought/undo", { purchase_id: first.body.id })).status,
+        200,
+      );
+      assert.deepEqual(
+        await agentMark({ order_intent_id: firstDay }),
+        refused(403, "person_only"),
+      );
+      const replay = await agentMark(mutation);
+      assert.equal(replay.status, 200);
+      assert.ok(replay.body.taken_back_at);
+      assert.equal(count("prep_batch_purchases"), 2);
+      const person = await act("bought", {
+        batch_id: batchId,
+        order_intent_id: lastDay,
+      });
+      assert.equal(person.status, 201);
+      assert.equal(person.body.source, "plan_order");
+      assert.equal(revision(), weekRevision);
+    },
+  );
+});

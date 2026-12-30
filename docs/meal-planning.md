@@ -51,6 +51,7 @@ A free day's nutrition is not checked, but a fresh grocery line ordered on a fre
 - `recipes`, with per-container nutrition and any change note.
 - `batches`, with each container's state, revision and planned item.
 - `order_intents` for the week.
+- `placed_grocery_orders` from the seven days before prep, with the placed cart's items and a `has_unmatched_lines` flag.
 - `meals_on_hand`.
 - `pantry`, `shopping` and `restaurant_picks`.
 
@@ -62,9 +63,10 @@ Build the week in this order:
 2. Save recipes that are missing and wait for the person to approve them.
 3. Set each day: `set_plan_day` for free days and budget use, `set_day_type` where the day needs a different template.
 4. Plan batches with `plan_batch`, then place their containers and fill every other slot with `plan_slot` and a `day`.
-5. Check which staples are low (see The Saturday low-staples check), then write order intents with `add_order_intent`.
-6. Call `check_week` and repeat steps 3 to 5 until it passes.
-7. Call `submit_week` and check that `submitted` is true.
+5. For each batch, check `placed_grocery_orders` from `read_week_context`. Compare the placed cart's items and known stock with the batch's inputs. If they cover the batch and the cart has no unmatched lines, call `mark_batch_bought` with its `order_intent_id`. The same order can cover several batches. Otherwise, leave confirmation to the person on Week.
+6. Check which staples are low (see The Saturday low-staples check), then write order intents with `add_order_intent`.
+7. Call `check_week` and repeat steps 3 to 6 until it passes.
+8. Call `submit_week` and check that `submitted` is true.
 
 `check_week` judges each non-free day from today on. It returns each day's totals and reasons: `protein_short`, `kcal_over`, `unknown_nutrition` and `empty_slot`. A lunch day with no lunch intent also fails with `lunch_order_missing`. The `orders` list names each fresh grocery line that would spoil before the prep day it feeds (`order_too_early`). `pass` is true when no day fails and `orders` is empty. Days before today read `not_judged`. A lunch day counts its lunch at the ordered item's known nutrition, or else at the slot's share with `lunch_estimated`. A toss-up day must pass with its planned lunch and with an ordered lunch at the slot's share. Approval does not run the checks again.
 
@@ -99,7 +101,7 @@ The batch saves one per-container food, named "Chicken and rice (2026-01-04 batc
 
 Place a container with `plan_slot`, sending that food's `food_id` and `servings: 1`. Placement is rejected with `batch_fully_placed` when no container is free, `container_spoils` when the day is after its spoil-by, and `before_prep_day` when the container is still `planned_prep` and the day is before the batch's prep day.
 
-On Week, tap Got the groceries when the ingredients are on hand. You can use Undo until you mark the batch prepped. This works in an open draft week with no order or pantry connection. An agent should send the person to Week for this confirmation.
+On Week, tap Got the groceries when the ingredients are on hand. This works in an open draft week with no order or pantry connection. An agent can record a placed grocery order from the seven days before the batch's planned prep day. The person can also send an order reference, which follows the same checks. You can use Undo until you mark the batch prepped. After Undo, only the person can confirm the batch again.
 
 The Week page and `read_week_context` report each batch's `step` as `planned`, `bought` or `cooked`. The `bought` field gives the active purchase's `id`, `source` and `at` time, or is null. Confirming or undoing a purchase leaves the week's revision unchanged.
 

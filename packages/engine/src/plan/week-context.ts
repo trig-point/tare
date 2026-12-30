@@ -18,6 +18,7 @@ import { listRestaurantPicks } from "../restaurant-items/picks.ts";
 import { readWeekPlannedItems } from "./items.ts";
 import { readDayPlan } from "./operations.ts";
 import { planOrderOperations } from "./order-operations.ts";
+import { placedGroceryOrders } from "./prep-grocery-orders.ts";
 import { plannedItemSchema, planSchema } from "./schema.ts";
 import { planWeekOperations, weekSchema } from "./week-operations.ts";
 import { findWeek, personToday } from "./weeks.ts";
@@ -243,7 +244,7 @@ async function restaurantPart(context: OperationContext) {
 export const readWeekContext = defineOperation({
   name: "read_week_context",
   description:
-    "Everything needed to build or repair a plan week in one read: plan settings, limits and payers; the week with its state, revision, change note and submitted_revision (the revision it was last submitted at, null if never); each day's day type, slots with shares and budgets, and planned items with IDs and revisions including uncooked proposals (days before today read null); rotation recipes with per-container nutrition; the week's batches and containers; order intents; meals on hand; the pantry suggestion context; Grocy's shopping list with products below their minimum (item id is null for those; nothing is added to Grocy); and a short restaurant picks list. Pantry, shopping and restaurant parts say unavailable with a reason instead of reading empty. Without a week start it reads next week when it exists, otherwise the week containing today.",
+    "Everything needed to build or repair a plan week in one read: plan settings, limits and payers; the week with its state, revision, change note and submitted_revision (the revision it was last submitted at, null if never); each day's day type, slots with shares and budgets, and planned items with IDs and revisions including uncooked proposals (days before today read null); rotation recipes with per-container nutrition; the week's batches and containers; order intents; placed grocery orders for the prep day with their claimed cart items and whether any lines were unmatched; meals on hand; the pantry suggestion context; Grocy's shopping list with products below their minimum (item id is null for those; nothing is added to Grocy); and a short restaurant picks list. Pantry, shopping and restaurant parts say unavailable with a reason instead of reading empty. Without a week start it reads next week when it exists, otherwise the week containing today.",
   method: "GET",
   path: "/api/plan/week-context/:week_start?",
   modes: ["access", "fallback"],
@@ -262,6 +263,16 @@ export const readWeekContext = defineOperation({
     recipes: field(listRecipes, "recipes"),
     batches: zod.array(batchSchema),
     order_intents: field(readIntents, "intents"),
+    placed_grocery_orders: zod.array(
+      zod.strictObject({
+        order_intent_id: identifier,
+        day: zod.iso.date(),
+        has_unmatched_lines: zod.boolean(),
+        items: zod.array(
+          zod.strictObject({ name: zod.string(), quantity: zod.string() }),
+        ),
+      }),
+    ),
     meals_on_hand: field(listMeals, "meals"),
     pantry: available(pantrySuggestionContext.output),
     shopping: available(shoppingContext),
@@ -308,6 +319,9 @@ export const readWeekContext = defineOperation({
           ? weekBatches(context.database, person.id, week.start_day)
           : [],
         order_intents: intents.intents,
+        placed_grocery_orders: week
+          ? placedGroceryOrders(context.database, person.id, week.start_day)
+          : [],
         meals_on_hand: (await run<{ meals: unknown[] }>(listMeals, {}, context))
           .meals,
         pantry: await pantryPart(context),

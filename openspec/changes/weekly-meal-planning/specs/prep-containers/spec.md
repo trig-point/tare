@@ -24,7 +24,13 @@ A planned item linked to a `planned_prep` container SHALL be a proposal. `read_p
 
 ### Requirement: Confirming groceries for a batch
 
-A person SHALL confirm an owned batch's groceries with `mark_batch_bought` and a mutation ID. A new confirmation requires an open week, an unprepped batch with at least one `planned_prep` container, and no existing active purchase. Agents SHALL receive `person_only` and be directed to the Week page. A browser user can undo by the exact purchase ID with `unmark_batch_bought` until the batch is prepped. Undo SHALL keep the original receipt for replay. Retrying either operation SHALL leave any newer receipt untouched. Neither operation SHALL advance the week revision.
+`mark_batch_bought` confirms an owned batch's groceries with a mutation ID and optional `order_intent_id`. A new confirmation requires an open week, an unprepped batch with at least one `planned_prep` container, and no existing active purchase. A matching mutation replays the original receipt before new-write checks, and a different batch or order reference for that mutation returns `mutation_conflict`.
+
+An agent SHALL supply an order reference or receive `person_only`. An agent also receives `person_only` on a new confirmation after a purchase for that batch was undone. A supplied reference SHALL name the person's placed grocery intent, dated from seven days before the planned prep day through the day before it. Otherwise, the operation returns `order_not_for_batch`. Unmatched lines on the placed claim's cart return `order_lines_unmatched`. Valid references record `plan_order` as the purchase source, including when a person supplies one. A person's confirmation without a reference records `person`. One order MAY back several batches. Refusals SHALL leave state unchanged.
+
+A browser user can undo by the exact purchase ID with `unmark_batch_bought` until the batch is prepped. Undo SHALL keep the original receipt for replay. Retrying either operation SHALL leave any newer receipt untouched. Neither operation SHALL advance the week revision.
+
+`read_week_context` SHALL list the placed grocery intents for the week's prep day in `placed_grocery_orders`, using the same eligibility rule. Each entry SHALL include the placed cart's items and flag whether it has unmatched lines. Tool instructions SHALL tell the agent to compare those items and known stock with the batch's inputs, and to leave confirmation to the person when coverage is incomplete.
 
 The Week page and `read_week_context` SHALL return `step` and the active `bought` receipt (`id`, `source`, `at`) or null. A prep receipt takes precedence over an active purchase when deriving the step. An uncooked batch with a purchase remains a proposal. Week SHALL offer Got the groceries for a planned batch and Mark prepped for a bought batch when a planned container exists. It SHALL offer Undo for an uncooked batch with an active purchase.
 
