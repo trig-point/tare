@@ -133,7 +133,9 @@ export function readWeekPlannedItems(database: Database, key: PlannedItemKey) {
   const proposals = proposalIds(database, key.user_id, key.day);
   return listPlannedItems(database, key).map((row) => ({
     ...readItem(database, row),
-    proposal: row.purchase === "to_buy" || proposals.has(row.id),
+    proposal:
+      row.state === "planned" &&
+      (row.purchase === "to_buy" || proposals.has(row.id)),
   }));
 }
 
@@ -152,26 +154,12 @@ export function planSlot(
       instant,
       input.day,
     );
-    const plan = selectedTemplate(database, person, day, instant);
-    if (!plan.template) throw new OperationError(409, "no_day_type");
-    if (!plan.slots.some((slot) => slot.position === input.position))
-      throw new OperationError(400, "slot_not_found");
     const { needs_buying } = input;
     let containerFood = false;
-    let mealQuantity = 0;
-    if (input.meal_id !== undefined) {
-      const { meal, order } = ownedMeal(database, person.id, input.meal_id);
-      if (needs_buying !== undefined)
-        throw new OperationError(400, "needs_buying_not_allowed");
-      mealQuantity = meal.quantity;
-      if (meal.quantity < 1) throw new OperationError(409, "meal_out_of_stock");
-      // A meal that arrives by the planned day can be planned for it.
-      if (order.delivered_at === null && day < order.delivery_date)
-        throw new OperationError(409, "meal_not_due");
-    } else {
+    if (input.food_id !== undefined) {
       const food = selectFood(database, {
         user_id: person.id,
-        id: input.food_id as number,
+        id: input.food_id,
       });
       if (!food) throw new OperationError(404, "food_not_found");
       containerFood = isContainerFood(database, person.id, food.id);
@@ -181,6 +169,28 @@ export function planSlot(
         throw new OperationError(400, "needs_buying_required");
       if (needs_buying && !week)
         throw new OperationError(409, "purchase_requires_week");
+    } else if (needs_buying !== undefined) {
+      throw new OperationError(400, "needs_buying_not_allowed");
+    }
+    if (input.day !== undefined && week) {
+      if (input.week_revision === undefined)
+        throw new OperationError(400, "week_revision_required");
+      if (week.revision !== input.week_revision)
+        throw new OperationError(409, "stale_revision");
+    }
+    const plan = selectedTemplate(database, person, day, instant);
+    if (!plan.template) throw new OperationError(409, "no_day_type");
+    if (!plan.slots.some((slot) => slot.position === input.position))
+      throw new OperationError(400, "slot_not_found");
+    let mealQuantity = 0;
+    if (input.meal_id !== undefined) {
+      const { meal, order } = ownedMeal(database, person.id, input.meal_id);
+      mealQuantity = meal.quantity;
+      if (meal.quantity < 1) throw new OperationError(409, "meal_out_of_stock");
+      // A meal that arrives by the planned day can be planned for it.
+      if (order.delivered_at === null && day < order.delivery_date)
+        throw new OperationError(409, "meal_not_due");
+    } else {
       // The owner's food cannot be checked against the pantry without its service.
       const { grocy } = context.config;
       if (
@@ -189,12 +199,6 @@ export function planSlot(
         resolveGrocyOwner(database, grocy) === person.id
       )
         throw new OperationError(503, "pantry_unavailable");
-    }
-    if (input.day !== undefined && week) {
-      if (input.week_revision === undefined)
-        throw new OperationError(400, "week_revision_required");
-      if (week.revision !== input.week_revision)
-        throw new OperationError(409, "stale_revision");
     }
     const key = {
       user_id: person.id,

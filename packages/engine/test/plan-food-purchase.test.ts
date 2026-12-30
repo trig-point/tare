@@ -165,6 +165,14 @@ test("food proposals count for approval and only bought food joins the day", asy
   assert.equal((await act("skip")).body.item.state, "skipped");
   await listed(false);
   assert.deepEqual(await purchases(), []);
+  const { body: view } = await read(`/week-view/${weekStart}`);
+  const skipped = view.day_plans
+    .find((entry: { day: string }) => entry.day === day)
+    .plan.planned_items.find((row: { id: number }) => row.id === item.id);
+  assert.deepEqual(
+    [skipped.state, skipped.purchase, skipped.proposal],
+    ["skipped", "to_buy", false],
+  );
   setNow("2026-01-11T12:00:00.000Z");
   assert.deepEqual(await bought(), {
     status: 409,

@@ -161,6 +161,7 @@ test("set_day_type on a future day skips old-template items and advances the wee
   });
   assert.equal(changed.status, 200);
   assert.equal(await revisionOf("2026-01-04"), 3);
+  assert.deepEqual(await wednesday(2), failure(409, "stale_revision"));
   assert.equal(
     database.prepare("SELECT state FROM planned_items").pluck().get(),
     "skipped",

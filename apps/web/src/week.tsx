@@ -10,8 +10,8 @@ import { z } from "zod";
 import { DayDelivery } from "./day-delivery.tsx";
 import { payersQuery } from "./day-delivery-api.ts";
 import { dayName } from "./goals-api.ts";
-import { Prep } from "./prep.tsx";
-import { prepActions, prepFailureText } from "./prep-api.ts";
+import { Prep, PrepFailure } from "./prep.tsx";
+import { prepActions } from "./prep-api.ts";
 import { formatPrice } from "./restaurant-browse.ts";
 import { accountKey, readAccount } from "./settings-api.ts";
 import { Button, cn } from "./shared/ui/index.ts";
@@ -182,14 +182,14 @@ function ToBuy({
       </ul>
       {elsewhere.map(({ start, names }) => (
         <p key={start} className="m-0 mt-2 [overflow-wrap:anywhere]">
-          <Link to="/week" search={{ start }}>
+          <Link to="/week" search={{ start }} replace>
             Week of {dayName(start)}
           </Link>
           {": "}
           {names.join(", ")}
         </p>
       ))}
-      {confirm.isError && <p role="alert">{prepFailureText(confirm.error)}</p>}
+      {confirm.isError && <PrepFailure error={confirm.error} />}
     </section>
   );
 }

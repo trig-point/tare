@@ -163,7 +163,7 @@ function BatchPrep({ batch, ...shared }: { batch: Batch } & Shared) {
           )}
         </div>
       )}
-      {prep.isError && <Failure error={prep.error} />}
+      {prep.isError && <PrepFailure error={prep.error} />}
       {prep.data?.map((item) => (
         <p key={item.position} className="m-0 mt-1 text-step--1 text-ink-2">
           {`Not taken from pantry: ${item.text}`}
@@ -278,12 +278,12 @@ function ContainerRow({
           </Button>
         </div>
       )}
-      {act.isError && <Failure error={act.error} />}
+      {act.isError && <PrepFailure error={act.error} />}
     </li>
   );
 }
 
-function Failure({ error }: { error: unknown }) {
+export function PrepFailure({ error }: { error: unknown }) {
   return (
     <p role="alert" className="m-0 mt-2 text-caution">
       {prepFailureText(error)}
