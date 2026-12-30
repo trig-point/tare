@@ -5,6 +5,7 @@ import { mcpSession } from "./auth-support.ts";
 import { test } from "./support/hang-ceiling.ts";
 import { json } from "./support/pantry-fake.ts";
 import {
+  buyBatch,
   lunchAndDinner,
   seedBatch,
   seedFridge,
@@ -385,6 +386,7 @@ test("a placed batch is a week proposal until prepped", async (context) => {
   const planning = await read(`week-context/${day}`);
   const proposal = planning.day_plans[0].plan.planned_items[0];
   assert.deepEqual([proposal.id, proposal.revision], [item.id, item.revision]);
+  await buyBatch(admin, planning.batches[0].id);
   assert.equal(
     (
       await json(admin, "/api/plan/batch/prepped", {
@@ -418,6 +420,7 @@ test("the day hides a skipped batch item until the batch is prepped", async (con
     [pantry.id],
   );
   const { body } = await json(admin, `/api/plan/week-context/${day}`);
+  await buyBatch(admin, body.batches[0].id);
   assert.equal(
     (
       await json(admin, "/api/plan/batch/prepped", {

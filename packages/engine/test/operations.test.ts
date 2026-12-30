@@ -150,6 +150,7 @@ test("registry constrains public and administrator operations and inventories ev
       "submit_week",
       "read_week_context",
       "plan_batch",
+      "mark_batch_bought",
       "mark_batch_prepped",
       "move_container",
       "freeze_container",

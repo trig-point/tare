@@ -7,7 +7,7 @@ import {
   json,
   pantryHarness,
 } from "../../../packages/engine/test/support/pantry-fake.ts";
-import { setup } from "../../../packages/engine/test/support/prep-batch.ts";
+import { buyBatch, setup } from "../../../packages/engine/test/support/prep-batch.ts";
 import {
   call,
   passingWeek,
@@ -253,6 +253,7 @@ async function prepWeek(context: TestContext, connected = false) {
     key,
     setNow: users.setNow,
     batchId: planned.body.batch.id as number,
+    buy: () => buyBatch(admin, planned.body.batch.id),
     actions: prepActions(client, person),
     containers: async () => (await read()).batches[0]?.containers ?? [],
     person,
@@ -282,8 +283,9 @@ test("a batch shows its inputs as a cooking list in household measures", async (
 });
 
 test("Mark prepped sends a fresh mutation id, fills the fridge and refreshes the week", async (context) => {
-  const { sent, client, key, person, batchId, actions, page } =
+  const { sent, client, key, person, batchId, actions, page, buy } =
     await prepWeek(context);
+  await buy();
   assert.match(await page(), /Mark prepped/);
   const rereads = [planKey(person), dayKey(person, "2026-01-04")];
   for (const reread of rereads) client.setQueryData(reread, {});
@@ -304,7 +306,8 @@ test("Mark prepped sends a fresh mutation id, fills the fridge and refreshes the
 });
 
 test("Move, Freeze and Discard call their operations and the week follows", async (context) => {
-  const { sent, batchId, actions, containers, page } = await prepWeek(context);
+  const { sent, batchId, actions, containers, page, buy } = await prepWeek(context);
+  await buy();
   await actions.markPrepped(batchId);
   const [first, second, third] = await containers();
   assert.ok(first && second && third);
@@ -346,9 +349,10 @@ test("Move, Freeze and Discard call their operations and the week follows", asyn
 });
 
 test("only fridge containers show a spoil-by date and actions", async (context) => {
-  const { batchId, actions, containers, page } = await prepWeek(context);
+  const { batchId, actions, containers, page, buy } = await prepWeek(context);
   const planned = await page();
   assert.doesNotMatch(planned, /spoil by|>(Move|Freeze|Discard)</);
+  await buy();
   await actions.markPrepped(batchId);
   const [first, second] = await containers();
   assert.ok(first && second);
@@ -361,17 +365,19 @@ test("only fridge containers show a spoil-by date and actions", async (context) 
 });
 
 test("Mark prepped names the pantry inputs it could not take", async (context) => {
-  const { batchId, actions } = await prepWeek(context, true);
+  const { batchId, actions, buy } = await prepWeek(context, true);
+  await buy();
   assert.deepEqual(await actions.markPrepped(batchId), [
     { position: 0, text: "Example chicken, no pantry product linked" },
   ]);
 });
 
 test("Move offers the open weeks' slots the engine accepts, keyed by day and position", async (context) => {
-  const { admin, setNow, batchId, actions, containers, page } =
+  const { admin, setNow, batchId, actions, containers, page, buy } =
     await prepWeek(context);
   setNow("2026-01-05T12:00:00.000Z");
   await json(admin, "/api/plan/settings", { keep_days: 7 });
+  await buy();
   await actions.markPrepped(batchId);
   const [first, second] = await containers();
   assert.ok(first && second);
@@ -397,10 +403,11 @@ test("Move offers the open weeks' slots the engine accepts, keyed by day and pos
 });
 
 test("Move offers a placed container only slots after its own", async (context) => {
-  const { admin, setNow, batchId, actions, containers, page } =
+  const { admin, setNow, batchId, actions, containers, page, buy } =
     await prepWeek(context);
   setNow("2026-01-05T12:00:00.000Z");
   await json(admin, "/api/plan/settings", { keep_days: 7 });
+  await buy();
   await actions.markPrepped(batchId);
   const [first] = await containers();
   assert.ok(first);
