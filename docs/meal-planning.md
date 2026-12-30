@@ -47,7 +47,7 @@ A free day's nutrition is not checked, but a fresh grocery line ordered on a fre
 
 - `today`, `settings`, `limits` and `payers`.
 - `week`: the state, revision, change note and the seven days with their free flag, budget use and lunch details. `submitted_revision` is the revision the week was last submitted at, or `null` if it never was.
-- `day_plans`: each day's template and slots with their shares and budgets. A day before today reads `plan: null`.
+- `day_plans`: each day's template, slots with their shares and budgets, and planned items. To replace a filled slot, copy the item's `id` and `revision` into `plan_slot` as `item_id` and `revision`. This includes uncooked proposals. A day before today reads `plan: null`.
 - `recipes`, with per-container nutrition and any change note.
 - `batches`, with each container's state, revision and planned item.
 - `order_intents` for the week.
@@ -100,6 +100,8 @@ The batch saves one per-container food, named "Chicken and rice (2026-01-04 batc
 Place a container with `plan_slot`, sending that food's `food_id` and `servings: 1`. Placement is rejected with `batch_fully_placed` when no container is free, `container_spoils` when the day is after its spoil-by, and `before_prep_day` when the container is still `planned_prep` and the day is before the batch's prep day.
 
 `mark_batch_prepped` takes the `batch_id` and a `mutation_id`. It moves the batch's containers to `fridge` with a spoil-by of today plus `keep_days`, and sends a pantry consumption request for each ingredient that has a pantry binding. It lists the rest as `not_consumed`. A container placed before today or after its spoil-by is released, and the sweep places it again.
+
+A placed container in `planned_prep` is a proposal. Week shows it with “Not cooked yet”, and `read_week_context` marks it with `proposal: true`. Week checks and approval count proposals. `read_plan`, Today (including Next meal), the food chat, and Home Assistant meal buttons omit them. The day read also hides skipped items from batches that have not been marked prepped. A slot with only a proposal says “Nothing planned” on Today. Once `mark_batch_prepped` moves a placed container to the fridge, it appears in its slot automatically.
 
 A container is `planned_prep`, `fridge`, `frozen`, `eaten` or `discarded`. `move_container`, `freeze_container` and `discard_container` take a `mutation_id`, the `container_id` and its current revision, and `move_container` also takes the target `day` and `position`. None of them changes the week's revision. Marking a container's planned item eaten with `planned_item_action` marks the container `eaten`, and skipping the item unlinks it.
 

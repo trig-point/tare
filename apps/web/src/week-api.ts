@@ -106,7 +106,9 @@ const weekViewSchema = z.discriminatedUnion("status", [
                 z.object({ position: z.number(), ended: z.boolean() }),
               ),
             }),
-            planned_items: z.array(plannedItemSchema),
+            planned_items: z.array(
+              plannedItemSchema.extend({ proposal: z.boolean() }),
+            ),
           })
           .nullable(),
       }),

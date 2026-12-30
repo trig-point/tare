@@ -366,3 +366,69 @@ test("MCP carries the batch id of a container that is not prepped", async (conte
     { error: { code: "container_not_prepped", issues: ["batch:1"] } },
   );
 });
+
+test("a placed batch is a week proposal until prepped", async (context) => {
+  const { admin, place, setNow } = await withBatch(context);
+  const day = "2026-01-04";
+  setNow(`${day}T12:00:00.000Z`);
+  const {
+    body: { item },
+    status,
+  } = await place(day);
+  assert.equal(status, 201);
+  const read = async (path: string) =>
+    (await json(admin, `/api/plan/${path}`)).body;
+  assert.deepEqual((await read(day)).planned_items, []);
+  const week = await read(`week-view/${day}`);
+  assert.equal(week.day_plans[0].plan.planned_items[0].proposal, true);
+  assert.ok(week.check.data.days[0].totals.kcal > 0);
+  const planning = await read(`week-context/${day}`);
+  const proposal = planning.day_plans[0].plan.planned_items[0];
+  assert.deepEqual([proposal.id, proposal.revision], [item.id, item.revision]);
+  assert.equal(
+    (
+      await json(admin, "/api/plan/batch/prepped", {
+        batch_id: planning.batches[0].id,
+        mutation_id: crypto.randomUUID(),
+      })
+    ).status,
+    201,
+  );
+  assert.equal((await read(day)).planned_items[0].id, item.id);
+  assert.equal(
+    (await read(`week-view/${day}`)).day_plans[0].plan.planned_items[0]
+      .proposal,
+    false,
+  );
+});
+
+test("the day hides a skipped batch item until the batch is prepped", async (context) => {
+  const { admin, act, links, place, setNow, soup } = await withBatch(context);
+  const day = "2026-01-04";
+  setNow(`${day}T12:00:00.000Z`);
+  const batch = (await place(day)).body.item;
+  const pantry = (await place(day, 1, { food_id: soup })).body.item;
+  for (const item of [batch, pantry])
+    assert.equal((await act(item, "skip")).status, 200);
+  assert.ok(links().every((link) => link === null));
+  const read = async () =>
+    (await json(admin, `/api/plan/${day}`)).body.planned_items;
+  assert.deepEqual(
+    (await read()).map(({ id }: { id: number }) => id),
+    [pantry.id],
+  );
+  const { body } = await json(admin, `/api/plan/week-context/${day}`);
+  assert.equal(
+    (
+      await json(admin, "/api/plan/batch/prepped", {
+        batch_id: body.batches[0].id,
+        mutation_id: crypto.randomUUID(),
+      })
+    ).status,
+    201,
+  );
+  assert.deepEqual(
+    (await read()).map(({ id }: { id: number }) => id),
+    [batch.id, pantry.id],
+  );
+});

@@ -818,11 +818,11 @@ test("medication sensor follows the dose clock, replays and removes retained mes
   await settle((messages) => !messages.has(topic) && !messages.has(discovery));
 });
 
-test("a planned container button press reports only the container_not_prepped code while the container is planned_prep", async (context) => {
+test("uncooked containers have no button, reject late presses, and get a button after prep", async (context) => {
   const harness = await setup(context);
   const { admin, database, install, clock, publisher } = harness;
   await planDay(database, admin, "UTC");
-  const { foodId, containerIds } = seedBatch(database, admin.user.id);
+  const { batchId, foodId, containerIds } = seedBatch(database, admin.user.id);
   const item = Number(
     database
       .prepare(
@@ -845,17 +845,38 @@ test("a planned container button press reports only the container_not_prepped co
     pressResultTopic(install, admin.user.id),
   );
   await flushed();
-  const config = JSON.parse(
-    (await harness.retained()).get(
-      `homeassistant/button/tare_${install}_${admin.user.id}/plan_${item}_ate/config`,
-    ) ?? "null",
+  const buttonPrefix = `homeassistant/button/tare_${install}_${admin.user.id}/plan_${item}_`;
+  assert.equal(
+    [...(await harness.retained()).keys()].some((topic) =>
+      topic.startsWith(buttonPrefix),
+    ),
+    false,
   );
-  await press(config.payload_press, "container_not_prepped");
+  const revision = database
+    .prepare("SELECT revision FROM planned_items WHERE id = ?")
+    .pluck()
+    .get(item);
+  const payload = JSON.stringify({ item_id: item, revision, action: "ate" });
+  await press(payload, "container_not_prepped");
   assert.equal(
     database
       .prepare("SELECT state FROM planned_items WHERE id = ?")
       .pluck()
       .get(item),
     "planned",
+  );
+  const prepped = await admin.request("/api/plan/batch/prepped", {
+    method: "POST",
+    body: JSON.stringify({
+      batch_id: batchId,
+      mutation_id: crypto.randomUUID(),
+    }),
+  });
+  assert.equal(prepped.status, 201);
+  const button = `${buttonPrefix}ate/config`;
+  await harness.settle((retained) => retained.has(button));
+  assert.equal(
+    JSON.parse((await harness.retained()).get(button) ?? "{}").payload_press,
+    payload,
   );
 });

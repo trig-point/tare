@@ -14,9 +14,10 @@ import { listWeekBatches } from "../queries/prep/list-week-batches.ts";
 import { listWeekContainers } from "../queries/prep/list-week-containers.ts";
 import { recipeOperations } from "../recipes/operations.ts";
 import { listRestaurantPicks } from "../restaurant-items/picks.ts";
+import { readWeekPlannedItems } from "./items.ts";
 import { readDayPlan } from "./operations.ts";
 import { planOrderOperations } from "./order-operations.ts";
-import { planSchema } from "./schema.ts";
+import { plannedItemSchema, planSchema } from "./schema.ts";
 import { planWeekOperations, weekSchema } from "./week-operations.ts";
 import { findWeek, personToday } from "./weeks.ts";
 
@@ -140,7 +141,16 @@ export function weekBatches(
 }
 
 export const dayPlansSchema = zod.array(
-  zod.strictObject({ day: zod.iso.date(), plan: planSchema.nullable() }),
+  zod.strictObject({
+    day: zod.iso.date(),
+    plan: planSchema
+      .extend({
+        planned_items: zod.array(
+          plannedItemSchema.extend({ proposal: zod.boolean() }),
+        ),
+      })
+      .nullable(),
+  }),
 );
 
 /** A day before today has no plan to read. */
@@ -149,15 +159,26 @@ export function weekDayPlans(
   days: { day: string }[],
   today: string,
 ) {
+  const { database, config } = context;
   const person = operationPerson(context);
   const now = context.clock.now();
-  return days.map(({ day }) => ({
-    day,
-    plan:
-      day < today
-        ? null
-        : readDayPlan(context.database, person, now, context.config, day),
-  }));
+  return days.map(({ day }) => {
+    const plan =
+      day < today ? null : readDayPlan(database, person, now, config, day);
+    return {
+      day,
+      plan: plan && {
+        ...plan,
+        planned_items: plan.template
+          ? readWeekPlannedItems(database, {
+              user_id: person.id,
+              day,
+              template_id: plan.template.id,
+            })
+          : [],
+      },
+    };
+  });
 }
 
 /** Every submit writes it and nothing clears it, so it survives approval, Change and later writes. */
@@ -210,7 +231,7 @@ async function restaurantPart(context: OperationContext) {
 export const readWeekContext = defineOperation({
   name: "read_week_context",
   description:
-    "Everything needed to build or repair a plan week in one read: plan settings, limits and payers; the week with its state, revision, change note and submitted_revision (the revision it was last submitted at, null if never); each day's day type, slots with shares and budgets (days before today read null); rotation recipes with per-container nutrition; the week's batches and containers; order intents; meals on hand; the pantry suggestion context; Grocy's shopping list with products below their minimum (item id is null for those; nothing is added to Grocy); and a short restaurant picks list. Pantry, shopping and restaurant parts say unavailable with a reason instead of reading empty. Without a week start it reads next week when it exists, otherwise the week containing today.",
+    "Everything needed to build or repair a plan week in one read: plan settings, limits and payers; the week with its state, revision, change note and submitted_revision (the revision it was last submitted at, null if never); each day's day type, slots with shares and budgets, and planned items with IDs and revisions including uncooked proposals (days before today read null); rotation recipes with per-container nutrition; the week's batches and containers; order intents; meals on hand; the pantry suggestion context; Grocy's shopping list with products below their minimum (item id is null for those; nothing is added to Grocy); and a short restaurant picks list. Pantry, shopping and restaurant parts say unavailable with a reason instead of reading empty. Without a week start it reads next week when it exists, otherwise the week containing today.",
   method: "GET",
   path: "/api/plan/week-context/:week_start?",
   modes: ["access", "fallback"],

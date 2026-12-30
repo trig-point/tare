@@ -449,7 +449,7 @@ export const planOperations = [
     name: "plan_slot",
     path: "/api/plan/slot",
     description:
-      "Plan a food or meal in a slot, replacing the slot's open item when its id and revision are sent. A prep batch's food takes one free container of that batch and needs servings 1. Errors: 400 container_servings; 409 batch_fully_placed (no free container), container_spoils (past its spoil-by day), before_prep_day.",
+      "Plan a food or meal in a slot, replacing the slot's open item when its id and revision are sent. read_plan omits uncooked proposals; take their item_id and revision from read_week_context. A prep batch's food takes one free container of that batch and needs servings 1. Errors: 400 container_servings; 409 batch_fully_placed (no free container), container_spoils (past its spoil-by day), before_prep_day.",
     input: planSlotInput,
     output: zod.strictObject({
       item: plannedItemSchema,
