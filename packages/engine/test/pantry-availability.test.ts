@@ -159,7 +159,7 @@ test("plan_slot rechecks a bound food against the fetch start without reserving 
       .run(admin.user.id).lastInsertRowid,
   );
   harness.bind("food", oats, 8);
-  const empty = await plan({ position: 1, food_id: oats });
+  const empty = await plan({ position: 1, food_id: oats, needs_buying: false });
   const { raw, shortfall, reasons } = empty.body.pantry;
   assert.deepEqual([raw, shortfall, reasons], [0, 0.5, ["short"]]);
   // An unresolved request in an older unit is still unresolved.
