@@ -22,6 +22,7 @@ const { createMemoryHistory, Outlet, RouterProvider } = await import(
   "@tanstack/react-router"
 );
 const { BottomNav, createAppRouter } = await import("../src/nav.tsx");
+const { ChatPopup } = await import("../src/chat-popup.tsx");
 
 async function open(path: string, questions?: number) {
   const screen = (name: string) => () => `screen ${name}`;
@@ -29,7 +30,6 @@ async function open(path: string, questions?: number) {
     "/": screen("/"),
     "/questions": screen("/questions"),
     "/add": screen("/add"),
-    "/chat": screen("/chat"),
     "/pantry": screen("/pantry"),
     "/you": screen("/you"),
     "/settings": screen("/settings"),
@@ -105,4 +105,32 @@ test("the Questions tab shows the open count only when there is one", async () =
   assert.match(counted, /aria-label="Questions, 3 open"/);
   assert.equal(badge((await open("/", 0)).html()), undefined);
   assert.equal(badge((await open("/")).html()), undefined);
+});
+
+test("the old chat address opens Today with chat requested", async () => {
+  const { router, html } = await open("/chat");
+  assert.equal(router.state.location.pathname, "/");
+  assert.match(html(), /screen \/</);
+  assert.equal(
+    (router.state.location.state as { openChat?: boolean }).openChat,
+    true,
+  );
+});
+
+test("chat is not mounted before it is opened", () => {
+  let mounts = 0;
+  renderToStaticMarkup(
+    createElement(
+      ChatPopup,
+      {
+        requested: false,
+        chat: () => {
+          mounts++;
+          return null;
+        },
+      },
+      "Today",
+    ),
+  );
+  assert.equal(mounts, 0);
 });

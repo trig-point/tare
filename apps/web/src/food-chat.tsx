@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useId, useState } from "react";
+import { Send, Square } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
 import { dishCaps } from "../../../packages/engine/src/agent/food-contract.ts";
 import { ContinueButton } from "./agent-chat.tsx";
 import { EatingOutSwitch } from "./eating-out.tsx";
@@ -22,7 +23,7 @@ import {
   shareText,
   shownRange,
 } from "./food-chat-dish.ts";
-import { Button, Input, Textarea } from "./shared/ui/index.ts";
+import { Button, Input } from "./shared/ui/index.ts";
 import { displayNumber } from "./today-api.ts";
 
 const hint = "text-sm text-ink-2";
@@ -64,6 +65,9 @@ export function FoodChatView({
   sendDisabled = false,
   search,
   loggedRows = [],
+  thinking = state.turn,
+  waiting = false,
+  onQuestions = () => {},
   ...actions
 }: {
   state: FoodChatState;
@@ -74,24 +78,34 @@ export function FoodChatView({
   sendDisabled?: boolean;
   search: SavedSearch;
   loggedRows?: CardRow[];
+  thinking?: boolean;
+  waiting?: boolean;
+  onQuestions?: () => void;
 } & Actions) {
-  const { entries, draft, rows, turn, confirming } = state;
+  const { entries, rows, turn, confirming } = state;
   const placeId = useId();
   const place = rows.find((row) => row.dish)?.dish?.place;
   const first = rows.find((row) => row.dish)?.id ?? "";
   const busy = !online || sendDisabled || turn || confirming || formOpen;
   return (
     <section aria-label="Food chat" className="grid gap-3 py-0">
+      {entries.length === 0 && (
+        <p
+          className={`${hint} ${rows.length === 0 && loggedRows.length === 0 && !turn ? "chat-empty" : ""}`}
+        >
+          Ask about food or groceries.
+        </p>
+      )}
       <ul aria-label="Chat" className="m-0 grid list-none gap-2 p-0 text-sm">
         {entries.map((entry) => (
           <li
             key={entry.id}
             className={
               entry.role === "user"
-                ? "justify-self-end rounded-(--radius) bg-bg-sunk px-3 py-2"
+                ? "chat-message chat-message-own"
                 : entry.role === "note"
                   ? "text-ink-2"
-                  : "px-1"
+                  : "chat-message chat-message-answer"
             }
           >
             <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">
@@ -100,11 +114,13 @@ export function FoodChatView({
           </li>
         ))}
       </ul>
+      {thinking && <p className={hint}>Thinking...</p>}
+      {!thinking && waiting && <p className={hint}>Waiting to send</p>}
       {entries.at(-1)?.limit && (
         <ContinueButton busy={busy} send={actions.send} />
       )}
       {(rows.length > 0 || loggedRows.length > 0) && (
-        <div className="grid gap-2 rounded-(--radius) border border-border bg-surface p-4">
+        <div className="chat-food-card grid gap-2 rounded-(--radius) border border-border bg-surface p-4">
           {place !== undefined && (
             <label
               htmlFor={placeId}
@@ -149,6 +165,7 @@ export function FoodChatView({
                   }
                   online={online}
                   search={search}
+                  onQuestions={onQuestions}
                   {...actions}
                 />
               ),
@@ -170,30 +187,98 @@ export function FoodChatView({
           </Button>
         </div>
       )}
-      {!online && <p className={hint}>Offline</p>}
-      <form
-        className="grid gap-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!busy && draft.trim()) actions.send(draft);
+    </section>
+  );
+}
+
+export function ChatComposer({
+  draft,
+  setDraft,
+  send,
+  busy,
+  turn,
+  stop,
+  stopDisabled,
+  attach,
+  open,
+}: {
+  draft: string;
+  setDraft: (text: string) => void;
+  send: (text: string) => void;
+  busy: boolean;
+  turn: boolean;
+  stop: () => void;
+  stopDisabled: boolean;
+  attach: (element: HTMLDivElement | null) => void;
+  open: boolean;
+}) {
+  const composing = useRef(false);
+  const message = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (open && !window.matchMedia("(pointer: coarse)").matches)
+      message.current?.focus();
+  }, [open]);
+  const submit = () => {
+    if (!busy && draft.trim()) send(draft);
+  };
+  return (
+    <form
+      className="chat-composer"
+      onSubmit={(event) => {
+        event.preventDefault();
+        submit();
+      }}
+    >
+      <div ref={attach} />
+      <textarea
+        ref={message}
+        aria-label="Message"
+        placeholder="Message"
+        rows={1}
+        value={draft}
+        maxLength={4000}
+        onChange={(event) => setDraft(event.target.value)}
+        onCompositionStart={() => {
+          composing.current = true;
         }}
-      >
-        <Textarea
-          aria-label="Message"
-          placeholder="Message"
-          value={draft}
-          maxLength={4000}
-          onChange={(event) => actions.setDraft(event.target.value)}
-        />
-        <Button
+        onCompositionEnd={() => {
+          composing.current = false;
+        }}
+        onKeyDown={(event) => {
+          if (
+            event.key === "Enter" &&
+            !event.shiftKey &&
+            !event.nativeEvent.isComposing &&
+            !composing.current &&
+            event.nativeEvent.keyCode !== 229 &&
+            !window.matchMedia("(pointer: coarse)").matches
+          ) {
+            event.preventDefault();
+            submit();
+          }
+        }}
+      />
+      {turn ? (
+        <button
+          type="button"
+          className="chat-send"
+          aria-label="Stop"
+          disabled={stopDisabled}
+          onClick={stop}
+        >
+          <Square size={18} aria-hidden="true" />
+        </button>
+      ) : (
+        <button
           type="submit"
-          className="justify-self-start"
+          className="chat-send"
+          aria-label="Send"
           disabled={busy || !draft.trim()}
         >
-          {turn ? "Sending..." : "Send"}
-        </Button>
-      </form>
-    </section>
+          <Send size={18} aria-hidden="true" />
+        </button>
+      )}
+    </form>
   );
 }
 
@@ -208,12 +293,14 @@ function Row({
   remove,
   logMeal,
   enterManually,
+  onQuestions,
 }: {
   row: CardRow;
   locked: boolean;
   loggable: boolean;
   online: boolean;
   search: SavedSearch;
+  onQuestions: () => void;
 } & Pick<Actions, "edit" | "pick" | "remove" | "logMeal" | "enterManually">) {
   const id = useId();
   const { food } = row;
@@ -274,7 +361,10 @@ function Row({
       )}
       {row.onHand && row.onHand.nutrition !== "known" && (
         <p className={`${hint} m-0`}>
-          Needs label values: <Link to="/questions">Questions</Link>
+          Needs label values:{" "}
+          <Link to="/questions" onClick={onQuestions}>
+            Questions
+          </Link>
         </p>
       )}
       {row.onHand && servings !== null && servings > 1 && (

@@ -20,6 +20,7 @@ const {
   GroceryBatchCard,
   GroceryBatchSection,
   RecoveryControls,
+  currentPhotoLine,
   mutationMessage,
   purchaseFields,
 } = await import("../src/grocery-batch.tsx");
@@ -43,6 +44,20 @@ const batch = {
   withheld: false,
   lines: [line],
 } satisfies GroceryBatch;
+
+test("a label photo cannot use a changed or removed draft line", () => {
+  const selected = { batchId: batch.id, line };
+  assert.equal(currentPhotoLine(batch, selected), line);
+  assert.equal(currentPhotoLine({ ...batch, id: 2 }, selected), null);
+  assert.equal(currentPhotoLine({ ...batch, lines: [] }, selected), null);
+  assert.equal(
+    currentPhotoLine(
+      { ...batch, revision: 2, lines: [{ ...line, revision: 2 }] },
+      selected,
+    ),
+    null,
+  );
+});
 const catalogProduct = {
   product_id: 7,
   name: "Catalog oats",
@@ -433,4 +448,21 @@ test("a retry-binding conflict shows that binding stopped", async (context) => {
       return true;
     },
   );
+});
+
+test("a failed receipt photo without a batch shows its error", () => {
+  const html = renderToStaticMarkup(
+    createElement(GroceryBatchCard, {
+      batch: null,
+      disabled: false,
+      busy: false,
+      complete: false,
+      error: "Couldn’t read the photo",
+      change: () => {},
+      run: () => {},
+      showCard: false,
+    }),
+  );
+  assert.match(html, /role="alert"[^>]*>Couldn’t read the photo/);
+  assert.doesNotMatch(html, /<section[^>]*\shidden(?:\s|=|>)/);
 });

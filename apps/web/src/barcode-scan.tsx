@@ -12,6 +12,7 @@ import {
   type ScanProblem,
   scanMessages,
 } from "./barcode.ts";
+import { useChatOpen } from "./chat-popup.tsx";
 import { Button, Input } from "./shared/ui/index.ts";
 
 const press =
@@ -24,6 +25,7 @@ type Props = {
 };
 
 export function BarcodeScanner({ online, onCode, onEdit }: Props) {
+  const chatOpen = useChatOpen();
   const [entry, setEntry] = useState<BarcodeScan>({
     value: "",
     format: "unknown",
@@ -38,6 +40,10 @@ export function BarcodeScanner({ online, onCode, onEdit }: Props) {
   latest.current = onCode;
   const onlineNow = useRef(online);
   onlineNow.current = online;
+
+  useEffect(() => {
+    if (!chatOpen) setScanning(false);
+  }, [chatOpen]);
 
   useEffect(() => {
     if (!scanning) return;

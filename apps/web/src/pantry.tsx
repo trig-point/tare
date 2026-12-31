@@ -1,8 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { RefreshCw } from "lucide-react";
 import { type FormEvent, useRef, useState } from "react";
 import { ApiError, liveRefresh } from "./api.ts";
+import { useOpenChat } from "./chat-popup.tsx";
 import { type FoodMatch, foodMatchesQuery } from "./food-api.ts";
 import { GroceryOrders } from "./grocery-orders.tsx";
 import {
@@ -61,6 +61,7 @@ const forbidden = (error: unknown) =>
   error instanceof ApiError && error.status === 403;
 
 export function PantrySection({ person, online }: Props) {
+  const openChat = useOpenChat();
   const options = { ...liveRefresh, retry: false };
   // Only the Grocy owner has a pantry; a 403 stops polling and hides the section.
   const pantry = useQuery({
@@ -92,7 +93,12 @@ export function PantrySection({ person, online }: Props) {
     queryKey: shoppingKey(person, pantry.data?.generation ?? null),
     queryFn: ({ signal }) => readShopping(signal),
   });
-  if (forbidden(pantry.error)) return <Link to="/chat">Open chat</Link>;
+  if (forbidden(pantry.error))
+    return (
+      <button type="button" onClick={openChat}>
+        Open chat
+      </button>
+    );
   return (
     <PantryView
       person={person}
@@ -146,6 +152,7 @@ export function PantryView({
   shopping?: ShoppingList;
   shoppingFailed?: boolean;
 }) {
+  const openChat = useOpenChat();
   const client = useQueryClient();
   const [tab, setTab] = useState("stock");
   // Products and the shopping list are read live from Grocy, so mutations do not wait for them.
@@ -189,7 +196,9 @@ export function PantryView({
             <p className={cn(hint, "m-0 mt-1")}>Stock from Grocy</p>
           )}
         </div>
-        <Link to="/chat">Open chat</Link>
+        <button type="button" onClick={openChat}>
+          Open chat
+        </button>
       </div>
       <div
         className={cn(
