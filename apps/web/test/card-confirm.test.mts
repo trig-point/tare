@@ -138,7 +138,7 @@ test("a refused card confirmation stays in the queue", async (context) => {
   for (const [error_code, text] of [
     ["meal_not_due", "Not delivered yet"],
     ["meal_nutrition_pending", "Needs label values"],
-  ]) {
+  ] as const) {
     const refused = renderToStaticMarkup(
       createElement(RejectedEntries, {
         entries: [{ ...saved, error_code }],
