@@ -5,6 +5,7 @@ import {
   operationPerson,
 } from "../operations/registry.ts";
 import {
+  pantryRecipesOutput,
   recipeLinkInput,
   recipeLinkOutput,
   recipeLinkRemoval,
@@ -20,7 +21,6 @@ import {
   pantryOutput,
   pantryProductsOutput,
   pantryProposal,
-  pantryRecipesOutput,
   pantryReference,
   pantryStockTargetsOutput,
 } from "./service.ts";

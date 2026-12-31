@@ -4,7 +4,7 @@ import { z } from "zod";
 import { scopeDatabase, writeTransaction } from "../db.ts";
 import { recoverFrozenPlans } from "../grocery/order-runner.ts";
 import { openSlotCount } from "../grocery/store.ts";
-import { createGrocyClient, type GrocyResult } from "../grocy/client.ts";
+import { createGrocyClient } from "../grocy/client.ts";
 import type { GrocyConfig } from "../grocy/config.ts";
 import { OperationError } from "../operations/registry.ts";
 import { isContainerFood } from "../prep/container-food.ts";
@@ -34,12 +34,14 @@ import { selectSourceFood } from "../queries/select-source-food.ts";
 import {
   assessAvailability,
   bindingStatus,
+  ok,
   pantryError,
+  ReadFailure,
   stockRequests,
   unavailableAvailability,
 } from "./availability.ts";
 import { createRecipeService } from "./recipe-service.ts";
-import { pantryRecipe, type recipeLinkInput } from "./recipes.ts";
+import type { recipeLinkInput } from "./recipes.ts";
 import { createReconciliation, type reconcileInput } from "./reconcile.ts";
 
 const identifier = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -150,16 +152,6 @@ const activeTargets = (rows: { id: number; name: string; active: number }[]) =>
         left.name.localeCompare(right.name) || left.id - right.id,
     );
 
-export const pantryRecipesOutput = z
-  .strictObject({
-    state: z.enum(["disabled", "reset_required", "unavailable", "ready"]),
-    generation: z.number().nullable(),
-    fetched_at: z.string().nullable(),
-    error: pantryError.nullable(),
-    deducts_stock: z.literal(false),
-    recipes: z.array(pantryRecipe),
-  })
-  .refine((result) => (result.state === "unavailable") === !!result.error);
 type Product = z.infer<typeof pantryProduct>;
 type PantryError = z.infer<typeof pantryError>;
 type Reference = z.infer<typeof pantryReference>;
@@ -168,25 +160,6 @@ const outcome = (
   value: z.infer<typeof proposalOutcome>,
   error: PantryError | null = null,
 ): Proposal => ({ outcome: value, proposal: null, error });
-class ReadFailure extends Error {
-  readonly detail: PantryError;
-  constructor(detail: PantryError) {
-    super("Pantry read failed");
-    this.detail = detail;
-  }
-}
-function ok<Value>(result: GrocyResult<Value> | undefined): Value {
-  if (result?.status === "ok") return result.value;
-  throw new ReadFailure(
-    pantryError.parse({
-      reason:
-        result && "reason" in result ? result.reason : "response_withheld",
-      ...(result && "httpStatus" in result && result.httpStatus !== undefined
-        ? { http_status: result.httpStatus }
-        : {}),
-    }),
-  );
-}
 export type PantryService = ReturnType<typeof createPantryService>;
 
 export function createPantryService({
@@ -753,9 +726,6 @@ export function createPantryService({
     ensure,
     connection,
     referenced,
-    ok,
-    ReadFailure,
-    pantryRecipesOutput,
   });
   const reconciliation = createReconciliation({
     database,

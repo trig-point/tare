@@ -10,13 +10,13 @@ import { readConnection } from "../queries/pantry/read-connection.ts";
 import { saveRecipeLink } from "../queries/pantry/save-recipe-link.ts";
 import { selectFood } from "../queries/select-food.ts";
 import { selectSourceFood } from "../queries/select-source-food.ts";
-import type { pantryError } from "./availability.ts";
+import { ok, type pantryError, ReadFailure } from "./availability.ts";
 import {
   assembleRecipes,
+  pantryRecipesOutput,
   type recipeLinkInput,
   recipeNutrition,
 } from "./recipes.ts";
-import type { pantryRecipesOutput as PantryRecipesOutputSchema } from "./service.ts";
 
 export function createRecipeService({
   database,
@@ -28,9 +28,6 @@ export function createRecipeService({
   ensure,
   connection,
   referenced,
-  ok,
-  ReadFailure,
-  pantryRecipesOutput,
 }: {
   database: Database;
   config: GrocyConfig | null;
@@ -53,11 +50,6 @@ export function createRecipeService({
     userId: number,
     input: z.infer<typeof recipeLinkInput>,
   ) => boolean;
-  ok: <Value>(result: GrocyResult<Value> | undefined) => Value;
-  ReadFailure: new (
-    detail: z.infer<typeof pantryError>,
-  ) => Error & { detail: z.infer<typeof pantryError> };
-  pantryRecipesOutput: typeof PantryRecipesOutputSchema;
 }) {
   type PantryError = z.infer<typeof pantryError>;
   async function recipes(userId: number) {
