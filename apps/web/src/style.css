@@ -762,6 +762,8 @@
   display: flex;
   flex: none;
   align-items: end;
+  width: 100%;
+  max-width: none;
   gap: 8px;
   padding: 10px 12px max(10px, env(safe-area-inset-bottom));
   border-top: 1px solid var(--color-border);
@@ -771,6 +773,7 @@
   min-width: 0;
   min-height: 44px;
   max-height: 140px;
+  margin: 0;
   resize: none;
   field-sizing: content;
   padding: 10px;
@@ -799,14 +802,18 @@
   color: var(--color-ink);
   box-shadow: 0 4px 18px #0003;
 }
-.chat-attach-item {
+.chat-attach-menu :where(button) {
+  width: 100%;
+  justify-content: flex-start;
   padding: 10px;
+  border: 0;
   cursor: pointer;
   border-radius: var(--radius);
+  color: var(--color-ink);
+  background: transparent;
 }
-.chat-attach-item[data-highlighted] {
+.chat-attach-menu :where(button):hover {
   background: var(--color-bg-sunk);
-  outline: none;
 }
 @media (max-width: 639px) {
   .chat-panel {

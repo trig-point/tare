@@ -5,8 +5,8 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
-import { DropdownMenu } from "radix-ui";
-import { type ComponentProps, useId, useRef, useState } from "react";
+import { Popover } from "radix-ui";
+import { type ComponentProps, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { photoFailure } from "./agent-chat-api.ts";
 import { ApiError } from "./api.ts";
@@ -141,14 +141,11 @@ export function GroceryBatchSection({
           attachTarget={attachTarget}
           showEmptyBatch={showEmptyBatch}
         />
-        {showEmpty && (
-          <p>
-            {batchQuery.isError
-              ? "Couldn’t load grocery batch"
-              : online
-                ? "Loading grocery batch…"
-                : "Unavailable offline"}
-          </p>
+        {available && batchQuery.isError && (
+          <p role="alert">Couldn’t load grocery batch</p>
+        )}
+        {available && showEmpty && !batchQuery.isError && (
+          <p>{online ? "Loading grocery batch…" : "Unavailable offline"}</p>
         )}
       </>
     );
@@ -297,6 +294,14 @@ export function GroceryBatchCard({
       : recoveryNotice?.outcome === "not_verified"
         ? "Purchase unverified"
         : null;
+  const cardElement = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (
+      (busy || error || complete || recoveryNotice) &&
+      cardElement.current?.getClientRects().length
+    )
+      cardElement.current.scrollIntoView({ block: "nearest" });
+  }, [busy, error, complete, recoveryNotice]);
   const lines = batch?.withheld ? [] : (batch?.lines ?? []);
   const current = batch?.connection === "current" && !batch.withheld;
   const active = lines.filter(
@@ -318,7 +323,8 @@ export function GroceryBatchCard({
 
   return (
     <section
-      hidden={!showCard}
+      ref={cardElement}
+      hidden={!showCard && !busy && !error && !complete && !recoveryNotice}
       className="grocery-chat-card grid gap-4 rounded-(--radius) border border-border p-4"
     >
       <h2 className="m-0 text-(length:--step-2) font-semibold">
@@ -453,42 +459,58 @@ function GroceryPhotos({
   showEmptyBatch?: () => void;
 }) {
   const [selected, setSelected] = useState("");
+  const [menuOpen, setMenuOpen] = useState(false);
+  const receiptInput = useRef<HTMLInputElement>(null);
+  const labelInput = useRef<HTMLInputElement>(null);
   const id = useId();
   const lines = batch?.withheld
     ? []
     : (batch?.lines ?? []).filter((line) => line.state === "draft");
   const line = lines.find((item) => String(item.number) === selected) ?? null;
-  const photo = (kind: "receipt" | "label", title: string) => (
-    <label className="inline-flex min-h-11 cursor-pointer items-center rounded-md border border-border px-3 text-sm has-[:disabled]:opacity-50">
-      {title}
-      <input
-        type="file"
-        accept="image/*"
-        className="sr-only"
-        disabled={disabled || (kind === "label" && !line)}
-        onChange={(event) => {
-          const file = event.target.files?.[0];
-          event.target.value = "";
-          if (file)
-            change(async () => {
-              try {
-                return await photoGroceryBatch(
-                  kind,
-                  batch,
-                  line,
-                  await photoToSend(file),
-                );
-              } catch (error) {
-                throw new PhotoError(photoFailure(error));
-              }
-            });
-        }}
-      />
-    </label>
+  const photo = (kind: "receipt" | "label") => (
+    <input
+      ref={kind === "receipt" ? receiptInput : labelInput}
+      type="file"
+      accept="image/*"
+      className="sr-only"
+      tabIndex={-1}
+      disabled={disabled || (kind === "label" && !line)}
+      onChange={(event) => {
+        const file = event.target.files?.[0];
+        event.target.value = "";
+        if (file) {
+          setMenuOpen(false);
+          change(async () => {
+            try {
+              return await photoGroceryBatch(
+                kind,
+                batch,
+                line,
+                await photoToSend(file),
+              );
+            } catch (error) {
+              throw new PhotoError(photoFailure(error));
+            }
+          });
+        }
+      }}
+    />
+  );
+  const inputs = (
+    <>
+      {photo("receipt")}
+      {photo("label")}
+    </>
   );
   const controls = (
     <>
-      {photo("receipt", "Receipt photo")}
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() => receiptInput.current?.click()}
+      >
+        Receipt photo
+      </button>
       <label htmlFor={id}>Line</label>
       <select
         id={id}
@@ -504,36 +526,54 @@ function GroceryPhotos({
           </option>
         ))}
       </select>
-      {photo("label", "Label photo")}
+      <button
+        type="button"
+        disabled={disabled || !line}
+        onClick={() => labelInput.current?.click()}
+      >
+        Label photo
+      </button>
     </>
   );
   if (attachTarget === undefined)
-    return <div className="flex flex-wrap items-center gap-2">{controls}</div>;
+    return (
+      <div className="flex flex-wrap items-center gap-2">
+        {inputs}
+        {controls}
+      </div>
+    );
   if (!attachTarget) return null;
   return createPortal(
-    <DropdownMenu.Root>
-      <DropdownMenu.Trigger asChild>
-        <button type="button" className="chat-attach" aria-label="Attach">
-          <Plus aria-hidden="true" />
-        </button>
-      </DropdownMenu.Trigger>
-      <DropdownMenu.Portal>
-        <DropdownMenu.Content
-          className="chat-attach-menu"
-          side="top"
-          align="start"
-          sideOffset={8}
-        >
-          {controls}
-          <DropdownMenu.Item
-            className="chat-attach-item"
-            onSelect={showEmptyBatch}
+    <>
+      {inputs}
+      <Popover.Root open={menuOpen} onOpenChange={setMenuOpen}>
+        <Popover.Trigger asChild>
+          <button type="button" className="chat-attach" aria-label="Attach">
+            <Plus aria-hidden="true" />
+          </button>
+        </Popover.Trigger>
+        <Popover.Portal>
+          <Popover.Content
+            className="chat-attach-menu"
+            side="top"
+            align="start"
+            sideOffset={8}
           >
-            Add groceries
-          </DropdownMenu.Item>
-        </DropdownMenu.Content>
-      </DropdownMenu.Portal>
-    </DropdownMenu.Root>,
+            {controls}
+            <button
+              type="button"
+              className="chat-attach-item"
+              onClick={() => {
+                setMenuOpen(false);
+                showEmptyBatch?.();
+              }}
+            >
+              Add groceries
+            </button>
+          </Popover.Content>
+        </Popover.Portal>
+      </Popover.Root>
+    </>,
     attachTarget,
   );
 }

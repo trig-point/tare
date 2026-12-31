@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Send, Square } from "lucide-react";
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { dishCaps } from "../../../packages/engine/src/agent/food-contract.ts";
 import { ContinueButton } from "./agent-chat.tsx";
 import { EatingOutSwitch } from "./eating-out.tsx";
@@ -65,6 +65,7 @@ export function FoodChatView({
   sendDisabled = false,
   search,
   loggedRows = [],
+  onQuestions = () => {},
   ...actions
 }: {
   state: FoodChatState;
@@ -75,6 +76,7 @@ export function FoodChatView({
   sendDisabled?: boolean;
   search: SavedSearch;
   loggedRows?: CardRow[];
+  onQuestions?: () => void;
 } & Actions) {
   const { entries, rows, turn, confirming } = state;
   const placeId = useId();
@@ -154,6 +156,7 @@ export function FoodChatView({
                   }
                   online={online}
                   search={search}
+                  onQuestions={onQuestions}
                   {...actions}
                 />
               ),
@@ -188,6 +191,7 @@ export function ChatComposer({
   stop,
   stopDisabled,
   attach,
+  open,
 }: {
   draft: string;
   setDraft: (text: string) => void;
@@ -197,7 +201,14 @@ export function ChatComposer({
   stop: () => void;
   stopDisabled: boolean;
   attach: (element: HTMLDivElement | null) => void;
+  open: boolean;
 }) {
+  const composing = useRef(false);
+  const message = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (open && !window.matchMedia("(pointer: coarse)").matches)
+      message.current?.focus();
+  }, [open]);
   const submit = () => {
     if (!busy && draft.trim()) send(draft);
   };
@@ -211,17 +222,26 @@ export function ChatComposer({
     >
       <div ref={attach} />
       <textarea
+        ref={message}
         aria-label="Message"
         placeholder="Message"
         rows={1}
         value={draft}
         maxLength={4000}
         onChange={(event) => setDraft(event.target.value)}
+        onCompositionStart={() => {
+          composing.current = true;
+        }}
+        onCompositionEnd={() => {
+          composing.current = false;
+        }}
         onKeyDown={(event) => {
           if (
             event.key === "Enter" &&
             !event.shiftKey &&
             !event.nativeEvent.isComposing &&
+            !composing.current &&
+            event.nativeEvent.keyCode !== 229 &&
             !window.matchMedia("(pointer: coarse)").matches
           ) {
             event.preventDefault();
@@ -264,12 +284,14 @@ function Row({
   remove,
   logMeal,
   enterManually,
+  onQuestions,
 }: {
   row: CardRow;
   locked: boolean;
   loggable: boolean;
   online: boolean;
   search: SavedSearch;
+  onQuestions: () => void;
 } & Pick<Actions, "edit" | "pick" | "remove" | "logMeal" | "enterManually">) {
   const id = useId();
   const { food } = row;
@@ -330,7 +352,10 @@ function Row({
       )}
       {row.onHand && row.onHand.nutrition !== "known" && (
         <p className={`${hint} m-0`}>
-          Needs label values: <Link to="/questions">Questions</Link>
+          Needs label values:{" "}
+          <Link to="/questions" onClick={onQuestions}>
+            Questions
+          </Link>
         </p>
       )}
       {row.onHand && servings !== null && servings > 1 && (

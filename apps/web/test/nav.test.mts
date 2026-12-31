@@ -30,7 +30,6 @@ async function open(path: string, questions?: number) {
     "/": screen("/"),
     "/questions": screen("/questions"),
     "/add": screen("/add"),
-    "/chat": screen("/chat"),
     "/pantry": screen("/pantry"),
     "/you": screen("/you"),
     "/settings": screen("/settings"),

@@ -1,5 +1,4 @@
 import { MessageCircle, X } from "lucide-react";
-import { Dialog } from "radix-ui";
 import {
   createContext,
   type ReactNode,
@@ -9,6 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   chatButtonSize,
   chatGesture,
@@ -19,7 +19,9 @@ import {
 const positionKey = "tare-chat-position";
 const keyStep = 20;
 const ChatContext = createContext<() => void>(() => {});
+const ChatOpenContext = createContext(true);
 export const useOpenChat = () => useContext(ChatContext);
+export const useChatOpen = () => useContext(ChatOpenContext);
 
 export function ChatPopup({
   children,
@@ -40,6 +42,7 @@ export function ChatPopup({
     height: window.innerHeight,
   });
   const button = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
   const safeArea = useRef<HTMLDivElement>(null);
   const pointer = useRef<{
     x: number;
@@ -52,13 +55,16 @@ export function ChatPopup({
     setMounted(true);
     setOpen(true);
   }, []);
-  const closeChat = () => {
+  const closeChat = useCallback(() => {
     setOpen(false);
     if (!hidden) requestAnimationFrame(() => button.current?.focus());
-  };
+  }, [hidden]);
   const clamp = useCallback((next: Position): Position => {
     const insets = safeArea.current ? getComputedStyle(safeArea.current) : null;
-    const top = Number.parseFloat(insets?.paddingTop ?? "") || 0;
+    const top = Math.max(
+      Number.parseFloat(insets?.paddingTop ?? "") || 0,
+      window.visualViewport?.offsetTop ?? 0,
+    );
     const right = Number.parseFloat(insets?.paddingRight ?? "") || 0;
     const bottomInset = Number.parseFloat(insets?.paddingBottom ?? "") || 0;
     const left = Number.parseFloat(insets?.paddingLeft ?? "") || 0;
@@ -66,6 +72,9 @@ export function ChatPopup({
     const bottom = Math.min(
       bar?.getBoundingClientRect().top ?? window.innerHeight,
       window.innerHeight - bottomInset,
+      (window.visualViewport?.offsetTop ?? 0) +
+        (window.visualViewport?.height ?? window.innerHeight) -
+        bottomInset,
     );
     return clampChatPosition(next, {
       width: window.innerWidth,
@@ -98,12 +107,11 @@ export function ChatPopup({
     } catch {
       /* Position is optional. */
     }
-    move(
+    setPosition(
       saved ?? {
         left: window.innerWidth - chatButtonSize - 16,
         top: window.innerHeight,
       },
-      false,
     );
     const resize = () => {
       setMobile(window.innerWidth < 640);
@@ -111,7 +119,6 @@ export function ChatPopup({
         top: window.visualViewport?.offsetTop ?? 0,
         height: window.visualViewport?.height ?? window.innerHeight,
       });
-      setPosition((current) => current && clamp(current));
     };
     resize();
     const observer = new ResizeObserver(resize);
@@ -126,7 +133,7 @@ export function ChatPopup({
       window.visualViewport?.removeEventListener("resize", resize);
       window.visualViewport?.removeEventListener("scroll", resize);
     };
-  }, [clamp, move]);
+  }, []);
   useEffect(() => {
     if (requested) openChat();
   }, [requested, openChat]);
@@ -141,14 +148,56 @@ export function ChatPopup({
       document.body.style.overflow = previousOverflow;
     };
   }, [mobile, open]);
+  useEffect(() => {
+    if (!open) return;
+    const target = panel.current;
+    const initial = window.matchMedia("(pointer: coarse)").matches
+      ? target
+      : (target?.querySelector<HTMLElement>('[aria-label="Message"]') ??
+        target);
+    initial?.focus();
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeChat();
+        return;
+      }
+      if (event.key !== "Tab" || !mobile || !target) return;
+      const selector =
+        'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
+      const menu = document.querySelector<HTMLElement>(".chat-attach-menu");
+      const items = [
+        ...target.querySelectorAll<HTMLElement>(selector),
+        ...(menu?.querySelectorAll<HTMLElement>(selector) ?? []),
+      ].filter(
+        (item) => item.tabIndex >= 0 && item.getClientRects().length > 0,
+      );
+      const first = items[0];
+      const last = items.at(-1);
+      if (
+        event.shiftKey &&
+        (document.activeElement === first || document.activeElement === target)
+      ) {
+        event.preventDefault();
+        last?.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first?.focus();
+      }
+    };
+    document.addEventListener("keydown", handleKey);
+    return () => document.removeEventListener("keydown", handleKey);
+  }, [open, mobile, closeChat]);
+  const displayed = position && clamp(position);
   return (
     <ChatContext.Provider value={openChat}>
       {children}
       <div ref={safeArea} className="chat-safe-area" aria-hidden="true" />
-      {!hidden && position && (
+      {!hidden && displayed && (
         <div
           className="chat-button-wrap"
-          style={{ ...position, visibility: open ? "hidden" : "visible" }}
+          style={{ ...displayed, visibility: open ? "hidden" : "visible" }}
         >
           <button
             ref={button}
@@ -162,7 +211,7 @@ export function ChatPopup({
               pointer.current = {
                 x: event.clientX,
                 y: event.clientY,
-                position,
+                position: displayed,
                 moved: false,
               };
             }}
@@ -224,8 +273,8 @@ export function ChatPopup({
                 event.preventDefault();
                 move(
                   {
-                    left: position.left + offset.left,
-                    top: position.top + offset.top,
+                    left: displayed.left + offset.left,
+                    top: displayed.top + offset.top,
                   },
                   true,
                 );
@@ -246,13 +295,9 @@ export function ChatPopup({
           </button>
         </div>
       )}
-      {mounted && (
-        <Dialog.Root
-          open={open}
-          onOpenChange={(next) => (next ? openChat() : closeChat())}
-          modal={false}
-        >
-          <Dialog.Portal forceMount>
+      {mounted &&
+        createPortal(
+          <>
             {mobile && (
               <div
                 className="chat-overlay"
@@ -261,29 +306,37 @@ export function ChatPopup({
                 aria-hidden="true"
               />
             )}
-            <Dialog.Content
-              forceMount
+            <div
               className="chat-popup"
               hidden={!open}
-              aria-modal={mobile || undefined}
-              aria-describedby={undefined}
               style={{ top: viewport.top, height: viewport.height }}
-              onCloseAutoFocus={(event) => event.preventDefault()}
-              onInteractOutside={(event) => event.preventDefault()}
             >
-              <div className="chat-panel">
+              <div
+                ref={panel}
+                className="chat-panel"
+                role="dialog"
+                aria-label="Chat"
+                aria-modal={mobile || undefined}
+                tabIndex={-1}
+              >
                 <header className="chat-header">
-                  <Dialog.Title>Chat</Dialog.Title>
-                  <Dialog.Close aria-label="Close chat">
+                  <span>Chat</span>
+                  <button
+                    type="button"
+                    aria-label="Close chat"
+                    onClick={closeChat}
+                  >
                     <X aria-hidden="true" />
-                  </Dialog.Close>
+                  </button>
                 </header>
-                {chat(open, closeChat)}
+                <ChatOpenContext.Provider value={open}>
+                  {chat(open, closeChat)}
+                </ChatOpenContext.Provider>
               </div>
-            </Dialog.Content>
-          </Dialog.Portal>
-        </Dialog.Root>
-      )}
+            </div>
+          </>,
+          document.body,
+        )}
     </ChatContext.Provider>
   );
 }

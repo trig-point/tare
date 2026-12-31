@@ -278,16 +278,22 @@ export function StoredChat({
   const hasSnapshot = !!snapshot;
   useEffect(() => {
     if (!open || !hasSnapshot || !conversation.current) return;
-    const observer = new MutationObserver(() => {
+    const follow = () => {
       if (nearEnd.current && conversation.current)
         conversation.current.scrollTop = conversation.current.scrollHeight;
-    });
+    };
+    const observer = new MutationObserver(follow);
+    const resize = new ResizeObserver(follow);
+    resize.observe(conversation.current);
     observer.observe(conversation.current, {
       childList: true,
       subtree: true,
       characterData: true,
     });
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      resize.disconnect();
+    };
   }, [open, hasSnapshot]);
   useEffect(() => {
     if (open && conversation.current) {
@@ -636,6 +642,7 @@ export function StoredChat({
         }}
       >
         <FoodChatView
+          onQuestions={close}
           state={state}
           loggedRows={logged}
           online={online}
@@ -738,7 +745,14 @@ export function StoredChat({
           }
           available={!!pantry.data && pantry.data.state !== "disabled"}
           showEmpty={showGroceries}
-          showEmptyBatch={() => setShowGroceries(true)}
+          showEmptyBatch={() => {
+            setShowGroceries(true);
+            requestAnimationFrame(() =>
+              conversation.current
+                ?.querySelector(".grocery-chat-card")
+                ?.scrollIntoView({ block: "nearest" }),
+            );
+          }}
           attachTarget={attachTarget}
           generation={
             !pantry.data ||
@@ -760,11 +774,15 @@ export function StoredChat({
             <p>Pantry not set up</p>
           </section>
         )}
-        {showGroceries && !pantry.data && (pantry.isError || !online) && (
+        {showGroceries && !pantry.data && (
           <section>
             <h2>Grocery batch</h2>
             <p>
-              {online ? "Couldn’t load grocery batch" : "Unavailable offline"}
+              {!online
+                ? "Unavailable offline"
+                : pantry.isError
+                  ? "Couldn’t load grocery batch"
+                  : "Loading grocery batch…"}
             </p>
           </section>
         )}
@@ -786,6 +804,7 @@ export function StoredChat({
         {!online && <p>Offline</p>}
       </div>
       <ChatComposer
+        open={open}
         draft={draft}
         setDraft={setDraft}
         send={sendText}

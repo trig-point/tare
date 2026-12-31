@@ -323,6 +323,15 @@ function TabShell() {
     select: (state) =>
       (state.location.state as { openChat?: boolean }).openChat === true,
   });
+  const navigate = useNavigate();
+  useEffect(() => {
+    if (requested)
+      void navigate({
+        to: "/",
+        replace: true,
+        state: (previous) => ({ ...previous, openChat: undefined }),
+      });
+  }, [navigate, requested]);
   useSettledRefresh(session.user.id, runtime.queue, records);
   const questions = useQuery({
     queryKey: questionsKey(session.user.id),
@@ -331,6 +340,7 @@ function TabShell() {
   });
   return (
     <ChatPopup
+      key={session.user.id}
       requested={requested}
       chat={(open, close) => (
         <StoredChat

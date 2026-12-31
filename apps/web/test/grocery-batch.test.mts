@@ -434,3 +434,20 @@ test("a retry-binding conflict shows that binding stopped", async (context) => {
     },
   );
 });
+
+test("a failed receipt photo without a batch shows its error", () => {
+  const html = renderToStaticMarkup(
+    createElement(GroceryBatchCard, {
+      batch: null,
+      disabled: false,
+      busy: false,
+      complete: false,
+      error: "Couldn’t read the photo",
+      change: () => {},
+      run: () => {},
+      showCard: false,
+    }),
+  );
+  assert.match(html, /role="alert"[^>]*>Couldn’t read the photo/);
+  assert.doesNotMatch(html, /<section[^>]*\shidden(?:\s|=|>)/);
+});
