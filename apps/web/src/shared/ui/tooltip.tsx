@@ -2,7 +2,6 @@ import { Tooltip as TooltipPrimitive } from "radix-ui";
 import type * as React from "react";
 
 import { cn } from "./cn.ts";
-import { usePortalContainer } from "./portal-container.tsx";
 
 function TooltipProvider({
   delayDuration = 200,
@@ -40,7 +39,7 @@ function TooltipContent({
   ...props
 }: React.ComponentProps<typeof TooltipPrimitive.Content>) {
   return (
-    <TooltipPrimitive.Portal container={usePortalContainer()}>
+    <TooltipPrimitive.Portal>
       <TooltipPrimitive.Content
         data-slot="tooltip-content"
         sideOffset={sideOffset}

@@ -1,16 +1,16 @@
+import { kilogramsPerPound } from "@tare/nutrition";
 import type { SelectActivitiesResult } from "../queries/select-activities.ts";
 import type { SelectActivitySetsResult } from "../queries/select-activity-sets.ts";
 import { activityCategory } from "./activity-kinds.ts";
 
-const kgPerPound = 0.45359237;
-export const poundsToKg = (pounds: number) => pounds * kgPerPound;
+export const poundsToKg = (pounds: number) => pounds * kilogramsPerPound;
 const twoPlaces = (value: number) => Math.round(value * 100) / 100;
 
 /** The load as entered: pounds convert back from kg; kg and pin read as stored. */
 export const enteredLoad = (loadKg: number | null, unit: string | null) =>
   loadKg === null
     ? null
-    : twoPlaces(unit === "lb" ? loadKg / kgPerPound : loadKg);
+    : twoPlaces(unit === "lb" ? loadKg / kilogramsPerPound : loadKg);
 
 export function setView(row: SelectActivitySetsResult) {
   const { session_id: _session, load_kg, ...rest } = row;

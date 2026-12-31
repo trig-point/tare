@@ -1,6 +1,6 @@
-export type BodyUnits = "metric" | "imperial";
+import { kilogramsPerPound } from "@tare/nutrition";
 
-const kilogramsPerPound = 0.45359237;
+export type BodyUnits = "metric" | "imperial";
 const centimetersPerInch = 2.54;
 
 export const weightUnit = (units: BodyUnits) =>
