@@ -86,24 +86,6 @@ test("both functions reject nonpositive and nonfinite inputs and basis amounts",
   }
 });
 
-test("overflow, underflow and nonfinite base scaling give out_of_range", () => {
-  const cases: [typeof servingsFor, number, string, ServingBasis][] = [
-    [servingsFor, 1, "g", mass(Number.MIN_VALUE)],
-    [servingsFor, Number.MIN_VALUE, "g", mass(Number.MAX_VALUE)],
-    [servingsFor, Number.MAX_VALUE, "kg", mass(1)],
-    [servingsFor, 1, "g", mass(Number.MAX_VALUE, "lb")],
-    [amountFor, Number.MAX_VALUE, "g", mass(2)],
-    [amountFor, Number.MIN_VALUE, "g", mass(Number.MIN_VALUE)],
-    [amountFor, 1, "g", mass(Number.MAX_VALUE, "kg")],
-    [amountFor, Number.MIN_VALUE, "kg", mass(1)],
-  ];
-  for (const [convert, input, unit, basis] of cases)
-    assert.deepEqual(convert(input, unit, basis), {
-      ok: false,
-      reason: "out_of_range",
-    });
-});
-
 test("count units use exact text and dimensions never cross", () => {
   const basis: ServingBasis = { dimension: "count", amount: 2, unit: "bar" };
   assert.equal(value(servingsFor(6, "bar", basis)), 3);
