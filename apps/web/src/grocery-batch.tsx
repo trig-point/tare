@@ -6,7 +6,15 @@ import {
 } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { Popover } from "radix-ui";
-import { type ComponentProps, useEffect, useId, useRef, useState } from "react";
+import {
+  type ComponentProps,
+  type Ref,
+  useEffect,
+  useId,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { photoFailure } from "./agent-chat-api.ts";
 import { ApiError } from "./api.ts";
@@ -56,6 +64,7 @@ export function GroceryBatchSection({
   showEmptyBatch,
   attachTarget,
   noticeTarget,
+  resetErrorRef,
   suppressReadError = false,
   available = true,
 }: {
@@ -67,6 +76,7 @@ export function GroceryBatchSection({
   showEmptyBatch?: () => void;
   attachTarget?: HTMLElement | null;
   noticeTarget?: HTMLElement | null;
+  resetErrorRef?: Ref<() => void>;
   suppressReadError?: boolean;
   available?: boolean;
 }) {
@@ -103,6 +113,13 @@ export function GroceryBatchSection({
     onSuccess: (batch) => client.setQueryData(queryKey, batch),
     onError: () => client.invalidateQueries({ queryKey }),
   });
+  useImperativeHandle(
+    resetErrorRef,
+    () => () => {
+      if (mutation.isError) mutation.reset();
+    },
+    [mutation.isError, mutation.reset],
+  );
   const refreshPantry = () => {
     void client.invalidateQueries({ queryKey: pantryKey(person) });
     void client.invalidateQueries({ queryKey: productsKey(person) });
@@ -156,6 +173,7 @@ export function GroceryBatchSection({
       change={change}
       attachTarget={attachTarget}
       showEmptyBatch={showEmptyBatch}
+      clearError={mutation.isError ? mutation.reset : undefined}
     />
   );
   return (
@@ -526,12 +544,14 @@ function GroceryPhotos({
   change,
   attachTarget,
   showEmptyBatch,
+  clearError,
 }: {
   batch: GroceryBatch | null;
   disabled: boolean;
   change: Action;
   attachTarget?: HTMLElement | null;
   showEmptyBatch?: () => void;
+  clearError?: (() => void) | undefined;
 }) {
   const [selection, setSelection] = useState<{
     value: string;
@@ -649,7 +669,13 @@ function GroceryPhotos({
   return createPortal(
     <>
       {inputs}
-      <Popover.Root open={menuOpen} onOpenChange={setMenuOpen}>
+      <Popover.Root
+        open={menuOpen}
+        onOpenChange={(open) => {
+          setMenuOpen(open);
+          if (open) clearError?.();
+        }}
+      >
         <Popover.Trigger asChild>
           <button type="button" className="chat-attach" aria-label="Attach">
             <Plus aria-hidden="true" />

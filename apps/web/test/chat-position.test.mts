@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
-import { chatGesture, clampChatPosition } from "../src/chat-position.ts";
+import {
+  chatGesture,
+  clampChatPosition,
+  isKeyboardOpen,
+} from "../src/chat-position.ts";
 import { test } from "./support.mts";
+
+test("fractional viewport heights do not look like an open keyboard", () => {
+  assert.equal(isKeyboardOpen(754, 753.9), false);
+  assert.equal(isKeyboardOpen(754, 654), false);
+  assert.equal(isKeyboardOpen(754, 450), true);
+});
 
 test("a saved position stays inside the safe area and above the bottom bar", () => {
   assert.deepEqual(

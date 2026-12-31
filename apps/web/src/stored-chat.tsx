@@ -201,6 +201,7 @@ export function StoredChat({
   const [restored, setRestored] = useState<string>();
   const [attachTarget, setAttachTarget] = useState<HTMLDivElement | null>(null);
   const [noticeTarget, setNoticeTarget] = useState<HTMLDivElement | null>(null);
+  const resetGroceryError = useRef<() => void>(null);
   const [showGroceries, setShowGroceries] = useState(false);
   const groceries = useRef<HTMLDivElement>(null);
   const conversation = useRef<HTMLDivElement>(null);
@@ -623,7 +624,8 @@ export function StoredChat({
           : settings.data?.source === "none"
             ? "Set the address, model and key"
             : null;
-  const sendText = (text: string) =>
+  const sendText = (text: string) => {
+    resetGroceryError.current?.();
     mutate.mutate(async () => {
       await sendStoredMessage(
         client,
@@ -640,6 +642,7 @@ export function StoredChat({
       setNotice("");
       await refresh();
     });
+  };
   const stop = () =>
     mutate.mutate(async () => {
       if (snapshot.turn) await client.stop(snapshot.chat_id, snapshot.turn.id);
@@ -776,6 +779,7 @@ export function StoredChat({
             }}
             attachTarget={attachTarget}
             noticeTarget={noticeTarget}
+            resetErrorRef={resetGroceryError}
             suppressReadError={pantryError}
             generation={
               !pantry.data ||

@@ -2,6 +2,9 @@ export type Position = { left: number; top: number };
 export const chatButtonSize = 56;
 const margin = 8;
 
+export const isKeyboardOpen = (windowHeight: number, viewportHeight: number) =>
+  windowHeight - viewportHeight > 100;
+
 export function chatGesture(
   start: { x: number; y: number; moved: boolean },
   point: { x: number; y: number },

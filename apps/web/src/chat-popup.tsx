@@ -13,6 +13,7 @@ import {
   chatButtonSize,
   chatGesture,
   clampChatPosition,
+  isKeyboardOpen,
   type Position,
 } from "./chat-position.ts";
 
@@ -88,9 +89,10 @@ export function ChatPopup({
   const move = useCallback(
     (next: Position, save: boolean) => {
       const safe = clamp(next);
-      const keyboardOpen =
-        !!window.visualViewport &&
-        window.visualViewport.height < window.innerHeight;
+      const keyboardOpen = isKeyboardOpen(
+        window.innerHeight,
+        window.visualViewport?.height ?? window.innerHeight,
+      );
       setPosition((current) => {
         if (keyboardOpen && !keyboardPosition.current)
           keyboardPosition.current = current;
@@ -123,8 +125,10 @@ export function ChatPopup({
     );
     const resize = () => {
       if (
-        (!window.visualViewport ||
-          window.visualViewport.height >= window.innerHeight) &&
+        !isKeyboardOpen(
+          window.innerHeight,
+          window.visualViewport?.height ?? window.innerHeight,
+        ) &&
         keyboardPosition.current
       ) {
         setPosition(keyboardPosition.current);
