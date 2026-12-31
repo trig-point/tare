@@ -15,6 +15,7 @@ export const agentLimitNames = [
 export const agentStatuses = [
   "ok",
   "no_agent_configured",
+  "agent_key_required",
   "limit_reached",
   "agent_failed",
   "agent_rate_limited",

@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { operationPerson } from "../operations/registry.ts";
-import { configuredEgressPredicate } from "../pantry/egress.ts";
 import {
   type AgentMessage,
   type AgentToolSchemas,
@@ -21,6 +20,11 @@ import {
   type SentRow,
 } from "./food-tools.ts";
 import { runAgentLoop, turnBudget } from "./loop.ts";
+import {
+  agentEgress,
+  agentUnavailable,
+  resolveAgentSettings,
+} from "./settings.ts";
 
 const instructions = [
   "You turn what the person ate into rows.",
@@ -90,15 +94,15 @@ export async function runFoodTurn(
     limit: FoodTurnResult["limit"] = null,
     rows: FoodTurnRow[] = [],
   ): FoodTurnResult => ({ status, reply, limit, rows });
-  const { agentModel } = config;
-  if (!agentModel) return finish("no_agent_configured");
+  const person = operationPerson(identity);
+  const { model: agentModel, view } = resolveAgentSettings(deps, person.id);
+  if (!agentModel) return finish(agentUnavailable(view));
 
   const budget = turnBudget(
     clock,
     input.call.signal ?? new AbortController().signal,
   );
-  const unsafe = configuredEgressPredicate(config);
-  const person = operationPerson(identity);
+  const unsafe = agentEgress(config, agentModel);
   const carried = readRows(deps, person, input.rows);
   const tools = foodTools(
     { deps, identity, call: { signal: budget.signal, unsafeEgress: unsafe } },

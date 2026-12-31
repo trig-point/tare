@@ -1,11 +1,11 @@
 import { readGroceryBatch } from "../grocery/batch-store.ts";
 import type { GrocyConfig } from "../grocy/config.ts";
 import type { createGroceryClient } from "../grocy/grocery.ts";
-import type {
-  OperationDependencies,
-  OperationIdentity,
+import {
+  type OperationDependencies,
+  type OperationIdentity,
+  operationPerson,
 } from "../operations/registry.ts";
-import { configuredEgressPredicate } from "../pantry/egress.ts";
 import { budgetAdapters } from "./budget.ts";
 import {
   type AgentMessage,
@@ -15,6 +15,11 @@ import {
 } from "./client.ts";
 import type { AgentTurnResult } from "./contract.ts";
 import { runAgentLoop, turnBudget } from "./loop.ts";
+import {
+  agentEgress,
+  agentUnavailable,
+  resolveAgentSettings,
+} from "./settings.ts";
 import { runTool, type ToolContext } from "./tools.ts";
 
 const instructions =
@@ -49,11 +54,14 @@ export async function runAgentTurn(
     limit,
     progress: [...progress].sort((left, right) => left - right),
   });
-  const { agentModel } = config;
-  if (!agentModel) return finish("no_agent_configured");
+  const { model: agentModel, view } = resolveAgentSettings(
+    deps,
+    operationPerson(input.identity).id,
+  );
+  if (!agentModel) return finish(agentUnavailable(view));
 
   const budget = turnBudget(clock, callerSignal);
-  const unsafe = configuredEgressPredicate(config);
+  const unsafe = agentEgress(config, agentModel);
   const context: ToolContext = {
     deps: deps.lookup ? { ...deps, lookup: budgetAdapters(deps.lookup) } : deps,
     identity: input.identity,
