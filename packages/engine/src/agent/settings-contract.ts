@@ -7,6 +7,7 @@ export const agentSettingsView = z.strictObject({
   driver: z.literal("harborwall").optional(),
   harborwall_available: z.literal(true).optional(),
   source: z.enum(["none", "environment", "saved"]),
+  access_status: z.enum(["set", "reenter"]).optional(),
   key_status: z.enum(["missing", "set", "reenter"]),
   can_save: z.boolean(),
   address: z.string().nullable(),

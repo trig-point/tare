@@ -23,6 +23,36 @@ const testMessages = {
   definition_mismatch: "Connection test failed",
 } as const;
 
+type ChatSettingsEdits = Partial<
+  Record<"address" | "model" | "key" | "clientId" | "secret", string>
+>;
+
+function addressIdentity(value: string) {
+  const url = URL.canParse(value.trim()) ? new URL(value.trim()) : null;
+  if (!url || url.username || url.password || /[?#\\]/.test(value))
+    return value.trim();
+  return url.origin + url.pathname.replace(/\/+$/, "");
+}
+
+export function editChatSettings(
+  previous: ChatSettingsEdits,
+  field: keyof ChatSettingsEdits,
+  value: string,
+  savedAddress: string,
+): ChatSettingsEdits {
+  const address = previous.address ?? savedAddress;
+  if (
+    field === "address" &&
+    savedAddress &&
+    addressIdentity(address) === addressIdentity(savedAddress) &&
+    addressIdentity(value) !== addressIdentity(savedAddress)
+  )
+    return { address: value, model: previous.model };
+  return field === "model"
+    ? { ...previous, model: value }
+    : { ...previous, address, [field]: value };
+}
+
 export function ChatSettings({
   person,
   online,
@@ -42,20 +72,15 @@ export function ChatSettings({
     enabled: online,
   });
   const [selected, setDriver] = useState<"own_key" | "harborwall">();
-  const [edits, setEdits] = useState<{
-    address?: string;
-    model?: string;
-    key?: string;
-    clientId?: string;
-    secret?: string;
-  }>({});
+  const [edits, setEdits] = useState<ChatSettingsEdits>({});
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const savedDriver = data?.driver ?? "own_key";
   const driver = selected ?? savedDriver;
   const harborwall = driver === "harborwall";
   const usingSaved = driver === savedDriver;
-  const address = edits.address ?? (usingSaved ? data?.address : null) ?? "";
+  const savedAddress = (usingSaved ? data?.address : null) ?? "";
+  const address = edits.address ?? savedAddress;
   const model = edits.model ?? (usingSaved ? data?.model : null) ?? "";
   const fields = [
     [
@@ -128,6 +153,7 @@ export function ChatSettings({
       client.setQueryData(queryKey, saved);
       const available =
         saved.key_status === "set" &&
+        saved.access_status !== "reenter" &&
         (!saved.driver || Boolean(saved.harborwall_available));
       rememberFoodChatProbe(person, available);
       client.setQueryData(probeKey, available);
@@ -147,7 +173,11 @@ export function ChatSettings({
           setNotice("Wait for the chat to finish");
           break;
         case "invalid_request":
-          setNotice("Check the address, model and key");
+          setNotice(
+            harborwall
+              ? "Check the address and keys"
+              : "Check the address, model and key",
+          );
           break;
         default:
           setNotice("Couldn’t update chat settings");
@@ -224,16 +254,14 @@ export function ChatSettings({
                       }
                       onChange={(event) => {
                         const value = event.target.value;
-                        setEdits((previous) => ({
-                          ...previous,
-                          ...(field === "key" && { address }),
-                          [field]: value,
-                          ...(field === "address" && {
-                            key: "",
-                            clientId: "",
-                            secret: "",
-                          }),
-                        }));
+                        setEdits((previous) =>
+                          editChatSettings(
+                            previous,
+                            field,
+                            value,
+                            savedAddress,
+                          ),
+                        );
                         setNotice("");
                       }}
                     />
@@ -247,12 +275,24 @@ export function ChatSettings({
                 data.source === "saved" &&
                 data.key_status === "set" &&
                 address === data.address && <p className={hint}>Key set</p>}
-              {data.source === "saved" && data.key_status === "missing" && (
-                <p className={hint}>{enterKey}</p>
-              )}
+              {usingSaved &&
+                data.source === "saved" &&
+                data.key_status === "missing" && (
+                  <p className={hint}>{enterKey}</p>
+                )}
               {usingSaved && data.key_status === "reenter" && (
                 <p className={hint}>Enter the key again</p>
               )}
+              {usingSaved &&
+                address === data.address &&
+                data.access_status === "set" && (
+                  <p className={hint}>Access set</p>
+                )}
+              {usingSaved &&
+                address === data.address &&
+                data.access_status === "reenter" && (
+                  <p className={hint}>Enter the Access ID and secret again</p>
+                )}
               {!data.can_save && <p className={hint}>{cannotSaveKeys}</p>}
               <div className="flex flex-wrap gap-2">
                 <Button

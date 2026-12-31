@@ -8,6 +8,7 @@ import {
 } from "../operations/registry.ts";
 import { photoGuards } from "../photo/mount.ts";
 import { AgentDefinitionMismatch } from "./definition.ts";
+import { HarborwallError } from "./harborwall-driver.ts";
 import { createAgentDriver, OwnKeyTestError } from "./own-key-driver.ts";
 import {
   agentEgress,
@@ -80,11 +81,14 @@ export function mountAgentSettings(
             issues: error.issues,
           });
         if (error instanceof OwnKeyTestError) status = error.status;
-        else if (error instanceof Error && error.message === "invalid_api_key")
-          status = "bad_key";
-        else if (error instanceof Error && error.message === "unreachable")
-          status = "unreachable";
-        else status = "test_failed";
+        else if (error instanceof HarborwallError)
+          status =
+            error.message === "invalid_api_key"
+              ? "bad_key"
+              : error.message === "unreachable"
+                ? "unreachable"
+                : "test_failed";
+        else throw error;
       }
       return context.json({ status });
     },

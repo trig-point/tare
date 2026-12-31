@@ -72,9 +72,4 @@ test("0107 preserves existing agent_settings rows and opens an old own-key envel
       .get(),
     envelope,
   );
-  database
-    .prepare(
-      "UPDATE agent_settings SET driver = 'harborwall' WHERE user_id = 2",
-    )
-    .run();
 });

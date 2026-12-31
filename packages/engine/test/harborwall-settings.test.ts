@@ -3,8 +3,15 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { buildDefinition } from "../src/agent/definition.ts";
+import { createApp } from "../src/app.ts";
 import { loadConfig } from "../src/config.ts";
-import { cookie, fixture, rejection, requestedWith } from "./auth-support.ts";
+import {
+  cookie,
+  dummyHash,
+  fixture,
+  rejection,
+  requestedWith,
+} from "./auth-support.ts";
 import fixtures from "./fixtures/harborwall-v1/conformance-fixtures.json" with {
   type: "json",
 };
@@ -93,6 +100,7 @@ test("Harborwall binds saved fields to the address", async (context) => {
   const current = () =>
     send("GET", settings).then((response) => response.json());
   assert.equal((await save({ ...draft, api_key: appKey, access })).status, 200);
+  assert.equal((await current()).access_status, "set");
   const mismatch = await check({ ...draft, address: `${address}/` });
   assert.deepEqual(await mismatch.json(), {
     status: "definition_mismatch",
@@ -103,9 +111,37 @@ test("Harborwall binds saved fields to the address", async (context) => {
   database.exec(
     "UPDATE agent_settings SET access_id_envelope = access_secret_envelope",
   );
-  assert.equal((await current()).key_status, "reenter");
+  const damaged = await current();
+  assert.equal(damaged.key_status, "set");
+  assert.equal(damaged.access_status, "reenter");
   await rejection(await check(draft), 409, "agent_key_required");
   assert.equal((await save({ ...draft, access })).status, 200);
+  const rotated = createApp({
+    database,
+    config: loadConfig({
+      ...env,
+      TARE_SECRETS_KEY: Buffer.alloc(32, 9).toString("base64"),
+    }),
+    harborwallAvailable: true,
+    clock: { now: () => new Date("2026-01-01T00:00:00.000Z") },
+    dummyHash,
+    verifyPassword: async () => false,
+  });
+  const rotatedSave = (body: object) =>
+    rotated.request(settings, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify(body),
+    });
+  const rotatedView = await (
+    await rotatedSave({ ...draft, api_key: appKey })
+  ).json();
+  assert.equal(rotatedView.key_status, "set");
+  assert.equal(rotatedView.access_status, "reenter");
+  assert.equal(
+    (await (await rotatedSave({ ...draft, access })).json()).access_status,
+    "set",
+  );
   const changed = { ...draft, address: `${address}/different` };
   await rejection(await check(changed), 409, "agent_key_required");
   await rejection(
@@ -132,6 +168,7 @@ test("Harborwall binds saved fields to the address", async (context) => {
   assert.equal(updated.status, 200);
   const view = await updated.json();
   assert.equal(view.key_status, "missing");
+  assert.equal(view.access_status, undefined);
   assert.ok(!JSON.stringify(view).includes(appKey));
   await rejection(await check(changed), 409, "agent_key_required");
   assert.equal(users.size, 1);
@@ -147,4 +184,30 @@ test("Harborwall binds saved fields to the address", async (context) => {
   assert.equal((await send("DELETE", settings)).status, 200);
   assert.equal(userId(), before);
   assert.equal((await current()).source, "none");
+});
+
+test("Settings Test lets an unexpected error reach the request error handler", async (context) => {
+  const { app, signIn } = fixture(context, {
+    config: loadConfig(env),
+    harborwallAvailable: true,
+  });
+  const headers = { ...requestedWith, Cookie: cookie(await signIn()) };
+  const logs = context.mock.method(console, "error", () => {});
+  context.mock.method(AbortSignal, "timeout", () => {
+    throw new Error("unreachable");
+  });
+  const response = await app.request(`${settings}/test`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      driver: "harborwall",
+      address: "http://127.0.0.1:1",
+      api_key: appKey,
+    }),
+  });
+  await rejection(response, 500, "internal");
+  assert.deepEqual(
+    logs.mock.calls.map(({ arguments: args }) => args),
+    [["request_failed", "Error"]],
+  );
 });

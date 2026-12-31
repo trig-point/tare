@@ -27,6 +27,7 @@ import { requireIdleChat } from "./chat-store.ts";
 import {
   createHarborwallDriver,
   type HarborwallOptions,
+  isHarborwallLoopback,
 } from "./harborwall-driver.ts";
 import type { agentSettingsView } from "./settings-contract.ts";
 
@@ -49,6 +50,9 @@ const baseDraft = z.strictObject({
   address: z.string().trim().min(1).max(2048),
   api_key: keyField.optional(),
 });
+const normalizeAddress = (url: URL) =>
+  url.origin + url.pathname.replace(/\/+$/, "");
+
 export const settingsDraft = z
   .union([
     baseDraft.extend({
@@ -74,7 +78,7 @@ export const settingsDraft = z
       const privateHost =
         draft.driver === "own_key"
           ? isPrivateServiceHost(url.hostname)
-          : ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname);
+          : isHarborwallLoopback(url.hostname);
       if (
         (url.protocol === "https:" || privateHost) &&
         (privateHost ||
@@ -83,7 +87,7 @@ export const settingsDraft = z
       )
         return {
           ...draft,
-          address: url.origin + url.pathname.replace(/\/+$/, ""),
+          address: normalizeAddress(url),
         };
     }
     context.addIssue({ code: "custom" });
@@ -128,16 +132,20 @@ function credentials(deps: SettingsDeps, person: number, row: Saved) {
   const apiKey = savedSecret(deps, person, row, "api_key");
   const clientId = savedSecret(deps, person, row, "access_id");
   const secret = savedSecret(deps, person, row, "access_secret");
-  const unreadable =
-    (row.api_key_envelope !== null && !apiKey) ||
-    (row.access_id_envelope !== null && !clientId) ||
-    (row.access_secret_envelope !== null && !secret) ||
-    Boolean(clientId) !== Boolean(secret);
   return {
     apiKey,
     access: clientId && secret ? { clientId, secret } : undefined,
-    unreadable,
   };
+}
+
+function environmentAddress(config: Config, model: AgentModel | null) {
+  if (!model) return null;
+  const url = new URL(model.baseURL);
+  const startup = configuredEgressPredicate(config);
+  const key = createEgressPredicate(model.apiKey);
+  return unsafeVendorUrl(url, (value) => startup(value) || key(value))
+    ? null
+    : normalizeAddress(url);
 }
 
 export function resolveAgentSettings(deps: SettingsDeps, person: number) {
@@ -149,16 +157,20 @@ export function resolveAgentSettings(deps: SettingsDeps, person: number) {
     : row.driver === "own_key" && saved?.apiKey
       ? { baseURL: row.address, model: row.model, apiKey: saved.apiKey }
       : null;
-  const key_status = saved?.unreadable
-    ? "reenter"
-    : saved?.apiKey || model
-      ? "set"
-      : "missing";
+  const hasAccess =
+    row?.access_id_envelope != null || row?.access_secret_envelope != null;
+  const key_status =
+    row?.api_key_envelope != null && !saved?.apiKey
+      ? "reenter"
+      : saved?.apiKey || model
+        ? "set"
+        : "missing";
   const view: View = {
     source: row ? "saved" : model ? "environment" : "none",
     key_status,
+    ...(hasAccess && { access_status: saved?.access ? "set" : "reenter" }),
     can_save: Boolean(config.secretsKey),
-    address: row?.address ?? null,
+    address: row?.address ?? environmentAddress(config, model),
     model: row?.driver === "own_key" ? row.model : null,
     ...(row?.driver === "harborwall" && { driver: "harborwall" }),
     ...(harborwallAvailable(deps) && { harborwall_available: true }),
