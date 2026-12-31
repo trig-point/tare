@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { readBoundedBody } from "../sources/bounded-body.ts";
 import {
   countVendorCall,
   unsafeVendorUrl,
@@ -263,28 +264,16 @@ export function createGrocyTransport({
           response.ok ? "invalid_response" : httpReason,
           httpStatus,
         );
-      const chunks: Uint8Array[] = [];
-      let bytes = 0;
-      try {
-        while (true) {
-          const chunk = await reader.read();
-          if (chunk.done) break;
-          bytes += chunk.value.byteLength;
-          if (bytes > 1_000_000) {
-            reason = "too_large";
-            controller.abort();
-            await reader.cancel();
-            return failure(after, reason, httpStatus);
-          }
-          chunks.push(chunk.value);
-        }
-      } finally {
-        reader.releaseLock();
-      }
+      const read = await readBoundedBody(reader, async () => {
+        reason = "too_large";
+        controller.abort();
+        await reader.cancel();
+      });
+      if (read.kind === "too_large") return failure(after, reason, httpStatus);
       if (call?.signal?.aborted) return failure(after, "transport");
       let body: unknown;
       try {
-        body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        body = JSON.parse(Buffer.concat(read.chunks).toString("utf8"));
       } catch {
         return failure(
           after,
