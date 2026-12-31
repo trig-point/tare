@@ -4,7 +4,22 @@ This repository is public. Never add personal data, including real weight, food 
 
 Personal names and hosts are checked by gitleaks on pushes and same-repo PRs with a custom rule kept in the `TARE_GITLEAKS_TOML` secret. Fork PRs and Dependabot runs use default rules only; main re-checks after merge. To locate a finding locally, run `gitleaks git . --config <path-to-config> --redact -v`. Without the config, run `gitleaks git . --redact -v` for default rules only.
 
-Use TypeScript only. Tests run with `node --test`.
+Use TypeScript only.
+
+## Merging
+
+- When a pull request is ready, reviewed and green, mhaslinsky queues it with `@mergifyio queue`.
+- A push takes the pull request out of the queue. Push first, then queue it again.
+- Changes under `.github/` cannot be queued. Read them, then merge them by hand.
+
+## Tests
+
+Fewer tests that catch real breakage beat many small ones. Extend an existing test when it covers the same behavior.
+
+- Add a test only when you can name what a person would notice if it broke, such as sign-in, access to another person's data, lost or changed data, money spent, or a main screen or action. Every SQL query still needs a test against a real migrated SQLite database.
+- Run tests with `node --test`. See each new test fail with the app code broken, then restore the code.
+- Use one table test for inputs that share a check. Do not test wording, styling, class names, internal calls, or cases that cannot happen in use.
+- Do not add browser tests. Remove tests for behavior removed or replaced in the same pull request.
 
 ## Layout
 
@@ -17,7 +32,7 @@ Use TypeScript only. Tests run with `node --test`.
 - `apps/*`: application workspaces.
 - `apps/web`: React app shell, built by Vite and served by the engine.
 
-SQLite only. No ORM. Kysely (a query builder) is allowed only for a query built at runtime from many optional filters. Parameters only: never insert values into SQL strings. Every query is exercised by a test against a real migrated SQLite database. Commit generated query files and regenerate them after changing SQL or migrations.
+SQLite only. No ORM. Kysely (a query builder) is allowed only for a query built at runtime from many optional filters. Parameters only: never insert values into SQL strings. Commit generated query files and regenerate them after changing SQL or migrations.
 
 ## Commands
 
