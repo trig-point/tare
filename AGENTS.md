@@ -139,13 +139,9 @@ Keep comments short and focused on why. Use descriptive identifiers, never singl
 
 TypeSQL CLI 0.24.0 generates these queries without error but loses result types:
 
-- LEFT JOIN: generated `LeftJoinResult.name` is `string`; an unmatched row returns `null`. Use the `left-join.mts` wrapper with `string | null`.
-- `json_extract`: generated `JsonResult.name` is `any | null`; callers lose type checking. Use the `json.mts` wrapper with `unknown` and narrow the result before using it.
+- LEFT JOIN: generated `LeftJoinResult.name` is `string`; an unmatched row returns `null`.
+- `json_extract`: generated `JsonResult.name` is `any | null`; callers lose type checking.
 - Composite primary key insert: generated `InsertDayParams.user_id` permits `null` although `days.user_id` is NOT NULL. Callers must pass a number. The schema test uses a non-null owner type and verifies that SQLite rejects NULL.
 - CHECK-constrained text: generated job status fields widen to `string` with the core schema present. Keep generated output unchanged and narrow statuses at the call site when a union is needed.
-
-Both wrappers and their SQL files live in `packages/engine/test/compat/`, outside the generated set. Other compatibility shapes use generated functions. For future queries built at runtime from many optional filters, Kysely is allowed, as stated above.
-
-`src/queries/compat/` and the compat fixture are test-only, never import them from engine code, and generation also loads `test/fixtures/typesql-compat.sql`, a test-only schema that is not a migration.
 
 SQLite RETURNING row order is unspecified; callers sort the returned rows if they need an order.

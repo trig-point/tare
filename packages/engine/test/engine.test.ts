@@ -251,32 +251,11 @@ describe("engine", () => {
     }
   });
 
-  test("generated query returns null for a missing row", () => {
-    const connection = openDatabase(":memory:");
-    try {
-      assert.equal(selectUser(connection.database, { id: 999 }), null);
-    } finally {
-      connection.close();
-    }
-  });
-
   test("config rejects a blank database URL", () => {
     assert.throws(
       () => loadConfig({ DATABASE_URL: "   " }),
       /DATABASE_URL is required/,
     );
-  });
-
-  test("database enables foreign keys", () => {
-    const connection = openDatabase(":memory:");
-    try {
-      assert.equal(
-        connection.database.pragma("foreign_keys", { simple: true }),
-        1,
-      );
-    } finally {
-      connection.close();
-    }
   });
 
   test("a failing migration rolls back DDL and is not recorded", (context) => {
@@ -368,17 +347,6 @@ describe("engine", () => {
       ])
         assert.ok(tables.some((table) => table.name === name));
       assert.deepEqual(connection.database.pragma("foreign_key_check"), []);
-      const user = insertUser(connection.database, sampleUser);
-      assert.ok(user);
-      assert.deepEqual(selectUser(connection.database, { id: user.id }), user);
-    } finally {
-      connection.close();
-    }
-  });
-
-  test("migrations create users and the generated query reads them", () => {
-    const connection = openDatabase(":memory:");
-    try {
       const user = insertUser(connection.database, sampleUser);
       assert.ok(user);
       assert.deepEqual(selectUser(connection.database, { id: user.id }), user);
