@@ -1,7 +1,6 @@
 import type { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { type AuthEnv, currentPerson } from "../auth/middleware.ts";
-import { createGroceryClient } from "../grocy/grocery.ts";
 import type { OperationDependencies } from "../operations/registry.ts";
 import { OperationError } from "../operations/registry.ts";
 import { photoGuards } from "../photo/mount.ts";
@@ -19,7 +18,6 @@ export function mountAgentTurn(
   app: Hono<AuthEnv>,
   deps: OperationDependencies,
 ) {
-  const { config } = deps;
   app.on(
     ["POST"],
     [agentTurnPath],
@@ -34,16 +32,10 @@ export function mountAgentTurn(
         await context.req.json().catch(() => undefined),
       );
       if (!request.success) throw new OperationError(400, "invalid_request");
-      if (!config.grocy) throw new OperationError(503, "pantry_disabled");
       const person = currentPerson(context);
       const result = await runAgentTurn({
         deps,
         identity: { person, credential: context.get("credential") },
-        owner: { userId: person.id, config: config.grocy },
-        grocery: createGroceryClient({
-          config: config.grocy,
-          ownerId: person.id,
-        }),
         batchId: request.data.batch_id,
         messages: request.data.messages,
         signal: context.req.raw.signal,

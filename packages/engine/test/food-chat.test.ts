@@ -124,6 +124,55 @@ async function setup(context: TestContext, configured = true) {
   };
 }
 
+test("food chat retries a missed plural and preserves exact and short words", async (context) => {
+  const fake = await setup(context);
+  const cases = [
+    ["example cookies", "Example cooked rice", []],
+    ["example brownies", "Example brownie", ["Example brownie"]],
+    ["example fries", "Example fry", ["Example fry"]],
+    ["example eggs", "Example egg", ["Example egg"]],
+    ["example tomatoes", "Example tomato", ["Example tomato"]],
+    ["example strawberries", "Example strawberry", ["Example strawberry"]],
+    ["example glass", "Example glas", []],
+    ["example gas", "Example ga", []],
+    ["example chips", "Example chips", ["Example chips"]],
+  ] as const;
+  for (const [, name] of cases) fake.food(fake.admin.user.id, name);
+  fake.food(fake.admin.user.id, "Example chip");
+  fake.food(fake.admin.user.id, "Example brown rice");
+  writeTransaction(fake.database, (scope) =>
+    createOrder(
+      scope,
+      fake.admin.user,
+      {
+        service: "Example",
+        delivery_date: "2025-12-30",
+        status: "scheduled",
+        meals: ["Example fry", "Example fried rice"].map((name) => ({
+          name,
+          chef: null,
+          quantity: 1,
+        })),
+      },
+      mealNutritionKinds,
+      now,
+    ),
+  );
+  for (const [query, , expected] of cases) {
+    fake.script.push(completion(null, search(query)), completion("Done"));
+    assert.equal((await fake.turn()).status, 200);
+    const { foods, meals } = fake.results()[0];
+    const names = (matches: { name: string }[]) =>
+      matches.map(({ name }) => name);
+    assert.deepEqual(names(foods), expected, query);
+    assert.deepEqual(
+      names(meals),
+      query === "example fries" ? ["Example fry"] : [],
+      query,
+    );
+  }
+});
+
 test("rows hold only foods this turn returned, read as this person", async (context) => {
   const fake = await setup(context);
   const { admin, member, database } = fake;
@@ -147,7 +196,11 @@ test("rows hold only foods this turn returned, read as this person", async (cont
     fetched_at: now,
   })?.id as number;
   fake.script.push(
-    completion(null, search("oats")),
+    completion(
+      null,
+      ["grocery_add_lines", { names: ["Example rice cakes"] }],
+      search("oats"),
+    ),
     completion(
       null,
       propose(
@@ -170,7 +223,8 @@ test("rows hold only foods this turn returned, read as this person", async (cont
   ]);
   assert.equal(status, 200);
   assert.deepEqual([body.status, body.reply], ["ok", ""]);
-  const [found] = fake.results();
+  const [pantry, found] = fake.results();
+  assert.deepEqual(pantry, { error: "pantry_disabled" });
   assert.deepEqual(
     found.foods.map((entry: { reference: object }) => entry.reference),
     [

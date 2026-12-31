@@ -285,6 +285,35 @@ function mealShares(servings: number) {
   return [whole, Math.round((total - whole) * 1000) / 1000] as const;
 }
 
+const nameWords = (name: string) =>
+  foldName(name).match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+
+function pluralRetry(name: string) {
+  let hasPlural = false;
+  const terms = nameWords(name).map((word) => {
+    if (word.length < 4 || !word.endsWith("s") || word.endsWith("ss"))
+      return { query: word };
+    hasPlural = true;
+    const singulars = [word.slice(0, -1)];
+    if (word.endsWith("es")) singulars.push(word.slice(0, -2));
+    if (word.endsWith("ies")) singulars.push(`${word.slice(0, -3)}y`);
+    return { query: word.replace(/(?:ies|es|s)$/, ""), singulars };
+  });
+  if (!hasPlural) return null;
+  return {
+    query: terms.map(({ query }) => query).join(" "),
+    matches(result: { name: string }) {
+      const folded = foldName(result.name);
+      const words = new Set(nameWords(result.name));
+      return terms.every(({ query, singulars }) =>
+        singulars
+          ? singulars.some((word) => words.has(word))
+          : folded.includes(query),
+      );
+    },
+  };
+}
+
 /** The two food tools for one turn, holding which references this turn has returned. */
 export function foodTools(
   context: FoodToolContext,
@@ -303,16 +332,31 @@ export function foodTools(
     const name =
       typeof input.name === "string" ? input.name.trim().slice(0, 200) : "";
     if (!name) return { error: "name_required" };
-    if (!searchOperation) throw new Error("Unknown operation search_foods");
-    const { body } = await executeOperation(
-      searchOperation,
-      { name },
-      identity,
-      deps,
-      { ...context.call, signal, skipHomeAssistantRefresh: true },
-    );
-    signal.throwIfAborted();
-    const { foods } = searchBody.parse(body);
+    const operation = searchOperation;
+    if (!operation) throw new Error("Unknown operation search_foods");
+    const lookup = async (query: string) => {
+      const { body } = await executeOperation(
+        operation,
+        { name: query },
+        identity,
+        deps,
+        { ...context.call, signal, skipHomeAssistantRefresh: true },
+      );
+      signal.throwIfAborted();
+      return {
+        foods: searchBody.parse(body).foods,
+        meals: mealMatches(deps, person, foldName(query).split(/\s+/)),
+      };
+    };
+    let { foods, meals } = await lookup(name);
+    if (!foods.length && !meals.length) {
+      const retry = pluralRetry(name);
+      if (retry) {
+        const candidates = await lookup(retry.query);
+        foods = candidates.foods.filter(retry.matches);
+        meals = candidates.meals.filter(retry.matches);
+      }
+    }
     const of = (kind: "food" | "source_food") =>
       foods.filter((food) => food.reference.kind === kind);
     const own = of("food");
@@ -328,7 +372,6 @@ export function foodTools(
       kcal,
       ...(restaurant && { restaurant }),
     }));
-    const meals = mealMatches(deps, person, foldName(name).split(/\s+/));
     const shownMeals = meals.slice(0, searchCap);
     for (const { reference } of [...shown, ...shownMeals])
       returned.add(referenceKey(reference));
