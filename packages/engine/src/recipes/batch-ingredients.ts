@@ -1,4 +1,5 @@
-import { amountFor } from "@tare/nutrition";
+import { amountFor, roundedAmount } from "@tare/nutrition";
+import { gramStep, servingStep } from "../prep/amounts.ts";
 import type { ListRecipeInputsResult } from "../queries/list-recipe-inputs.ts";
 import type { ListPrepBatchInputsResult } from "../queries/prep/list-prep-batch-inputs.ts";
 import type { RecipeInputRead } from "./nutrition.ts";
@@ -34,7 +35,12 @@ export function batchInputsMatch(
     if (storedAmount === null) return false;
     const baseAmount = gramInput ? input.grams : input.servings;
     if (baseAmount === null) return false;
-    const tolerance = Math.max(gramInput ? 5 : 0.25, storedAmount * 0.05);
+    const step = gramInput ? gramStep : servingStep(read.basis.amount);
+    if (roundedAmount(baseAmount, step, scale) === storedAmount) return true;
+    const tolerance = Math.max(
+      gramInput ? gramStep : 0.25,
+      storedAmount * 0.05,
+    );
     return Math.abs(baseAmount * scale - storedAmount) <= tolerance;
   });
 }

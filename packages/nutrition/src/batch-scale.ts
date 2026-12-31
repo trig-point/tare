@@ -31,12 +31,13 @@ export type BatchScaleResult =
 const MAX_DOUBLINGS = 64;
 const MAX_BISECTIONS = 200;
 
-function roundedAmount(input: BatchInput, scale: number): number {
-  const steps = Math.max(
-    1,
-    Math.floor((input.baseAmount * scale) / input.step + 0.5),
-  );
-  return steps * input.step;
+export function roundedAmount(
+  baseAmount: number,
+  step: number,
+  scale: number,
+): number {
+  const steps = Math.max(1, Math.floor((baseAmount * scale) / step + 0.5));
+  return steps * step;
 }
 
 /** Narrows [low, high] to where `isLow` flips; `isLow(low)` holds, `isLow(high)` does not. */
@@ -81,7 +82,7 @@ export function scaleBatch(request: BatchScaleRequest): BatchScaleResult {
   assertValid(request);
   const { inputs, containers, cap, fits } = request;
   const amountsAt = (scale: number) =>
-    inputs.map((input) => roundedAmount(input, scale));
+    inputs.map((input) => roundedAmount(input.baseAmount, input.step, scale));
   const fitsAt = (scale: number) => fits(amountsAt(scale));
 
   const totalKcal = inputs.reduce((sum, input) => sum + input.baseKcal, 0);
@@ -105,7 +106,8 @@ export function scaleBatch(request: BatchScaleRequest): BatchScaleResult {
     inputs.every(
       (input, index) =>
         input.baseKcal === 0 ||
-        roundedAmount(input, scale) === bestAmounts[index],
+        roundedAmount(input.baseAmount, input.step, scale) ===
+          bestAmounts[index],
     );
   const spanStart = keepsKcalAmounts(0)
     ? 0
@@ -117,7 +119,7 @@ export function scaleBatch(request: BatchScaleRequest): BatchScaleResult {
     scale: bestScale,
     amounts: inputs.map((input, index) =>
       input.baseKcal === 0
-        ? roundedAmount(input, zeroKcalScale)
+        ? roundedAmount(input.baseAmount, input.step, zeroKcalScale)
         : (bestAmounts[index] as number),
     ),
   };

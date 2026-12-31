@@ -58,3 +58,12 @@ export function methodColumns(
     steps: steps === null ? null : JSON.stringify(steps),
   };
 }
+
+export function unmarkedStepsAtScale(
+  steps: readonly string[] | null,
+  scale: number,
+) {
+  return (
+    scale !== 1 && !!steps?.length && !steps.some((step) => step.includes("{"))
+  );
+}

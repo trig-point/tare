@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { roundedAmount } from "@tare/nutrition";
+import { gramStep, servingStep } from "../src/prep/amounts.ts";
 import { insertSourceFood } from "../src/queries/insert-source-food.ts";
+import { unmarkedStepsAtScale } from "../src/recipes/method.ts";
 import type { RecipeInputValue } from "../src/recipes/nutrition.ts";
 import { mcpSession } from "./auth-support.ts";
 import { test } from "./support/hang-ceiling.ts";
@@ -174,28 +177,22 @@ test("markers on an approved recipe remain on the recipe and render for its batc
   assert.equal(week.body.batches[0].steps[0], "Add 1 2/3 cups rice.");
 });
 
-test("unmarked steps flag only a scaled batch", async (context) => {
+test("unmarked steps flag a scaled batch with unchanged inputs", async (context) => {
   const users = await batchSetup(context, "access");
   const planned = await users.batch();
+  assert.equal(planned.status, 201);
+  assert.notEqual(planned.body.batch.scale, 1);
   await json(users.admin, "/api/recipes/method", {
     id: users.recipe,
     revision: 1,
     steps: ["Stir."],
   });
-  const batchId = planned.body.batch.id;
-  const read = async () =>
-    (await json(users.admin, "/api/plan/week-view/2026-01-04")).body.batches[0];
-  users.database
-    .prepare("UPDATE prep_batches SET scale = ? WHERE id = ?")
-    .run(1.2, batchId);
+  const week = await json(users.admin, "/api/plan/week-view/2026-01-04");
+  const batch = week.body.batches[0];
   assert.deepEqual(
-    [(await read()).steps, (await read()).original_size_steps],
-    [["Stir."], true],
+    [batch.steps, batch.original_size_steps, batch.recipe_changed],
+    [["Stir."], true, false],
   );
-  users.database
-    .prepare("UPDATE prep_batches SET scale = ? WHERE id = ?")
-    .run(1, batchId);
-  assert.equal((await read()).original_size_steps, false);
 });
 
 test("batch steps follow close recipe inputs, including zero-calorie water", async (context) => {
@@ -308,4 +305,124 @@ test("batch steps follow close recipe inputs, including zero-calorie water", asy
       ["Add 1 1/2 cups rice.", true],
     ],
   );
+});
+
+test("batch comparison reproduces planner rounding and catches a doubled serving", async (context) => {
+  const users = await batchSetup(context, "access");
+  const save = async (revision: number, servings: number) => {
+    const saved = await json(users.admin, "/api/recipes", {
+      id: users.recipe,
+      revision,
+      name: "Example chicken and rice",
+      slot: "Lunch",
+      containers: 4,
+      inputs: [
+        { source_food_id: users.chicken, grams: 830 },
+        { food_id: users.rice, servings },
+      ],
+      steps: ["Add {8 cups} rice."],
+    });
+    assert.equal(saved.status, 200);
+    const [question] = (await json(users.admin, "/api/questions")).body
+      .questions;
+    assert.equal(
+      (
+        await json(users.admin, "/api/questions/answer", {
+          id: question.id,
+          answer: { action: "approve" },
+        })
+      ).status,
+      200,
+    );
+  };
+  const readBatch = async (id: number) =>
+    (
+      await json(users.admin, "/api/plan/week-view/2026-01-04")
+    ).body.batches.find((batch: { id: number }) => batch.id === id);
+  const measure = async (
+    containers: number,
+    weekRevision: number,
+    baseServings: number,
+  ) => {
+    const planned = await users.batch({
+      containers,
+      week_revision: weekRevision,
+    });
+    assert.equal(planned.status, 201);
+    const batch = await readBatch(planned.body.batch.id);
+    return {
+      id: batch.id,
+      scale: planned.body.batch.scale,
+      chicken: planned.body.batch.inputs[0].grams,
+      rice: planned.body.batch.inputs[1].servings,
+      recomputed: [
+        roundedAmount(830, gramStep, planned.body.batch.scale),
+        roundedAmount(
+          baseServings,
+          servingStep(0.25),
+          planned.body.batch.scale,
+        ),
+      ],
+      changed: batch.recipe_changed,
+      step: batch.steps[0],
+    };
+  };
+  const method = await json(users.admin, "/api/recipes/method", {
+    id: users.recipe,
+    revision: 1,
+    steps: ["Add {8 cups} rice."],
+  });
+  assert.equal(method.status, 200);
+  const threeContainers = await measure(3, 1, 4.5);
+  await save(2, 4);
+  const fourContainers = await measure(4, 2, 4);
+  await save(3, 1);
+  const oneServing = await measure(4, 3, 1);
+  await save(4, 2);
+  const edited = await readBatch(oneServing.id);
+  assert.deepEqual(threeContainers.recomputed, [
+    threeContainers.chicken,
+    threeContainers.rice,
+  ]);
+  assert.deepEqual(fourContainers.recomputed, [
+    fourContainers.chicken,
+    fourContainers.rice,
+  ]);
+  assert.deepEqual(oneServing.recomputed, [
+    oneServing.chicken,
+    oneServing.rice,
+  ]);
+  assert.deepEqual(
+    [
+      threeContainers.rice,
+      threeContainers.changed,
+      threeContainers.step,
+      fourContainers.rice,
+      fourContainers.changed,
+      fourContainers.step,
+      oneServing.rice,
+      oneServing.changed,
+      oneServing.step,
+      edited.recipe_changed,
+      edited.steps[0],
+    ],
+    [
+      4,
+      false,
+      "Add 6 1/3 cups rice.",
+      4,
+      false,
+      "Add 9 cups rice.",
+      1,
+      false,
+      "Add 11 cups rice.",
+      true,
+      "Add 8 cups rice.",
+    ],
+  );
+});
+
+test("unmarked steps need no original-size note at scale 1", () => {
+  assert.equal(unmarkedStepsAtScale(["Stir."], 1), false);
+  assert.equal(unmarkedStepsAtScale(["Stir."], 1.2), true);
 });

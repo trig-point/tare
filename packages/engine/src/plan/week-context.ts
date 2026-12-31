@@ -19,7 +19,11 @@ import { listWeekBatches } from "../queries/prep/list-week-batches.ts";
 import { listWeekContainers } from "../queries/prep/list-week-containers.ts";
 import { selectRecipe } from "../queries/select-recipe.ts";
 import { batchInputsMatch } from "../recipes/batch-ingredients.ts";
-import { methodOf, methodView } from "../recipes/method.ts";
+import {
+  methodOf,
+  methodView,
+  unmarkedStepsAtScale,
+} from "../recipes/method.ts";
 import { readInputs } from "../recipes/nutrition.ts";
 import { recipeOperations } from "../recipes/operations.ts";
 import { listRestaurantPicks } from "../restaurant-items/picks.ts";
@@ -195,10 +199,7 @@ export function weekBatches(
           ? null
           : renderSteps(method.steps, recipeChanged ? 1 : batch.scale),
       recipe_changed: recipeChanged,
-      original_size_steps:
-        batch.scale !== 1 &&
-        !!method.steps?.length &&
-        !method.steps.some((step) => step.includes("{")),
+      original_size_steps: unmarkedStepsAtScale(method.steps, batch.scale),
       food_id: batch.food_id,
       per_container: {
         kcal: batch.kcal,
