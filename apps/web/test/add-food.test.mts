@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import type { TestContext } from "node:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from "@tanstack/react-router";
 import {
   Children,
   createElement,
@@ -341,19 +342,18 @@ const exampleChoice: FoodChoice = {
   protein_g: 5,
 };
 
-function renderAddFood(
+async function renderAddFood(
   person: { id: number; username: string },
   client: QueryClient,
 ) {
+  const routeTree = createRootRoute({ component: () => createElement(AddFood, { person, replay: {} as OutboxReplay, online: true }) });
+  const router = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: ["/"] }) });
+  await router.load();
   return renderToStaticMarkup(
     createElement(
       QueryClientProvider,
       { client },
-      createElement(AddFood, {
-        person,
-        replay: {} as OutboxReplay,
-        online: true,
-      }),
+      createElement(RouterProvider, { router }),
     ),
   );
 }
@@ -398,7 +398,7 @@ test("add food opens on Search with usual foods before typing", async (context) 
   const client = new QueryClient();
   await client.fetchQuery(usualFoodsQuery(admin.user.id));
   await client.fetchQuery(todayQuery(admin.user.id));
-  const html = renderAddFood(admin.user, client);
+  const html = await renderAddFood(admin.user, client);
   const oatsRow = html
     .split("</li>")
     .find((row) => row.includes('id="servings-food-5"'));
@@ -406,7 +406,8 @@ test("add food opens on Search with usual foods before typing", async (context) 
   const tabs = [...html.matchAll(/role="tab"[^>]*>([^<]+)</g)].map(
     (match) => match[1],
   );
-  assert.deepEqual(tabs, ["Chat", "Search", "Scan", "Photo", "Quick add"]);
+  assert.deepEqual(tabs, ["Search", "Scan", "Photo", "Quick add"]);
+  assert.match(html, /href="\/chat"/);
   assert.match(html, /id="servings-food-5"[^>]*value="1.5"/);
   assert.equal(html.match(/id="servings-food-5"/g)?.length, 1);
   assert.match(html, /aria-label="Log Example oats"/);
@@ -426,7 +427,7 @@ test("add food opens on Search with usual foods before typing", async (context) 
     todayKey(admin.user.id),
     client.getQueryData(todayKey(admin.user.id)),
   );
-  const failedHtml = renderAddFood(admin.user, failed);
+  const failedHtml = await renderAddFood(admin.user, failed);
   assert.match(failedHtml, /role="alert">Couldn’t load usual foods/);
   assert.match(failedHtml, /id="servings-food-6"/);
   for (const [usual, shown] of [
@@ -435,7 +436,7 @@ test("add food opens on Search with usual foods before typing", async (context) 
   ] as const) {
     const morning = new QueryClient();
     morning.setQueryData(usualFoodsQuery(admin.user.id).queryKey, usual);
-    assert.match(renderAddFood(admin.user, morning), shown);
+    assert.match(await renderAddFood(admin.user, morning), shown);
   }
 });
 

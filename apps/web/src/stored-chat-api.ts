@@ -98,9 +98,7 @@ export class StoredChatClient {
   async retry(chat: number) {
     const keys = Array.from({ length: this.storage.length }, (_, index) =>
       this.storage.key(index),
-    ).filter(
-      (key): key is string => !!key?.startsWith(this.prefix),
-    );
+    ).filter((key): key is string => !!key?.startsWith(this.prefix));
     for (const key of keys) {
       const value = this.storage.getItem(key);
       if (value === null) continue;

@@ -1,10 +1,8 @@
-import { z } from "zod";
 import {
   cleanDish,
   type ReadDish,
   type RowDish,
 } from "../../../packages/engine/src/agent/food-contract.ts";
-import { request } from "./api.ts";
 import { rangeText } from "./range-text.ts";
 import { displayNumber } from "./today-api.ts";
 
@@ -133,47 +131,4 @@ export function shareText(row: CardDish) {
     displayNumber,
   );
   return text && `${text} kcal`;
-}
-
-const written = z.object({
-  entries: z.array(z.unknown()),
-  range_not_used: z.array(z.number()).optional(),
-});
-const refused = z.object({ error: z.object({ code: z.string() }) });
-
-/** `unknown` means the meal may have been saved. */
-export async function postDishes(
-  body: string,
-  person: number,
-  timeoutMs: number,
-) {
-  const unknown = { type: "unknown" } as const;
-  try {
-    const response = await request("/api/intake/meal-parts", {
-      method: "POST",
-      headers: { "X-Tare-Person": String(person) },
-      body,
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    const reply: unknown = await response.json().catch(() => null);
-    if (response.status === 200 || response.status === 201) {
-      const saved = written.safeParse(reply).data;
-      const parts = (JSON.parse(body) as { parts: unknown[] }).parts.length;
-      return saved?.entries.length === parts
-        ? {
-            type: "saved" as const,
-            rangeNotUsed: saved.range_not_used !== undefined,
-          }
-        : unknown;
-    }
-    const code = refused.safeParse(reply).data?.error.code;
-    if (code === "mutation_conflict" || code === "meal_part_deleted")
-      return { type: "settled" as const, code };
-    const { status } = response;
-    return status >= 400 && status < 500 && status !== 408
-      ? ({ type: "refused" } as const)
-      : unknown;
-  } catch {
-    return unknown;
-  }
 }

@@ -1,19 +1,21 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { TestContext } from "node:test";
+import type { SentRow } from "../src/agent/food-tools.ts";
+import { runFoodTurn } from "../src/agent/food-turn.ts";
 import { loadConfig } from "../src/config.ts";
 import { writeTransaction } from "../src/db.ts";
 import { mealNutritionKinds } from "../src/meal-nutrition/index.ts";
 import { createOrder } from "../src/orders/index.ts";
 import { insertFood } from "../src/queries/insert-food.ts";
 import { insertSourceFood } from "../src/queries/insert-source-food.ts";
+import { selectPerson } from "../src/queries/select-person.ts";
 import { test } from "./support/hang-ceiling.ts";
 import { orderMeal } from "./support/order-meals.ts";
 import { json } from "./support/pantry-fake.ts";
 import { planDay } from "./support/plan-day.ts";
 import { twoUsers } from "./support/two-users.ts";
 
-const path = "/api/food/agent/turn";
 const now = "2026-01-01T00:00:00.000Z";
 const completion = (content: string | null, ...calls: [string, object][]) => ({
   choices: [
@@ -110,11 +112,29 @@ async function setup(context: TestContext, configured = true) {
     script,
     requests,
     food,
-    turn: (rows: object[] = [], person = harness.admin) =>
-      json(person, path, {
+    turn: async (rows: object[] = [], actor = harness.admin) => {
+      const person = selectPerson(database, { id: actor.user.id });
+      assert.ok(person);
+      const body = await runFoodTurn({
+        deps: {
+          database,
+          config,
+          clock: { now: () => new Date(now) },
+          dummyHash: "fixture",
+          verifyPassword: async () => false,
+          signInLimiter: { waiting: 0 },
+        },
+        identity: { person, credential: "session" },
         messages: [{ role: "user", content: "I ate example things" }],
-        rows,
-      }),
+        rows: rows as SentRow[],
+        call: { signal: new AbortController().signal },
+      });
+      return {
+        status:
+          body.status === "ok" || body.status === "limit_reached" ? 200 : 503,
+        body: await Response.json(body).json(),
+      };
+    },
     changes: () => database.prepare("SELECT total_changes()").pluck().get(),
     /** The tool results the provider was sent back. */
     results: () =>
@@ -466,23 +486,6 @@ test("a food name holding the provider key is never sent", async (context) => {
   const { status, body } = await fake.turn([row("thing", id)]);
   assert.deepEqual([status, body.status, body.rows], [503, "agent_failed", []]);
   assert.equal(fake.requests.length, 0);
-});
-
-test("the model check comes before the body, and the answer is never cached", async (context) => {
-  for (const [configured, status, code] of [
-    [false, 503, "no_agent_configured"],
-    [true, 400, "invalid_request"],
-  ] as const) {
-    const fake = await setup(context, configured);
-    const response = await fake.admin.request(path, { method: "POST" });
-    const body = await response.json();
-    assert.deepEqual(
-      [response.status, body.status ?? body.error.code],
-      [status, code],
-    );
-    assert.equal(response.headers.get("Cache-Control"), "no-store");
-    assert.equal(fake.requests.length, 0);
-  }
 });
 
 test("each row takes one unit, from the planned delivery first", async (context) => {

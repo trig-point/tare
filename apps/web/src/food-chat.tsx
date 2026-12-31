@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useId, useState, useSyncExternalStore } from "react";
+import { useId, useState } from "react";
 import { dishCaps } from "../../../packages/engine/src/agent/food-contract.ts";
 import { ContinueButton } from "./agent-chat.tsx";
 import { EatingOutSwitch } from "./eating-out.tsx";
@@ -10,7 +10,6 @@ import {
   type CardRow,
   canConfirm,
   canLogMeal,
-  type FoodChat,
   type FoodChatState,
   mealHeld,
   rowServings,
@@ -40,8 +39,16 @@ export type SavedSearch = {
 type Actions = {
   setDraft: (draft: string) => void;
   send: (text: string) => void;
-  edit: FoodChat["edit"];
-  editDish: FoodChat["editDish"];
+  edit: (
+    id: string,
+    patch: Pick<Partial<CardRow>, "servings" | "eatingOut">,
+  ) => void;
+  editDish: (
+    id: string,
+    patch: Partial<
+      Pick<CardDish, "place" | "dish" | "low" | "high" | "ate" | "of">
+    >,
+  ) => void;
   retry: () => void;
   discard: () => void;
   pick: (id: string, food: FoodChoice) => void;
@@ -51,68 +58,11 @@ type Actions = {
   enterManually: (row: CardRow) => void;
 };
 
-export function FoodChatPanel({
-  chat,
-  online,
-  formOpen,
-  search,
-  log,
-  logged,
-  mealLogged,
-  mealUnsure,
-  enterManually,
-}: {
-  chat: FoodChat;
-  online: boolean;
-  /** The manual form is open for a row, so a reply could bring that row back. */
-  formOpen: boolean;
-  search: SavedSearch;
-  log: Parameters<FoodChat["confirm"]>[0];
-  logged: (names: string[]) => void;
-  mealLogged: (name: string) => void;
-  /** A row that may have been saved was removed. */
-  mealUnsure: () => void;
-  enterManually: (row: CardRow) => void;
-}) {
-  const state = useSyncExternalStore(chat.subscribe, chat.state, chat.state);
-  return (
-    <FoodChatView
-      state={state}
-      online={online}
-      formOpen={formOpen}
-      search={search}
-      setDraft={(draft) => chat.setDraft(draft)}
-      send={(text) => {
-        if (!formOpen) void chat.send(text, online);
-      }}
-      edit={(id, patch) => chat.edit(id, patch)}
-      pick={(id, food) => chat.pick(id, food)}
-      remove={(id) => {
-        if (chat.remove(id)) mealUnsure();
-      }}
-      editDish={(id, patch) => chat.editDish(id, patch)}
-      retry={async () => {
-        const names = await chat.retryDishes(mealUnsure);
-        if (names) logged(names);
-      }}
-      discard={() => chat.discardDishes(mealUnsure)}
-      confirm={async () => {
-        const names = await chat.confirm(log, online, mealUnsure);
-        if (names) logged(names);
-      }}
-      logMeal={async (id) => {
-        const name = await chat.logMeal(id, online);
-        if (name !== null) mealLogged(name);
-      }}
-      enterManually={enterManually}
-    />
-  );
-}
-
 export function FoodChatView({
   state,
   online,
   formOpen = false,
+  sendDisabled = false,
   search,
   loggedRows = [],
   ...actions
@@ -120,6 +70,7 @@ export function FoodChatView({
   state: FoodChatState;
   online: boolean;
   formOpen?: boolean;
+  sendDisabled?: boolean;
   search: SavedSearch;
   loggedRows?: CardRow[];
 } & Actions) {
@@ -128,7 +79,13 @@ export function FoodChatView({
   const placeId = useId();
   const place = rows.find((row) => row.dish)?.dish?.place;
   const first = rows.find((row) => row.dish)?.id ?? "";
-  const busy = !online || turn || confirming || formOpen || mealHeld(state);
+  const busy =
+    !online ||
+    sendDisabled ||
+    turn ||
+    confirming ||
+    formOpen ||
+    mealHeld(state);
   return (
     <section aria-label="Food chat" className="grid gap-3 py-0">
       <ul aria-label="Chat" className="m-0 grid list-none gap-2 p-0 text-sm">
@@ -191,7 +148,7 @@ export function FoodChatView({
                   key={row.id}
                   row={row}
                   locked={confirming || turn || row.sending === true}
-                  loggable={canLogMeal(row, state)}
+                  loggable={!formOpen && canLogMeal(row, state)}
                   online={online}
                   search={search}
                   {...actions}
@@ -234,7 +191,7 @@ export function FoodChatView({
           {failed && <p role="alert">Couldn’t log food</p>}
         </div>
       )}
-      {!online && <p className={hint}>Needs a connection</p>}
+      {!online && <p className={hint}>Offline</p>}
       <form
         className="grid gap-2"
         onSubmit={(event) => {
@@ -243,8 +200,8 @@ export function FoodChatView({
         }}
       >
         <Textarea
-          aria-label="What you ate"
-          placeholder="What did you eat?"
+          aria-label="Message"
+          placeholder="Message"
           value={draft}
           maxLength={4000}
           onChange={(event) => actions.setDraft(event.target.value)}

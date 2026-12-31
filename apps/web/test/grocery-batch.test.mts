@@ -9,6 +9,7 @@ import {
   type GroceryBatch,
   type GroceryRecovery,
   groceryBatchKey,
+  photoGroceryBatch,
   readGroceryBatch,
   recoverGroceryLine,
 } from "../src/grocery-batch-api.ts";
@@ -126,6 +127,24 @@ test("the grocery card offers receipt and line label photos", () => {
   assert.match(render(null), /Receipt photo/);
   assert.match(render(batch), /Label photo/);
   assert.match(render(batch), /synthetic-vendor-key/);
+});
+
+test("receipt photos can start a batch and label photos select a line", async (context) => {
+  const requests: string[] = [];
+  context.mock.method(globalThis, "fetch", (url: string) => {
+    requests.push(url);
+    return Response.json({ batch });
+  });
+  const image = new Blob(["image"], { type: "image/png" });
+  assert.equal(
+    (await photoGroceryBatch("receipt", null, null, image))?.id,
+    batch.id,
+  );
+  await photoGroceryBatch("label", batch, line, image);
+  assert.deepEqual(requests, [
+    "/api/pantry/groceries/batch/photo/receipt",
+    "/api/pantry/groceries/batch/photo/label?batch_id=1&batch_revision=1&line=1&line_revision=1",
+  ]);
 });
 
 test("the browser card hides text refused by the server egress predicate", async (context) => {

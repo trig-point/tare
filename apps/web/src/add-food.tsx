@@ -36,11 +36,7 @@ import {
   TabsList,
   TabsTrigger,
 } from "./shared/ui/index.ts";
-import {
-  displayNumber,
-  nutrients,
-  todayQuery,
-} from "./today-api.ts";
+import { displayNumber, nutrients, todayQuery } from "./today-api.ts";
 
 type Props = {
   person: Session["user"];

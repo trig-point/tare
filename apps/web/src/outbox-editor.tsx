@@ -93,12 +93,21 @@ export function RejectedEntries({
                 : label(entry.error_code ?? "rejected")}
             </p>
             {entry.kind === "card_confirm" ? (
-              <p>
-                {cardConfirm
-                  .safeParse(entry.body)
-                  .data?.rows.map((row) => row.name)
-                  .join(", ")}
-              </p>
+              <>
+                <p>
+                  {cardConfirm
+                    .safeParse(entry.body)
+                    .data?.rows.map((row) => row.name)
+                    .join(", ")}
+                </p>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void change(entry, () => replay.resend(entry))}
+                >
+                  Try again
+                </button>
+              </>
             ) : editing === entry.seq &&
               entry.error_code !== "already_saved" ? (
               <EntryEditor
