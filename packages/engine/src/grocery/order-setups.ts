@@ -74,6 +74,16 @@ const orderChanged = () => new OperationError(409, "grocery_order_changed");
 const missing = () => new OperationError(404, "grocery_setup_missing");
 const mismatch = () => new OperationError(409, "grocery_plan_mismatch");
 
+function requireUnmapped(
+  grocery: GroceryService,
+  userId: number,
+  keys: ReturnType<typeof lineKeys>,
+  decision: Awaited<ReturnType<GroceryService["decideLine"]>>,
+) {
+  if (decision.kind !== "unmapped" || grocery.hasLineEvidence(userId, keys))
+    throw new OperationError(409, "grocery_not_pending");
+}
+
 export function connection(context: SetupContext) {
   const row = readConnection(context.database);
   if (
@@ -187,11 +197,7 @@ export async function stageSetup(
   );
   const setup_hash = sha256(text);
   const order = commitLine(context, input, line, pair, () => {
-    if (
-      decision.kind !== "unmapped" ||
-      grocery.hasLineEvidence(context.user_id, keys)
-    )
-      throw new OperationError(409, "grocery_not_pending");
+    requireUnmapped(grocery, context.user_id, keys, decision);
     if (
       readCurrentLineAttachment(context.database, {
         ...pair,
@@ -300,11 +306,7 @@ export async function attachSetup(
         )
       : null;
   return commitLine(context, input, line, pair, () => {
-    if (
-      decision.kind !== "unmapped" ||
-      grocery.hasLineEvidence(context.user_id, keys)
-    )
-      throw new OperationError(409, "grocery_not_pending");
+    requireUnmapped(grocery, context.user_id, keys, decision);
     if (!proposal || !confirmedLinePlan(proposal, evidence)) throw mismatch();
     insertLineAttachment(context.database, {
       ...pair,
