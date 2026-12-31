@@ -7,11 +7,16 @@ import {
 } from "../../../packages/engine/src/agent/settings-contract.ts";
 import { addFoodSearchQuery, NumbersForm, searchChoices } from "./add-food.tsx";
 import { turnEntry } from "./agent-chat-api.ts";
-import { api, type Session } from "./api.ts";
+import { ApiError, api, type Session } from "./api.ts";
 import { cardPendingRows } from "./card-confirm.ts";
 import { usualFoodsQuery } from "./food-api.ts";
 import { FoodChatView } from "./food-chat.tsx";
-import { type CardRow, cardRow, rowServings } from "./food-chat-api.ts";
+import {
+  type CardRow,
+  canConfirm,
+  cardRow,
+  rowServings,
+} from "./food-chat-api.ts";
 import {
   type CardDish,
   editCardDish,
@@ -33,6 +38,7 @@ import { Button } from "./shared/ui/index.ts";
 import {
   ChatMessageRefused,
   type ChatSnapshot,
+  chatPollMs,
   StoredChatClient,
 } from "./stored-chat-api.ts";
 import { todayQuery } from "./today-api.ts";
@@ -115,6 +121,64 @@ export function confirmationOptions(
   };
 }
 
+export async function saveAndConfirm(
+  save: () => Promise<ChatSnapshot>,
+  enqueue: (input: Confirmation) => Promise<unknown>,
+  input: Omit<Confirmation, "snapshot">,
+) {
+  const snapshot = await save();
+  const selected = (snapshot.card?.rows ?? []).filter(
+    (row) => input.rowIds.includes(row.id) && !row.logged,
+  );
+  const meals =
+    input.kind === "food" ? selected.filter((row) => row.on_hand) : [];
+  const rows = selected
+    .filter((row) => !meals.includes(row))
+    .map((row) => cardRow(row, row.id));
+  if (
+    rows.some((row) => row.dish) &&
+    !canConfirm({
+      entries: [],
+      draft: "",
+      rows,
+      turn: false,
+      confirming: false,
+    })
+  )
+    return { notice: "Complete the food card" };
+  if (rows.length)
+    await enqueue({ ...input, snapshot, rowIds: rows.map((row) => row.id) });
+  return {
+    notice: meals.length
+      ? `Log ${meals.map((row) => row.food?.name ?? row.words).join(", ")} with its own button`
+      : "",
+  };
+}
+
+export const manualFormKey = (row: CardRow) => row.id;
+export const restoreMessage = (refused: string, current: string) =>
+  current ? `${refused}\n${current}` : refused;
+
+export async function sendStoredMessage(
+  client: StoredChatClient,
+  replay: OutboxReplay,
+  person: number,
+  snapshot: ChatSnapshot,
+  text: string,
+  stored: () => void,
+  update: (next: ChatSnapshot) => void,
+) {
+  if (
+    !(await replay.flushCardConfirm(
+      person,
+      snapshot.chat_id,
+      (snapshot.card?.rows ?? []).map((row) => row.id),
+    ))
+  )
+    throw new Error("Pending confirmation");
+  return client.send(snapshot.chat_id, text, stored, update);
+}
+
 export function StoredChat({ person, online, replay, records }: Props) {
   const queryClient = useQueryClient();
   const [client] = useState(() => new StoredChatClient(person.id));
@@ -125,30 +189,30 @@ export function StoredChat({ person, online, replay, records }: Props) {
   const [manualLogged, setManualLogged] = useState<string[]>([]);
   const [confirmed, setConfirmed] = useState<string[]>([]);
   const [notice, setNotice] = useState("");
+  const [restored, setRestored] = useState<string>();
   const finished = useRef<number | null>(null);
   const chat = useQuery({
     queryKey: key,
     initialData: () => client.cached(),
     enabled: online,
-    queryFn: async () => {
-      const result = await client.readAndRetry((current) =>
-        replay.flushCardConfirm(
-          person.id,
-          current.chat_id,
-          (current.card?.rows ?? []).map((row) => row.id),
-        ),
+    queryFn: async ({ signal }) => {
+      const result = await client.readAndRetry(
+        (current) =>
+          replay.flushCardConfirm(
+            person.id,
+            current.chat_id,
+            (current.card?.rows ?? []).map((row) => row.id),
+          ),
+        signal,
+        (next) => queryClient.setQueryData(key, next),
       );
-      if (result.refused !== undefined) {
-        setDraft(result.refused);
-        setNotice("Message not sent");
-      }
       return result.snapshot;
     },
     refetchInterval: (query) =>
       (query.state.data?.turn?.state !== "finished" &&
         query.state.data?.turn !== null) ||
       client.hasPending()
-        ? 3000
+        ? chatPollMs
         : false,
     retry: false,
   });
@@ -185,6 +249,20 @@ export function StoredChat({ person, online, replay, records }: Props) {
     return () => document.removeEventListener("visibilitychange", visible);
   }, [queryClient, person.id]);
   const snapshot = chat.data;
+  useEffect(() => {
+    const refusal = client.refusals()[0];
+    if (refusal && !restored) {
+      setDraft((current) => restoreMessage(refusal.text, current));
+      setNotice("Message not sent");
+      setRestored(refusal.key);
+    }
+  });
+  useEffect(() => {
+    if (restored) {
+      client.acknowledgeRefusal(restored);
+      setRestored(undefined);
+    }
+  }, [client, restored]);
   useEffect(() => {
     setConfirmed((current) => {
       const next = current.filter(
@@ -245,8 +323,35 @@ export function StoredChat({ person, online, replay, records }: Props) {
     mutationFn: async (work: () => Promise<void>) => work(),
     onError: (error) => {
       if (error instanceof ChatMessageRefused) {
-        setDraft(error.text);
         setNotice("Message not sent");
+      } else if (
+        error instanceof ApiError &&
+        (error.code === "card_changed" || error.code === "card_expired")
+      ) {
+        void client
+          .read()
+          .then((next) => {
+            update(next);
+            const open = new Set(
+              (next.card?.rows ?? [])
+                .filter((row) => !row.logged)
+                .map((row) => row.id),
+            );
+            setDirty(
+              (current) =>
+                current && {
+                  ...current,
+                  chat: next.chat_id,
+                  revision: next.card_revision,
+                  rows: Object.fromEntries(
+                    Object.entries(current.rows).filter(([id]) => open.has(id)),
+                  ),
+                  removed: current.removed.filter((id) => open.has(id)),
+                },
+            );
+          })
+          .catch(() => {});
+        setNotice("Card changed. Check it");
       } else setNotice("Couldn’t update chat");
       void refresh();
     },
@@ -340,8 +445,7 @@ export function StoredChat({ person, online, replay, records }: Props) {
     draft,
     rows,
     turn: active || client.hasPending(),
-    confirming:
-      mutate.isPending || queue.isPending || (online && chat.isFetching),
+    confirming: mutate.isPending || queue.isPending,
   };
   const blocked = (!!dirty && !card?.read_only) || !!manual;
   const changeRow = (id: string, change: (row: CardRow) => CardRow) => {
@@ -407,8 +511,12 @@ export function StoredChat({ person, online, replay, records }: Props) {
     const rowIds = chosen.map((row) => row.id);
     if (dirty)
       mutate.mutate(async () => {
-        const next = await saveDirty();
-        await queue.mutateAsync({ snapshot: next, rowIds, eatenAt, kind });
+        const result = await saveAndConfirm(
+          saveDirty,
+          (input) => queue.mutateAsync(input),
+          { rowIds, eatenAt, kind },
+        );
+        if (result.notice) setNotice(result.notice);
       });
     else queue.mutate({ snapshot, rowIds, eatenAt, kind });
   };
@@ -435,9 +543,14 @@ export function StoredChat({ person, online, replay, records }: Props) {
     settings.data?.key_status === "reenter" ||
     settings.data?.access_status === "reenter"
       ? "Enter the key again"
-      : settings.data?.source === "none"
-        ? "Set the address, model and key"
-        : null;
+      : settings.data?.driver === "harborwall" &&
+          !settings.data.harborwall_available
+        ? "Not available yet"
+        : settings.data?.key_status === "missing"
+          ? "Enter a key"
+          : settings.data?.source === "none"
+            ? "Set the address, model and key"
+            : null;
   return (
     <section className="grid gap-4 pt-6 pb-6" aria-label="Chat">
       <h1>Chat</h1>
@@ -467,8 +580,19 @@ export function StoredChat({ person, online, replay, records }: Props) {
         setDraft={setDraft}
         send={(text) =>
           mutate.mutate(async () => {
-            await flush();
-            await client.send(snapshot.chat_id, text, () => setDraft(""));
+            await sendStoredMessage(
+              client,
+              replay,
+              person.id,
+              snapshot,
+              text,
+              () => setDraft((current) => (current === text ? "" : current)),
+              (next) => {
+                void queryClient.cancelQueries({ queryKey: key });
+                update(next);
+              },
+            );
+            setNotice("");
             await refresh();
           })
         }
@@ -477,6 +601,7 @@ export function StoredChat({ person, online, replay, records }: Props) {
         pick={(id, food) =>
           changeRow(id, (row) => ({
             ...row,
+            eatingOut: undefined,
             reference: food.reference,
             food: {
               name: food.name,
@@ -514,11 +639,11 @@ export function StoredChat({ person, online, replay, records }: Props) {
         }
         enterManually={setManual}
       />
-      {dirty && !card?.read_only && (
+      {dirty && (
         <div className="flex flex-wrap gap-2">
           <Button
             type="button"
-            disabled={!online || mutate.isPending}
+            disabled={!online || mutate.isPending || !!card?.read_only}
             onClick={save}
           >
             Save changes
@@ -534,19 +659,23 @@ export function StoredChat({ person, online, replay, records }: Props) {
         </div>
       )}
       {manual && (
-        <NumbersForm
-          key={manual.id}
-          title="New food"
-          initialName=""
-          entryKey={manual.id}
-          person={person}
-          replay={replay}
-          close={() => setManual(undefined)}
-          done={() => {
-            setManualLogged((current) => [...current, manual.id]);
-            setManual(undefined);
-          }}
-        />
+        <>
+          <p>Logs one serving ({manual.words})</p>
+          <NumbersForm
+            key={manualFormKey(manual)}
+            title="New food"
+            initialName=""
+            entryKey={manualFormKey(manual)}
+            person={person}
+            replay={replay}
+            close={() => setManual(undefined)}
+            done={() => {
+              setManualLogged((current) => [...current, manual.id]);
+              setManual(undefined);
+              setNotice("");
+            }}
+          />
+        </>
       )}
       {active && snapshot.turn && (
         <Button
@@ -556,6 +685,7 @@ export function StoredChat({ person, online, replay, records }: Props) {
             mutate.mutate(async () => {
               if (snapshot.turn)
                 await client.stop(snapshot.chat_id, snapshot.turn.id);
+              setNotice("");
               await refresh();
             })
           }
@@ -584,6 +714,14 @@ export function StoredChat({ person, online, replay, records }: Props) {
         <section>
           <h2>Grocery batch</h2>
           <p>Pantry not set up</p>
+        </section>
+      )}
+      {!pantry.data && (pantry.isError || !online) && (
+        <section>
+          <h2>Grocery batch</h2>
+          <p>
+            {online ? "Couldn’t load grocery batch" : "Unavailable offline"}
+          </p>
         </section>
       )}
     </section>

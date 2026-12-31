@@ -68,7 +68,10 @@ export function sameDishTwice(rows: CardRow[]) {
   return new Set(names).size < names.length;
 }
 
-export function canConfirm({ rows, turn, confirming }: FoodChatState) {
+export function canConfirm(
+  { rows, turn, confirming }: FoodChatState,
+  allowUnread = false,
+) {
   const waiting = toLog(rows);
   const dishes = dishRows(rows);
   return (
@@ -76,7 +79,17 @@ export function canConfirm({ rows, turn, confirming }: FoodChatState) {
     !confirming &&
     waiting.length + dishes.length > 0 &&
     !sameDishTwice(rows) &&
-    dishes.every((row) => row.dish && dishPart(row.dish)) &&
+    dishes.every(
+      (row) =>
+        row.dish &&
+        (dishPart(row.dish) ||
+          (allowUnread &&
+            !row.dish.read &&
+            row.dish.place.trim() &&
+            row.dish.dish.trim() &&
+            row.dish.ate &&
+            row.dish.of)),
+    ) &&
     waiting.every((row) => row.food !== null && rowServings(row) !== null)
   );
 }

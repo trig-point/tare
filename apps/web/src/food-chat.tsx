@@ -162,7 +162,7 @@ export function FoodChatView({
             disabled={
               cardReadOnly ||
               (formOpen && !allowDirtyConfirm) ||
-              !canConfirm(state)
+              !canConfirm(state, allowDirtyConfirm)
             }
             onClick={actions.confirm}
           >

@@ -885,6 +885,7 @@ test("a manually logged card row stays out of the next turn", async (context) =>
   );
   await finished(app, context.signal);
   assert.match(nextContext, /^Current rows: \[\]/);
+  assert.doesNotMatch(nextContext, /Example food/);
 });
 
 test("the stored chat keeps an accepted Harborwall reply when its deadline expires", async (context) => {

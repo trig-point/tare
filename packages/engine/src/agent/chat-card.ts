@@ -106,6 +106,18 @@ function saveCard(
   return { ...chat, ...saved };
 }
 
+export function acknowledgeIntakes(db: Database, chat: Chat, now: string) {
+  const before = readCard(chat);
+  const after = cardWithIntakes(db, chat);
+  if (
+    !before ||
+    !after ||
+    !after.rows.some((row, index) => row.logged && !before.rows[index]?.logged)
+  )
+    return chat;
+  return resetHistory(db, saveCard(db, chat, after, chat.card_revision), now);
+}
+
 const referenceKey = ({ reference }: FoodTurnRow) =>
   reference && `${reference.kind}:${reference.id}`;
 

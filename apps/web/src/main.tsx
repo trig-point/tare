@@ -124,18 +124,11 @@ function App() {
           <span ref={setStatusSlot} className="contents" />
           <Tooltip>
             <TooltipTrigger asChild>
-              {/* aria-disabled rather than disabled keeps the button focusable, so its tooltip is reachable. */}
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-disabled="true"
-                aria-label="Chat"
-                className="chat-entry"
-              >
+              <Link to="/chat" aria-label="Chat" className="chat-entry">
                 <MessageCircle />
-              </Button>
+              </Link>
             </TooltipTrigger>
-            <TooltipContent>Chat is coming</TooltipContent>
+            <TooltipContent>Chat</TooltipContent>
           </Tooltip>
         </span>
       </header>

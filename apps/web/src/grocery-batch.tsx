@@ -302,9 +302,9 @@ export function GroceryBatchCard({
       {batch?.withheld && <p>Grocery details withheld</p>}
       {batch?.connection === "changed" && <p>Pantry connection changed</p>}
       <GroceryPhotos
-        key={batch?.id ?? "no-batch"}
+        key={`${batch?.id ?? "no-batch"}:${batch?.revision ?? "none"}`}
         batch={batch}
-        disabled={disabled || !editable}
+        disabled={disabled || (!!batch && !current)}
         change={change}
       />
       {lines.length > 0 && (

@@ -289,19 +289,6 @@ export async function enqueueFood(
   return replay.enqueue("intake", fields, person, key);
 }
 
-/** Every food is queued or none is. */
-export async function enqueueFoods(
-  replay: OutboxReplay,
-  person: Session["user"],
-  items: FoodToLog[],
-) {
-  return replay.enqueueAll(
-    "intake",
-    items.map((item) => ({ fields: foodBody(item), key: item.key })),
-    person,
-  );
-}
-
 export async function enqueueNumbers(
   replay: OutboxReplay,
   person: Session["user"],

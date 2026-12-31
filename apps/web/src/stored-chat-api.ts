@@ -10,6 +10,14 @@ import { ApiError, request } from "./api.ts";
 import { clientId } from "./outbox-store.ts";
 
 export type ChatSnapshot = ReturnType<typeof chatSnapshot.parse>;
+type Message = ReturnType<typeof chatStart.parse>;
+type Turn = ReturnType<typeof chatTurn.parse>;
+type Stored = {
+  message: Message;
+  state: "pending" | "accepted" | "refused";
+  turn?: Turn;
+  retryAfter?: number;
+};
 export class ChatMessageRefused extends Error {
   text: string;
   constructor(text: string) {
@@ -21,27 +29,98 @@ type StorageAccess = Pick<
   Storage,
   "length" | "key" | "getItem" | "setItem" | "removeItem"
 >;
+const readTimeoutMs = 15_000;
+export const chatPollMs = 3_000;
 
 export class StoredChatClient {
   private prefix: string;
   private snapshotKey: string;
   private person: number;
-  private storage: StorageAccess;
+  private storage: StorageAccess | undefined;
+  private memory = new Map<string, string>();
+  private removed = new Set<string>();
   private fetcher: typeof fetch;
   constructor(
     person: number,
-    storage: StorageAccess = localStorage,
+    storage?: StorageAccess,
     fetcher: typeof fetch = fetch,
   ) {
     this.person = person;
-    this.storage = storage;
+    try {
+      this.storage = storage ?? globalThis.localStorage;
+    } catch {
+      this.storage = undefined;
+    }
     this.fetcher = fetcher;
     this.prefix = `tare:chat-turn:${person}:`;
     this.snapshotKey = `tare:chat-snapshot:${person}`;
   }
-
+  private get(key: string) {
+    if (this.removed.has(key)) return null;
+    if (this.memory.has(key)) return this.memory.get(key) ?? null;
+    try {
+      return this.storage?.getItem(key) ?? this.memory.get(key) ?? null;
+    } catch {
+      return this.memory.get(key) ?? null;
+    }
+  }
+  private set(key: string, value: string) {
+    this.removed.delete(key);
+    this.memory.set(key, value);
+    try {
+      this.storage?.setItem(key, value);
+      if (this.storage) this.memory.delete(key);
+    } catch {}
+  }
+  private remove(key: string) {
+    this.memory.delete(key);
+    this.removed.add(key);
+    try {
+      this.storage?.removeItem(key);
+    } catch {}
+  }
+  private entries(): { key: string; stored: Stored }[] {
+    const keys = new Set(this.memory.keys());
+    try {
+      if (this.storage)
+        for (let index = 0; index < this.storage.length; index++) {
+          const key = this.storage.key(index);
+          if (key) keys.add(key);
+        }
+    } catch {}
+    return [...keys]
+      .filter((key) => key.startsWith(this.prefix))
+      .flatMap((key) => {
+        try {
+          const value = JSON.parse(this.get(key) ?? "null");
+          const message = chatStart.safeParse(value?.message ?? value);
+          if (!message.success) return [];
+          const state =
+            value?.state === "refused" || value?.state === "accepted"
+              ? value.state
+              : "pending";
+          const turn = chatTurn.safeParse(value?.turn);
+          return [
+            {
+              key,
+              stored: {
+                message: message.data,
+                state,
+                ...(turn.success ? { turn: turn.data } : {}),
+                ...(typeof value?.retryAfter === "number" &&
+                Number.isFinite(value.retryAfter)
+                  ? { retryAfter: value.retryAfter }
+                  : {}),
+              } as Stored,
+            },
+          ];
+        } catch {
+          return [];
+        }
+      });
+  }
   cached() {
-    const value = this.storage.getItem(this.snapshotKey);
+    const value = this.get(this.snapshotKey);
     if (!value) return undefined;
     try {
       return chatSnapshot.parse(JSON.parse(value));
@@ -49,13 +128,20 @@ export class StoredChatClient {
       return undefined;
     }
   }
-
-  async call(path: string, method: string, body?: object) {
+  async call(
+    path: string,
+    method: string,
+    body?: object,
+    signal?: AbortSignal,
+  ) {
+    const timeout = AbortSignal.timeout(
+      method === "GET" ? readTimeoutMs : turnTimeoutMs,
+    );
     const response = await request(
       path,
       {
         method,
-        ...(method !== "GET" && { signal: AbortSignal.timeout(turnTimeoutMs) }),
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         headers: { "X-Tare-Person": String(this.person) },
         ...(body && { body: JSON.stringify(body) }),
       },
@@ -65,18 +151,30 @@ export class StoredChatClient {
       const value = await response.json().catch(() => null);
       throw new ApiError(response.status, value?.error?.code);
     }
-    const value = response.status === 204 ? null : await response.json();
-    return value;
+    return response.status === 204 ? null : await response.json();
   }
-
-  async read() {
-    const snapshot = chatSnapshot.parse(await this.call(agentChatPath, "GET"));
+  async read(signal?: AbortSignal) {
+    const snapshot = chatSnapshot.parse(
+      await this.call(agentChatPath, "GET", undefined, signal),
+    );
+    for (const { key, stored } of this.entries()) {
+      if (
+        stored.state === "accepted" &&
+        stored.message.chat_id === snapshot.chat_id &&
+        stored.turn &&
+        snapshot.messages.some((message) => message.id === stored.turn?.id)
+      )
+        this.remove(key);
+    }
     this.remember(snapshot);
     return snapshot;
   }
-
-  async readAndRetry(flush: (snapshot: ChatSnapshot) => Promise<boolean>) {
-    let snapshot = await this.read();
+  async readAndRetry(
+    flush: (snapshot: ChatSnapshot) => Promise<boolean>,
+    signal?: AbortSignal,
+    onUpdate?: (snapshot: ChatSnapshot) => void,
+  ) {
+    let snapshot = await this.read(signal);
     let refused: string | undefined;
     if (
       this.hasPending() &&
@@ -84,97 +182,106 @@ export class StoredChatClient {
     ) {
       try {
         if (await flush(snapshot)) {
-          await this.retry(snapshot.chat_id);
-          snapshot = await this.read();
+          await this.retry(snapshot.chat_id, onUpdate);
+          snapshot = await this.read(signal);
         }
       } catch (error) {
         if (error instanceof ChatMessageRefused) refused = error.text;
+        snapshot = this.cached() ?? snapshot;
       }
     }
     return { snapshot, refused };
   }
-
   remember(snapshot: ChatSnapshot) {
-    this.storage.setItem(this.snapshotKey, JSON.stringify(snapshot));
+    this.set(this.snapshotKey, JSON.stringify(snapshot));
   }
-
   hasPending() {
-    return Array.from({ length: this.storage.length }, (_, index) =>
-      this.storage.key(index),
-    ).some((key) => key?.startsWith(this.prefix));
+    return this.entries().some(({ stored }) => stored.state !== "refused");
   }
-
   pending() {
-    return Array.from({ length: this.storage.length }, (_, index) =>
-      this.storage.key(index),
-    ).flatMap((key) => {
-      if (!key?.startsWith(this.prefix)) return [];
-      const value = this.storage.getItem(key);
-      if (!value) return [];
-      try {
-        const result = chatStart.safeParse(JSON.parse(value));
-        return result.success ? [result.data] : [];
-      } catch {
-        return [];
-      }
-    });
+    return this.entries()
+      .filter(({ stored }) => stored.state !== "refused")
+      .map(({ stored }) => stored.message);
   }
-
+  refusals() {
+    return this.entries()
+      .filter(({ stored }) => stored.state === "refused")
+      .map(({ key, stored }) => ({ key, text: stored.message.text }));
+  }
+  acknowledgeRefusal(key: string) {
+    this.remove(key);
+  }
   private async transmit(
     key: string,
-    message: ReturnType<typeof chatStart.parse>,
+    message: Message,
+    onUpdate?: (snapshot: ChatSnapshot) => void,
   ) {
-    let result: ReturnType<typeof chatTurn.parse>;
+    let turn: Turn;
     try {
-      result = chatTurn.parse(
+      turn = chatTurn.parse(
         await this.call(`${agentChatPath}/turn`, "POST", message),
       );
     } catch (error) {
+      if (error instanceof ApiError && error.status === 429)
+        this.set(
+          key,
+          JSON.stringify({
+            message,
+            state: "pending",
+            retryAfter: Date.now() + chatPollMs,
+          }),
+        );
       if (
         error instanceof ApiError &&
         ((error.status >= 400 &&
           error.status < 500 &&
+          ![408, 429].includes(error.status) &&
           error.code !== "turn_active") ||
           error.code === "no_agent_configured" ||
           error.code === "agent_key_required")
       ) {
-        this.storage.removeItem(key);
+        this.set(key, JSON.stringify({ message, state: "refused" }));
         throw new ChatMessageRefused(message.text);
       }
       throw error;
     }
-    this.storage.removeItem(key);
-    return result;
+    this.set(key, JSON.stringify({ message, state: "accepted", turn }));
+    const cached = this.cached();
+    if (cached?.chat_id === message.chat_id) {
+      const next = { ...cached, turn };
+      this.remember(next);
+      onUpdate?.(next);
+    }
+    return turn;
   }
-
-  async send(chat_id: number, text: string, stored?: () => void) {
+  async send(
+    chat_id: number,
+    text: string,
+    stored?: () => void,
+    onUpdate?: (snapshot: ChatSnapshot) => void,
+  ) {
     const message = chatStart.parse({
       chat_id,
       text,
       client_message_id: clientId(crypto),
     });
     const key = this.prefix + message.client_message_id;
-    this.storage.setItem(key, JSON.stringify(message));
+    this.set(key, JSON.stringify({ message, state: "pending" }));
     stored?.();
-    return this.transmit(key, message);
+    return this.transmit(key, message, onUpdate);
   }
-
-  async retry(chat: number) {
-    const keys = Array.from({ length: this.storage.length }, (_, index) =>
-      this.storage.key(index),
-    ).filter((key): key is string => !!key?.startsWith(this.prefix));
-    for (const key of keys) {
-      const value = this.storage.getItem(key);
-      if (value === null) continue;
-      const message = chatStart.parse(JSON.parse(value));
-      if (message.chat_id !== chat) {
-        this.storage.removeItem(key);
-        throw new ChatMessageRefused(message.text);
+  async retry(chat: number, onUpdate?: (snapshot: ChatSnapshot) => void) {
+    for (const { key, stored } of this.entries()) {
+      if (stored.state === "refused") continue;
+      if (stored.retryAfter !== undefined && Date.now() < stored.retryAfter)
+        continue;
+      if (stored.message.chat_id !== chat) {
+        this.set(key, JSON.stringify({ ...stored, state: "refused" }));
+        throw new ChatMessageRefused(stored.message.text);
       }
-      await this.transmit(key, message);
+      await this.transmit(key, stored.message, onUpdate);
     }
   }
-
   async edit(input: object) {
     const snapshot = chatSnapshot.parse(
       await this.call(agentChatCardPath, "PATCH", input),
@@ -182,7 +289,6 @@ export class StoredChatClient {
     this.remember(snapshot);
     return snapshot;
   }
-
   async stop(chat_id: number, turn_id: number) {
     await this.call(`${agentChatPath}/stop`, "POST", { chat_id, turn_id });
   }

@@ -9,13 +9,14 @@ import {
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { type CardRow, canConfirm } from "../src/food-chat-api.ts";
-import { editCardDish } from "../src/food-chat-dish.ts";
+import { editCardDish, sentDish } from "../src/food-chat-dish.ts";
 import type { OutboxReplay } from "../src/outbox-replay.ts";
-import { StoredChatClient } from "../src/stored-chat-api.ts";
+import { chatPollMs, StoredChatClient } from "../src/stored-chat-api.ts";
 import { test } from "./support.mts";
 import "./tsx.mts";
 
-const { StoredChat } = await import("../src/stored-chat.tsx");
+const { StoredChat, manualFormKey, sendStoredMessage, restoreMessage } =
+  await import("../src/stored-chat.tsx");
 
 class MemoryStorage {
   values = new Map<string, string>();
@@ -118,6 +119,75 @@ test("a lost send is retried with the same ID and a reply appears on return", as
   assert.match(markup, /Example reply/);
 });
 
+test("an accepted send survives a failed read and the reply appears later", async () => {
+  const storage = new MemoryStorage();
+  let reads = 0;
+  const snapshot = {
+    chat_id: 1,
+    history_from: 0,
+    messages: [],
+    turn: null,
+    card_revision: 0,
+    card: null,
+  };
+  const client = new StoredChatClient(1, storage, async (path) => {
+    if (String(path).endsWith("/turn"))
+      return Response.json(
+        { id: 7, state: "running", result: null },
+        { status: 202 },
+      );
+    reads++;
+    if (reads === 1) throw new Error("Disconnected");
+    return Response.json({
+      ...snapshot,
+      messages: [
+        { id: 7, role: "user", content: "Example" },
+        { id: 8, role: "assistant", content: "Reply" },
+      ],
+      turn: {
+        id: 7,
+        state: "finished",
+        result: { status: "ok", reply: "Reply", limit: null, rows: [] },
+      },
+    });
+  });
+  client.remember(snapshot);
+  await client.send(1, "Example");
+  assert.equal(client.cached()?.turn?.id, 7);
+  assert.equal(client.hasPending(), true);
+  await assert.rejects(client.read());
+  assert.equal(client.cached()?.turn?.id, 7);
+  assert.equal((await client.read()).messages.at(-1)?.content, "Reply");
+  assert.equal(client.hasPending(), false);
+});
+
+test("storage errors do not stop sending and unreadable entries do not lock chat", async () => {
+  const broken = {
+    get length(): number {
+      throw new Error("Blocked");
+    },
+    key() {
+      throw new Error("Blocked");
+    },
+    getItem() {
+      throw new Error("Blocked");
+    },
+    setItem() {
+      throw new Error("Blocked");
+    },
+    removeItem() {
+      throw new Error("Blocked");
+    },
+  };
+  const client = new StoredChatClient(1, broken, async () =>
+    Response.json({ id: 1, state: "running", result: null }, { status: 202 }),
+  );
+  await client.send(1, "Example");
+  const storage = new MemoryStorage();
+  storage.setItem("tare:chat-turn:1:broken", "{");
+  assert.equal(new StoredChatClient(1, storage).hasPending(), false);
+});
+
 test("a refused or replaced message keeps its text and releases the chat", async () => {
   for (const replaced of [false, true]) {
     const storage = new MemoryStorage();
@@ -146,6 +216,8 @@ test("a refused or replaced message keeps its text and releases the chat", async
   for (const [status, code] of [
     [409, "turn_active"],
     [503, "unavailable"],
+    [408, "timeout"],
+    [429, "rate_limited"],
   ] as const) {
     const client = new StoredChatClient(1, new MemoryStorage(), async () =>
       Response.json({ error: { code } }, { status }),
@@ -154,6 +226,38 @@ test("a refused or replaced message keeps its text and releases the chat", async
     assert.equal(client.hasPending(), true);
     assert.equal(client.pending()[0]?.text, "Retry this");
   }
+});
+
+test("a refusal remains for the next visit and keeps newer text", async () => {
+  const storage = new MemoryStorage();
+  const first = new StoredChatClient(1, storage, async () =>
+    Response.json({ error: { code: "chat_changed" } }, { status: 409 }),
+  );
+  await assert.rejects(first.send(1, "Earlier"));
+  const returning = new StoredChatClient(1, storage);
+  const refusal = returning.refusals()[0];
+  assert.ok(refusal);
+  assert.equal(restoreMessage(refusal.text, "Newer"), "Earlier\nNewer");
+  returning.acknowledgeRefusal(refusal.key);
+  assert.deepEqual(returning.refusals(), []);
+});
+
+test("a rate limit waits for the next poll before retrying", async (context) => {
+  let now = 1_000;
+  context.mock.method(Date, "now", () => now);
+  let requests = 0;
+  const client = new StoredChatClient(1, new MemoryStorage(), async () => {
+    requests++;
+    return requests === 1
+      ? Response.json({ error: { code: "busy" } }, { status: 429 })
+      : Response.json({ id: 1, state: "running", result: null });
+  });
+  await assert.rejects(client.send(1, "Example"));
+  await client.retry(1);
+  assert.equal(requests, 1);
+  now += chatPollMs;
+  await client.retry(1);
+  assert.equal(requests, 2);
 });
 
 test("a failed retry leaves the stored reply readable", async () => {
@@ -236,6 +340,32 @@ test("a timed-out send keeps its id and edits and stop have deadlines", async (c
   ]);
 });
 
+test("the chat read observes its deadline and the query cancellation signal", async (context) => {
+  const deadline = new AbortController();
+  const query = new AbortController();
+  let duration = 0;
+  context.mock.method(AbortSignal, "timeout", (milliseconds: number) => {
+    duration = milliseconds;
+    return deadline.signal;
+  });
+  const client = new StoredChatClient(
+    1,
+    new MemoryStorage(),
+    async (_path, options) =>
+      new Promise<Response>((_resolve, reject) =>
+        options?.signal?.addEventListener(
+          "abort",
+          () => reject(options.signal?.reason),
+          { once: true },
+        ),
+      ),
+  );
+  const reading = client.read(query.signal);
+  assert.equal(duration, 15_000);
+  query.abort(new Error("Query cancelled"));
+  await assert.rejects(reading, /Query cancelled/);
+});
+
 test("renaming a dish or place does not copy the old saved range", () => {
   const original = {
     place: "Example place",
@@ -280,11 +410,142 @@ test("two rows for the same dish at one place cannot be confirmed", () => {
     turn: false,
     confirming: false,
   };
+  assert.ok(row.dish);
   assert.equal(canConfirm(state), true);
   assert.equal(
     canConfirm({ ...state, rows: [row, { ...row, id: crypto.randomUUID() }] }),
     false,
   );
+  assert.equal(
+    canConfirm({
+      ...state,
+      rows: [
+        row,
+        {
+          ...row,
+          id: crypto.randomUUID(),
+          dish: { ...row.dish, place: "EXAMPLE PLACE", dish: "EXAMPLE DISH" },
+        },
+      ],
+    }),
+    false,
+  );
+  assert.equal(manualFormKey(row), row.id);
+});
+
+test("a pending manual entry holds both send and retry", async () => {
+  const storage = new MemoryStorage();
+  const calls: string[] = [];
+  const id = crypto.randomUUID();
+  const snapshot = {
+    chat_id: 1,
+    history_from: 0,
+    messages: [],
+    turn: null,
+    card_revision: 0,
+    card: {
+      local_day: "2026-01-01",
+      dish_key: crypto.randomUUID(),
+      read_only: false,
+      rows: [
+        {
+          id,
+          logged: false,
+          words: "Example",
+          reference: null,
+          servings: 1,
+          food: null,
+          on_hand: null,
+        },
+      ],
+    },
+  };
+  const client = new StoredChatClient(1, storage, async (path) => {
+    calls.push(String(path));
+    if (String(path).endsWith("/turn")) throw new Error("Disconnected");
+    return Response.json(snapshot);
+  });
+  const replay = {
+    flushCardConfirm: async (_person: number, _chat: number, ids: string[]) => {
+      assert.deepEqual(ids, [id]);
+      return false;
+    },
+  } as unknown as OutboxReplay;
+  await assert.rejects(
+    sendStoredMessage(
+      client,
+      replay,
+      1,
+      snapshot,
+      "Keep text",
+      () => assert.fail(),
+      () => {},
+    ),
+  );
+  assert.deepEqual(calls, []);
+  await assert.rejects(client.send(1, "Keep text"));
+  calls.length = 0;
+  await client.readAndRetry((current) =>
+    replay.flushCardConfirm(
+      1,
+      current.chat_id,
+      current.card?.rows.map((row) => row.id),
+    ),
+  );
+  assert.deepEqual(calls, ["/api/agent/chat"]);
+  assert.equal(client.pending()[0]?.text, "Keep text");
+});
+
+test("dish guesses and edits keep the right range", () => {
+  const dish = {
+    place: "Example place",
+    dish: "Example",
+    low: "100",
+    high: "200",
+    ate: "1",
+    of: "1",
+    typed: true,
+    guess: true,
+    read: { published: null, saved: null, overwrite: null },
+  };
+  const cases = [
+    { base: dish, patch: { ate: "0.5" }, low: 100, high: 200, guess: true },
+    {
+      base: dish,
+      patch: { low: "120" },
+      low: 120,
+      high: 200,
+      guess: undefined,
+    },
+    {
+      base: {
+        ...dish,
+        typed: false,
+        guess: false,
+        read: {
+          ...dish.read,
+          saved: { low: 130, high: 230 },
+          overwrite: {
+            protein_g: null,
+            carbs_g: null,
+            fat_g: null,
+            fiber_g: null,
+          },
+        },
+      },
+      patch: { low: "140" },
+      low: 140,
+      high: 230,
+      guess: undefined,
+    },
+  ];
+  for (const item of cases) {
+    const result = sentDish(editCardDish(item.base, item.patch));
+    assert.deepEqual(
+      [result.low, result.high, result.guess],
+      [item.low, item.high, item.guess],
+    );
+  }
 });
 
 test("an expired card locks the card but allows the chat to continue", async (context) => {

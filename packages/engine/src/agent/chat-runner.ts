@@ -26,6 +26,7 @@ import { selectToolCall } from "../queries/agent-chat/select-tool-call.ts";
 import { updateChatProgress } from "../queries/agent-chat/update-chat-progress.ts";
 import { updateTurnProgress } from "../queries/agent-chat/update-turn-progress.ts";
 import {
+  acknowledgeIntakes,
   cardWithIntakes,
   carriedRows,
   confirmCard,
@@ -388,7 +389,11 @@ export function createAgentTurnRunner(
         requireIdleChat(db, chat.id);
         if (selected.kind === "unavailable")
           throw new OperationError(503, selected.status);
-        const current = refresh(chat, person, selected);
+        const current = refresh(
+          acknowledgeIntakes(db, chat, now()),
+          person,
+          selected,
+        );
         const message = insertMessage(db, {
           chat_id: chat.id,
           role: "user",
