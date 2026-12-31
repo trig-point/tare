@@ -14,6 +14,7 @@ import type { Reference } from "../logging/intake.ts";
 import type { OperationOptions } from "../operations/registry.ts";
 import { selectCachedFoodCandidates } from "../queries/select-cached-food-candidates.ts";
 import { selectOwnFoodCandidates } from "../queries/select-own-food-candidates.ts";
+import { foodReference } from "./food-reference.ts";
 
 const provenanceSchema = zod.enum(["verified", "label", "estimated"]);
 const nutrientSchema = zod
@@ -27,10 +28,7 @@ export const findFoodOutput = zod.strictObject({
   result: zod.enum(["match", "no_match", "ambiguous"]),
   foods: zod.array(
     zod.strictObject({
-      reference: zod.strictObject({
-        kind: zod.enum(["food", "source_food"]),
-        id: zod.number().int().positive(),
-      }),
+      reference: foodReference,
       ...foodChoiceFields,
       name: zod.string(),
       brand: zod.string().nullable(),

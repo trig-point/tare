@@ -105,11 +105,7 @@ export function createCalendarEvaluator({
   return {
     evaluate(input: CalendarInput): Promise<CalendarResult> {
       const parsed = calendarInput.safeParse(input);
-      if (
-        closed ||
-        !parsed.success ||
-        Buffer.byteLength(parsed.data.feed_text) > 1_000_000
-      )
+      if (closed || !parsed.success)
         return Promise.resolve({ status: "unavailable" });
       const promise = new Promise<CalendarResult>((resolve) => {
         queue.push({ input: parsed.data, resolve });

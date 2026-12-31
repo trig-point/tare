@@ -10,6 +10,8 @@ const FACTORS = {
   fl_oz: 29.5735295625,
 } as const;
 
+export const kilogramsPerPound = FACTORS.lb / FACTORS.kg;
+
 export type ConversionResult =
   | { readonly ok: true; readonly value: number }
   | {

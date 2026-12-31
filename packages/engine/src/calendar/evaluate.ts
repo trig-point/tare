@@ -51,8 +51,6 @@ function foldWord(word: string): string {
 export function evaluateCalendar(input: unknown): CalendarResult {
   try {
     const parsed = calendarInput.parse(input);
-    if (Buffer.byteLength(parsed.feed_text) > 1_000_000)
-      return { status: "unavailable" };
     const zone = supportedZone(parsed.timezone);
     const bounds = personDayBounds(parsed.day, zone, parsed.day_start_hour);
     const { sources, events } = scanCalendar(parsed.feed_text, zone);
