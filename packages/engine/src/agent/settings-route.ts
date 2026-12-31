@@ -7,13 +7,13 @@ import {
   OperationError,
 } from "../operations/registry.ts";
 import { photoGuards } from "../photo/mount.ts";
-import { clearAgentSettings } from "../queries/agent-settings/clear-agent-settings.ts";
+import { AgentDefinitionMismatch } from "./definition.ts";
 import { createAgentDriver, OwnKeyTestError } from "./own-key-driver.ts";
 import {
   agentEgress,
-  draftModel,
-  putAgentSettings,
+  draftDriver,
   resolveAgentSettings,
+  saveSettings,
   settingsDraft,
 } from "./settings.ts";
 import {
@@ -28,18 +28,16 @@ export function mountAgentSettings(
 ) {
   const guards = photoGuards(deps);
   const limit = bodyLimit({
-    maxSize: 8192,
+    maxSize: 32 * 1024,
     onError: (context) =>
       context.json({ error: { code: "body_too_large" } }, 413),
   });
   app.on(["GET"], [agentSettingsPath], ...guards, (context) =>
     context.json(resolveAgentSettings(deps, currentPerson(context).id).view),
   );
-  app.on(["DELETE"], [agentSettingsPath], ...guards, (context) => {
-    const person = currentPerson(context).id;
-    clearAgentSettings(deps.database, { user_id: person });
-    return context.json(resolveAgentSettings(deps, person).view);
-  });
+  app.on(["DELETE"], [agentSettingsPath], ...guards, (context) =>
+    context.json(saveSettings(deps, currentPerson(context).id)),
+  );
   async function readDraft(context: Context<AuthEnv>) {
     const request = settingsDraft.safeParse(
       await context.req.json().catch(() => undefined),
@@ -49,11 +47,7 @@ export function mountAgentSettings(
   }
   app.on(["PUT"], [agentSettingsPath], ...guards, limit, async (context) =>
     context.json(
-      putAgentSettings(
-        deps,
-        currentPerson(context).id,
-        await readDraft(context),
-      ),
+      saveSettings(deps, currentPerson(context).id, await readDraft(context)),
     ),
   );
   app.on(
@@ -62,20 +56,35 @@ export function mountAgentSettings(
     ...guards,
     limit,
     async (context) => {
-      const model = draftModel(
+      const draft = draftDriver(
         deps,
         currentPerson(context).id,
         await readDraft(context),
       );
-      if (!model) throw new OperationError(409, "agent_key_required");
+      const driver =
+        draft.kind === "harborwall"
+          ? draft.driver
+          : draft.model &&
+            createAgentDriver(
+              draft.model,
+              agentEgress(deps.config, draft.model),
+            );
+      if (!driver) throw new OperationError(409, "agent_key_required");
       let status: z.infer<typeof agentSettingsTestResult>["status"] = "ok";
       try {
-        await createAgentDriver(model, agentEgress(deps.config, model)).test(
-          context.req.raw.signal,
-        );
+        await driver.test(context.req.raw.signal);
       } catch (error) {
-        if (!(error instanceof OwnKeyTestError)) throw error;
-        status = error.status;
+        if (error instanceof AgentDefinitionMismatch)
+          return context.json({
+            status: "definition_mismatch",
+            issues: error.issues,
+          });
+        if (error instanceof OwnKeyTestError) status = error.status;
+        else if (error instanceof Error && error.message === "invalid_api_key")
+          status = "bad_key";
+        else if (error instanceof Error && error.message === "unreachable")
+          status = "unreachable";
+        else status = "test_failed";
       }
       return context.json({ status });
     },

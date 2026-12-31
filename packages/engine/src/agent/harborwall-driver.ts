@@ -128,7 +128,7 @@ function finished(reason: z.infer<typeof reasons>, reply: string | undefined) {
   }
 }
 
-interface HarborwallOptions {
+export interface HarborwallOptions {
   address: string;
   apiKey: string;
   appUserId: string;

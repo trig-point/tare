@@ -3,12 +3,19 @@ import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { OperationError } from "../operations/registry.ts";
 import { defaultContextBytes } from "./context.ts";
-import { agentLimits, agentRequestBytes } from "./contract.ts";
+import {
+  agentLimits,
+  agentRequestBytes,
+  definitionMismatchIssue,
+  harborwallDefinitionFile,
+} from "./contract.ts";
 import { chatInstructions } from "./prompt.ts";
 import { chatToolSchemas, toolDefinitions } from "./registry.ts";
 
-const fileName = "tare.harborwall.json";
-export const definitionFile = new URL(fileName, import.meta.url);
+export const definitionFile = new URL(
+  harborwallDefinitionFile,
+  import.meta.url,
+);
 
 export function buildDefinition() {
   const definition = {
@@ -48,9 +55,7 @@ export const renderDefinition = () =>
 
 export class AgentDefinitionMismatch extends OperationError {
   constructor() {
-    super(503, "agent_definition_mismatch", {}, [
-      `Import ${fileName} in Harborwall.`,
-    ]);
+    super(503, "agent_definition_mismatch", {}, [definitionMismatchIssue]);
   }
 }
 

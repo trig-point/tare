@@ -20,6 +20,7 @@ const testMessages = {
   unknown_model: "Model not found",
   unreachable: "Can’t reach the address",
   test_failed: "Connection test failed",
+  definition_mismatch: "Connection test failed",
 } as const;
 
 export function ChatSettings({
@@ -40,20 +41,46 @@ export function ChatSettings({
       ),
     enabled: online,
   });
-  const [driver, setDriver] = useState<"own_key" | "harborwall">("own_key");
+  const [selected, setDriver] = useState<"own_key" | "harborwall">();
   const [edits, setEdits] = useState<{
     address?: string;
     model?: string;
     key?: string;
+    clientId?: string;
+    secret?: string;
   }>({});
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
-  const address = edits.address ?? data?.address ?? "";
-  const model = edits.model ?? data?.model ?? "";
+  const savedDriver = data?.driver ?? "own_key";
+  const driver = selected ?? savedDriver;
+  const harborwall = driver === "harborwall";
+  const usingSaved = driver === savedDriver;
+  const address = edits.address ?? (usingSaved ? data?.address : null) ?? "";
+  const model = edits.model ?? (usingSaved ? data?.model : null) ?? "";
   const fields = [
-    ["address", "Model address", address, "url"],
-    ["model", "Model name", model, "text"],
-    ["key", "API key", edits.key ?? "", "password"],
+    [
+      "address",
+      harborwall ? "Harborwall address" : "Model address",
+      address,
+      "url",
+    ],
+    ["key", harborwall ? "App key" : "API key", edits.key ?? "", "password"],
+    ...(harborwall
+      ? [
+          [
+            "clientId",
+            "Access client ID",
+            edits.clientId ?? "",
+            "password",
+          ] as const,
+          [
+            "secret",
+            "Access client secret",
+            edits.secret ?? "",
+            "password",
+          ] as const,
+        ]
+      : [["model", "Model name", model, "text"] as const]),
   ] as const;
   const disabled = !online || busy;
 
@@ -65,8 +92,19 @@ export function ChatSettings({
         action === "clear"
           ? undefined
           : JSON.stringify({
+              driver,
               address,
-              model,
+              ...(harborwall
+                ? {
+                    access:
+                      edits.clientId || edits.secret
+                        ? {
+                            clientId: edits.clientId ?? "",
+                            secret: edits.secret ?? "",
+                          }
+                        : undefined,
+                  }
+                : { model }),
               api_key: edits.key?.trim() || undefined,
             });
       const target =
@@ -77,7 +115,8 @@ export function ChatSettings({
         headers,
       });
       if (action === "test") {
-        setNotice(testMessages[agentSettingsTestResult.parse(result).status]);
+        const tested = agentSettingsTestResult.parse(result);
+        setNotice(tested.issues?.[0] ?? testMessages[tested.status]);
         return;
       }
       const saved = agentSettingsView.parse(result);
@@ -87,10 +126,13 @@ export function ChatSettings({
         client.cancelQueries({ queryKey: probeKey }),
       ]);
       client.setQueryData(queryKey, saved);
-      const available = saved.key_status === "set";
+      const available =
+        saved.key_status === "set" &&
+        (!saved.driver || Boolean(saved.harborwall_available));
       rememberFoodChatProbe(person, available);
       client.setQueryData(probeKey, available);
       setEdits({});
+      setDriver(undefined);
       setNotice(action === "save" ? "Saved" : "Cleared");
     } catch (error) {
       const code = error instanceof ApiError ? error.code : undefined;
@@ -100,6 +142,9 @@ export function ChatSettings({
           break;
         case "secrets_key_required":
           setNotice(cannotSaveKeys);
+          break;
+        case "turn_active":
+          setNotice("Wait for the chat to finish");
           break;
         case "invalid_request":
           setNotice("Check the address, model and key");
@@ -119,7 +164,11 @@ export function ChatSettings({
       className="grid max-w-none gap-4"
       onSubmit={(event) => {
         event.preventDefault();
-        if (!disabled && data?.can_save && driver === "own_key")
+        if (
+          !disabled &&
+          data?.can_save &&
+          (!harborwall || data.harborwall_available)
+        )
           void send("save");
       }}
     >
@@ -154,7 +203,7 @@ export function ChatSettings({
               <option value="harborwall">Harborwall</option>
             </select>
           </label>
-          {driver === "harborwall" ? (
+          {harborwall && !data.harborwall_available ? (
             <p className={hint}>Not available yet</p>
           ) : (
             <>
@@ -169,15 +218,21 @@ export function ChatSettings({
                       className="m-0 min-h-11"
                       type={type}
                       value={value}
-                      required={field !== "key"}
-                      autoComplete={field === "key" ? "new-password" : "off"}
+                      required={field === "address" || field === "model"}
+                      autoComplete={
+                        type === "password" ? "new-password" : "off"
+                      }
                       onChange={(event) => {
                         const value = event.target.value;
                         setEdits((previous) => ({
                           ...previous,
                           ...(field === "key" && { address }),
                           [field]: value,
-                          ...(field === "address" && { key: "" }),
+                          ...(field === "address" && {
+                            key: "",
+                            clientId: "",
+                            secret: "",
+                          }),
                         }));
                         setNotice("");
                       }}
@@ -185,16 +240,17 @@ export function ChatSettings({
                   </label>
                 ))}
               </fieldset>
-              {data.source === "environment" && (
+              {usingSaved && data.source === "environment" && (
                 <p className={hint}>Using server settings</p>
               )}
-              {data.source === "saved" &&
+              {usingSaved &&
+                data.source === "saved" &&
                 data.key_status === "set" &&
                 address === data.address && <p className={hint}>Key set</p>}
               {data.source === "saved" && data.key_status === "missing" && (
                 <p className={hint}>{enterKey}</p>
               )}
-              {data.key_status === "reenter" && (
+              {usingSaved && data.key_status === "reenter" && (
                 <p className={hint}>Enter the key again</p>
               )}
               {!data.can_save && <p className={hint}>{cannotSaveKeys}</p>}
@@ -210,7 +266,11 @@ export function ChatSettings({
                   type="button"
                   variant="outline"
                   className="min-h-11"
-                  disabled={disabled || !address.trim() || !model.trim()}
+                  disabled={
+                    disabled ||
+                    !address.trim() ||
+                    (!harborwall && !model.trim())
+                  }
                   onClick={() => void send("test")}
                 >
                   Test
