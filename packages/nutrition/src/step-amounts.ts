@@ -31,23 +31,26 @@ export function renderSteps(
     step
       .replace(/\{([^{}]*)\}/g, (_marker, content: string) => {
         const parsed = parseAmount(content);
-        if (!parsed) return content;
+        if (!parsed || multiplier === 1) return content;
         const unit = parsed.unit.toLowerCase();
-        const increment = /^(tsp|teaspoons?|tbsp|tablespoons?|cups?)$/.test(
-          unit,
-        )
-          ? 0.25
-          : /^(g|grams?)$/.test(unit)
-            ? 5
-            : /^(lb|lbs|pounds?|oz|ounces?)$/.test(unit)
-              ? 0.1
-              : unit === ""
-                ? 1
-                : 0.01;
-        const amount = Math.max(
+        const scaled = parsed.value * multiplier;
+        let increment = 0.5;
+        if (unit === "") increment = 1;
+        else if (/^(tsp|teaspoons?|tbsp|tablespoons?)$/.test(unit))
+          increment = scaled < 0.5 ? 0.125 : 0.25;
+        else if (/^(cups?)$/.test(unit)) increment = 0.25;
+        else if (/^(g|grams?|ml|milliliters?|millilitres?)$/.test(unit))
+          increment = scaled < 20 ? 1 : 5;
+        else if (/^(lb|lbs|pounds?|oz|ounces?)$/.test(unit)) increment = 0.1;
+        let amount = Math.max(
           increment,
-          Math.round((parsed.value * multiplier) / increment) * increment,
+          Math.round(scaled / increment) * increment,
         );
+        if (/^(cups?)$/.test(unit)) {
+          const thirds = Math.max(1 / 3, Math.round(scaled * 3) / 3);
+          if (Math.abs(thirds - scaled) < Math.abs(amount - scaled))
+            amount = thirds;
+        }
         const amountText = /^(lb|lbs|pounds?|oz|ounces?)$/.test(unit)
           ? amount.toFixed(1)
           : quantityText(amount);
