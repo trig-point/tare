@@ -133,9 +133,12 @@ export function ChatPopup({
   useEffect(() => {
     const main = document.querySelector("main");
     if (!main) return;
+    const previousOverflow = document.body.style.overflow;
     main.inert = mobile && open;
+    if (mobile && open) document.body.style.overflow = "hidden";
     return () => {
       main.inert = false;
+      document.body.style.overflow = previousOverflow;
     };
   }, [mobile, open]);
   return (
