@@ -7,6 +7,8 @@ export type SessionOutcome =
   | { type: "signed_out" | "sign_in_needed" | "retry" | "offline" | "aborted" };
 export type WriteOutcome =
   | ({ type: "acknowledged" } & schema.infer<typeof acknowledgment>)
+  | { type: "card_acknowledged" }
+  | { type: "turn_active" }
   | { type: "rejected"; error_code: string }
   | { type: "retry"; identity?: true }
   | { type: "sign_in_needed" | "aborted" };
@@ -30,6 +32,22 @@ const acknowledgment = schema.object({
   entry: schema.record(schema.string(), schema.json()),
   created: schema.boolean(),
   saved_food: schema.enum(["created", "reused", "name_taken"]).optional(),
+});
+const cardAcknowledgment = schema.object({
+  chat_id: schema.int().positive(),
+  card: schema
+    .object({
+      rows: schema.array(
+        schema.object({ id: schema.uuid(), logged: schema.boolean() }),
+      ),
+    })
+    .nullable(),
+});
+const cardRequest = schema.object({
+  chat_id: schema.int().positive(),
+  card_revision: schema.int().nonnegative(),
+  row_ids: schema.array(schema.uuid()).min(1),
+  eaten_at: schema.string(),
 });
 const errorBody = schema.object({
   error: schema.object({ code: schema.string().min(1) }),
@@ -129,13 +147,33 @@ export async function writeEntry(
 ): Promise<WriteOutcome> {
   return deadline(
     async (signal): Promise<WriteOutcome> => {
+      const card =
+        entry.kind === "card_confirm"
+          ? cardRequest.safeParse(entry.body)
+          : null;
+      if (card && !card.success)
+        return { type: "rejected", error_code: "invalid_request" };
+      const target = card?.success ? card.data : null;
       const response = await request(
-        entry.kind === "intake" ? "/api/intake" : "/api/weights",
+        target
+          ? "/api/agent/chat/card/confirm"
+          : entry.kind === "intake"
+            ? "/api/intake"
+            : "/api/weights",
         {
           method: "POST",
           signal,
           headers: { "X-Tare-Person": String(entry.person_id) },
-          body: JSON.stringify(entry.body),
+          body: JSON.stringify(
+            target
+              ? {
+                  chat_id: target.chat_id,
+                  card_revision: target.card_revision,
+                  row_ids: target.row_ids,
+                  eaten_at: target.eaten_at,
+                }
+              : entry.body,
+          ),
         },
         options.fetch,
       );
@@ -146,6 +184,19 @@ export async function writeEntry(
       const result = await json(response);
       if (!result.valid) return { type: "sign_in_needed" };
       if (response.ok) {
+        if (target) {
+          const parsed = cardAcknowledgment.safeParse(result.body);
+          return parsed.success &&
+            parsed.data.chat_id === target.chat_id &&
+            target.row_ids.every(
+              (id) =>
+                !parsed.data.card?.rows.some(
+                  (row) => row.id === id && !row.logged,
+                ),
+            )
+            ? { type: "card_acknowledged" }
+            : { type: "retry" };
+        }
         const parsed = acknowledgment.safeParse(result.body);
         return parsed.success &&
           parsed.data.entry.client_id === entry.client_id &&
@@ -159,6 +210,8 @@ export async function writeEntry(
       const code = parsed.success
         ? parsed.data.error.code
         : `http_${response.status}`;
+      if (target && response.status === 409 && code === "turn_active")
+        return { type: "turn_active" };
       if (
         (response.status === 409 && code === "person_mismatch") ||
         (response.status === 403 && code === "not_a_member")

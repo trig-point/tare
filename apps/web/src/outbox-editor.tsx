@@ -9,9 +9,23 @@ import {
   saveEntry,
 } from "./outbox-edit.ts";
 import type { OutboxReplay } from "./outbox-replay.ts";
-import type { EntryBody, JsonValue, QueueEntry } from "./outbox-store.ts";
+import {
+  cardConfirm,
+  type EntryBody,
+  type JsonValue,
+  type QueueEntry,
+} from "./outbox-store.ts";
 
 const label = (name: string) => name.replaceAll("_", " ");
+const cardRefusal: Record<string, string> = {
+  card_changed: "Food card changed",
+  chat_changed: "Chat changed",
+  card_expired: "Food card expired",
+  stale_revision: "Food changed",
+  card_dishes_together: "Log these dishes together",
+  meal_not_due: "Not delivered yet",
+  meal_nutrition_pending: "Needs label values",
+};
 const fieldLabel = (name: string, units: BodyUnits) =>
   name === "weight_kg" ? `Weight (${weightUnit(units)})` : label(name);
 function Values({ body, units }: { body: EntryBody; units: BodyUnits }) {
@@ -66,9 +80,27 @@ export function RejectedEntries({
         .filter((entry) => entry.state === "rejected")
         .map((entry) => (
           <article key={entry.seq}>
-            <h2>{entry.kind === "intake" ? "Food entry" : "Weight entry"}</h2>
-            <p>{label(entry.error_code ?? "rejected")}</p>
-            {editing === entry.seq && entry.error_code !== "already_saved" ? (
+            <h2>
+              {entry.kind === "card_confirm"
+                ? "Food confirmation"
+                : entry.kind === "intake"
+                  ? "Food entry"
+                  : "Weight entry"}
+            </h2>
+            <p>
+              {entry.kind === "card_confirm"
+                ? (cardRefusal[entry.error_code ?? ""] ?? "Couldn’t log food")
+                : label(entry.error_code ?? "rejected")}
+            </p>
+            {entry.kind === "card_confirm" ? (
+              <p>
+                {cardConfirm
+                  .safeParse(entry.body)
+                  .data?.rows.map((row) => row.name)
+                  .join(", ")}
+              </p>
+            ) : editing === entry.seq &&
+              entry.error_code !== "already_saved" ? (
               <EntryEditor
                 key={`${entry.seq}:${entry.revision}`}
                 preferredUnits={units}

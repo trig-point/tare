@@ -124,18 +124,18 @@ export function isOrderEntry(database: Database, entry: EntryIdentity) {
   );
 }
 
-function isMealPart(database: Database, entry: EntryIdentity) {
+export function mealReceiptClientId(database: Database, entry: EntryIdentity) {
   const match = /^meal-part:(.{36}):([1-9][0-9]*)$/.exec(entry.client_id);
-  if (!match?.[1]) return false;
+  if (!match?.[1]) return undefined;
   const receipt = selectMealReceiptByPartKey(database, {
     user_id: entry.user_id,
     part_key: match[1],
   });
-  return (
-    receipt !== null &&
+  return receipt !== null &&
     receipt.created_at === entry.created_at &&
     Number(match[2]) <= receipt.part_count
-  );
+    ? receipt.client_id
+    : undefined;
 }
 
 export function canTagEatingOut(database: Database, entry: EntryIdentity) {
@@ -146,7 +146,7 @@ export function canTagEatingOut(database: Database, entry: EntryIdentity) {
   if (
     entry.food_id === null ||
     entry.source_food_id !== null ||
-    isMealPart(database, entry) ||
+    mealReceiptClientId(database, entry) !== undefined ||
     isOrderEntry(database, entry)
   )
     return false;

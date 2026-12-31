@@ -381,3 +381,14 @@ test("the day range matches the fit, and a rough day counts itself as signed", a
   assert.equal(unknown.kcal_range, null);
   assert.equal(unknown.rough_day_kcal, null);
 });
+
+test("today links a meal part to its owner's receipt", async (context) => {
+  const { admin, member } = await twoUsers(context, "fallback");
+  const saved = await log(admin, meal("example-receipt", noodles));
+  assert.equal(saved.status, 201);
+  const today = await admin.request("/api/today");
+  const body = await today.json();
+  assert.equal(body.entries[0].meal_client_id, "example-receipt");
+  const otherToday = await member.request("/api/today");
+  assert.deepEqual((await otherToday.json()).entries, []);
+});
