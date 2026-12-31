@@ -124,6 +124,29 @@ async function setup(context: TestContext, configured = true) {
   };
 }
 
+test("food chat retries a missed plural and preserves exact and short words", async (context) => {
+  const fake = await setup(context);
+  const cases = [
+    ["example eggs", "Example egg", ["Example egg"]],
+    ["example tomatoes", "Example tomato", ["Example tomato"]],
+    ["example strawberries", "Example strawberry", ["Example strawberry"]],
+    ["example glass", "Example glas", []],
+    ["example gas", "Example ga", []],
+    ["example chips", "Example chips", ["Example chips"]],
+  ] as const;
+  for (const [, name] of cases) fake.food(fake.admin.user.id, name);
+  fake.food(fake.admin.user.id, "Example chip");
+  for (const [query, , expected] of cases) {
+    fake.script.push(completion(null, search(query)), completion("Done"));
+    assert.equal((await fake.turn()).status, 200);
+    assert.deepEqual(
+      fake.results()[0].foods.map(({ name }: { name: string }) => name),
+      expected,
+      query,
+    );
+  }
+});
+
 test("rows hold only foods this turn returned, read as this person", async (context) => {
   const fake = await setup(context);
   const { admin, member, database } = fake;

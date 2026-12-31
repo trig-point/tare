@@ -145,7 +145,7 @@ export async function gateMain(
       TARE_AGENT_MODEL_REASONING_EFFORT,
     });
     const { agentModel } = config;
-    if (!agentModel) throw new Error();
+    if (!agentModel) throw new TypeError("Missing agent model settings");
     const driver = createAgentDriver(
       agentModel,
       agentEgress(config, agentModel),
@@ -154,9 +154,12 @@ export async function gateMain(
       await run(config, { baseline: driver, joined: driver }),
       config,
     );
-  } catch {
+  } catch (error) {
+    const name = error instanceof Error ? error.name : "UnknownError";
+    const unsafe = createEgressPredicate(TARE_AGENT_MODEL_API_KEY?.trim());
+    const safeName = unsafe(name) ? "[withheld]" : JSON.stringify(name);
     console.error(
-      "FAIL setup or provider: check the three TARE_AGENT_MODEL settings and endpoint.",
+      `FAIL setup or provider (${safeName}): check the three TARE_AGENT_MODEL settings and endpoint.`,
     );
     process.exitCode = 1;
   }

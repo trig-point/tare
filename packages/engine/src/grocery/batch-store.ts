@@ -671,7 +671,7 @@ export function upsertBatchLine(
     );
     let number = stored?.number ?? 1;
     if (!stored) {
-      if (lines.length >= 40)
+      if (lines.length >= batchLineLimit)
         throw new OperationError(409, "grocery_batch_full");
       for (const line of lines) {
         if (line.number !== number) break;

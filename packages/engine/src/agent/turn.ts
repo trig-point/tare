@@ -15,7 +15,9 @@ export async function runAgentTurn(
   });
   return {
     status,
-    reply: rows.length ? "Use food chat for food entries." : reply,
+    reply: rows.length
+      ? [reply, "Use food chat for food entries."].filter(Boolean).join(" ")
+      : reply,
     limit,
     progress,
   };

@@ -3,7 +3,7 @@ import { sameName } from "@tare/nutrition";
 import type { FoodTurnRow } from "../src/agent/food-contract.ts";
 import { runFoodTurn } from "../src/agent/food-turn.ts";
 import { foodInstructions } from "../src/agent/prompt.ts";
-import { foodToolSchemas } from "../src/agent/registry.ts";
+import { addLinesName, foodToolSchemas } from "../src/agent/registry.ts";
 import type { Config } from "../src/config.ts";
 import { openDatabase, writeTransaction } from "../src/db.ts";
 import { closeBatch, readGroceryBatch } from "../src/grocery/batch-store.ts";
@@ -165,6 +165,7 @@ export async function runFoodGate(config: Config, drivers: GateDrivers) {
       required?: boolean;
       newCase?: boolean;
       pantry?: boolean;
+      withGroceries?: boolean;
     }
     const cases: Case[] = [
       {
@@ -178,6 +179,7 @@ export async function runFoodGate(config: Config, drivers: GateDrivers) {
         said: "I ate one example egg and bought example oat drink.",
         rows: [["Example egg", 1]],
         newCase: true,
+        withGroceries: true,
       },
       {
         name: "percent",
@@ -193,6 +195,12 @@ export async function runFoodGate(config: Config, drivers: GateDrivers) {
         name: "count",
         said: "Three example eggs.",
         rows: [["Example egg", 3]],
+      },
+      {
+        name: "count with a verb",
+        said: "I ate three example eggs.",
+        rows: [["Example egg", 3]],
+        newCase: true,
       },
       {
         name: "bare list with amounts",
@@ -294,7 +302,10 @@ export async function runFoodGate(config: Config, drivers: GateDrivers) {
 
     return await scoreGate(
       cases,
-      async ({ said, rows, card, onHand, place, answer, pantry }, variant) => {
+      async (
+        { said, rows, card, onHand, place, answer, pantry, withGroceries },
+        variant,
+      ) => {
         const messages = card
           ? ([
               { role: "user", content: `I had ${card}.` },
@@ -315,17 +326,17 @@ export async function runFoodGate(config: Config, drivers: GateDrivers) {
               : {
                   ...driver,
                   definitionHash: undefined,
-                  runTurn: (request, save) =>
-                    driver.runTurn(
+                  runTurn: (request, save) => {
+                    const lines = request.context.indexOf("\nLines: ");
+                    if (lines < 0)
+                      throw new Error("Missing Lines marker in gate context");
+                    return driver.runTurn(
                       {
                         ...request,
                         definitionHash: driver.definitionHash,
                         messages,
                         instructions: foodInstructions,
-                        context: request.context.slice(
-                          0,
-                          request.context.indexOf("\nLines: "),
-                        ),
+                        context: request.context.slice(0, lines),
                         tools: {
                           ...request.tools,
                           ...foodToolSchemas,
@@ -333,7 +344,8 @@ export async function runFoodGate(config: Config, drivers: GateDrivers) {
                         },
                       },
                       save,
-                    ),
+                    );
+                  },
                 },
           rows: card
             ? [
@@ -378,6 +390,7 @@ export async function runFoodGate(config: Config, drivers: GateDrivers) {
           closeBatch(database, { batch_id: batch.id, user_id: person.id });
         const pass =
           !batch &&
+          (withGroceries || !toolNames.has(addLinesName)) &&
           dishOk &&
           result.status === "ok" &&
           (answer === undefined ||

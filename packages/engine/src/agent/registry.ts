@@ -80,7 +80,7 @@ export const groceryPrefix = "grocery_";
 export const addLinesName = `${groceryPrefix}add_lines`;
 const addLines = {
   description:
-    "Add named purchases to the current draft grocery list or start one. Returns the new line numbers.",
+    "Add named purchases to the draft grocery list. Returns new line numbers in lines and matches in existing.",
   parameters: z.strictObject({
     names: z.array(z.string()).min(1).max(batchLineLimit),
   }),

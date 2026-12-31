@@ -285,6 +285,14 @@ function mealShares(servings: number) {
   return [whole, Math.round((total - whole) * 1000) / 1000] as const;
 }
 
+function trimPluralWords(name: string) {
+  return name.replace(/\p{L}[\p{L}\p{M}]*/gu, (word) => {
+    if (word.length < 4 || /ss$/i.test(word)) return word;
+    const stem = word.replace(/(?:ies|(?<=o|ch|sh|ss|x|z)es|s)$/i, "");
+    return stem.length >= 3 ? stem : word.replace(/s$/i, "");
+  });
+}
+
 /** The two food tools for one turn, holding which references this turn has returned. */
 export function foodTools(
   context: FoodToolContext,
@@ -303,15 +311,26 @@ export function foodTools(
     const name =
       typeof input.name === "string" ? input.name.trim().slice(0, 200) : "";
     if (!name) return { error: "name_required" };
-    if (!searchOperation) throw new Error("Unknown operation search_foods");
-    const { body } = await executeOperation(
-      searchOperation,
-      { name },
-      identity,
-      deps,
-      { ...context.call, signal, skipHomeAssistantRefresh: true },
-    );
-    const { foods } = searchBody.parse(body);
+    const operation = searchOperation;
+    if (!operation) throw new Error("Unknown operation search_foods");
+    const lookup = async (query: string) => {
+      const { body } = await executeOperation(
+        operation,
+        { name: query },
+        identity,
+        deps,
+        { ...context.call, signal, skipHomeAssistantRefresh: true },
+      );
+      return {
+        foods: searchBody.parse(body).foods,
+        meals: mealMatches(deps, person, foldName(query).split(/\s+/)),
+      };
+    };
+    let { foods, meals } = await lookup(name);
+    if (!foods.length && !meals.length) {
+      const stemmed = trimPluralWords(name);
+      if (stemmed !== name) ({ foods, meals } = await lookup(stemmed));
+    }
     const of = (kind: "food" | "source_food") =>
       foods.filter((food) => food.reference.kind === kind);
     const own = of("food");
@@ -327,7 +346,6 @@ export function foodTools(
       kcal,
       ...(restaurant && { restaurant }),
     }));
-    const meals = mealMatches(deps, person, foldName(name).split(/\s+/));
     const shownMeals = meals.slice(0, searchCap);
     for (const { reference } of [...shown, ...shownMeals])
       returned.add(referenceKey(reference));

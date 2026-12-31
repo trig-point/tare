@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { sameName } from "@tare/nutrition";
 import { addReceiptLines, readGroceryBatch } from "../grocery/batch-store.ts";
 import { suggestedName } from "../grocery/draft-name.ts";
 import { resolveGrocyOwner } from "../grocy/config.ts";
@@ -54,6 +55,9 @@ export type ChatTurnInput = FoodToolContext & {
   driver?: AgentDriver;
   grocery?: ReturnType<typeof createGroceryClient>;
 };
+
+// At the row and line caps, six JSON bytes per code unit still fit in 32 KiB.
+const compactTextLength = 48;
 
 function cardSummary(rows: readonly FoodTurnRow[]) {
   return rows.map(({ words, reference, servings, food, dish }) => ({
@@ -135,7 +139,9 @@ export async function runChatTurn(input: ChatTurnInput) {
   const summarize = (compact = false) => {
     const encode = (value: unknown) =>
       JSON.stringify(value, (_key, field: unknown) =>
-        compact && typeof field === "string" ? field.slice(0, 96) : field,
+        compact && typeof field === "string"
+          ? field.slice(0, compactTextLength)
+          : field,
       );
     return `Current rows: ${encode(card)}\nLines: ${encode(lines)}`;
   };
@@ -201,11 +207,31 @@ export async function runChatTurn(input: ChatTurnInput) {
             return done({ error: "grocery_batch_changed" });
           try {
             if (name === addLinesName) {
-              const lines = (parsed.data as { names: string[] }).names.map(
-                suggestedName,
+              const names = (parsed.data as { names: string[] }).names.map(
+                (name) => suggestedName(name).name,
               );
-              if (lines.some(({ name }) => name === undefined))
+              if (!names.every((name) => name !== undefined))
                 return done({ error: "invalid_grocery_name" });
+              if (batch?.connection === "changed")
+                return done({ error: "grocery_connection_changed" });
+              const previous = batch?.lines ?? [];
+              const lines: { name: string }[] = [];
+              const existing = new Set<number>();
+              const repeated: string[] = [];
+              for (const name of names) {
+                const match = previous.find(
+                  (line) =>
+                    line.state === "draft" &&
+                    line.draft.name &&
+                    sameName(line.draft.name, name),
+                );
+                if (match) existing.add(match.number);
+                else if (lines.some((line) => sameName(line.name, name)))
+                  repeated.push(name);
+                else lines.push({ name });
+              }
+              if (!lines.length)
+                return done({ lines: [], existing: [...existing] });
               signal.throwIfAborted();
               const { batch: saved } = addReceiptLines(database, {
                 ...access,
@@ -216,14 +242,25 @@ export async function runChatTurn(input: ChatTurnInput) {
                 unsafeText,
               });
               batchId = saved.id;
-              const previous = new Set(
-                batch?.lines.map(({ number }) => number),
+              const previousNumbers = new Set(
+                previous.map(({ number }) => number),
               );
-              const added = saved.lines
-                .map(({ number }) => number)
-                .filter((number) => !previous.has(number));
-              added.forEach((number) => progress.add(number));
-              return done({ lines: added });
+              const added = saved.lines.filter(
+                ({ number }) => !previousNumbers.has(number),
+              );
+              for (const { number, draft } of added) {
+                progress.add(number);
+                const savedName = draft.name;
+                if (
+                  savedName &&
+                  repeated.some((name) => sameName(name, savedName))
+                )
+                  existing.add(number);
+              }
+              return done({
+                lines: added.map(({ number }) => number),
+                existing: [...existing],
+              });
             }
             const groceryName = groceryToolName(name);
             if (!groceryName) return done({ error: "unknown_tool" });

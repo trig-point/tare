@@ -300,7 +300,7 @@ test("the food route saves a new grocery draft and returns the food card", async
   assert.equal(status, 200);
   assert.deepEqual(toolResults(fake.requests[1]), [
     { error: "invalid_grocery_name" },
-    { lines: [1, 2] },
+    { lines: [1, 2], existing: [] },
   ]);
   assert.deepEqual(
     body.rows.map(({ words }: { words: string }) => words),
@@ -312,6 +312,50 @@ test("the food route saves a new grocery draft and returns the food card", async
       ["Example oat drink", undefined],
       ["Example rice cakes", 3],
     ],
+  );
+});
+
+test("retrying grocery names after a provider failure keeps one draft line", async (context) => {
+  const fake = await setup(context, (index) => {
+    if (index === 0)
+      return tools([
+        "grocery_add_lines",
+        { names: ["  Example   oat drink  ", "example oat drink"] },
+      ]);
+    if (index === 1) return { choices: [] };
+    if (index === 2)
+      return tools(["grocery_add_lines", { names: ["EXAMPLE OAT DRINK"] }]);
+    return toolReply("The grocery draft is ready.", [
+      [
+        "propose_entries",
+        {
+          rows: [{ words: "Example muffin", reference: null, servings: null }],
+        },
+      ],
+    ]);
+  });
+  const batch = fake.readBatch();
+  assert.ok(batch);
+  closeBatch(fake.database, {
+    batch_id: batch.id,
+    user_id: fake.admin.user.id,
+  });
+  assert.equal((await fake.turn(null)).body.status, "agent_invalid_response");
+  const retry = await fake.turn();
+  assert.equal(retry.status, 200);
+  assert.deepEqual(
+    fake.read()?.map(({ draft }) => draft.name),
+    ["Example oat drink"],
+  );
+  assert.deepEqual(toolResults(fake.requests[1]), [
+    { lines: [1], existing: [1] },
+  ]);
+  assert.deepEqual(toolResults(fake.requests[3]), [
+    { lines: [], existing: [1] },
+  ]);
+  assert.equal(
+    retry.body.reply,
+    "The grocery draft is ready. Use food chat for food entries.",
   );
 });
 

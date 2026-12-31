@@ -8,7 +8,7 @@
     "import": "node --env-file-if-exists=../../.env scripts/import.mts",
     "typecheck": "tsc -p tsconfig.json",
     "test": "node --test --test-force-exit test/*.test.ts",
-    "generate": "node scripts/generate.mts && biome check --write --no-errors-on-unmatched src/queries"
+    "generate": "node scripts/generate.mts && biome check --write --no-errors-on-unmatched src/queries && node scripts/generate-agent-definition.mts"
   },
   "dependencies": {
     "@hono/mcp": "0.3.5",
