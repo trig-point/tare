@@ -103,6 +103,23 @@ test("Oura config trims optional groups and rejects supplied invalid settings", 
   );
 });
 
+test("Oura opens a stored version 1 envelope", () => {
+  assert.deepEqual(
+    decryptPair(
+      {
+        version: 1,
+        ciphertext:
+          "XKfl992VshL/FqRTg4SB5fbZDYVRgIOlC4MnxbYRcgnxycWxhzRYdQzb+mIrX4a6Xm68/XziyyARCmW6JHMc/AkM4Cz0",
+        iv: "CQkJCQkJCQkJCQkJ",
+        tag: "LOwXfrRov+zXAnUSUDfrCw==",
+      },
+      1,
+      key,
+    ),
+    pair,
+  );
+});
+
 test("Oura encryption authenticates owner, version, tag, ciphertext and key", () => {
   const envelope = encryptPair(pair, 1, key);
   assert.deepEqual(decryptPair(envelope, 1, key), pair);

@@ -99,6 +99,7 @@ describe("engine", () => {
       vision: null,
       oura: null,
       ouraTokenKey: undefined,
+      secretsKey: undefined,
       mqtt: null,
       scale: null,
       water: null,

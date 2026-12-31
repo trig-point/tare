@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { ApiError, type Session } from "./api.ts";
+import { ChatSettings } from "./chat-settings.tsx";
 import { payersQuery } from "./day-delivery-api.ts";
 import { refreshDays } from "./days-api.ts";
 import { ConnectedSources } from "./health.tsx";
@@ -102,6 +103,7 @@ export function AccountSettings({
             )}
             {account.data && (
               <>
+                <ChatSettings person={account.data.id} online={online} />
                 <Sources account={account.data} online={online} />
                 {session.mode === "access" && (
                   <AgentMappings account={account.data} online={online} />

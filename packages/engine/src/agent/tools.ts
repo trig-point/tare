@@ -21,7 +21,6 @@ import {
   type OperationIdentity,
   type OperationOptions,
 } from "../operations/registry.ts";
-import { configuredEgressPredicate } from "../pantry/egress.ts";
 import type { VendorRequest } from "../sources/vendor-request.ts";
 import type { AgentToolInput, AgentToolName } from "./client.ts";
 
@@ -116,7 +115,7 @@ function write(
       writer: input.writer,
       fields: input.fields ?? {},
       evidence: input.evidence,
-      unsafeText: configuredEgressPredicate(config),
+      unsafeText: context.call.unsafeEgress,
     });
     context.progress.add(bound.number);
     return { saved: true };

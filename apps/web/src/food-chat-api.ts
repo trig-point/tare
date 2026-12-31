@@ -39,7 +39,11 @@ export async function probeFoodChat(signal?: AbortSignal) {
   const body = probeBody.safeParse(
     await response.json().catch(() => null),
   ).data;
-  if (body?.status === "no_agent_configured") return false;
+  if (
+    body?.status === "no_agent_configured" ||
+    body?.status === "agent_key_required"
+  )
+    return false;
   if (body?.error?.code === "invalid_request") return true;
   throw new ApiError(response.status, body?.error?.code);
 }
@@ -52,16 +56,20 @@ export function foodChatProbeQuery(person: number) {
     queryKey: ["food_chat_probe", person] as const,
     queryFn: async ({ signal }: { signal: AbortSignal }) => {
       const available = await probeFoodChat(signal);
-      try {
-        localStorage.setItem(probeStorageKey(person), String(available));
-      } catch {
-        // Blocked storage loses only the remembered answer.
-      }
+      rememberFoodChatProbe(person, available);
       return available;
     },
     staleTime: 5 * 60_000,
     retry: 0,
   };
+}
+
+export function rememberFoodChatProbe(person: number, available: boolean) {
+  try {
+    localStorage.setItem(probeStorageKey(person), String(available));
+  } catch {
+    // Blocked storage loses only the remembered answer.
+  }
 }
 
 export function savedFoodChatProbe(person: number): boolean | undefined {

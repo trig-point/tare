@@ -252,6 +252,12 @@ test("registry constrains public and administrator operations and inventories ev
       "POST /api/pantry/groceries/agent/turn",
       "POST /api/pantry/groceries/batch/photo/label",
       "POST /api/pantry/groceries/batch/photo/receipt",
+      "ALL /api/settings/agent",
+      "ALL /api/settings/agent/test",
+      "GET /api/settings/agent",
+      "PUT /api/settings/agent",
+      "DELETE /api/settings/agent",
+      "POST /api/settings/agent/test",
       ...(mode === "access" ? ["GET /mcp", "POST /mcp", "DELETE /mcp"] : []),
     ];
     const registryApp = new Hono<AuthEnv>();
