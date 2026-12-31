@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { TestContext } from "node:test";
+import { runChatTurn } from "../src/agent/chat.ts";
 import { agentLimits } from "../src/agent/contract.ts";
-import { runAgentTurn } from "../src/agent/turn.ts";
+import { runFoodTurn } from "../src/agent/food-turn.ts";
 import { closeBatch } from "../src/grocery/batch-store.ts";
+import { selectPerson } from "../src/queries/select-person.ts";
 import { agentHarness } from "./support/agent-harness.ts";
 import { test } from "./support/hang-ceiling.ts";
-import { json } from "./support/pantry-fake.ts";
 
-const turnPath = "/api/pantry/groceries/agent/turn";
 const reply = (finish_reason: string, message: object) => ({
   choices: [{ finish_reason, message: { role: "assistant", ...message } }],
 });
@@ -76,11 +76,45 @@ async function setup(
   return {
     ...harness,
     ...fake,
-    turn: (batchId: number | null = harness.readBatch()?.id ?? null) =>
-      json(harness.admin, turnPath, {
-        batch_id: batchId,
+    turn: async (batchId: number | null = harness.readBatch()?.id ?? null) => {
+      const wiring = harness.toolContext();
+      const result = await runChatTurn({
+        deps: wiring.deps,
+        identity: wiring.identity,
+        grocery: wiring.grocery,
+        batchId,
         messages: [{ role: "user", content: "Fill the batch" }],
-      }),
+        call: { signal: new AbortController().signal },
+      });
+      return {
+        status:
+          result.status === "ok" || result.status === "limit_reached"
+            ? 200
+            : result.status === "batch_changed"
+              ? 409
+              : 503,
+        body: {
+          status: result.status,
+          reply: result.reply,
+          limit: result.limit,
+          progress: result.progress,
+        },
+      };
+    },
+    foodTurn: async (actor = harness.admin) => {
+      const wiring = harness.toolContext();
+      const person = selectPerson(harness.database, { id: actor.user.id });
+      assert.ok(person);
+      const body = await runFoodTurn({
+        deps: wiring.deps,
+        identity: { person, credential: "session" },
+        grocery: wiring.grocery,
+        messages: [{ role: "user", content: "I bought example rice cakes." }],
+        rows: [],
+        call: { signal: new AbortController().signal },
+      });
+      return { status: body.status === "ok" ? 200 : 503, body };
+    },
   };
 }
 
@@ -177,13 +211,13 @@ test("nothing is written after the caller aborts during a tool call", async (con
       return { status: "failed", reason: "transport" };
     },
   } as unknown as typeof wiring.grocery;
-  const result = await runAgentTurn({
+  const result = await runChatTurn({
     deps: wiring.deps,
     identity: wiring.identity,
     grocery,
     batchId: fake.readBatch()?.id ?? null,
     messages: [{ role: "user", content: "Fill the batch" }],
-    signal: abort.signal,
+    call: { signal: abort.signal },
     fetcher: async () =>
       Response.json(
         tools(
@@ -196,36 +230,12 @@ test("nothing is written after the caller aborts during a tool call", async (con
   assert.equal(fake.read()?.[1]?.draft.amount, undefined);
 });
 
-test("no model configured answers without a request and other people get not found", async (context) => {
+test("no model configured answers without a request", async (context) => {
   const fake = await setup(context, () => text("never"), false);
   const { status, body } = await fake.turn();
   assert.deepEqual(
     [status, body.status, fake.requests.length],
     [503, "no_agent_configured", 0],
-  );
-  // A schema-valid history longer than 64 KB is not a too-large body.
-  const history = Array.from({ length: 21 }, (_entry, index) => ({
-    role: index % 2 === 0 ? "user" : "assistant",
-    content: "a".repeat(4000),
-  }));
-  const long = await json(fake.admin, turnPath, {
-    batch_id: null,
-    messages: history,
-  });
-  assert.deepEqual(
-    [long.status, long.body.status],
-    [503, "no_agent_configured"],
-  );
-  const member = await fake.member.request(turnPath, {
-    method: "POST",
-    body: JSON.stringify({
-      batch_id: null,
-      messages: [{ role: "user", content: "hi" }],
-    }),
-  });
-  assert.deepEqual(
-    [member.status, member.headers.get("Cache-Control")],
-    [404, "no-store"],
   );
 });
 
@@ -287,16 +297,7 @@ test("the food route saves a new grocery draft and returns the food card", async
     batch_id: batch.id,
     user_id: fake.admin.user.id,
   });
-  const { status, body } = await json(fake.admin, "/api/food/agent/turn", {
-    messages: [
-      {
-        role: "user",
-        content:
-          "I ate an example muffin and bought example oat drink and rice cakes.",
-      },
-    ],
-    rows: [],
-  });
+  const { status, body } = await fake.foodTurn();
   assert.equal(status, 200);
   assert.equal(body.reply, "Grocery list updated.");
   assert.deepEqual(toolResults(fake.requests[1]), [
@@ -354,10 +355,7 @@ test("retrying grocery names after a provider failure keeps one draft line", asy
   assert.deepEqual(toolResults(fake.requests[3]), [
     { lines: [], existing: [1] },
   ]);
-  assert.equal(
-    retry.body.reply,
-    "The grocery draft is ready. Use food chat for food entries.",
-  );
+  assert.equal(retry.body.reply, "The grocery draft is ready.");
 });
 
 test("the food route refuses grocery calls from a person who does not own the pantry", async (context) => {
@@ -369,10 +367,7 @@ test("the food route refuses grocery calls from a person who does not own the pa
         )
       : text("Pantry unavailable"),
   );
-  const { status } = await json(fake.member, "/api/food/agent/turn", {
-    messages: [{ role: "user", content: "I bought example rice cakes." }],
-    rows: [],
-  });
+  const { status } = await fake.foodTurn(fake.member);
   assert.equal(status, 200);
   assert.deepEqual(toolResults(fake.requests[1]), [
     { error: "grocery_not_found" },

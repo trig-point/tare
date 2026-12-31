@@ -21,6 +21,7 @@ const screenPaths = [
   "/",
   "/questions",
   "/add",
+  "/chat",
   "/pantry",
   "/you",
   "/settings",
