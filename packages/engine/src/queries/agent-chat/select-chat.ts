@@ -11,7 +11,7 @@ export type SelectChatResult = {
   definition: string | null;
   history_from: number;
   progress: string | null;
-  updated_at: string;
+  history: string;
 };
 
 export function selectChat(
@@ -35,7 +35,7 @@ function mapArrayToSelectChatResult(data: any) {
     definition: data[3],
     history_from: data[4],
     progress: data[5],
-    updated_at: data[6],
+    history: data[6],
   };
   return result;
 }

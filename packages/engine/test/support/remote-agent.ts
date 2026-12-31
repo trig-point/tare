@@ -32,6 +32,7 @@ export function fakeRemoteDriver() {
   const accepted: object[] = [];
   const faults = { loseStart: false, loseResult: false, expireCall: false };
   const driver: AgentDriver = {
+    history: "remote",
     async runTurn(request, save) {
       if (Buffer.byteLength(request.context) > 32 * 1024)
         return outcome("agent_failed");

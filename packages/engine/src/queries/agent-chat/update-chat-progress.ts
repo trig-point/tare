@@ -2,7 +2,6 @@ import type { Database } from "better-sqlite3";
 
 export type UpdateChatProgressData = {
   progress: string | null;
-  updated_at: string;
 };
 
 export type UpdateChatProgressParams = {
@@ -19,14 +18,10 @@ export function updateChatProgress(
   params: UpdateChatProgressParams,
 ): UpdateChatProgressResult {
   const sql = `
-	UPDATE agent_chats SET progress = ?, updated_at = ? WHERE id = ?;
+	UPDATE agent_chats SET progress = ? WHERE id = ?;
 	
 	`;
   return db
     .prepare(sql)
-    .run([
-      data.progress,
-      data.updated_at,
-      params.id,
-    ]) as UpdateChatProgressResult;
+    .run([data.progress, params.id]) as UpdateChatProgressResult;
 }

@@ -4,7 +4,7 @@ export type CreateChatParams = {
   user_id: number;
   local_day: string;
   definition: string | null;
-  updated_at: string;
+  history: string;
 };
 
 export type CreateChatResult = {
@@ -14,7 +14,7 @@ export type CreateChatResult = {
   definition: string | null;
   history_from: number;
   progress: string | null;
-  updated_at: string;
+  history: string;
 };
 
 export function createChat(
@@ -22,7 +22,7 @@ export function createChat(
   params: CreateChatParams,
 ): CreateChatResult | null {
   const sql = `
-	INSERT INTO agent_chats (user_id, local_day, definition, updated_at)
+	INSERT INTO agent_chats (user_id, local_day, definition, history)
 	VALUES (?, ?, ?, ?)
 	RETURNING *;
 	
@@ -30,12 +30,7 @@ export function createChat(
   const res = db
     .prepare(sql)
     .raw(true)
-    .get([
-      params.user_id,
-      params.local_day,
-      params.definition,
-      params.updated_at,
-    ]);
+    .get([params.user_id, params.local_day, params.definition, params.history]);
 
   return res ? mapArrayToCreateChatResult(res) : null;
 }
@@ -48,7 +43,7 @@ function mapArrayToCreateChatResult(data: any) {
     definition: data[3],
     history_from: data[4],
     progress: data[5],
-    updated_at: data[6],
+    history: data[6],
   };
   return result;
 }

@@ -18,7 +18,7 @@ export function finishTurn(
   params: FinishTurnParams,
 ): FinishTurnResult {
   const sql = `
-	UPDATE agent_chat_turns SET state = 'finished', result = ?
+	UPDATE agent_chat_turns SET state = 'finished', progress = NULL, result = ?
 	WHERE id = ? AND state IN ('running', 'settling');
 	
 	`;

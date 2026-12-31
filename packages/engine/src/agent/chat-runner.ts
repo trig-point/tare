@@ -30,6 +30,7 @@ import {
   currentChat,
   decodeProgress,
   decodeTurn,
+  dropChatReference,
   removeChat,
   requireIdleChat,
   resetHistory,
@@ -62,10 +63,8 @@ type Work = (
   signal: AbortSignal,
 ) => Promise<FoodTurnResult>;
 type Active = { controller: AbortController; task: Promise<void> };
-type TurnKey = Pick<
-  ReturnType<typeof listUnfinishedTurns>[number],
-  "id" | "chat_id" | "user_id"
->;
+type UnfinishedTurn = ReturnType<typeof listUnfinishedTurns>[number];
+type TurnKey = Pick<UnfinishedTurn, "id" | "chat_id" | "user_id" | "history">;
 
 const foodDefinition = JSON.stringify([
   foodInstructions,
@@ -123,8 +122,19 @@ export function createAgentTurnRunner(
   const now = () => clock.now().toISOString();
   const day = (person: Person) =>
     localDay(now(), person.timezone, person.day_start_hour);
-  const definition = (selection: Selection) =>
-    selection.kind === "available" ? selection.definition : null;
+  function metadata(person: Person, selected: Selection, chat?: Chat) {
+    return {
+      local_day: day(person),
+      definition:
+        selected.kind === "available"
+          ? selected.definition
+          : (chat?.definition ?? null),
+      history:
+        selected.kind === "available"
+          ? selected.driver.history
+          : (chat?.history ?? "local"),
+    };
+  }
   const active = new Map<number, Active>();
   const shutdown = new AbortController();
 
@@ -147,7 +157,7 @@ export function createAgentTurnRunner(
     turn: TurnKey,
     result: FoodTurnResult,
     progress: AgentProgress | undefined,
-    reset: boolean,
+    lost: boolean,
   ) {
     const { id, chat_id, user_id } = turn;
     writeTransaction(db, () => {
@@ -158,19 +168,17 @@ export function createAgentTurnRunner(
           chat_id,
           role: "assistant",
           content: result.reply,
+          created_at: now(),
         });
-      updateChatProgress(
-        db,
-        {
-          progress: progress ? JSON.stringify(progress) : null,
-          updated_at: now(),
-        },
-        { id: chat_id },
-      );
-      if (reset) {
-        const chat = currentChat(db, user_id, chat_id);
-        resetHistory(db, chat, chat.local_day, chat.definition, now());
-      }
+      if (progress)
+        updateChatProgress(
+          db,
+          { progress: JSON.stringify(progress) },
+          { id: chat_id },
+        );
+      if (lost && turn.history === "remote")
+        resetHistory(db, currentChat(db, user_id, chat_id), now());
+      else if (lost) dropChatReference(db, chat_id);
     });
   }
 
@@ -178,11 +186,11 @@ export function createAgentTurnRunner(
     turn: TurnKey,
     driver: AgentDriver | null,
     fallback: FoodTurnResult,
-    stop: boolean,
+    mode: "stop" | "recover" | "keep_result",
     progress?: AgentProgress,
     previous?: AgentProgress,
   ) {
-    markSettling(db, { id: turn.id });
+    if (mode !== "recover") markSettling(db, { id: turn.id });
     const resume = progress ?? previous;
     const deadline = AbortSignal.any([
       AbortSignal.timeout(settlementMs),
@@ -192,7 +200,10 @@ export function createAgentTurnRunner(
     let confirmed: AgentProgress | undefined;
     if (driver && resume) {
       try {
-        if ((stop || shutdown.signal.aborted) && progress?.kind === "turn") {
+        if (
+          (mode === "stop" || shutdown.signal.aborted) &&
+          progress?.kind === "turn"
+        ) {
           const stopping = driver.stop(progress).catch(() => {});
           await bounded(deadline, () => stopping);
         }
@@ -213,13 +224,22 @@ export function createAgentTurnRunner(
             ...status.outcome,
             rows: [],
           });
-          if (recovered.success && !stop) result = recovered.data;
+          if (recovered.success && mode === "recover") {
+            const { model } = resolveAgentSettings(deps, turn.user_id);
+            result = agentEgress(
+              deps.config,
+              model,
+            )(JSON.stringify(recovered.data))
+              ? outcome("agent_failed")
+              : recovered.data;
+          }
         }
       } catch {
         // An unconfirmed turn cannot share a driver conversation with the next one.
       }
     }
-    finish(turn, result, confirmed ?? resume, Boolean(resume && !confirmed));
+    const lost = Boolean(resume && (!confirmed || turn.history === "local"));
+    finish(turn, result, confirmed ?? resume, lost);
   }
 
   function toolsFor(
@@ -256,33 +276,74 @@ export function createAgentTurnRunner(
   }
 
   function refresh(chat: Chat, person: Person, selected: Selection) {
-    const today = day(person);
-    const key = definition(selected);
-    return (chat.local_day !== today || chat.definition !== key) &&
+    const next = metadata(person, selected, chat);
+    return (chat.local_day !== next.local_day ||
+      chat.definition !== next.definition ||
+      chat.history !== next.history) &&
       !activeTurn(db, chat.id)
-      ? resetHistory(db, chat, today, key, now())
+      ? resetHistory(db, chat, now(), next)
       : chat;
+  }
+
+  function recoverTurn(turn: UnfinishedTurn, selected: Selection) {
+    if (active.has(turn.id) || shutdown.signal.aborted) return;
+    const driver =
+      selected.kind === "available" &&
+      selected.definition === turn.definition &&
+      selected.driver.history === turn.history
+        ? selected.driver
+        : null;
+    markSettling(db, { id: turn.id });
+    track(turn.id, () =>
+      settle(
+        turn,
+        driver,
+        outcome("agent_incomplete"),
+        "recover",
+        decodeProgress(turn.progress),
+        decodeProgress(turn.chat_progress),
+      ),
+    );
+  }
+
+  function recoverChat(chat: Chat, selected: Selection) {
+    const turn = activeTurn(db, chat.id);
+    if (turn)
+      recoverTurn(
+        {
+          id: turn.id,
+          chat_id: chat.id,
+          user_id: chat.user_id,
+          definition: chat.definition,
+          history: chat.history,
+          progress: turn.progress,
+          chat_progress: chat.progress,
+        },
+        selected,
+      );
   }
 
   return {
     read(person: Person, after: number) {
-      return writeTransaction(db, () => {
-        const selected = resolveDriver(person.id);
-        const chat =
-          selectChat(db, { user_id: person.id }) ??
-          createChat(db, {
-            user_id: person.id,
-            local_day: day(person),
-            definition: definition(selected),
-            updated_at: now(),
-          });
-        if (!chat) throw new Error("Chat creation failed");
-        return snapshot(refresh(chat, person, selected), after);
+      const selected = resolveDriver(person.id);
+      const chat = writeTransaction(db, () => {
+        const existing = selectChat(db, { user_id: person.id });
+        if (existing) return refresh(existing, person, selected);
+        const created = createChat(db, {
+          user_id: person.id,
+          ...metadata(person, selected),
+        });
+        if (!created) throw new Error("Chat creation failed");
+        return created;
       });
+      recoverChat(chat, selected);
+      return snapshot(chat, after);
     },
     start(person: Person, input: z.output<typeof chatStart>, work: Work) {
       if (shutdown.signal.aborted)
         throw new OperationError(503, "agent_unavailable");
+      const selected = resolveDriver(person.id);
+      recoverChat(currentChat(db, person.id, input.chat_id), selected);
       const claim = writeTransaction(db, () => {
         const chat = currentChat(db, person.id, input.chat_id);
         const same = selectClientTurn(db, input);
@@ -292,7 +353,6 @@ export function createAgentTurnRunner(
           return { turn: decodeTurn(same) };
         }
         requireIdleChat(db, chat.id);
-        const selected = resolveDriver(person.id);
         if (selected.kind === "unavailable")
           throw new OperationError(503, selected.status);
         const current = refresh(chat, person, selected);
@@ -300,6 +360,7 @@ export function createAgentTurnRunner(
           chat_id: chat.id,
           role: "user",
           content: input.text,
+          created_at: now(),
         });
         if (!message) throw new Error("Chat message insert failed");
         const turn = insertTurn(db, {
@@ -348,7 +409,12 @@ export function createAgentTurnRunner(
               );
             },
           };
-          const turn = { id, chat_id: input.chat_id, user_id: person.id };
+          const turn = {
+            id,
+            chat_id: input.chat_id,
+            user_id: person.id,
+            history: selected.driver.history,
+          };
           let result: FoodTurnResult;
           try {
             result = foodTurnResult.parse(
@@ -367,7 +433,7 @@ export function createAgentTurnRunner(
               turn,
               selected.driver,
               failure,
-              stopped,
+              stopped ? "stop" : "keep_result",
               progress,
               resume,
             );
@@ -375,17 +441,24 @@ export function createAgentTurnRunner(
           }
           if (
             result.status === "agent_failed" ||
-            result.status === "agent_incomplete"
+            result.status === "agent_incomplete" ||
+            result.status === "aborted"
           )
             await settle(
               turn,
               selected.driver,
               result,
-              false,
+              result.status === "aborted" ? "stop" : "keep_result",
               progress,
               resume,
             );
-          else finish(turn, result, progress ?? resume, false);
+          else
+            finish(
+              turn,
+              result,
+              progress ?? resume,
+              turn.history === "local" && result.status !== "ok",
+            );
         });
       }
       return claim.turn;
@@ -401,37 +474,19 @@ export function createAgentTurnRunner(
       writeTransaction(db, () => {
         const chat = currentChat(db, person.id, id);
         requireIdleChat(db, id);
-        if (remove) removeChat(db, id, now());
+        if (remove) removeChat(db, id);
         else
           resetHistory(
             db,
             chat,
-            day(person),
-            definition(resolveDriver(person.id)),
             now(),
+            metadata(person, resolveDriver(person.id), chat),
           );
       });
     },
     recover() {
-      for (const turn of listUnfinishedTurns(db)) {
-        if (active.has(turn.id)) continue;
-        track(turn.id, async () => {
-          const selected = resolveDriver(turn.user_id);
-          const driver =
-            selected.kind === "available" &&
-            selected.definition === turn.definition
-              ? selected.driver
-              : null;
-          await settle(
-            turn,
-            driver,
-            outcome("agent_incomplete"),
-            false,
-            decodeProgress(turn.progress),
-            decodeProgress(turn.chat_progress),
-          );
-        });
-      }
+      for (const turn of listUnfinishedTurns(db))
+        recoverTurn(turn, resolveDriver(turn.user_id));
     },
     cleanup: () => cleanAgentChats(db, clock.now()),
     async shutdown() {

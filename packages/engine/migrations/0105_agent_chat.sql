@@ -5,14 +5,15 @@ CREATE TABLE agent_chats (
   definition TEXT,
   history_from INTEGER NOT NULL DEFAULT 0,
   progress TEXT,
-  updated_at TEXT NOT NULL
+  history TEXT NOT NULL CHECK (history IN ('local', 'remote'))
 ) STRICT;
 
 CREATE TABLE agent_chat_messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   chat_id INTEGER NOT NULL REFERENCES agent_chats(id) ON DELETE CASCADE,
   role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'divider')),
-  content TEXT NOT NULL
+  content TEXT NOT NULL,
+  created_at TEXT NOT NULL
 ) STRICT;
 CREATE INDEX agent_chat_messages_chat ON agent_chat_messages(chat_id, id);
 

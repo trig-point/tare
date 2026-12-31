@@ -2,9 +2,12 @@ import type { Database } from "better-sqlite3";
 import { z } from "zod";
 import { writeTransaction } from "../db.ts";
 import { OperationError } from "../operations/registry.ts";
+import { advanceChatHistory } from "../queries/agent-chat/advance-chat-history.ts";
 import { deleteChat } from "../queries/agent-chat/delete-chat.ts";
+import { deleteExpiredMessages } from "../queries/agent-chat/delete-expired-messages.ts";
+import { hasChatHistory } from "../queries/agent-chat/has-chat-history.ts";
 import { insertMessage } from "../queries/agent-chat/insert-message.ts";
-import { listExpiredChats } from "../queries/agent-chat/list-expired-chats.ts";
+import { listEmptyChats } from "../queries/agent-chat/list-empty-chats.ts";
 import { resetChatHistory } from "../queries/agent-chat/reset-chat-history.ts";
 import { selectChat } from "../queries/agent-chat/select-chat.ts";
 import { selectLatestTurn } from "../queries/agent-chat/select-latest-turn.ts";
@@ -32,7 +35,10 @@ export function currentChat(db: Database, user_id: number, id: number) {
 }
 
 export function decodeTurn(
-  row: NonNullable<ReturnType<typeof selectLatestTurn>>,
+  row: Pick<
+    NonNullable<ReturnType<typeof selectLatestTurn>>,
+    "id" | "state" | "result"
+  >,
 ) {
   return chatTurn.parse({
     id: row.id,
@@ -51,46 +57,46 @@ export function requireIdleChat(db: Database, chatId: number) {
 }
 
 /** Clears the saved driver conversation inside its caller's write transaction. */
-function dropChatReference(db: Database, id: number, updated_at: string) {
-  updateChatProgress(db, { updated_at, progress: null }, { id });
+export function dropChatReference(db: Database, id: number) {
+  updateChatProgress(db, { progress: null }, { id });
 }
 
 export function resetHistory(
   db: Database,
   chat: Chat,
-  local_day: string,
-  definition: string | null,
-  updated_at: string,
+  created_at: string,
+  metadata: Pick<Chat, "local_day" | "definition" | "history"> = chat,
 ) {
-  dropChatReference(db, chat.id, updated_at);
-  const message = insertMessage(db, {
-    chat_id: chat.id,
-    role: "divider",
-    content: "",
-  });
-  if (!message) throw new Error("Missing chat divider");
+  dropChatReference(db, chat.id);
+  let history_from = chat.history_from;
+  if (hasChatHistory(db, { chat_id: chat.id, history_from })) {
+    const divider = insertMessage(db, {
+      chat_id: chat.id,
+      role: "divider",
+      content: "",
+      created_at,
+    });
+    if (!divider) throw new Error("Missing chat divider");
+    history_from = divider.id;
+  }
+  const { local_day, definition, history } = metadata;
   resetChatHistory(
     db,
-    {
-      history_from: message.id,
-      local_day,
-      definition,
-      updated_at,
-    },
+    { history_from, local_day, definition, history },
     { id: chat.id },
   );
   return {
     ...chat,
-    history_from: message.id,
-    progress: null,
+    history_from,
     local_day,
     definition,
-    updated_at,
+    history,
+    progress: null,
   };
 }
 
-export function removeChat(db: Database, id: number, now: string) {
-  dropChatReference(db, id, now);
+export function removeChat(db: Database, id: number) {
+  dropChatReference(db, id);
   deleteChat(db, { id });
 }
 
@@ -99,8 +105,14 @@ const retentionMs = 30 * 24 * 60 * 60 * 1000;
 export function cleanAgentChats(db: Database, now: Date) {
   const cutoff = new Date(now.getTime() - retentionMs).toISOString();
   return writeTransaction(db, () => {
-    const expired = listExpiredChats(db, { cutoff });
-    for (const { id } of expired) removeChat(db, id, now.toISOString());
-    return `agent_chats_deleted:${expired.length}`;
+    const expired = deleteExpiredMessages(db, { cutoff });
+    const lastDeleted = new Map<number, number>();
+    for (const { id, chat_id } of expired)
+      lastDeleted.set(chat_id, Math.max(lastDeleted.get(chat_id) ?? 0, id));
+    for (const [id, through_id] of lastDeleted)
+      advanceChatHistory(db, { through_id }, { id });
+    const empty = listEmptyChats(db);
+    for (const { id } of empty) removeChat(db, id);
+    return `agent_chats_deleted:${empty.length}`;
   });
 }

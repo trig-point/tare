@@ -62,6 +62,7 @@ export interface AgentTurnRequest {
 }
 
 export interface AgentDriver {
+  readonly history: "local" | "remote";
   /** Saves newly known references and event positions before proceeding. */
   runTurn(
     request: AgentTurnRequest,

@@ -4,6 +4,7 @@ export type InsertMessageParams = {
   chat_id: number;
   role: string;
   content: string;
+  created_at: string;
 };
 
 export type InsertMessageResult = {
@@ -15,14 +16,14 @@ export function insertMessage(
   params: InsertMessageParams,
 ): InsertMessageResult | null {
   const sql = `
-	INSERT INTO agent_chat_messages (chat_id, role, content)
-	VALUES (?, ?, ?) RETURNING id;
+	INSERT INTO agent_chat_messages (chat_id, role, content, created_at)
+	VALUES (?, ?, ?, ?) RETURNING id;
 	
 	`;
   const res = db
     .prepare(sql)
     .raw(true)
-    .get([params.chat_id, params.role, params.content]);
+    .get([params.chat_id, params.role, params.content, params.created_at]);
 
   return res ? mapArrayToInsertMessageResult(res) : null;
 }

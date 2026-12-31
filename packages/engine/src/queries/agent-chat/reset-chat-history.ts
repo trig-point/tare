@@ -4,7 +4,7 @@ export type ResetChatHistoryData = {
   history_from: number;
   local_day: string;
   definition: string | null;
-  updated_at: string;
+  history: string;
 };
 
 export type ResetChatHistoryParams = {
@@ -22,7 +22,7 @@ export function resetChatHistory(
 ): ResetChatHistoryResult {
   const sql = `
 	UPDATE agent_chats SET history_from = ?, local_day = ?,
-	  definition = ?, updated_at = ?
+	  definition = ?, history = ?
 	WHERE id = ?;
 	
 	`;
@@ -32,7 +32,7 @@ export function resetChatHistory(
       data.history_from,
       data.local_day,
       data.definition,
-      data.updated_at,
+      data.history,
       params.id,
     ]) as ResetChatHistoryResult;
 }
