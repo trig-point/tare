@@ -21,12 +21,8 @@ import {
   bindingStatus,
   stockRequests,
 } from "./availability.ts";
-import {
-  pantryOutput,
-  pantryProduct,
-  pantryRecipesOutput,
-  pantryReference,
-} from "./service.ts";
+import { pantryRecipesOutput } from "./recipes.ts";
+import { pantryOutput, pantryProduct, pantryReference } from "./service.ts";
 
 const identifier = zod.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const provenance = zod.enum(["verified", "label", "estimated"]);
