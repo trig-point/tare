@@ -9,7 +9,10 @@ import {
   buildDefinition,
 } from "../src/agent/definition.ts";
 import { type AgentProgress, turnBudget } from "../src/agent/driver.ts";
-import { createHarborwallDriver } from "../src/agent/harborwall-driver.ts";
+import {
+  createHarborwallDriver,
+  HarborwallStartUnavailable,
+} from "../src/agent/harborwall-driver.ts";
 import { createAgentDriver } from "../src/agent/own-key-driver.ts";
 // Copied from trig-point/cairn at 871e4c9acfb9254b53a0682dfd0a2cb15017e8fa.
 import fixtures from "./fixtures/harborwall-v1/conformance-fixtures.json" with {
@@ -355,6 +358,34 @@ function scriptedTurn(
     pause,
   );
 }
+
+test("the outgoing guard refuses a turn without sending it", async () => {
+  const text = "Example blocked body";
+  const driver = createHarborwallDriver(
+    { ...options, unsafe: (value) => value.includes(text) },
+    async (url) => {
+      switch (new URL(String(url)).pathname) {
+        case `${api}/capabilities`:
+          return Response.json(pin(capability));
+        case `${api}/conversations`:
+          return Response.json(snapshot(null));
+        default:
+          return assert.fail("Blocked turn reached the network");
+      }
+    },
+  );
+  let saved: AgentProgress | undefined;
+  await assert.rejects(
+    driver.runTurn(
+      { ...request(), messages: [{ role: "user", content: text }] },
+      (position) => {
+        saved = position;
+      },
+    ),
+    HarborwallStartUnavailable,
+  );
+  assert.deepEqual(saved, { kind: "chat", chat, event: 0 });
+});
 
 test("429 retries the same tool result and grows the poll pause until an event", async () => {
   let now = 0;

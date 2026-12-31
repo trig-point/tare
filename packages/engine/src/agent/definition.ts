@@ -54,6 +54,8 @@ export const renderDefinition = () =>
   `${JSON.stringify(buildDefinition(), null, 2)}\n`;
 
 export class AgentDefinitionMismatch extends OperationError {
+  declare submitUncertain?: true;
+
   constructor() {
     super(503, "agent_definition_mismatch", {}, [definitionMismatchIssue]);
   }

@@ -5,12 +5,18 @@ import { OperationError } from "../operations/registry.ts";
 import { advanceChatHistory } from "../queries/agent-chat/advance-chat-history.ts";
 import { deleteChat } from "../queries/agent-chat/delete-chat.ts";
 import { deleteExpiredMessages } from "../queries/agent-chat/delete-expired-messages.ts";
+import { finishTurn } from "../queries/agent-chat/finish-turn.ts";
 import { hasChatHistory } from "../queries/agent-chat/has-chat-history.ts";
 import { insertMessage } from "../queries/agent-chat/insert-message.ts";
 import { listEmptyChats } from "../queries/agent-chat/list-empty-chats.ts";
+import { listRemoteChats } from "../queries/agent-chat/list-remote-chats.ts";
+import { queueChatDeletion } from "../queries/agent-chat/queue-chat-deletion.ts";
+import { readBackupMarker } from "../queries/agent-chat/read-backup-marker.ts";
+import { readChatById } from "../queries/agent-chat/read-chat-by-id.ts";
 import { resetChatHistory } from "../queries/agent-chat/reset-chat-history.ts";
 import { selectChat } from "../queries/agent-chat/select-chat.ts";
 import { selectLatestTurn } from "../queries/agent-chat/select-latest-turn.ts";
+import { setRemoteAddress } from "../queries/agent-chat/set-remote-address.ts";
 import { updateChatProgress } from "../queries/agent-chat/update-chat-progress.ts";
 import { chatTurn } from "./chat-contract.ts";
 
@@ -64,8 +70,47 @@ export function requireIdleChat(db: Database, chatId: number) {
 }
 
 /** Clears the saved driver conversation inside its caller's write transaction. */
-export function dropChatReference(db: Database, id: number) {
+export function dropChatReference(
+  db: Database,
+  id: number,
+  unfinished?: string | null,
+) {
+  const chat = readChatById(db, { id });
+  if (chat?.history === "remote" && chat.remote_address) {
+    for (const value of [chat.progress, unfinished ?? null]) {
+      const progress = decodeProgress(value);
+      if (progress)
+        queueChatDeletion(db, {
+          user_id: chat.user_id,
+          address: chat.remote_address,
+          conversation_id: progress.chat,
+        });
+    }
+    setRemoteAddress(db, { address: null }, { id });
+  }
   updateChatProgress(db, { progress: null }, { id });
+}
+
+export function restoreChatReferences(db: Database, now: string) {
+  if (!readBackupMarker(db)) return;
+  for (const chat of listRemoteChats(db)) {
+    const turn = activeTurn(db, chat.id);
+    dropChatReference(db, chat.id, turn?.progress);
+    if (turn)
+      finishTurn(
+        db,
+        {
+          result: JSON.stringify({
+            status: "agent_incomplete",
+            reply: "",
+            limit: null,
+            rows: [],
+          }),
+        },
+        { id: turn.id },
+      );
+    resetHistory(db, chat, now);
+  }
 }
 
 export function resetHistory(
@@ -103,6 +148,7 @@ export function resetHistory(
     definition,
     history,
     progress: null,
+    remote_address: null,
   };
 }
 
@@ -120,8 +166,12 @@ export function cleanAgentChats(db: Database, now: Date) {
     const lastDeleted = new Map<number, number>();
     for (const { id, chat_id } of expired)
       lastDeleted.set(chat_id, Math.max(lastDeleted.get(chat_id) ?? 0, id));
-    for (const [id, through_id] of lastDeleted)
+    for (const [id, through_id] of lastDeleted) {
+      const chat = readChatById(db, { id });
+      if (chat?.remote_address && through_id > chat.history_from)
+        dropChatReference(db, id);
       advanceChatHistory(db, { through_id }, { id });
+    }
     const empty = listEmptyChats(db);
     for (const { id } of empty) removeChat(db, id);
     return `agent_chats_deleted:${empty.length}`;
