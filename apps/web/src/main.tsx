@@ -124,9 +124,11 @@ function App() {
           <span ref={setStatusSlot} className="contents" />
           <Tooltip>
             <TooltipTrigger asChild>
-              <Link to="/chat" aria-label="Chat" className="chat-entry">
-                <MessageCircle />
-              </Link>
+              <Button variant="ghost" size="icon" asChild>
+                <Link to="/chat" aria-label="Chat">
+                  <MessageCircle />
+                </Link>
+              </Button>
             </TooltipTrigger>
             <TooltipContent>Chat</TooltipContent>
           </Tooltip>
