@@ -45,6 +45,11 @@ import {
 import { type FoodTurnResult, foodTurnResult } from "./food-contract.ts";
 import { foodInstructions, foodToolSchemas } from "./food-turn.ts";
 import { createAgentDriver } from "./own-key-driver.ts";
+import {
+  agentEgress,
+  agentUnavailable,
+  resolveAgentSettings,
+} from "./settings.ts";
 
 type Deps = Pick<AppOptions, "database" | "clock" | "config">;
 type Selection =
@@ -70,17 +75,16 @@ const foodDefinition = JSON.stringify([
   ]),
 ]);
 
-function selectDriver(deps: Deps): Selection {
-  const { config } = deps;
-  const driver = createAgentDriver(config);
-  const model = config.agentModel;
-  if (!driver || !model)
-    return { kind: "unavailable", status: "no_agent_configured" };
+function selectDriver(deps: Deps, userId: number): Selection {
+  const { model, view } = resolveAgentSettings(deps, userId);
+  if (!model) return { kind: "unavailable", status: agentUnavailable(view) };
+  const driver = createAgentDriver(model, agentEgress(deps.config, model));
   const definition = createHash("sha256")
     .update(
       JSON.stringify([
         "own-key",
         foodDefinition,
+        view.source,
         model.baseURL,
         model.model,
         model.reasoningEffort,
@@ -113,7 +117,7 @@ async function bounded<Result>(
 
 export function createAgentTurnRunner(
   deps: Deps,
-  resolveDriver: ResolveChatDriver = () => selectDriver(deps),
+  resolveDriver: ResolveChatDriver = (userId) => selectDriver(deps, userId),
 ) {
   const { database: db, clock } = deps;
   const now = () => clock.now().toISOString();
