@@ -46,19 +46,25 @@ export function buildDefinition() {
 export const renderDefinition = () =>
   `${JSON.stringify(buildDefinition(), null, 2)}\n`;
 
+export class AgentDefinitionMismatch extends OperationError {
+  constructor() {
+    super(503, "agent_definition_mismatch", {}, [
+      `Import ${fileName} in Harborwall.`,
+    ]);
+  }
+}
+
 export function assertChatDefinition(pinnedHash?: string) {
   const expected = buildDefinition();
-  const mismatch = new OperationError(503, "agent_definition_mismatch", {}, [
-    `Import ${fileName} in Harborwall.`,
-  ]);
   if (pinnedHash !== undefined && pinnedHash !== expected.sourceHash)
-    throw mismatch;
+    throw new AgentDefinitionMismatch();
   let bundled: unknown;
   try {
     bundled = JSON.parse(readFileSync(definitionFile, "utf8"));
   } catch {
-    throw mismatch;
+    throw new AgentDefinitionMismatch();
   }
-  if (!isDeepStrictEqual(bundled, expected)) throw mismatch;
+  if (!isDeepStrictEqual(bundled, expected))
+    throw new AgentDefinitionMismatch();
   return expected.sourceHash;
 }
