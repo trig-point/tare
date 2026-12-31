@@ -150,18 +150,17 @@ export function createAgentTurnRunner(
           role: "assistant",
           content: result.reply,
         });
+      updateChatProgress(
+        db,
+        {
+          progress: progress ? JSON.stringify(progress) : null,
+          updated_at: now(),
+        },
+        { id: chat_id },
+      );
       if (reset) {
         const chat = currentChat(db, user_id, chat_id);
         resetHistory(db, chat, chat.local_day, chat.definition, now());
-      } else {
-        updateChatProgress(
-          db,
-          {
-            progress: progress ? JSON.stringify(progress) : null,
-            updated_at: now(),
-          },
-          { id: chat_id },
-        );
       }
     });
   }
@@ -206,7 +205,7 @@ export function createAgentTurnRunner(
         // An unconfirmed turn cannot share a driver conversation with the next one.
       }
     }
-    finish(turn, result, confirmed, Boolean(resume && !confirmed));
+    finish(turn, result, confirmed ?? resume, Boolean(resume && !confirmed));
   }
 
   function toolsFor(
