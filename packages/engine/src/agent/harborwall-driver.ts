@@ -105,6 +105,7 @@ export class HarborwallError extends Error {
   }
 }
 type StartRefusalStatus =
+  | "aborted"
   | "agent_failed"
   | "agent_invalid_response"
   | "agent_key_required"
@@ -132,6 +133,7 @@ function definiteRefusal(
   if (!(error instanceof HarborwallError)) return false;
   return (
     clientRefusal(error.httpStatus ?? 0) ||
+    error.message === "request_blocked" ||
     error.message === "worker_node_offline" ||
     error.message === "claude_route_unavailable"
   );
@@ -247,7 +249,7 @@ export function createHarborwallDriver(
     const url = new URL(base + path);
     const body = payload === undefined ? undefined : JSON.stringify(payload);
     if (unsafeVendorUrl(url, unsafe) || (body !== undefined && unsafe(body)))
-      throw new HarborwallError("request_failed");
+      throw new HarborwallError("request_blocked");
     const deadline = vendorSignal({ signal }, modelCallTimeoutMs);
     let response: Response;
     try {
@@ -409,8 +411,7 @@ export function createHarborwallDriver(
               await pause(error.message);
               signal.throwIfAborted();
             } catch (pauseError) {
-              if (postingTurn && !submitUncertain && !budget.caller.aborted)
-                throw error;
+              if (postingTurn && !submitUncertain) throw error;
               throw pauseError;
             }
           }
@@ -642,13 +643,15 @@ export function createHarborwallDriver(
           !submitUncertain &&
           definiteRefusal(error)
         ) {
-          const status = hasCode(error, "rate_limited")
-            ? "agent_rate_limited"
-            : hasCode(error, "invalid_api_key")
-              ? "agent_key_required"
-              : hasCode(error, "payload_too_large")
-                ? "agent_invalid_response"
-                : "agent_failed";
+          const status = budget.caller.aborted
+            ? "aborted"
+            : hasCode(error, "rate_limited")
+              ? "agent_rate_limited"
+              : hasCode(error, "invalid_api_key")
+                ? "agent_key_required"
+                : hasCode(error, "payload_too_large")
+                  ? "agent_invalid_response"
+                  : "agent_failed";
           throw new HarborwallStartUnavailable(error.message, status);
         }
         if (hasCode(error, "invalid_api_key"))

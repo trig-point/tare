@@ -390,7 +390,7 @@ export async function drainChatDeletions(
       return;
     }
     const delivery = existing
-      ? existing.then((seen) => deliver(connection, seen))
+      ? existing.then((attempted) => deliver(connection, attempted))
       : deliver(connection);
     active.set(destination, delivery);
     try {
@@ -402,18 +402,22 @@ export async function drainChatDeletions(
     reportDeletionFailure();
   }
 
-  async function deliver(target: HarborwallOptions, seen?: Set<string>) {
-    const read = new Set<string>();
+  async function deliver(
+    target: HarborwallOptions,
+    attemptedPreviously?: Set<string>,
+  ) {
+    const attempted = new Set<string>();
     try {
       const pending = pendingChatDeletions(database, { user_id }).filter(
         (row) =>
-          row.address === target.address && !seen?.has(row.conversation_id),
+          row.address === target.address &&
+          !attemptedPreviously?.has(row.conversation_id),
       );
-      for (const row of pending) read.add(row.conversation_id);
       const signal = AbortSignal.timeout(deletionBudgetMs);
       const driver = createHarborwallDriver(target);
       for (const row of pending) {
         if (signal.aborted) break;
+        attempted.add(row.conversation_id);
         try {
           await driver.deleteChat(row.conversation_id, signal);
           completeChatDeletion(database, { user_id, ...row });
@@ -424,7 +428,7 @@ export async function drainChatDeletions(
     } catch {
       reportDeletionFailure();
     }
-    return read;
+    return attempted;
   }
 }
 

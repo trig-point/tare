@@ -4,11 +4,14 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { setImmediate } from "node:timers/promises";
+import { proposeCard } from "../src/agent/chat-card.ts";
+import { decodeProgress } from "../src/agent/chat-store.ts";
 import { agentLimits } from "../src/agent/contract.ts";
 import { buildDefinition } from "../src/agent/definition.ts";
 import { loadConfig } from "../src/config.ts";
 import { recoverRequests } from "../src/pantry/requests.ts";
 import { queueChatDeletion } from "../src/queries/agent-chat/queue-chat-deletion.ts";
+import { selectChat } from "../src/queries/agent-chat/select-chat.ts";
 import { markBackup } from "../src/queries/pantry/mark-backup.ts";
 import { cookie, fixture, rejection, requestedWith } from "./auth-support.ts";
 import fixtures from "./fixtures/harborwall-v1/conformance-fixtures.json" with {
@@ -35,6 +38,7 @@ test("saved Harborwall chat keeps its history on refused starts and queues remot
   let beforeStart: "online" | "unreachable" | "offline" = "online";
   let startError: { status: number; code: string } | undefined;
   let wrongNewPin = false;
+  let throttle = false;
   const deleting = Promise.withResolvers<void>();
   const releaseDelete = Promise.withResolvers<void>();
   const users = new Set<string>();
@@ -107,6 +111,11 @@ test("saved Harborwall chat keeps its history on refused starts and queues remot
           503,
         );
       if (incoming.url === `${wire}/conversations/chat/turns`) {
+        if (throttle)
+          return respond(
+            { error: { code: "rate_limited", message: "Refused" } },
+            429,
+          );
         if (startError) {
           if (startError.status === 429 || startError.status === 502)
             setNow(
@@ -175,19 +184,26 @@ test("saved Harborwall chat keeps its history on refused starts and queues remot
 
   const readChat = async () => (await send("GET", chatPath)).json();
   let { chat_id } = await readChat();
-  async function turn() {
+  async function start() {
     const response = await send("POST", `${chatPath}/turn`, {
       chat_id,
       client_message_id: randomUUID(),
       text: "Example meal",
     });
     assert.equal(response.status, 202);
+    return (await response.json()).id;
+  }
+  async function finished() {
     let chat = await readChat();
     while (chat.turn?.state !== "finished") {
       await setImmediate(undefined, { signal: context.signal });
       chat = await readChat();
     }
     return chat;
+  }
+  async function turn() {
+    await start();
+    return finished();
   }
   for (const [status, code, expected] of [
     [503, "worker_node_offline", "agent_failed"],
@@ -246,6 +262,42 @@ test("saved Harborwall chat keeps its history on refused starts and queues remot
     );
   }
   matchingDefinition = true;
+  await context.test(
+    "Stop during throttling keeps the conversation and history",
+    async (scenario) => {
+      const refused = Promise.withResolvers<void>();
+      const fetcher = globalThis.fetch;
+      scenario.mock.method(
+        globalThis,
+        "fetch",
+        async (...args: Parameters<typeof fetch>) => {
+          const response = await fetcher(...args);
+          if (response.status === 429) refused.resolve();
+          return response;
+        },
+      );
+      throttle = true;
+      const turn_id = await start();
+      try {
+        await refused.promise;
+        await setImmediate(undefined, { signal: context.signal });
+        assert.equal(
+          (await send("POST", `${chatPath}/stop`, { chat_id, turn_id })).status,
+          204,
+        );
+        const stopped = await finished();
+        assert.equal(stopped.turn.result.status, "aborted");
+        assert.equal(stopped.history_from, 0);
+        const chat = selectChat(database, { user_id: admin.id });
+        assert.equal(decodeProgress(chat?.progress ?? null)?.chat, "chat");
+        await app.cleanAgentChats();
+        assert.deepEqual(deleted, []);
+      } finally {
+        throttle = false;
+        deleted.length = 0;
+      }
+    },
+  );
   const attach = (id: string) =>
     assert.equal(
       database
@@ -317,20 +369,42 @@ test("saved Harborwall chat keeps its history on refused starts and queues remot
   await app.cleanAgentChats();
   ({ chat_id } = await readChat());
   assert.equal((await turn()).turn.result.reply, "Hello");
-  queueChatDeletion(database, {
-    user_id: admin.id,
-    address,
-    conversation_id: "running-delivery",
-  });
+  const chat = selectChat(database, { user_id: admin.id });
+  assert.ok(chat);
+  proposeCard(database, chat, [
+    {
+      words: "Example food",
+      reference: null,
+      servings: 1,
+      food: null,
+      on_hand: null,
+    },
+  ]);
+  for (const conversation_id of ["running-delivery", "unreached"])
+    queueChatDeletion(database, {
+      user_id: admin.id,
+      address,
+      conversation_id,
+    });
+  const expiry = new AbortController();
+  const timeout = AbortSignal.timeout;
+  const deletionDeadline = context.mock.method(
+    AbortSignal,
+    "timeout",
+    (ms: number) => (ms === 2_000 ? expiry.signal : timeout(ms)),
+  );
   const deletionLog = context.mock.method(console, "error", () => {});
   const delivery = app.cleanAgentChats();
   await deleting.promise;
+  deletionDeadline.mock.restore();
   const saving = save(changed);
   try {
     while ((await current()).address === address)
       await setImmediate(undefined, { signal: context.signal });
     assert.equal(queued("chat"), 1);
+    assert.equal(queued("unreached"), 1);
   } finally {
+    expiry.abort();
     releaseDelete.resolve();
   }
   const updated = await saving;
@@ -338,7 +412,11 @@ test("saved Harborwall chat keeps its history on refused starts and queues remot
   assert.equal(updated.status, 200);
   assert.ok(deleted.includes("new-chat"));
   assert.ok(deleted.includes("expired"));
-  assert.deepEqual(deleted.slice(-2), ["running-delivery", "chat"]);
+  assert.deepEqual(deleted.slice(-3).sort(), [
+    "chat",
+    "running-delivery",
+    "unreached",
+  ]);
   const view = await updated.json();
   assert.equal(view.pending_deletions, 1);
   assert.deepEqual(
@@ -351,11 +429,13 @@ test("saved Harborwall chat keeps its history on refused starts and queues remot
     (await save({ ...changed, api_key: appKey, access })).status,
     200,
   );
+  assert.equal(users.size, 1);
+  setNow("2026-02-03T00:00:00.000Z");
+  const nextDay = await readChat();
+  assert.equal(nextDay.card?.read_only, true);
   assert.equal(
-    (await readChat()).messages.filter(
-      ({ role }: { role: string }) => role === "divider",
-    ).length,
+    nextDay.messages.filter(({ role }: { role: string }) => role === "divider")
+      .length,
     1,
   );
-  assert.equal(users.size, 1);
 });

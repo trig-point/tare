@@ -340,7 +340,9 @@ export function createAgentTurnRunner(
           chat,
           now(),
           next,
-          newDay && readCard(chat)?.local_day === chat.local_day
+          newDay &&
+            chat.definition !== null &&
+            readCard(chat)?.local_day === chat.local_day
             ? "always"
             : "when_history",
         )
@@ -504,12 +506,13 @@ export function createAgentTurnRunner(
             history: selected.driver.history,
             card_revision: current.card_revision,
           };
-          function canFinishAtDeadline() {
+          function canFinishAfterAbort() {
+            if (!budget.signal.aborted) return false;
+            if (signal.aborted)
+              return Boolean(selected.address) && progress?.kind === "chat";
             return (
-              budget.signal.aborted &&
-              !signal.aborted &&
-              (selected.address ||
-                (progress?.kind === "turn" && progress.endTurnAccepted))
+              selected.address ||
+              (progress?.kind === "turn" && progress.endTurnAccepted)
             );
           }
 
@@ -519,11 +522,11 @@ export function createAgentTurnRunner(
             const running = work(driver, messages, budget.signal, rows);
             const completed = await bounded(budget.signal, () => running).catch(
               (error) => {
-                if (!canFinishAtDeadline()) throw error;
-                const finishSignal = AbortSignal.any([
-                  signal,
-                  AbortSignal.timeout(settlementMs),
-                ]);
+                if (!canFinishAfterAbort()) throw error;
+                const deadline = AbortSignal.timeout(settlementMs);
+                const finishSignal = signal.aborted
+                  ? deadline
+                  : AbortSignal.any([signal, deadline]);
                 return bounded(finishSignal, () => running);
               },
             );
