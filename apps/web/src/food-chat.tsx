@@ -86,7 +86,11 @@ export function FoodChatView({
   return (
     <section aria-label="Food chat" className="grid gap-3 py-0">
       {entries.length === 0 && (
-        <p className={hint}>Ask about food or groceries.</p>
+        <p
+          className={`${hint} ${rows.length === 0 && loggedRows.length === 0 && !turn ? "chat-empty" : ""}`}
+        >
+          Ask about food or groceries.
+        </p>
       )}
       <ul aria-label="Chat" className="m-0 grid list-none gap-2 p-0 text-sm">
         {entries.map((entry) => (
@@ -111,7 +115,7 @@ export function FoodChatView({
         <ContinueButton busy={busy} send={actions.send} />
       )}
       {(rows.length > 0 || loggedRows.length > 0) && (
-        <div className="grid gap-2 rounded-(--radius) border border-border bg-surface p-4">
+        <div className="chat-food-card grid gap-2 rounded-(--radius) border border-border bg-surface p-4">
           {place !== undefined && (
             <label
               htmlFor={placeId}
