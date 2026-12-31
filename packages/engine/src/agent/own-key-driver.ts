@@ -1,5 +1,4 @@
-import type { Config } from "../config.ts";
-import { configuredEgressPredicate } from "../pantry/egress.ts";
+import type { AgentModel } from "../config.ts";
 import { agentCompletion } from "./client.ts";
 import { agentLimits } from "./contract.ts";
 import type {
@@ -29,12 +28,10 @@ const failed: AgentTurnOutcome = {
 };
 
 export function createAgentDriver(
-  config: Config,
+  model: AgentModel,
+  unsafe: (text: string) => boolean,
   fetcher?: typeof fetch,
-): AgentDriver | null {
-  const model = config.agentModel;
-  if (!model) return null;
-  const unsafe = configuredEgressPredicate(config);
+): AgentDriver {
   const chats = new Map<string, LocalChat>();
 
   return {

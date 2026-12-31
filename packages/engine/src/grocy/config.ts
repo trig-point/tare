@@ -16,6 +16,22 @@ export function safeGrocyText(candidate: string, key: string | undefined) {
   return fallback.includes(key) ? undefined : fallback;
 }
 
+export function isPrivateServiceHost(hostname: string) {
+  const host = hostname.replace(/^\[|\]$/g, "");
+  const octets = host.split(".").map(Number);
+  return isIP(host) === 4
+    ? octets[0] === 127 ||
+        octets[0] === 10 ||
+        (octets[0] === 172 &&
+          Number(octets[1]) >= 16 &&
+          Number(octets[1]) <= 31) ||
+        (octets[0] === 192 && octets[1] === 168) ||
+        (octets[0] === 169 && octets[1] === 254)
+    : isIP(host) === 6
+      ? host === "::1" || /^(f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):/i.test(host)
+      : /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(host);
+}
+
 export function normalizeGrocyUrl(value: string) {
   let url: URL;
   try {
@@ -32,21 +48,7 @@ export function normalizeGrocyUrl(value: string) {
     !["/", "/api", "/api/"].includes(url.pathname)
   )
     throw new Error("TARE_GROCY_URL must be an HTTP or HTTPS root or /api URL");
-  const host = url.hostname.replace(/^\[|\]$/g, "");
-  const octets = host.split(".").map(Number);
-  const privateHost =
-    isIP(host) === 4
-      ? octets[0] === 127 ||
-        octets[0] === 10 ||
-        (octets[0] === 172 &&
-          Number(octets[1]) >= 16 &&
-          Number(octets[1]) <= 31) ||
-        (octets[0] === 192 && octets[1] === 168) ||
-        (octets[0] === 169 && octets[1] === 254)
-      : isIP(host) === 6
-        ? host === "::1" || /^(f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):/i.test(host)
-        : /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(host);
-  if (url.protocol !== "https:" && !privateHost)
+  if (url.protocol !== "https:" && !isPrivateServiceHost(url.hostname))
     throw new Error("TARE_GROCY_URL requires HTTPS outside private hosts");
   return `${url.origin}/api`;
 }
