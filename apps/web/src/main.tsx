@@ -70,6 +70,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "./shared/ui/index.ts";
+import { StoredChat } from "./stored-chat.tsx";
 import { Today, useSettledRefresh } from "./today.tsx";
 import { UpdateNotice } from "./update-notice.tsx";
 import { Week } from "./week.tsx";
@@ -123,18 +124,13 @@ function App() {
           <span ref={setStatusSlot} className="contents" />
           <Tooltip>
             <TooltipTrigger asChild>
-              {/* aria-disabled rather than disabled keeps the button focusable, so its tooltip is reachable. */}
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-disabled="true"
-                aria-label="Chat"
-                className="chat-entry"
-              >
-                <MessageCircle />
+              <Button variant="ghost" size="icon" asChild>
+                <Link to="/chat" aria-label="Chat">
+                  <MessageCircle />
+                </Link>
               </Button>
             </TooltipTrigger>
-            <TooltipContent>Chat is coming</TooltipContent>
+            <TooltipContent>Chat</TooltipContent>
           </Tooltip>
         </span>
       </header>
@@ -380,6 +376,17 @@ function PantryScreen() {
   const { session, online } = useApp();
   return <PantrySection person={session.user.id} online={online} />;
 }
+function ChatScreen() {
+  const { runtime, session, online, records } = useApp();
+  return (
+    <StoredChat
+      person={session.user}
+      replay={runtime.queue}
+      online={online}
+      records={records}
+    />
+  );
+}
 function RestaurantsScreen() {
   const { session, online } = useApp();
   return <Restaurants person={session.user.id} online={online} />;
@@ -552,6 +559,7 @@ const router = createAppRouter(App, {
   "/": TodayScreen,
   "/questions": QuestionsScreen,
   "/add": AddFoodScreen,
+  "/chat": ChatScreen,
   "/pantry": PantryScreen,
   "/you": YouScreen,
   "/settings": SettingsScreen,

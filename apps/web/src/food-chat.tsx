@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useId, useState, useSyncExternalStore } from "react";
+import { useId, useState } from "react";
 import { dishCaps } from "../../../packages/engine/src/agent/food-contract.ts";
 import { ContinueButton } from "./agent-chat.tsx";
 import { EatingOutSwitch } from "./eating-out.tsx";
@@ -10,9 +10,7 @@ import {
   type CardRow,
   canConfirm,
   canLogMeal,
-  type FoodChat,
   type FoodChatState,
-  mealHeld,
   rowServings,
   sameDishTwice,
 } from "./food-chat-api.ts";
@@ -40,10 +38,16 @@ export type SavedSearch = {
 type Actions = {
   setDraft: (draft: string) => void;
   send: (text: string) => void;
-  edit: FoodChat["edit"];
-  editDish: FoodChat["editDish"];
-  retry: () => void;
-  discard: () => void;
+  edit: (
+    id: string,
+    patch: Pick<Partial<CardRow>, "servings" | "eatingOut">,
+  ) => void;
+  editDish: (
+    id: string,
+    patch: Partial<
+      Pick<CardDish, "place" | "dish" | "low" | "high" | "ate" | "of">
+    >,
+  ) => void;
   pick: (id: string, food: FoodChoice) => void;
   remove: (id: string) => void;
   confirm: () => void;
@@ -51,82 +55,31 @@ type Actions = {
   enterManually: (row: CardRow) => void;
 };
 
-export function FoodChatPanel({
-  chat,
-  online,
-  formOpen,
-  search,
-  log,
-  logged,
-  mealLogged,
-  mealUnsure,
-  enterManually,
-}: {
-  chat: FoodChat;
-  online: boolean;
-  /** The manual form is open for a row, so a reply could bring that row back. */
-  formOpen: boolean;
-  search: SavedSearch;
-  log: Parameters<FoodChat["confirm"]>[0];
-  logged: (names: string[]) => void;
-  mealLogged: (name: string) => void;
-  /** A row that may have been saved was removed. */
-  mealUnsure: () => void;
-  enterManually: (row: CardRow) => void;
-}) {
-  const state = useSyncExternalStore(chat.subscribe, chat.state, chat.state);
-  return (
-    <FoodChatView
-      state={state}
-      online={online}
-      formOpen={formOpen}
-      search={search}
-      setDraft={(draft) => chat.setDraft(draft)}
-      send={(text) => {
-        if (!formOpen) void chat.send(text, online);
-      }}
-      edit={(id, patch) => chat.edit(id, patch)}
-      pick={(id, food) => chat.pick(id, food)}
-      remove={(id) => {
-        if (chat.remove(id)) mealUnsure();
-      }}
-      editDish={(id, patch) => chat.editDish(id, patch)}
-      retry={async () => {
-        const names = await chat.retryDishes(mealUnsure);
-        if (names) logged(names);
-      }}
-      discard={() => chat.discardDishes(mealUnsure)}
-      confirm={async () => {
-        const names = await chat.confirm(log, online, mealUnsure);
-        if (names) logged(names);
-      }}
-      logMeal={async (id) => {
-        const name = await chat.logMeal(id, online);
-        if (name !== null) mealLogged(name);
-      }}
-      enterManually={enterManually}
-    />
-  );
-}
-
 export function FoodChatView({
   state,
   online,
   formOpen = false,
+  allowDirtyConfirm = false,
+  cardReadOnly = false,
+  sendDisabled = false,
   search,
+  loggedRows = [],
   ...actions
 }: {
   state: FoodChatState;
   online: boolean;
   formOpen?: boolean;
+  allowDirtyConfirm?: boolean;
+  cardReadOnly?: boolean;
+  sendDisabled?: boolean;
   search: SavedSearch;
+  loggedRows?: CardRow[];
 } & Actions) {
-  const { entries, draft, rows, turn, confirming, failed, since } = state;
-  const { dishWrite } = state;
+  const { entries, draft, rows, turn, confirming } = state;
   const placeId = useId();
   const place = rows.find((row) => row.dish)?.dish?.place;
   const first = rows.find((row) => row.dish)?.id ?? "";
-  const busy = !online || turn || confirming || formOpen || mealHeld(state);
+  const busy = !online || sendDisabled || turn || confirming || formOpen;
   return (
     <section aria-label="Food chat" className="grid gap-3 py-0">
       <ul aria-label="Chat" className="m-0 grid list-none gap-2 p-0 text-sm">
@@ -147,10 +100,10 @@ export function FoodChatView({
           </li>
         ))}
       </ul>
-      {entries.slice(since).at(-1)?.limit && (
+      {entries.at(-1)?.limit && (
         <ContinueButton busy={busy} send={actions.send} />
       )}
-      {rows.length > 0 && (
+      {(rows.length > 0 || loggedRows.length > 0) && (
         <div className="grid gap-2 rounded-(--radius) border border-border bg-surface p-4">
           {place !== undefined && (
             <label
@@ -162,7 +115,7 @@ export function FoodChatView({
                 id={placeId}
                 value={place}
                 maxLength={dishCaps.text}
-                disabled={confirming || turn || dishWrite !== undefined}
+                disabled={confirming || turn || cardReadOnly}
                 onChange={(event) =>
                   actions.editDish(first, { place: event.target.value })
                 }
@@ -170,21 +123,30 @@ export function FoodChatView({
             </label>
           )}
           <ul aria-label="Foods to log" className="m-0 grid list-none p-0">
+            {loggedRows.map((row) => (
+              <li key={row.id} className="border-b border-border py-3">
+                {row.dish?.dish || row.food?.name || row.words} · Logged
+              </li>
+            ))}
             {rows.map((row) =>
               row.dish ? (
                 <DishRow
                   key={row.id}
                   row={row}
                   dish={row.dish}
-                  locked={confirming || turn || dishWrite !== undefined}
+                  locked={confirming || turn || cardReadOnly}
                   {...actions}
                 />
               ) : (
                 <Row
                   key={row.id}
                   row={row}
-                  locked={confirming || turn || row.sending === true}
-                  loggable={canLogMeal(row, state)}
+                  locked={confirming || turn || cardReadOnly}
+                  loggable={
+                    !cardReadOnly &&
+                    (!formOpen || allowDirtyConfirm) &&
+                    canLogMeal(row, state)
+                  }
                   online={online}
                   search={search}
                   {...actions}
@@ -194,50 +156,31 @@ export function FoodChatView({
           </ul>
           {sameDishTwice(rows) && <p role="alert">Same dish twice</p>}
           <p className={hint}>Logs as now</p>
-          {dishWrite?.unsure ? (
-            <div className="grid gap-2">
-              <p role="alert">Not confirmed</p>
-              <Button
-                type="button"
-                size="lg"
-                disabled={!online || dishWrite.sending}
-                onClick={actions.retry}
-              >
-                {dishWrite.sending ? "Logging..." : "Try again"}
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                disabled={dishWrite.sending}
-                onClick={actions.discard}
-              >
-                Discard dishes
-              </Button>
-            </div>
-          ) : (
-            <Button
-              type="button"
-              size="lg"
-              disabled={!canConfirm(state, online)}
-              onClick={actions.confirm}
-            >
-              Confirm
-            </Button>
-          )}
-          {failed && <p role="alert">Couldn’t log food</p>}
+          <Button
+            type="button"
+            size="lg"
+            disabled={
+              cardReadOnly ||
+              (formOpen && !allowDirtyConfirm) ||
+              !canConfirm(state, allowDirtyConfirm)
+            }
+            onClick={actions.confirm}
+          >
+            Confirm
+          </Button>
         </div>
       )}
-      {!online && <p className={hint}>Needs a connection</p>}
+      {!online && <p className={hint}>Offline</p>}
       <form
         className="grid gap-2"
         onSubmit={(event) => {
           event.preventDefault();
-          actions.send(draft);
+          if (!busy && draft.trim()) actions.send(draft);
         }}
       >
         <Textarea
-          aria-label="What you ate"
-          placeholder="What did you eat?"
+          aria-label="Message"
+          placeholder="Message"
           value={draft}
           maxLength={4000}
           onChange={(event) => actions.setDraft(event.target.value)}
@@ -303,7 +246,7 @@ function Row({
               step="any"
               inputMode="decimal"
               className="numeric w-20 text-center"
-              disabled={locked || row.unsure}
+              disabled={locked}
               value={row.servings}
               onChange={(event) =>
                 edit(row.id, { servings: event.target.value })
@@ -316,14 +259,17 @@ function Row({
                   `${displayNumber(food.kcal * servings)} kcal`}
             </span>
           </div>
-          <EatingOutSwitch
-            checked={
-              eatingOutOverride(food, row.eatingOut) ?? food.eating_out_default
-            }
-            eligible={food.can_tag_eating_out}
-            disabled={locked || row.unsure}
-            onChange={(eatingOut) => edit(row.id, { eatingOut })}
-          />
+          {food.can_tag_eating_out && (
+            <EatingOutSwitch
+              checked={
+                eatingOutOverride(food, row.eatingOut) ??
+                food.eating_out_default
+              }
+              eligible={food.can_tag_eating_out}
+              disabled={locked}
+              onChange={(eatingOut) => edit(row.id, { eatingOut })}
+            />
+          )}
         </>
       )}
       {row.onHand && row.onHand.nutrition !== "known" && (
@@ -334,16 +280,15 @@ function Row({
       {row.onHand && servings !== null && servings > 1 && (
         <p className={`${hint} m-0`}>One row per meal</p>
       )}
-      {row.refusal && <p role="alert">{row.refusal}</p>}
       {row.onHand?.nutrition === "known" && (
         <Button
           type="button"
           className="justify-self-start"
           aria-label={`Log ${food?.name ?? row.words}`}
-          disabled={!online || !loggable}
+          disabled={!loggable}
           onClick={() => logMeal(row.id)}
         >
-          {row.sending ? "Logging..." : "Log"}
+          Log
         </Button>
       )}
       {!food && !row.onHand && (
@@ -450,7 +395,6 @@ function DishRow({
         {amount("of", "Out of", dish.of)}
       </div>
       {share && <p className="numeric m-0 text-sm">Your share: {share}</p>}
-      {row.refusal && <p role="alert">{row.refusal}</p>}
       <Button
         type="button"
         variant="ghost"

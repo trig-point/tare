@@ -16,6 +16,7 @@ import {
 } from "../operations/registry.ts";
 import { actOnPlannedItem, eatOrderMeal } from "../orders/eat.ts";
 import { updateCard } from "../queries/agent-chat/update-card.ts";
+import { selectIntakeByClient } from "../queries/select-intake-by-client.ts";
 import {
   archivedRowLimit,
   type chatCardConfirm,
@@ -42,8 +43,26 @@ export function readCard(chat: Chat) {
     : storedFoodCard.parse(JSON.parse(chat.card));
 }
 
-export function carriedRows(chat: Chat): SentRow[] {
+export function cardWithIntakes(db: Database, chat: Chat) {
   const card = readCard(chat);
+  return (
+    card && {
+      ...card,
+      rows: card.rows.map((row) => ({
+        ...row,
+        logged:
+          row.logged ||
+          !!selectIntakeByClient(db, {
+            user_id: chat.user_id,
+            client_id: row.id,
+          }),
+      })),
+    }
+  );
+}
+
+export function carriedRows(db: Database, chat: Chat): SentRow[] {
+  const card = cardWithIntakes(db, chat);
   if (card?.local_day !== chat.local_day) return [];
   return card.rows.flatMap(({ logged, words, reference, servings, dish }) => {
     if (logged) return [];
@@ -85,6 +104,18 @@ function saveCard(
   )
     throw new OperationError(409, "card_changed");
   return { ...chat, ...saved };
+}
+
+export function acknowledgeIntakes(db: Database, chat: Chat, now: string) {
+  const before = readCard(chat);
+  const after = cardWithIntakes(db, chat);
+  if (
+    !before ||
+    !after ||
+    !after.rows.some((row, index) => row.logged && !before.rows[index]?.logged)
+  )
+    return chat;
+  return resetHistory(db, saveCard(db, chat, after, chat.card_revision), now);
 }
 
 const referenceKey = ({ reference }: FoodTurnRow) =>

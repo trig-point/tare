@@ -7,7 +7,6 @@ import {
   agentSettingsView,
 } from "../../../packages/engine/src/agent/settings-contract.ts";
 import { ApiError, api } from "./api.ts";
-import { foodChatProbeQuery, rememberFoodChatProbe } from "./food-chat-api.ts";
 import { heading, hint, press, quietDanger } from "./settings-shared.ts";
 import { Button, cn } from "./shared/ui/index.ts";
 
@@ -145,18 +144,8 @@ export function ChatSettings({
         return;
       }
       const saved = agentSettingsView.parse(result);
-      const probeKey = foodChatProbeQuery(person).queryKey;
-      await Promise.all([
-        client.cancelQueries({ queryKey }),
-        client.cancelQueries({ queryKey: probeKey }),
-      ]);
+      await client.cancelQueries({ queryKey });
       client.setQueryData(queryKey, saved);
-      const available =
-        saved.key_status === "set" &&
-        saved.access_status !== "reenter" &&
-        (!saved.driver || Boolean(saved.harborwall_available));
-      rememberFoodChatProbe(person, available);
-      client.setQueryData(probeKey, available);
       setEdits({});
       setDriver(undefined);
       setNotice(action === "save" ? "Saved" : "Cleared");

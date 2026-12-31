@@ -289,19 +289,6 @@ export async function enqueueFood(
   return replay.enqueue("intake", fields, person, key);
 }
 
-/** Every food is queued or none is. */
-export async function enqueueFoods(
-  replay: OutboxReplay,
-  person: Session["user"],
-  items: FoodToLog[],
-) {
-  return replay.enqueueAll(
-    "intake",
-    items.map((item) => ({ fields: foodBody(item), key: item.key })),
-    person,
-  );
-}
-
 export async function enqueueNumbers(
   replay: OutboxReplay,
   person: Session["user"],
@@ -311,6 +298,7 @@ export async function enqueueNumbers(
   eatingOut = false,
   postedMenu = false,
   serving?: { serving_size: number; serving_unit: string; barcode?: string },
+  key?: string,
 ) {
   if (required.some((key) => !values[key]?.trim()))
     throw new Error("Missing required number");
@@ -344,6 +332,7 @@ export async function enqueueNumbers(
         : {}),
     },
     person,
+    key,
   );
 }
 
