@@ -456,13 +456,31 @@ export function createAgentTurnRunner(
             history: selected.driver.history,
             card_revision: current.card_revision,
           };
+          function acceptedAtDeadline() {
+            return (
+              budget.signal.aborted &&
+              !signal.aborted &&
+              progress?.kind === "turn" &&
+              progress.endTurnAccepted
+            );
+          }
+
           let result: FoodTurnResult;
           try {
-            result = foodTurnResult.parse(
-              await bounded(budget.signal, () =>
-                work(driver, messages, budget.signal, rows),
-              ),
+            budget.signal.throwIfAborted();
+            const running = work(driver, messages, budget.signal, rows);
+            const completed = await bounded(budget.signal, () => running).catch(
+              (error) => {
+                if (!acceptedAtDeadline()) throw error;
+                // Give the driver time to stop the accepted turn and return its card.
+                const finishSignal = AbortSignal.any([
+                  signal,
+                  AbortSignal.timeout(settlementMs),
+                ]);
+                return bounded(finishSignal, () => running);
+              },
             );
+            result = foodTurnResult.parse(completed);
           } catch {
             const stopped = budget.signal.aborted;
             const failure = signal.aborted

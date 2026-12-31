@@ -28,6 +28,8 @@ const progressSchema = z.discriminatedUnion("kind", [
     turn: z.string(),
     reply: z.string().optional(),
     replyComplete: z.boolean().optional(),
+    endTurnAccepted: z.boolean().optional(),
+    waitingForReply: z.boolean().optional(),
   }),
 ]);
 

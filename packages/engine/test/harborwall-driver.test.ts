@@ -3,7 +3,10 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { z } from "zod";
-import { buildDefinition } from "../src/agent/definition.ts";
+import {
+  assertChatDefinition,
+  buildDefinition,
+} from "../src/agent/definition.ts";
 import { type AgentProgress, turnBudget } from "../src/agent/driver.ts";
 import { createHarborwallDriver } from "../src/agent/harborwall-driver.ts";
 import { createAgentDriver } from "../src/agent/own-key-driver.ts";
@@ -20,8 +23,14 @@ const [example] = valid.createTurnRequest;
 const toolResult = valid.toolResultRequest.find((result) => result.ok);
 const call = valid.event.find((event) => event.type === "tool_call");
 assert.ok(
-  appUserId && capability && created && example && call && toolResult?.result,
+  appUserId &&
+    capability &&
+    created &&
+    example &&
+    call?.callId &&
+    toolResult?.result,
 );
+const capabilityFixture = capability;
 const apiKey = "invented-harbor-key";
 const access = {
   clientId: "invented-access-id",
@@ -46,8 +55,12 @@ const error = (code: string) =>
 const event = (name: string) =>
   valid.event.find((row) => (row.reason ?? row.code ?? row.type) === name) ??
   assert.fail(name);
+interface FixtureEnvelope {
+  eventId: number;
+  event: { type: string; [field: string]: unknown };
+}
 const page = (first: number, ...names: string[]) => ({
-  events: names.map((name, offset) => ({
+  events: names.map<FixtureEnvelope>((name, offset) => ({
     ...valid.eventEnvelope[0],
     eventId: first + offset,
     event: event(name),
@@ -217,7 +230,7 @@ test("Harborwall recovers an expired cursor with the conversation state", async 
     const driver = createHarborwallDriver(options, async (url, init) => {
       switch (String(url).slice(options.address.length)) {
         case `${api}/capabilities`:
-          return Response.json(pin(capability));
+          return Response.json(pin(capabilityFixture));
         case chatPath:
           reads++;
           if (!active && reads === 2) status = "tool_ended_turn";
@@ -275,7 +288,11 @@ test("Harborwall rejects invalid IDs, mismatched definitions and excess UTF-8 co
   for (const [response, expected] of [
     [
       Response.json({ ...pin(capability), sourceHash: capability.sourceHash }),
-      "definition_mismatch",
+      "agent_definition_mismatch",
+    ],
+    [
+      Response.json(error("definition_mismatch"), { status: 409 }),
+      "agent_definition_mismatch",
     ],
     [
       Response.json(
@@ -295,6 +312,280 @@ test("Harborwall rejects invalid IDs, mismatched definitions and excess UTF-8 co
     );
     if (expected === "agent_invalid_response")
       assert.equal((await running).status, expected);
-    else await assert.rejects(running, { message: expected });
+    else if (expected === "agent_definition_mismatch") {
+      await assert.rejects(running, (actual) => {
+        assert.throws(
+          () => assertChatDefinition("wrong-hash"),
+          (reference) => {
+            assert.deepEqual(actual, reference);
+            return true;
+          },
+        );
+        return true;
+      });
+    } else assert.equal((await running).status, "agent_key_required");
   }
+});
+
+type ScriptedResponse = (
+  url: URL,
+  init?: RequestInit,
+) => Response | Promise<Response>;
+function scriptedTurn(
+  respond: ScriptedResponse,
+  pause?: (ms: number) => Promise<void>,
+) {
+  return createHarborwallDriver(
+    options,
+    async (url, init) => {
+      const path = new URL(String(url));
+      switch (path.pathname) {
+        case `${api}/capabilities`:
+          return Response.json(pin(capabilityFixture));
+        case `${api}/conversations`:
+          return Response.json(snapshot(null));
+        case `${chatPath}/turns`:
+          return Response.json(created);
+        default:
+          return respond(path, init);
+      }
+    },
+    pause,
+  );
+}
+
+test("429 retries the same tool result and grows the poll pause until an event", async () => {
+  let now = 0;
+  const waits: number[] = [];
+  const responses = [
+    Response.json(error("rate_limited"), { status: 429 }),
+    ...Array.from({ length: 4 }, () => Response.json({ events: [] })),
+    Response.json(page(1, "text_delta", "tool_call")),
+    Response.json({ events: [] }),
+    Response.json(page(3, "tool_ended_turn")),
+  ];
+  let executions = 0;
+  const payloads: unknown[] = [];
+  const driver = scriptedTurn(
+    async (url, init) => {
+      if (url.pathname === toolPath) {
+        payloads.push(await new Response(init?.body).json());
+        return payloads.length === 1
+          ? Response.json(error("rate_limited"), { status: 429 })
+          : Response.json(valid.toolResultResponse[0]);
+      }
+      return responses.shift() ?? assert.fail(String(url));
+    },
+    async (ms) => {
+      waits.push(ms);
+      now += ms;
+    },
+  );
+  const input = request();
+  const execute = input.tools.execute;
+  input.tools.execute = async (...args) => {
+    executions++;
+    return execute(...args);
+  };
+  const budget = turnBudget({ now: () => new Date(now) }, input.budget.caller);
+  assert.deepEqual(
+    await driver.runTurn({ ...input, budget }, () => {}),
+    success,
+  );
+  assert.deepEqual(payloads, [toolResult, toolResult]);
+  assert.equal(executions, 1);
+  assert.deepEqual(waits, [200, 400, 800, 1000, 1000, 200, 200]);
+});
+
+test("Harborwall saves and stops a turn on question, revocation, timeout or exhausted throttling", async () => {
+  for (const [scenario, expected] of [
+    ["question", "agent_failed"],
+    ["key_revoked", "agent_key_required"],
+    ["turn_timeout", "limit_reached"],
+    ["rate_limited", "agent_rate_limited"],
+    ["invalid_api_key", "agent_key_required"],
+  ] as const) {
+    let stopped = false;
+    let saved: AgentProgress | undefined;
+    const driver = scriptedTurn(
+      (url) => {
+        if (url.pathname.endsWith("/stop")) {
+          stopped = true;
+          assert.equal(saved?.event, scenario === "rate_limited" ? 0 : 1);
+          return Response.json(valid.stopResponse[0]);
+        }
+        if (scenario === "rate_limited" || scenario === "invalid_api_key")
+          return Response.json(error(scenario), {
+            status: scenario === "rate_limited" ? 429 : 401,
+          });
+        return Response.json(page(1, scenario));
+      },
+      async () => assert.fail("No time remains for this pause"),
+    );
+    const input = request();
+    const budget = {
+      ...input.budget,
+      clock: { now: () => new Date(0) },
+      deadline: 100,
+    };
+    assert.equal(
+      (
+        await driver.runTurn({ ...input, budget }, (next) => {
+          saved = next;
+        })
+      ).status,
+      expected,
+      scenario,
+    );
+    assert.equal(stopped, scenario !== "invalid_api_key", scenario);
+  }
+});
+
+test("a fresh turn replays retained text, card and unknown events after an expired cursor", async () => {
+  const saved: number[] = [];
+  const driver = scriptedTurn((url) => {
+    if (url.pathname === chatPath) return Response.json(snapshot("completed"));
+    if (url.search)
+      return Response.json(error("cursor_expired"), { status: 410 });
+    const { events } = page(1, "text_delta", "card", "status", "completed");
+    const unknown = events[2];
+    assert.ok(unknown);
+    events[2] = {
+      ...unknown,
+      event: { type: "future_event" },
+    };
+    return Response.json({ events });
+  });
+  assert.deepEqual(
+    await driver.runTurn(request(), (next) => {
+      saved.push(next.event);
+    }),
+    success,
+  );
+  assert.deepEqual(saved, [0, 0, 1, 2, 3, 4]);
+});
+
+test("an optional tool acknowledgement preserves accepted endTurn through poll failure and deadline", async () => {
+  for (const fails of [true, false]) {
+    const deadline = new AbortController();
+    let stopped = false;
+    let polled = false;
+    const driver = scriptedTurn((url) => {
+      if (url.pathname.endsWith("/stop")) {
+        stopped = true;
+        return Response.json(valid.stopResponse[0]);
+      }
+      if (url.pathname === toolPath) {
+        const { endedTurn: _ended, ...ack } =
+          valid.toolResultResponse[0] ?? assert.fail();
+        return Response.json(ack);
+      }
+      if (url.search === "?afterEventId=0")
+        return Response.json(page(1, "text_delta", "tool_call"));
+      polled = true;
+      if (!fails) deadline.abort();
+      return Response.json(error("internal_error"), { status: 500 });
+    });
+    const input = request();
+    const budget = { ...input.budget, signal: deadline.signal };
+    assert.deepEqual(
+      await driver.runTurn({ ...input, budget }, () => {}),
+      success,
+    );
+    assert.ok(polled && stopped);
+  }
+});
+
+test("a rejected tool sends ok:false, and text after tools starts a new reply", async () => {
+  const bodies: unknown[] = [];
+  const replies: string[] = [];
+  const driver = scriptedTurn(async (url, init) => {
+    if (url.pathname.includes("/tool-results/")) {
+      bodies.push(await new Response(init?.body).json());
+      return Response.json({
+        ...valid.toolResultResponse[0],
+        endedTurn: false,
+      });
+    }
+    const { events } = page(
+      1,
+      "text_delta",
+      "tool_call",
+      "text_delta",
+      "tool_call",
+      "text_delta",
+      "completed",
+    );
+    const [firstText, badCall, secondText, goodCall, finalText] = events;
+    assert.ok(firstText && badCall && secondText && goodCall && finalText);
+    events[1] = { ...badCall, event: { ...call, name: "unknown" } };
+    events[2] = {
+      ...secondText,
+      event: { type: "text_delta", turnId: turn, delta: "Second" },
+    };
+    events[3] = {
+      ...goodCall,
+      event: { ...call, callId: "another-call" },
+    };
+    events[4] = {
+      ...finalText,
+      event: { type: "text_delta", turnId: turn, delta: "Final" },
+    };
+    return Response.json({ events });
+  });
+  const input = request();
+  const tools = {
+    ...input.tools,
+    async execute(_name: string, _args: unknown, context: { reply: string }) {
+      replies.push(context.reply);
+      return { output, endTurn: false };
+    },
+  };
+  assert.deepEqual(await driver.runTurn({ ...input, tools }, () => {}), {
+    ...success,
+    reply: "Final",
+  });
+  assert.deepEqual(replies, ["Second"]);
+  const refused = valid.toolResultRequest.find((row) => !row.ok);
+  assert.deepEqual(bodies, [
+    { ...refused, error: "invalid_arguments" },
+    { ok: true, result: output },
+  ]);
+});
+
+test("lost start replies leave a chat position that can find and stop the active turn", async () => {
+  let lost = 0;
+  let stopped = false;
+  let saved: AgentProgress | undefined;
+  const driver = createHarborwallDriver(options, async (url) => {
+    switch (new URL(String(url)).pathname) {
+      case `${api}/capabilities`:
+        return Response.json(pin(capability));
+      case chatPath:
+        return Response.json(
+          snapshot(lost && !stopped ? "running" : stopped ? "stopped" : null),
+        );
+      case `${chatPath}/turns`:
+        lost++;
+        throw new TypeError("Fixture lost reply");
+      case `${chatPath}/turns/${turn}/stop`:
+        stopped = true;
+        return Response.json(valid.stopResponse[0]);
+      default:
+        return assert.fail(String(url));
+    }
+  });
+  await assert.rejects(
+    driver.runTurn({ ...request(), resume }, (next) => {
+      saved = next;
+    }),
+    /unreachable/,
+  );
+  assert.equal(lost, 2);
+  assert.ok(saved?.kind === "chat");
+  const state = await driver.settle(saved);
+  assert.ok(state.kind === "active");
+  assert.equal(state.progress.turn, turn);
+  await driver.stop(state.progress);
+  assert.ok(stopped);
 });

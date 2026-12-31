@@ -12,6 +12,8 @@ export type AgentTurnProgress = {
   event: number;
   reply?: string;
   replyComplete?: boolean;
+  endTurnAccepted?: boolean;
+  waitingForReply?: boolean;
 };
 export type AgentProgress =
   | { kind: "chat"; chat: AgentChatReference; event: number }
