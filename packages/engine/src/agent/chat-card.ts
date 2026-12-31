@@ -6,6 +6,7 @@ import type { Person } from "../auth/middleware.ts";
 import { afterCommit, type WriteScope, writeTransaction } from "../db.ts";
 import { safeGrocyText } from "../grocy/config.ts";
 import { canonicalInstant, localDay } from "../logging/day.ts";
+import { eatingOutValue } from "../logging/eating-out.ts";
 import { insertIntake } from "../logging/intake.ts";
 import { restaurantMealInput, writeMealParts } from "../logging/meal-parts.ts";
 import {
@@ -209,6 +210,11 @@ export function editCard(
       const on_hand = row.on_hand ?? (sameReference ? before.on_hand : null);
       if (row.servings !== null && row.servings > 1 && on_hand)
         throw new OperationError(400, "card_meal_servings_exceeded");
+      eatingOutValue(
+        eating_out ?? undefined,
+        false,
+        !on_hand && row.food?.can_tag_eating_out === true,
+      );
       return [
         {
           ...row,
@@ -270,16 +276,15 @@ function logDishes(
   if (
     !place ||
     dishes.some(
-      ({ id, dish }) =>
-        !selected.has(id) ||
-        !dish.place ||
-        foldName(dish.place) !== foldName(place),
+      ({ dish }) => !dish.place || foldName(dish.place) !== foldName(place),
     )
   )
     throw new OperationError(400, "invalid_card_dishes");
   const parts = dishes.map(({ dish }) => dishPart(dish));
   if (new Set(parts.map(({ dish }) => foldName(dish))).size !== parts.length)
     throw new OperationError(400, "invalid_card_dishes");
+  if (dishes.some(({ id }) => !selected.has(id)))
+    throw new OperationError(400, "card_dishes_together");
   const input = restaurantMealInput.safeParse({
     client_id: card.dish_key,
     eaten_at,
@@ -417,6 +422,6 @@ export function confirmCard(
         if (message) console.error(message);
       },
     );
-    return resetHistory(database, saved, now, saved, "always");
+    return resetHistory(database, saved, now);
   });
 }

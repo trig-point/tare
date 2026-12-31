@@ -301,7 +301,9 @@ export function createAgentTurnRunner(
           chat,
           now(),
           next,
-          newDay && chat.card !== null ? "always" : "when_history",
+          newDay && readCard(chat)?.local_day === chat.local_day
+            ? "always"
+            : "when_history",
         )
       : chat;
   }

@@ -210,8 +210,11 @@ for (const scenario of [
   "an incomplete dish name on both rows",
   "an incomplete dish share",
   "an incomplete dish range",
+  "a partial selection of shared dishes",
   "a partial edit and an explicit removal",
   "a returning eating-out edit",
+  "an ineligible eating-out edit",
+  "an eating-out edit on a meal on hand",
   "the next day after a confirmation",
   "two rows of one meal",
   "a planned item with another row of the same meal",
@@ -243,15 +246,25 @@ for (const scenario of [
           "propose_entries",
           {
             rows:
-              scenario === "an incomplete dish name on both rows"
-                ? [proposal, { ...proposal, words: "Another dish" }]
-                : scenario === "a partial edit and an explicit removal" ||
-                    (scenario === "deleted entry" && turns === 1)
-                  ? [
-                      proposal,
-                      { words: "Another food", reference: null, servings: 1 },
-                    ]
-                  : [proposal],
+              scenario === "a partial selection of shared dishes" &&
+              proposal.dish
+                ? [
+                    proposal,
+                    {
+                      ...proposal,
+                      words: "Another dish",
+                      dish: { ...proposal.dish, dish: "Another dish" },
+                    },
+                  ]
+                : scenario === "an incomplete dish name on both rows"
+                  ? [proposal, { ...proposal, words: "Another dish" }]
+                  : scenario === "a partial edit and an explicit removal" ||
+                      (scenario === "deleted entry" && turns === 1)
+                    ? [
+                        proposal,
+                        { words: "Another food", reference: null, servings: 1 },
+                      ]
+                    : [proposal],
           },
           {
             callId: "example-proposal",
@@ -286,6 +299,7 @@ for (const scenario of [
       scenario === "deleted entry" ||
       scenario === "two rows of one meal" ||
       scenario === "a planned item with another row of the same meal" ||
+      scenario === "an eating-out edit on a meal on hand" ||
       scenario === "an oversized meal edit";
     if (scenario === "offline replay") {
       const food = insertSourceFood(app.database, {
@@ -299,6 +313,7 @@ for (const scenario of [
       proposal.reference = { kind: "source_food", id: food.id };
     } else if (
       scenario === "retry" ||
+      scenario === "a partial selection of shared dishes" ||
       scenario.startsWith("an incomplete dish")
     ) {
       proposal = {
@@ -457,6 +472,20 @@ for (const scenario of [
       assert.deepEqual(entries(), []);
       return;
     }
+    if (scenario === "a partial selection of shared dishes") {
+      assert.ok(row.dish && second?.dish);
+      const partial = await confirm(initial.card_revision);
+      assert.equal(partial.status, 400);
+      assert.equal((await partial.json()).error.code, "card_dishes_together");
+      assert.deepEqual(entries(), []);
+      assert.equal(
+        (await confirm(initial.card_revision, undefined, [row.id, second.id]))
+          .status,
+        200,
+      );
+      assert.equal(entries().length, 2);
+      return;
+    }
     if (scenario === "a partial edit and an explicit removal") {
       assert.ok(second);
       assert.equal((await app.change("/card", edit, "PATCH")).status, 200);
@@ -517,6 +546,30 @@ for (const scenario of [
       );
       return;
     }
+    if (
+      scenario === "an ineligible eating-out edit" ||
+      scenario === "an eating-out edit on a meal on hand"
+    ) {
+      assert.ok(row.food);
+      if (scenario === "an eating-out edit on a meal on hand")
+        assert.ok(row.on_hand);
+      else assert.equal(row.food.can_tag_eating_out, false);
+      const response = await app.change(
+        "/card",
+        {
+          ...edit,
+          rows: [{ ...edit.rows[0], servings: 1, eating_out: true }],
+        },
+        "PATCH",
+      );
+      assert.equal(response.status, 400);
+      assert.equal(
+        (await response.json()).error.code,
+        "eating_out_not_allowed",
+      );
+      assert.equal((await app.read()).card_revision, initial.card_revision);
+      return;
+    }
     if (scenario === "the next day after a confirmation") {
       assert.equal((await confirm(initial.card_revision)).status, 200);
       const logged = await app.read();
@@ -527,6 +580,15 @@ for (const scenario of [
         nextDay.messages.map(({ role }) => role),
         ["divider"],
       );
+      app.setNow("2026-01-02T04:00:00.000Z");
+      const idleDay = await app.read(nextDay.history_from);
+      assert.deepEqual(idleDay.messages, []);
+      assert.equal(idleDay.history_from, nextDay.history_from);
+      app.setNow("2026-01-31T04:01:00.000Z");
+      app.cleanup();
+      const cleared = await app.read();
+      assert.notEqual(cleared.chat_id, chat_id);
+      assert.equal(cleared.card, null);
       return;
     }
     if (scenario === "an oversized meal edit") {
@@ -550,6 +612,11 @@ for (const scenario of [
         confirm(initial.card_revision, undefined, [second.id]),
       ]);
       assert.deepEqual([firstResult.status, secondResult.status], [200, 200]);
+      assert.equal(
+        (await app.read()).messages.filter(({ role }) => role === "divider")
+          .length,
+        1,
+      );
       assert.deepEqual(
         entries()
           .map((entry) => (entry as { client_id: string }).client_id)
@@ -621,7 +688,7 @@ for (const scenario of [
       assert.equal((await late.json()).error.code, "card_expired");
       assert.deepEqual(entries(), []);
       assert.equal((await confirm(initial.card_revision, tapped)).status, 200);
-      assert.ok((await app.read()).history_from > newDay.history_from);
+      assert.deepEqual((await app.read(newDay.history_from)).messages, []);
       assert.deepEqual(entries(), [
         {
           id: 1,
