@@ -13,6 +13,7 @@ export type PassResult = {
   type:
     | "drained"
     | "retry"
+    | "turn_active"
     | "sign_in_needed"
     | "signed_out"
     | "offline"
@@ -181,6 +182,7 @@ export class OutboxReplay {
       !snapshot.records.some(
         (entry) =>
           entry.kind === "card_confirm" &&
+          entry.state === "pending" &&
           (typeof entry.body.chat_id !== "number" ||
             entry.body.chat_id === chat),
       )
@@ -259,7 +261,7 @@ export class OutboxReplay {
         ) {
           this.#cancelTimer();
           this.#failures = 0;
-        } else if (result.type === "retry") {
+        } else if (result.type === "retry" || result.type === "turn_active") {
           this.#cancelTimer();
           if (this.#isOnline())
             this.#timer = this.#scheduler.schedule(
@@ -267,9 +269,11 @@ export class OutboxReplay {
                 this.#timer = undefined;
                 void this.wake();
               },
-              Math.min(30_000 * 2 ** this.#failures, 900_000),
+              result.type === "turn_active"
+                ? 5_000
+                : Math.min(30_000 * 2 ** this.#failures, 900_000),
             );
-          this.#failures++;
+          if (result.type === "retry") this.#failures++;
         }
         await this.#publish();
       }
@@ -341,22 +345,37 @@ export class OutboxReplay {
         return this.#result("stale", cache);
       if (outcome.type !== "person") return this.#result(outcome.type, cache);
       const person = outcome.session.user.id;
+      const waitingChats = new Set<number>();
       for (;;) {
         if (signal.aborted) return this.#result("aborted", cache);
         if ((await this.#options.store.session()).version !== cache.version)
           return this.#result("stale", cache);
         if (!this.#isOnline()) return this.#result("offline", cache);
         const entry = (await this.#options.store.entries(person)).find(
-          (record) => record.state === "pending",
+          (record) =>
+            record.state === "pending" &&
+            !(
+              record.kind === "card_confirm" &&
+              typeof record.body.chat_id === "number" &&
+              waitingChats.has(record.body.chat_id)
+            ),
         );
-        if (!entry) return this.#result("drained", cache);
+        if (!entry)
+          return this.#result(
+            waitingChats.size ? "turn_active" : "drained",
+            cache,
+          );
         const result = await writeEntry(entry, this.#options, signal);
         if (signal.aborted || result.type === "aborted")
           return this.#result("aborted", cache);
         // The server's response stands after a session change: a lost
         // acknowledgement would resend an edit as already_saved, and a lost
         // retry would skip the backoff.
-        if (result.type === "card_acknowledged") {
+        if (result.type === "turn_active") {
+          if (typeof entry.body.chat_id !== "number")
+            return this.#result("retry", cache);
+          waitingChats.add(entry.body.chat_id);
+        } else if (result.type === "card_acknowledged") {
           await this.#options.store.settle(entry);
         } else if (result.type === "acknowledged") {
           const settled = await this.#options.store.settle(

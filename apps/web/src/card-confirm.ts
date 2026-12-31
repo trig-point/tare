@@ -23,22 +23,22 @@ export function cardPendingRows(
 type Today = {
   day: string;
   entries: { client_id: string; meal_client_id?: string | undefined }[];
+  kcal_range?: { low: number; high: number } | null | undefined;
   totals: {
     kcal: { total: number | null; known_subtotal: number; complete: boolean };
   };
   remaining: { kcal: number | null };
 };
 
-export function todayWithCardConfirms<Data extends Today>(
-  today: Data,
+export function pendingCardFoods(
+  today: Pick<Today, "day" | "entries"> | undefined,
   records: QueueEntry[],
   person: number,
-): Data {
-  const saved = new Set(today.entries.map((entry) => entry.client_id));
-  const meals = new Set(today.entries.map((entry) => entry.meal_client_id));
+) {
+  const saved = new Set(today?.entries.map((entry) => entry.client_id));
+  const meals = new Set(today?.entries.map((entry) => entry.meal_client_id));
   const seen = new Set<string>();
-  let kcal = 0;
-  let unknown = false;
+  const pending: { id: string; name: string; kcal: number | null }[] = [];
   for (const entry of records) {
     if (
       entry.person_id !== person ||
@@ -47,7 +47,7 @@ export function todayWithCardConfirms<Data extends Today>(
     )
       continue;
     const parsed = cardConfirm.safeParse(entry.body);
-    if (!parsed.success || parsed.data.day !== today.day) continue;
+    if (!parsed.success || (today && parsed.data.day !== today.day)) continue;
     for (const row of parsed.data.rows) {
       if (
         seen.has(row.id) ||
@@ -58,15 +58,32 @@ export function todayWithCardConfirms<Data extends Today>(
       )
         continue;
       seen.add(row.id);
-      if (row.kcal === null) unknown = true;
-      else kcal += row.kcal;
+      pending.push(row);
     }
   }
-  if (!seen.size) return today;
+  return pending;
+}
+
+export function todayWithCardConfirms<Data extends Today>(
+  today: Data,
+  records: QueueEntry[],
+  person: number,
+): Data {
+  const pending = pendingCardFoods(today, records, person);
+  if (!pending.length) return today;
+  const unknown = pending.some((row) => row.kcal === null);
+  const kcal = pending.reduce((sum, row) => sum + (row.kcal ?? 0), 0);
   const total = today.totals.kcal;
   const complete = total.complete && !unknown;
   return {
     ...today,
+    kcal_range:
+      today.kcal_range && !unknown
+        ? {
+            low: today.kcal_range.low + kcal,
+            high: today.kcal_range.high + kcal,
+          }
+        : null,
     totals: {
       ...today.totals,
       kcal: {
