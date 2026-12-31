@@ -147,6 +147,9 @@ export function GroceryBatchSection({
         !available ||
         batchQuery.data === undefined ||
         !online ||
+        (!!batchQuery.data &&
+          (batchQuery.data.connection !== "current" ||
+            batchQuery.data.withheld)) ||
         mutation.isPending ||
         batchQuery.isFetching
       }
@@ -329,13 +332,15 @@ export function GroceryBatchCard({
   const cardElement = useRef<HTMLElement>(null);
   useEffect(() => {
     if (
-      (scrollEmpty ||
-        (noticeTarget === undefined &&
-          (busy || error || complete || recoveryNotice))) &&
+      noticeTarget === undefined &&
+      (busy || error || complete || recoveryNotice) &&
       cardElement.current?.getClientRects().length
     )
       cardElement.current.scrollIntoView({ block: "nearest" });
-  }, [scrollEmpty, busy, error, complete, recoveryNotice, noticeTarget]);
+  }, [busy, error, complete, recoveryNotice, noticeTarget]);
+  useEffect(() => {
+    if (scrollEmpty) cardElement.current?.scrollIntoView({ block: "nearest" });
+  }, [scrollEmpty]);
   const lines = batch?.withheld ? [] : (batch?.lines ?? []);
   const current = batch?.connection === "current" && !batch.withheld;
   const active = lines.filter(
@@ -528,7 +533,11 @@ function GroceryPhotos({
   attachTarget?: HTMLElement | null;
   showEmptyBatch?: () => void;
 }) {
-  const [selected, setSelected] = useState("");
+  const [selection, setSelection] = useState<{
+    value: string;
+    batchId: number;
+    revision: GroceryBatch["revision"];
+  }>();
   const [menuOpen, setMenuOpen] = useState(false);
   const receiptInput = useRef<HTMLInputElement>(null);
   const labelInput = useRef<HTMLInputElement>(null);
@@ -539,8 +548,13 @@ function GroceryPhotos({
   const lines = batch?.withheld
     ? []
     : (batch?.lines ?? []).filter((line) => line.state === "draft");
+  const selected =
+    batch &&
+    selection?.batchId === batch.id &&
+    selection.revision === batch.revision
+      ? selection.value
+      : "";
   const line = lines.find((item) => String(item.number) === selected) ?? null;
-  useEffect(() => setSelected(""), [batch?.id, batch?.revision]);
   const photo = (kind: "receipt" | "label") => (
     <input
       ref={kind === "receipt" ? receiptInput : labelInput}
@@ -550,6 +564,7 @@ function GroceryPhotos({
       tabIndex={-1}
       onChange={(event) => {
         const file = event.target.files?.[0];
+        const pickedLine = picker.current;
         event.target.value = "";
         if (file) {
           setMenuOpen(false);
@@ -558,9 +573,7 @@ function GroceryPhotos({
               const image = await photoToSend(file);
               const current = latestBatch.current;
               const currentLine =
-                kind === "label"
-                  ? currentPhotoLine(current, picker.current)
-                  : null;
+                kind === "label" ? currentPhotoLine(current, pickedLine) : null;
               if (kind === "label" && !currentLine)
                 throw new PhotoError("Line changed. Choose it again");
               return await photoGroceryBatch(kind, current, currentLine, image);
@@ -593,7 +606,17 @@ function GroceryPhotos({
         id={id}
         value={selected}
         disabled={disabled}
-        onChange={(event) => setSelected(event.target.value)}
+        onChange={(event) =>
+          setSelection(
+            batch
+              ? {
+                  value: event.target.value,
+                  batchId: batch.id,
+                  revision: batch.revision,
+                }
+              : undefined,
+          )
+        }
         className="min-h-11 min-w-0 rounded-md border border-input px-2"
       >
         <option value="">Choose</option>
