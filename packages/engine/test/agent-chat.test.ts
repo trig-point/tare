@@ -311,8 +311,9 @@ test("Shutdown stops the active driver before closing the SQLite file", async (c
     },
     async stop(current) {
       assert.deepEqual(current, progress);
-      assert.equal((await app.read()).turn?.state, "settling");
+      assert.equal(app.database.open, true);
       stopped = true;
+      await new Promise<never>(() => {});
     },
   });
   const { chat_id } = await app.read();

@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { Person } from "../auth/middleware.ts";
 import type { AppOptions } from "../auth/routes.ts";
 import { writeTransaction } from "../db.ts";
+import { safeGrocyText } from "../grocy/config.ts";
 import { localDay } from "../logging/day.ts";
 import { OperationError } from "../operations/registry.ts";
 import { createChat } from "../queries/agent-chat/create-chat.ts";
@@ -121,14 +122,18 @@ export function createAgentTurnRunner(
   const definition = (selection: Selection) =>
     selection.kind === "available" ? selection.definition : null;
   const active = new Map<number, Active>();
-  let closing = false;
+  const shutdown = new AbortController();
 
   function track(id: number, execute: (signal: AbortSignal) => Promise<void>) {
     const controller = new AbortController();
     const task = Promise.resolve()
       .then(() => execute(controller.signal))
       .catch(() => {
-        console.error("agent_chat_turn_failed");
+        const message = safeGrocyText(
+          "agent_chat_turn_failed",
+          deps.config.grocy?.apiKey,
+        );
+        if (message) console.error(message);
       })
       .finally(() => active.delete(id));
     active.set(id, { controller, task });
@@ -175,13 +180,18 @@ export function createAgentTurnRunner(
   ) {
     markSettling(db, { id: turn.id });
     const resume = progress ?? previous;
-    const deadline = AbortSignal.timeout(settlementMs);
+    const deadline = AbortSignal.any([
+      AbortSignal.timeout(settlementMs),
+      shutdown.signal,
+    ]);
     let result = fallback;
     let confirmed: AgentProgress | undefined;
     if (driver && resume) {
       try {
-        if (stop && progress?.kind === "turn")
-          await bounded(deadline, () => driver.stop(progress));
+        if ((stop || shutdown.signal.aborted) && progress?.kind === "turn") {
+          const stopping = driver.stop(progress).catch(() => {});
+          await bounded(deadline, () => stopping);
+        }
         let status = await bounded(deadline, () => driver.settle(resume));
         if (status.kind === "active") {
           const target = status.progress;
@@ -267,7 +277,8 @@ export function createAgentTurnRunner(
       });
     },
     start(person: Person, input: z.output<typeof chatStart>, work: Work) {
-      if (closing) throw new OperationError(503, "agent_unavailable");
+      if (shutdown.signal.aborted)
+        throw new OperationError(503, "agent_unavailable");
       const claim = writeTransaction(db, () => {
         const chat = currentChat(db, person.id, input.chat_id);
         const same = selectClientTurn(db, input);
@@ -400,7 +411,6 @@ export function createAgentTurnRunner(
     recover() {
       for (const turn of listUnfinishedTurns(db)) {
         if (active.has(turn.id)) continue;
-        markSettling(db, { id: turn.id });
         track(turn.id, async () => {
           const selected = resolveDriver(turn.user_id);
           const driver =
@@ -421,7 +431,7 @@ export function createAgentTurnRunner(
     },
     cleanup: () => cleanAgentChats(db, clock.now()),
     async shutdown() {
-      closing = true;
+      shutdown.abort();
       for (const turn of active.values()) turn.controller.abort();
       await Promise.all([...active.values()].map(({ task }) => task));
     },
