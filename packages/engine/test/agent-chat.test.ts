@@ -207,6 +207,7 @@ for (const scenario of [
   "replays while a turn is running",
   "a fast device clock",
   "an incomplete dish name",
+  "an incomplete dish name on both rows",
   "an incomplete dish share",
   "an incomplete dish range",
   "a partial edit and an explicit removal",
@@ -242,13 +243,15 @@ for (const scenario of [
           "propose_entries",
           {
             rows:
-              scenario === "a partial edit and an explicit removal" ||
-              (scenario === "deleted entry" && turns === 1)
-                ? [
-                    proposal,
-                    { words: "Another food", reference: null, servings: 1 },
-                  ]
-                : [proposal],
+              scenario === "an incomplete dish name on both rows"
+                ? [proposal, { ...proposal, words: "Another dish" }]
+                : scenario === "a partial edit and an explicit removal" ||
+                    (scenario === "deleted entry" && turns === 1)
+                  ? [
+                      proposal,
+                      { words: "Another food", reference: null, servings: 1 },
+                    ]
+                  : [proposal],
           },
           {
             callId: "example-proposal",
@@ -303,7 +306,7 @@ for (const scenario of [
         servings: null,
         dish: {
           place: "Example restaurant",
-          dish: scenario === "an incomplete dish name" ? null : words,
+          dish: scenario.startsWith("an incomplete dish name") ? null : words,
           low: scenario === "an incomplete dish range" ? null : 100,
           high: scenario === "an incomplete dish range" ? null : 200,
           ate: scenario === "an incomplete dish share" ? null : 1,
@@ -406,11 +409,11 @@ for (const scenario of [
         { id: row.id, words: row.words, reference: row.reference, servings: 2 },
       ],
     };
-    const confirm = (revision: number, eaten_at?: string, id = row.id) =>
+    const confirm = (revision: number, eaten_at?: string, ids = [row.id]) =>
       app.change("/card/confirm", {
         chat_id,
         card_revision: revision,
-        row_ids: [id],
+        row_ids: ids,
         eaten_at,
       });
     const entries = () =>
@@ -444,7 +447,11 @@ for (const scenario of [
       return;
     }
     if (scenario.startsWith("an incomplete dish")) {
-      const result = await confirm(initial.card_revision);
+      const result = await confirm(
+        initial.card_revision,
+        undefined,
+        initial.card.rows.map(({ id }) => id),
+      );
       assert.equal(result.status, 400);
       assert.equal((await result.json()).error.code, "card_row_incomplete");
       assert.deepEqual(entries(), []);
@@ -500,7 +507,8 @@ for (const scenario of [
       assert.ok(returned && returned.id !== row.id);
       assert.equal(returned.eating_out, false);
       assert.equal(
-        (await confirm(afterTurn.card_revision, undefined, returned.id)).status,
+        (await confirm(afterTurn.card_revision, undefined, [returned.id]))
+          .status,
         200,
       );
       assert.deepEqual(
@@ -539,7 +547,7 @@ for (const scenario of [
       assert.equal(row.on_hand.meal_id, second.on_hand.meal_id);
       const [firstResult, secondResult] = await Promise.all([
         confirm(initial.card_revision),
-        confirm(initial.card_revision, undefined, second.id),
+        confirm(initial.card_revision, undefined, [second.id]),
       ]);
       assert.deepEqual([firstResult.status, secondResult.status], [200, 200]);
       assert.deepEqual(
@@ -647,7 +655,7 @@ for (const scenario of [
       const replaced = await finished(app, context.signal);
       assert.ok(replaced.card?.rows[0]?.id !== row.id);
       assert.equal(
-        (await confirm(initial.card_revision, undefined, second.id)).status,
+        (await confirm(initial.card_revision, undefined, [second.id])).status,
         409,
       );
       const [entry] = entries() as { id: number }[];

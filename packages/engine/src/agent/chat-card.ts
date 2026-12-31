@@ -277,16 +277,14 @@ function logDishes(
     )
   )
     throw new OperationError(400, "invalid_card_dishes");
-  if (
-    new Set(dishes.map(({ dish }) => foldName(dish.dish ?? ""))).size !==
-    dishes.length
-  )
+  const parts = dishes.map(({ dish }) => dishPart(dish));
+  if (new Set(parts.map(({ dish }) => foldName(dish))).size !== parts.length)
     throw new OperationError(400, "invalid_card_dishes");
   const input = restaurantMealInput.safeParse({
     client_id: card.dish_key,
     eaten_at,
     restaurant: place,
-    parts: dishes.map(({ dish }) => dishPart(dish)),
+    parts,
   });
   if (!input.success) throw new OperationError(400, "card_row_incomplete");
   writeMealParts(scope, person, input.data, clock);
