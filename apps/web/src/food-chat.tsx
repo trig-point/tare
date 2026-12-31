@@ -65,6 +65,8 @@ export function FoodChatView({
   sendDisabled = false,
   search,
   loggedRows = [],
+  thinking = state.turn,
+  waiting = false,
   onQuestions = () => {},
   ...actions
 }: {
@@ -76,6 +78,8 @@ export function FoodChatView({
   sendDisabled?: boolean;
   search: SavedSearch;
   loggedRows?: CardRow[];
+  thinking?: boolean;
+  waiting?: boolean;
   onQuestions?: () => void;
 } & Actions) {
   const { entries, rows, turn, confirming } = state;
@@ -110,7 +114,8 @@ export function FoodChatView({
           </li>
         ))}
       </ul>
-      {turn && <p className={hint}>Thinking...</p>}
+      {thinking && <p className={hint}>Thinking...</p>}
+      {!thinking && waiting && <p className={hint}>Waiting to send</p>}
       {entries.at(-1)?.limit && (
         <ContinueButton busy={busy} send={actions.send} />
       )}

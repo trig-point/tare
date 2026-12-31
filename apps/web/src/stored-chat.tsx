@@ -200,7 +200,9 @@ export function StoredChat({
   const [notice, setNotice] = useState("");
   const [restored, setRestored] = useState<string>();
   const [attachTarget, setAttachTarget] = useState<HTMLDivElement | null>(null);
+  const [noticeTarget, setNoticeTarget] = useState<HTMLDivElement | null>(null);
   const [showGroceries, setShowGroceries] = useState(false);
+  const groceries = useRef<HTMLDivElement>(null);
   const conversation = useRef<HTMLDivElement>(null);
   const nearEnd = useRef(true);
   const finished = useRef<number | null>(null);
@@ -432,6 +434,21 @@ export function StoredChat({
       </section>
     );
   const card = snapshot.card;
+  const pantryError =
+    pantry.isError &&
+    pantry.data?.state !== "disabled" &&
+    !(pantry.error instanceof ApiError && pantry.error.status === 403);
+  const rejectedCard = records.some(
+    (entry) =>
+      entry.person_id === person.id &&
+      entry.kind === "card_confirm" &&
+      entry.state === "rejected" &&
+      entry.body.chat_id === snapshot.chat_id &&
+      Array.isArray(entry.body.row_ids) &&
+      card?.rows.some((row) =>
+        (entry.body.row_ids as unknown[]).includes(row.id),
+      ),
+  );
   const pending = cardPendingRows(records, person.id, snapshot.chat_id);
   for (const id of confirmed) {
     const rejected = records.some(
@@ -643,6 +660,8 @@ export function StoredChat({
       >
         <FoodChatView
           onQuestions={close}
+          thinking={active}
+          waiting={client.hasPending()}
           state={state}
           loggedRows={logged}
           online={online}
@@ -738,56 +757,62 @@ export function StoredChat({
             />
           </>
         )}
-        <GroceryBatchSection
-          person={person.id}
-          online={
-            online && open && !!pantry.data && pantry.data.state !== "disabled"
-          }
-          available={!!pantry.data && pantry.data.state !== "disabled"}
-          showEmpty={showGroceries}
-          showEmptyBatch={() => {
-            setShowGroceries(true);
-            requestAnimationFrame(() =>
-              conversation.current
-                ?.querySelector(".grocery-chat-card")
-                ?.scrollIntoView({ block: "nearest" }),
-            );
-          }}
-          attachTarget={attachTarget}
-          generation={
-            !pantry.data ||
-            pantry.data.state === "disabled" ||
-            pantry.data.state === "reset_required"
-              ? null
-              : pantry.data.generation
-          }
-          products={
-            catalog.data?.state === "ready" &&
-            catalog.data.generation === pantry.data?.generation
-              ? catalog.data.products
-              : []
-          }
-        />
-        {showGroceries && pantry.data?.state === "disabled" && (
-          <section>
-            <h2>Grocery batch</h2>
-            <p>Pantry not set up</p>
-          </section>
-        )}
-        {showGroceries && !pantry.data && (
-          <section>
-            <h2>Grocery batch</h2>
-            <p>
-              {!online
-                ? "Unavailable offline"
-                : pantry.isError
-                  ? "Couldn’t load grocery batch"
-                  : "Loading grocery batch…"}
-            </p>
-          </section>
-        )}
+        <div ref={groceries}>
+          <GroceryBatchSection
+            person={person.id}
+            online={
+              online &&
+              open &&
+              !!pantry.data &&
+              pantry.data.state !== "disabled"
+            }
+            available={!!pantry.data && pantry.data.state !== "disabled"}
+            showEmpty={showGroceries}
+            showEmptyBatch={() => {
+              setShowGroceries(true);
+              requestAnimationFrame(() =>
+                groceries.current?.scrollIntoView({ block: "nearest" }),
+              );
+            }}
+            attachTarget={attachTarget}
+            noticeTarget={noticeTarget}
+            suppressReadError={pantryError}
+            generation={
+              !pantry.data ||
+              pantry.data.state === "disabled" ||
+              pantry.data.state === "reset_required"
+                ? null
+                : pantry.data.generation
+            }
+            products={
+              catalog.data?.state === "ready" &&
+              catalog.data.generation === pantry.data?.generation
+                ? catalog.data.products
+                : []
+            }
+          />
+          {showGroceries && pantry.data?.state === "disabled" && (
+            <section>
+              <h2>Grocery batch</h2>
+              <p>Pantry not set up</p>
+            </section>
+          )}
+          {showGroceries && !pantry.data && !pantry.isError && (
+            <section>
+              <h2>Grocery batch</h2>
+              <p>
+                {!online ? "Unavailable offline" : "Loading grocery batch…"}
+              </p>
+            </section>
+          )}
+        </div>
       </div>
       <div className="chat-notices">
+        <div ref={setNoticeTarget} />
+        {pantryError && <p role="alert">Couldn’t load pantry</p>}
+        {rejectedCard && (
+          <p role="alert">Not logged. Close the chat to see why.</p>
+        )}
         {unavailable && (
           <p>
             {unavailable} in{" "}

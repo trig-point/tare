@@ -51,6 +51,7 @@ export function ChatPopup({
     moved: boolean;
   } | null>(null);
   const suppressClick = useRef(false);
+  const keyboardPosition = useRef<Position | null>(null);
   const openChat = useCallback(() => {
     setMounted(true);
     setOpen(true);
@@ -87,8 +88,15 @@ export function ChatPopup({
   const move = useCallback(
     (next: Position, save: boolean) => {
       const safe = clamp(next);
-      setPosition(safe);
-      if (save) {
+      const keyboardOpen =
+        !!window.visualViewport &&
+        window.visualViewport.height < window.innerHeight;
+      setPosition((current) => {
+        if (keyboardOpen && !keyboardPosition.current)
+          keyboardPosition.current = current;
+        return safe;
+      });
+      if (save && !keyboardOpen) {
         try {
           localStorage.setItem(positionKey, JSON.stringify(safe));
         } catch {
@@ -114,6 +122,14 @@ export function ChatPopup({
       },
     );
     const resize = () => {
+      if (
+        (!window.visualViewport ||
+          window.visualViewport.height >= window.innerHeight) &&
+        keyboardPosition.current
+      ) {
+        setPosition(keyboardPosition.current);
+        keyboardPosition.current = null;
+      }
       setMobile(window.innerWidth < 640);
       setViewport({
         top: window.visualViewport?.offsetTop ?? 0,
@@ -156,6 +172,10 @@ export function ChatPopup({
       : (target?.querySelector<HTMLElement>('[aria-label="Message"]') ??
         target);
     initial?.focus();
+  }, [open]);
+  useEffect(() => {
+    if (!open) return;
+    const target = panel.current;
     const handleKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
       if (event.key === "Escape") {
