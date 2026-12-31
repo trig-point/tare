@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ApiError } from "../src/api.ts";
@@ -221,16 +227,21 @@ test("a corrected gram amount is sent, with the range only while it fits", async
   }
 });
 
-function renderAddFood(client: QueryClient, online = true) {
+async function renderAddFood(client: QueryClient, online = true) {
+  const routeTree = createRootRoute({
+    component: () =>
+      createElement(AddFood, { person, replay: {} as OutboxReplay, online }),
+  });
+  const router = createRouter({
+    routeTree,
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  await router.load();
   return renderToStaticMarkup(
     createElement(
       QueryClientProvider,
       { client },
-      createElement(AddFood, {
-        person,
-        replay: {} as OutboxReplay,
-        online,
-      }),
+      createElement(RouterProvider, { router }),
     ),
   );
 }
@@ -249,7 +260,10 @@ test("the Photo tab is hidden when photo estimates are off", async (context) => 
     assert.equal(calls[0]?.init.body, undefined);
     const client = new QueryClient();
     client.setQueryData(photoProbeQuery(person.id).queryKey, available);
-    assert.equal(tabs(renderAddFood(client)).includes("Photo"), available);
+    assert.equal(
+      tabs(await renderAddFood(client)).includes("Photo"),
+      available,
+    );
   }
   stubApi(context, () =>
     Response.json({ error: { code: "unauthorized" } }, { status: 401 }),
@@ -267,7 +281,7 @@ test("a resend after a lost reply keeps the meal's client id", () => {
   assert.equal(loggedEarlier(new ApiError(503, "lookup_unavailable")), false);
 });
 
-test("offline, the Photo tab needs a connection and sends nothing", () => {
+test("offline, the Photo tab needs a connection and sends nothing", async () => {
   const html = renderView(
     reviewParts(estimate.parts).map((part) => ({ ...part, pick: rice })),
     false,
@@ -275,7 +289,10 @@ test("offline, the Photo tab needs a connection and sends nothing", () => {
   assert.match(html, /Needs a connection/);
   assert.match(html, /disabled=""[^>]*>.*Take photo/);
   assert.match(html, /disabled=""[^>]*>Log meal/);
-  assert.match(tabs(renderAddFood(new QueryClient(), false)).join(), /Photo/);
+  assert.match(
+    tabs(await renderAddFood(new QueryClient(), false)).join(),
+    /Photo/,
+  );
 });
 
 test("each estimate error has one line", async (context) => {
