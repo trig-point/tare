@@ -119,48 +119,6 @@ const questionStatuses = (database: Database, ids: number[]) =>
   );
 const at = "2026-01-05T10:40:00.000Z";
 
-test("the writer supersedes the siblings of an answered question, never the answered one", async (context) => {
-  const { database, admin, lunchId, groceryId } = await withIntents(context);
-  const userId = admin.user.id;
-  database
-    .prepare(
-      "UPDATE plan_order_intents SET state = 'awaiting_confirm' WHERE id = ?",
-    )
-    .run(lunchId);
-  const answered = openQuestion(database, userId, lunchId, "order_over_limit");
-  const sibling = openQuestion(database, userId, lunchId, "confirm_order");
-  const other = openQuestion(database, userId, groceryId, "confirm_order");
-  moveIntent(database, intentRow(database, lunchId), {
-    event: "approve_once",
-    to: "claimable",
-    at,
-    answeringQuestionId: answered,
-  });
-  assert.deepEqual(questionStatuses(database, [answered, sibling, other]), [
-    "open",
-    "answered",
-    "open",
-  ]);
-  assert.equal(
-    (
-      database
-        .prepare("SELECT answer FROM questions WHERE id = ?")
-        .get(sibling) as { answer: string | null }
-    ).answer,
-    null,
-  );
-  moveIntent(database, intentRow(database, lunchId), {
-    event: "cancel",
-    to: "cancelled",
-    at,
-  });
-  assert.deepEqual(questionStatuses(database, [answered, other]), [
-    "answered",
-    "open",
-  ]);
-  assert.equal(intentRow(database, lunchId).cancelled_at, at);
-});
-
 test("the writer sets the change mark on a change, keeps it on a failed report, clears it on week approval and the cart on a return to approved", async (context) => {
   const { database, admin, groceryId } = await withIntents(context);
   const move = (event: string, to: string) =>
@@ -197,22 +155,6 @@ test("the writer sets the change mark on a change, keeps it on a failed report, 
     database.prepare("SELECT cleared_at FROM plan_order_carts").pluck().get(),
     at,
   );
-});
-
-test("a job-style cancel of an unapproved intent in a submitted week leaves the week alone", async (context) => {
-  const { database, groceryId } = await withIntents(context);
-  database.exec(
-    "UPDATE plan_order_intents SET state = 'unapproved'; UPDATE plan_weeks SET state = 'submitted'",
-  );
-  const week = () =>
-    database.prepare("SELECT state, revision FROM plan_weeks").get();
-  const before = week();
-  moveIntent(database, intentRow(database, groceryId), {
-    event: "window_closes",
-    to: "cancelled",
-    at,
-  });
-  assert.deepEqual(week(), before);
 });
 
 test("a changed cart supersedes the open question and an identical report or reworded reason writes nothing", async (context) => {

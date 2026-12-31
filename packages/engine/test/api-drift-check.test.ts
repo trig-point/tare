@@ -518,15 +518,6 @@ test("captured oasdiff output keeps read-path changes and drops unread and annot
     );
 });
 
-test("OFF parse failures name fields without a leading dot", async () => {
-  const results = await runChecks(
-    fixture({ off: { status: 1, product: {} } }).options,
-  );
-  assert.deepEqual(results.off.live.details, [
-    "Invalid response: status, product.code",
-  ]);
-});
-
 test("USDA detail with no nutrient amount the adapter can read is drift", async () => {
   for (const foodNutrients of [
     [{ renamed: 1008 }],

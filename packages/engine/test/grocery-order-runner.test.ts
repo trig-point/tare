@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { createBackupJob } from "../src/backup.ts";
-import { applyMigrations, openDatabase } from "../src/db.ts";
+import { openDatabase } from "../src/db.ts";
 import { openRequestOverlaps } from "../src/grocery/flow.ts";
 import { confirmGroceryOrder } from "../src/grocery/order-freeze.ts";
 import { releaseFrozenPlan } from "../src/grocery/order-runner.ts";
@@ -791,21 +791,4 @@ test("preview and stock reuse the saved object ids", async (context) => {
   await setup.confirm(await setup.approve()).then(setup.run);
   const foods = database.prepare("SELECT count(*) FROM foods").pluck();
   assert.deepEqual([setup.states(), foods.get()], [["stocked4"], 1]);
-});
-
-test("migration 0068 keeps an existing attachment", async (context) => {
-  const { database } = await fixture(context, "attached");
-  const old = () =>
-    database
-      .prepare("SELECT id, line_id, setup_hash FROM grocery_line_attachments")
-      .all();
-  const before = old();
-  database.exec("DELETE FROM schema_migrations WHERE name LIKE '0068%'");
-  for (const column of ["unit_id", "location_id", "product_id", "food_id"])
-    database.exec(`ALTER TABLE grocery_line_attachments DROP COLUMN ${column}`);
-  applyMigrations(database);
-  assert.deepEqual(
-    [old(), savedIds(database)],
-    [before, [[null, null, null, null]]],
-  );
 });

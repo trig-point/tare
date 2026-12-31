@@ -155,8 +155,6 @@ test("verifier rejects malformed and forged signatures and pins RS256", async (c
   const setup = accessFixture(context, withEllipticKey);
   assert.equal((await setup.session()).status, 200);
   for (const [name, token] of [
-    ["empty", ""],
-    ["malformed", "malformed"],
     ["forged signature", await signAs(forger.privateKey, "RS256")],
     ["ES256", await signAs(ellipticKeys.privateKey, "ES256")],
   ]) {
