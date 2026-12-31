@@ -128,6 +128,7 @@ export function mountMcp(app: Hono<AuthEnv>, deps: OperationDependencies) {
               (operation.name === "log_meal_parts" ||
                 operation.name === "save_batch_food" ||
                 operation.name === "save_recipe" ||
+                operation.name === "set_recipe_method" ||
                 operation.name === "plan_batch")
                 ? error.part
                 : undefined;

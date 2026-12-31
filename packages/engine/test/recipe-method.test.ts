@@ -108,3 +108,74 @@ test("a recipe waiting on a change note refuses new steps", async (context) => {
   assert.equal(refused.body.error.code, "recipe_change_requested");
   assert.deepEqual((await json(admin, "/api/recipes")).body, before);
 });
+
+test("invalid step markers name the step for both recipe operations", async (context) => {
+  const users = await batchSetup(context, "access");
+  const steps = ["Prepare the bowl.", "Add {1/0 cups} rice."];
+  const set = await json(users.admin, "/api/recipes/method", {
+    id: users.recipe,
+    revision: 1,
+    steps,
+  });
+  assert.deepEqual(set.body.error, { code: "invalid_step", part: 2 });
+  assert.equal(set.status, 400);
+  const client = await mcpSession(context, users, users.admin.user.id);
+  const reply = await client.callTool({
+    name: "set_recipe_method",
+    arguments: { id: users.recipe, revision: 1, steps },
+  });
+  assert.equal(reply.isError, true);
+  const message = (reply.content as { text: string }[])[0];
+  assert.ok(message);
+  assert.deepEqual(JSON.parse(message.text), {
+    error: { code: "invalid_step", part: 2 },
+  });
+  const saved = await json(users.admin, "/api/recipes", {
+    name: "Example bowl",
+    slot: "Lunch",
+    containers: 2,
+    inputs: [{ food_id: users.rice, servings: 2 }],
+    steps,
+  });
+  assert.deepEqual(saved.body.error, { code: "invalid_step", part: 2 });
+  assert.equal(saved.status, 400);
+});
+
+test("markers on an approved recipe remain on the recipe and render for its batch", async (context) => {
+  const users = await batchSetup(context, "access");
+  await users.batch();
+  const steps = ["Add {1 1/2 cups} rice."];
+  const result = await json(users.admin, "/api/recipes/method", {
+    id: users.recipe,
+    revision: 1,
+    steps,
+  });
+  assert.equal(result.body.recipe.state, "approved");
+  assert.deepEqual(result.body.recipe.steps, steps);
+  const week = await json(users.admin, "/api/plan/week-view/2026-01-04");
+  assert.doesNotMatch(week.body.batches[0].steps[0], /[{}]/);
+});
+
+test("unmarked steps flag only a scaled batch", async (context) => {
+  const users = await batchSetup(context, "access");
+  const planned = await users.batch();
+  await json(users.admin, "/api/recipes/method", {
+    id: users.recipe,
+    revision: 1,
+    steps: ["Stir."],
+  });
+  const batchId = planned.body.batch.id;
+  const read = async () =>
+    (await json(users.admin, "/api/plan/week-view/2026-01-04")).body.batches[0];
+  users.database
+    .prepare("UPDATE prep_batches SET scale = ? WHERE id = ?")
+    .run(1.2, batchId);
+  assert.deepEqual(
+    [(await read()).steps, (await read()).original_size_steps],
+    [["Stir."], true],
+  );
+  users.database
+    .prepare("UPDATE prep_batches SET scale = ? WHERE id = ?")
+    .run(1, batchId);
+  assert.equal((await read()).original_size_steps, false);
+});

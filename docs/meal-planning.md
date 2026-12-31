@@ -287,3 +287,5 @@ If the result in step 5 never arrives, the intent becomes `uncertain` at 11:30 a
 ## Restaurant items on a lunch
 
 When a lunch cart names a restaurant item, the week check counts the lunch by that item's known calories and protein in place of the lunch slot's share. If either value is unknown, the check uses the share and reports `lunch_estimated`. Logged intake still wins.
+
+Mark every ingredient amount in a step with braces, such as `{6 cups}` or `{2}`. Leave times, temperatures and pan sizes outside braces. Numbers can be whole, decimal, fractional or mixed fractional. Recipe reads keep the markers for later edits. The prep card shows the batch amount, rounded to quarters for teaspoons, tablespoons and cups, whole counted items, tenths of pounds or ounces, 5 g for grams, and hundredths for other units. Each amount stays above zero. Steps without markers stay unchanged, and scaled batches show a note when none of their steps have markers. Invalid markers are refused with the step number.

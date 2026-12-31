@@ -71,3 +71,7 @@ Once the person's last N recipe draft questions (the graduation count setting, d
 #### Scenario: Drop from the notice
 - **WHEN** the person answers Drop on a joined recipe
 - **THEN** the recipe is `dropped` and existing batches made from it are unchanged
+
+### Requirement: Scaled cooking steps
+
+Steps SHALL mark every ingredient amount with braces around a whole number, decimal, fraction or mixed fraction and an optional unit. Times, temperatures and pan sizes SHALL remain unmarked. Invalid markers SHALL be refused with the step number. Recipe reads SHALL preserve markers for edits. Recipe and question screens SHALL show steps at scale 1, and batch reads and prep cards SHALL show steps at the batch scale without braces. Amounts SHALL round to quarters for teaspoons, tablespoons and cups, whole counted items, tenths for pounds and ounces, 5 g for grams, and hundredths for other units, with a minimum of one increment. Unmarked older steps SHALL remain unchanged, and a scaled prep card SHALL say "Step amounts are for the original size" when no step has a marker. Updating only the method SHALL preserve an approved recipe state.

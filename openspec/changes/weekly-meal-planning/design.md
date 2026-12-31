@@ -123,3 +123,5 @@ All migrations are additive except adding the batch source to consumption reques
 
 - Whether the work budget can pay at a grocery store is about 95 percent likely and will be tested on a weekday. The payer is a configured entry with a channel list, so the answer changes settings, not code.
 - The spending ruling for auto-ordering is the operator's to record outside the repository; until then the driver places only orders the person confirms one by one.
+
+On Dec 30, the operator chose scalable recipes and step amounts as variables with a multiplier (ask b8fb8bcd-9345-45bb-8df7-3d737c57d464): "No I totally am open to the idea of these recipes being scalable. No we shouldn't limit ourselves. It's pretty simple since everything is linear." and "just keep the amounts as a variable and then have a multiplier code go in the constructor."

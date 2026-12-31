@@ -1,3 +1,4 @@
+import { renderSteps } from "@tare/nutrition";
 import type { Database } from "better-sqlite3";
 import { z as zod } from "zod";
 import {
@@ -14,6 +15,8 @@ import { boughtSchema } from "../prep/mark-bought.ts";
 import { listPrepBatchInputs } from "../queries/prep/list-prep-batch-inputs.ts";
 import { listWeekBatches } from "../queries/prep/list-week-batches.ts";
 import { listWeekContainers } from "../queries/prep/list-week-containers.ts";
+import { selectRecipe } from "../queries/select-recipe.ts";
+import { methodOf, methodView } from "../recipes/method.ts";
 import { recipeOperations } from "../recipes/operations.ts";
 import { listRestaurantPicks } from "../restaurant-items/picks.ts";
 import { readWeekPlannedItems } from "./items.ts";
@@ -92,6 +95,8 @@ export const batchSchema = zod.strictObject({
   step: zod.enum(["planned", "bought", "cooked"]),
   bought: boughtSchema.nullable(),
   scale: zod.number().positive(),
+  ...methodView,
+  original_size_steps: zod.boolean(),
   food_id: identifier,
   per_container: zod.strictObject({
     kcal: zod.number().nullable(),
@@ -132,43 +137,55 @@ export function weekBatches(
 ) {
   const key = { user_id: userId, week_start: weekStart };
   const containers = listWeekContainers(database, key);
-  return listWeekBatches(database, key).map((batch) => ({
-    id: batch.id,
-    recipe_id: batch.recipe_id,
-    recipe_name: batch.recipe_name,
-    slot: batch.slot,
-    prep_day: batch.prep_day,
-    step: batch.step,
-    bought:
-      batch.purchase_id === null
-        ? null
-        : {
-            id: batch.purchase_id,
-            source: batch.purchase_source,
-            at: batch.purchase_at,
-          },
-    scale: batch.scale,
-    food_id: batch.food_id,
-    per_container: {
-      kcal: batch.kcal,
-      protein_g: batch.protein_g,
-      carbs_g: batch.carbs_g,
-      fat_g: batch.fat_g,
-      fiber_g: batch.fiber_g,
-    },
-    inputs: listPrepBatchInputs(database, {
-      user_id: userId,
-      batch_id: batch.id,
-    }).map((input) => ({
-      position: input.position,
-      food_name: input.food_name,
-      amount: input.amount_text,
-      note: input.note,
-    })),
-    containers: containers
-      .filter((container) => container.batch_id === batch.id)
-      .map(({ batch_id: _batch, ...container }) => container),
-  }));
+  return listWeekBatches(database, key).map((batch) => {
+    const method = methodOf(
+      selectRecipe(database, { user_id: userId, id: batch.recipe_id }) ?? null,
+    );
+    return {
+      id: batch.id,
+      recipe_id: batch.recipe_id,
+      recipe_name: batch.recipe_name,
+      slot: batch.slot,
+      prep_day: batch.prep_day,
+      step: batch.step,
+      bought:
+        batch.purchase_id === null
+          ? null
+          : {
+              id: batch.purchase_id,
+              source: batch.purchase_source,
+              at: batch.purchase_at,
+            },
+      scale: batch.scale,
+      ...method,
+      steps:
+        method.steps === null ? null : renderSteps(method.steps, batch.scale),
+      original_size_steps:
+        batch.scale !== 1 &&
+        !!method.steps?.length &&
+        !method.steps.some((step) => step.includes("{")),
+      food_id: batch.food_id,
+      per_container: {
+        kcal: batch.kcal,
+        protein_g: batch.protein_g,
+        carbs_g: batch.carbs_g,
+        fat_g: batch.fat_g,
+        fiber_g: batch.fiber_g,
+      },
+      inputs: listPrepBatchInputs(database, {
+        user_id: userId,
+        batch_id: batch.id,
+      }).map((input) => ({
+        position: input.position,
+        food_name: input.food_name,
+        amount: input.amount_text,
+        note: input.note,
+      })),
+      containers: containers
+        .filter((container) => container.batch_id === batch.id)
+        .map(({ batch_id: _batch, ...container }) => container),
+    };
+  });
 }
 
 export const dayPlansSchema = zod.array(

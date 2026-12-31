@@ -7,8 +7,6 @@ import {
 import { effectiveSpoilBy } from "../prep/containers.ts";
 import { selectOpenWeekApprovalQuestion } from "../queries/plan-weeks/select-open-week-approval-question.ts";
 import { listBatchContainers } from "../queries/prep/list-batch-containers.ts";
-import { selectRecipe } from "../queries/select-recipe.ts";
-import { methodOf, methodView } from "../recipes/method.ts";
 import { checkWeekAndOrders, checkWeekShape } from "./check.ts";
 import { readWeekFoodPurchases, weekFoodPurchase } from "./food-purchases.ts";
 import {
@@ -44,7 +42,6 @@ const containerSchema = batchSchema.shape.containers.element.extend({
   spoil_by: zod.iso.date().nullable(),
 });
 const viewBatchSchema = batchSchema.extend({
-  ...methodView,
   containers: zod.array(containerSchema),
 });
 const weekShape = (field(readWeek, "week") as zod.ZodNullable).unwrap();
@@ -60,14 +57,8 @@ function viewBatch(
 ) {
   const key = { user_id: userId, batch_id: batch.id };
   const stored = listBatchContainers(context.database, key);
-  // Read from the recipe, not the batch, so batches already planned show it.
-  const recipe = selectRecipe(context.database, {
-    user_id: userId,
-    id: batch.recipe_id,
-  });
   return {
     ...batch,
-    ...methodOf(recipe ?? null),
     containers: batch.containers.map((container) => {
       const row = stored.find((candidate) => candidate.id === container.id);
       const hasSpoilBy =

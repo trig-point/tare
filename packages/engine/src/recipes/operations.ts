@@ -192,6 +192,18 @@ const shared = {
 } as const;
 const output = zod.strictObject({ recipe: recipeView });
 
+function stepRejection(error: zod.ZodError) {
+  const issue = error.issues.find(
+    ({ path, message }) =>
+      path[0] === "steps" &&
+      typeof path[1] === "number" &&
+      message === "invalid_step",
+  );
+  return issue && typeof issue.path[1] === "number"
+    ? new OperationError(400, "invalid_step", {}, undefined, issue.path[1] + 1)
+    : undefined;
+}
+
 function changeState(
   name: "drop_recipe" | "restore_recipe",
   path: string,
@@ -276,7 +288,7 @@ export const recipeOperations = [
     ...shared,
     name: "save_recipe",
     description:
-      "Save a rotation recipe written as raw or dry inputs, never cooked weights. Send name, slot (the day-plan slot name it fills), containers (1 to 12) and 1 to 40 inputs. Each input has exactly one of food_id or source_food_id, exactly one of grams (the food needs a weight-based serving) or servings (of the food's own serving, so 4 servings of a 1/4 cup dry label is 1 cup dry), and an optional note up to 80 characters. Foods need known kcal and protein. Omit id and revision to create a draft; send both to replace a recipe, which returns it to draft. A stale revision is rejected. Nutrition is computed from the labels. Each save raises a question for the person, who approves it or answers with a change note; read change_note from list_recipes and save a new revision. After enough drafts approved unchanged, a new recipe joins approved with a Keep or Drop notice. Optional source_url (https), source_name, source_changes and steps (1 to 30, in order) say how to cook it. Write steps in your own words from the linked source, never from memory, never copy a page's text or photos, and say in source_changes what differs. A replace keeps the stored value of any of these four left out, and null clears it. To change only the steps or source of a saved recipe, use set_recipe_method, which keeps its state.",
+      "Save a rotation recipe written as raw or dry inputs, never cooked weights. Send name, slot (the day-plan slot name it fills), containers (1 to 12) and 1 to 40 inputs. Each input has exactly one of food_id or source_food_id, exactly one of grams (the food needs a weight-based serving) or servings (of the food's own serving, so 4 servings of a 1/4 cup dry label is 1 cup dry), and an optional note up to 80 characters. Foods need known kcal and protein. Omit id and revision to create a draft; send both to replace a recipe, which returns it to draft. A stale revision is rejected. Nutrition is computed from the labels. Each save raises a question for the person, who approves it or answers with a change note; read change_note from list_recipes and save a new revision. After enough drafts approved unchanged, a new recipe joins approved with a Keep or Drop notice. Optional source_url (https), source_name, source_changes and steps (1 to 30, in order) say how to cook it. Mark every ingredient amount in braces, such as {1 1/2 cups} or {2}, and never mark a time or temperature. Write steps in your own words from the linked source, never from memory, never copy a page's text or photos, and say in source_changes what differs. A replace keeps the stored value of any of these four left out, and null clears it. To change only the steps or source of a saved recipe, use set_recipe_method, which keeps its state.",
     method: "POST",
     path: "/api/recipes",
     bodyLimit: 65_536,
@@ -295,6 +307,8 @@ export const recipeOperations = [
       steps: zod.union([zod.array(zod.unknown()), zod.unknown()]).optional(),
     }),
     inputRejection(error) {
+      const stepError = stepRejection(error);
+      if (stepError) return stepError;
       const index = error.issues.find(
         ({ path }) => path[0] === "inputs" && typeof path[1] === "number",
       )?.path[1];
@@ -425,11 +439,20 @@ export const recipeOperations = [
     ...shared,
     name: "set_recipe_method",
     description:
-      "Set how a saved recipe is cooked without changing its state, ingredients or nutrition, so an approved recipe stays approved. Send id and the current revision; a field left out keeps its stored value and null clears it. The revision advances. A draft with a change_note is refused with recipe_change_requested: answer the note with save_recipe, which takes the same fields. Optional source_url (https), source_name, source_changes and steps (1 to 30, in order) say how to cook it. Write steps in your own words from the linked source, never from memory, never copy a page's text or photos, and say in source_changes what differs.",
+      "Set how a saved recipe is cooked without changing its state, ingredients or nutrition, so an approved recipe stays approved. Send id and the current revision; a field left out keeps its stored value and null clears it. The revision advances. A draft with a change_note is refused with recipe_change_requested: answer the note with save_recipe, which takes the same fields. Optional source_url (https), source_name, source_changes and steps (1 to 30, in order) say how to cook it. Mark every ingredient amount in braces, such as {1 1/2 cups} or {2}, and never mark a time or temperature. Write steps in your own words from the linked source, never from memory, never copy a page's text or photos, and say in source_changes what differs.",
     method: "POST",
     path: "/api/recipes/method",
     bodyLimit: 65_536,
     input: setMethodInput,
+    mcpInput: zod.looseObject({
+      id: zod.unknown().optional(),
+      revision: zod.unknown().optional(),
+      source_url: zod.unknown().optional(),
+      source_name: zod.unknown().optional(),
+      source_changes: zod.unknown().optional(),
+      steps: zod.unknown().optional(),
+    }),
+    inputRejection: stepRejection,
     output,
     handler(input, context) {
       const person = operationPerson(context);
