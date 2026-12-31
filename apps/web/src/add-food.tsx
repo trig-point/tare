@@ -1,9 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { Fragment, type ReactNode, useMemo, useState } from "react";
 import { ApiError, type Session } from "./api.ts";
 import type { BarcodeScan } from "./barcode.ts";
 import { BarcodeScanner } from "./barcode-scan.tsx";
+import { useOpenChat } from "./chat-popup.tsx";
 import { EatingOutSwitch, useFoodChoiceTag } from "./eating-out.tsx";
 import {
   attachFoodBarcode,
@@ -52,6 +52,7 @@ const panel =
 const hint = "text-sm text-ink-2";
 
 export function AddFood({ person, replay, online }: Props) {
+  const openChat = useOpenChat();
   const [tab, setTab] = useState("search");
   const [name, setName] = useState("");
   const [manual, setManual] = useState<string | null>(null);
@@ -132,7 +133,9 @@ export function AddFood({ person, replay, online }: Props) {
         <h1 className="text-(length:--step-3) font-semibold tracking-tight">
           Add food
         </h1>
-        <Link to="/chat">Open chat</Link>
+        <button type="button" onClick={openChat}>
+          Open chat
+        </button>
       </div>
       <Tabs
         value={shown}

@@ -2,6 +2,7 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  type HistoryState,
   Link,
   type RouterHistory,
   redirect,
@@ -21,7 +22,6 @@ const screenPaths = [
   "/",
   "/questions",
   "/add",
-  "/chat",
   "/pantry",
   "/you",
   "/settings",
@@ -67,8 +67,19 @@ export function createAppRouter(
       throw redirect({ to: "/", replace: true });
     },
   });
+  const chat = createRoute({
+    getParentRoute: () => root,
+    path: "/chat",
+    beforeLoad: () => {
+      throw redirect({
+        to: "/",
+        replace: true,
+        state: { openChat: true } as HistoryState,
+      });
+    },
+  });
   return createRouter({
-    routeTree: root.addChildren([...routes, unknown]),
+    routeTree: root.addChildren([...routes, chat, unknown]),
     history,
     scrollRestoration: true,
     // Keyed by path so each tab keeps its own scroll position, not only on back.
