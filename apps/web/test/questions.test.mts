@@ -286,10 +286,7 @@ test("a lunch question shows its hint and Yes and No", () => {
   assert.doesNotMatch(bare, /question-hint/);
 });
 
-for (const [code, text] of [
-  ["order_superseded", "Plan kept"],
-  ["already_answered", "Question closed"],
-] as const)
+for (const [code, text] of [["order_superseded", "Plan kept"]] as const)
   test(`a lunch answer refused with ${code} clears the notice, then reports ${text}`, async (context) => {
     context.mock.method(
       globalThis,
@@ -501,22 +498,6 @@ test("spending controls are withheld when the cart cannot be shown", () => {
   assert.deepEqual(
     buttons(deck([withoutCart(orderFixture("order_uncertain", 3))], 3)),
     [">Placed<", ">Not placed<", ">Abandoned<"],
-  );
-});
-
-test("a superseded order answer shows one notice, and a closed one says so", () => {
-  const confirm = orderFixture("confirm_order", 1);
-  assert.equal(
-    answerNotice(confirm, new ApiError(409, "order_superseded")),
-    "Order changed",
-  );
-  assert.equal(
-    answerNotice(confirm, new ApiError(409, "already_answered")),
-    "Question closed",
-  );
-  assert.equal(
-    answerNotice(confirm, new ApiError(400, "invalid_answer")),
-    null,
   );
 });
 

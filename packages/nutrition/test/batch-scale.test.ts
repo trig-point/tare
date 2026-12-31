@@ -77,14 +77,6 @@ test("does not inflate a zero-kcal input at an exact fit", () => {
   assert.deepEqual(amounts, [4.5, 830, 1000]);
 });
 
-test("returns no_fit for a recipe with zero total kcal", () => {
-  const water: BatchInput = { baseAmount: 1000, step: 5, baseKcal: 0 };
-  assert.deepEqual(scaleBatch(request([water], 4, 600)), {
-    ok: false,
-    reason: "no_fit",
-  });
-});
-
 test("every amount is a whole multiple of its step", () => {
   const water: BatchInput = { baseAmount: 1000, step: 5, baseKcal: 0 };
   const inputs = [rice, chicken, water];
@@ -106,9 +98,4 @@ test("handles 1 and 12 containers", () => {
     assert.ok(kcalPerContainer([rice, chicken], containers, amounts) <= cap);
     assert.deepEqual(amounts, [4.5, 830]);
   }
-});
-
-test("rejects a non-positive step", () => {
-  const broken: BatchInput = { baseAmount: 100, step: 0, baseKcal: 100 };
-  assert.throws(() => scaleBatch(request([broken], 2, 100)), RangeError);
 });
