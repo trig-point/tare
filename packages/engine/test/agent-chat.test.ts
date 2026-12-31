@@ -9,14 +9,17 @@ import {
   chatSnapshot,
   agentChatPath as path,
 } from "../src/agent/chat-contract.ts";
-import type { AgentDriver, AgentMessage } from "../src/agent/driver.ts";
+import type { AgentDriver, AgentTurnRequest } from "../src/agent/driver.ts";
 import type { SentRow } from "../src/agent/food-tools.ts";
 import { createApp } from "../src/app.ts";
 import { loadConfig } from "../src/config.ts";
 import { openDatabase } from "../src/db.ts";
+import { readGroceryBatch } from "../src/grocery/batch-store.ts";
+import { resolveGrocyOwner } from "../src/grocy/config.ts";
 import { mealKey } from "../src/meal-nutrition/index.ts";
 import { insertMessage } from "../src/queries/agent-chat/insert-message.ts";
 import { insertTurn } from "../src/queries/agent-chat/insert-turn.ts";
+import { selectToolCall } from "../src/queries/agent-chat/select-tool-call.ts";
 import { updateTurnProgress } from "../src/queries/agent-chat/update-turn-progress.ts";
 import { countUsers } from "../src/queries/count-users.ts";
 import { insertAccount } from "../src/queries/insert-account.ts";
@@ -32,7 +35,12 @@ import {
   requestedWith,
 } from "./auth-support.ts";
 import { test } from "./support/hang-ceiling.ts";
-import { grocy, pantryHarness } from "./support/pantry-fake.ts";
+import {
+  createPantryService,
+  grocy,
+  pantryHarness,
+} from "./support/pantry-fake.ts";
+import { disabledStock } from "./support/stock.ts";
 
 const now = "2026-01-01T00:00:00.000Z";
 const progress = {
@@ -57,6 +65,7 @@ async function setup(
   context: TestContext,
   file: string,
   driver: Partial<AgentDriver>,
+  withPantry = false,
 ) {
   const connection = openDatabase(file);
   if (!countUsers(connection.database)?.count)
@@ -90,16 +99,30 @@ async function setup(
             ...driver,
           } satisfies AgentDriver,
         };
+  const clock = { now: () => new Date(nowAt) };
+  const pantry = withPantry
+    ? createPantryService({
+        database: connection.database,
+        config: grocy,
+        ownerId: resolveGrocyOwner(connection.database, grocy),
+        clock,
+      })
+    : undefined;
   const options = {
     database: connection.database,
-    config: loadConfig({
-      DATABASE_URL: file,
-      TARE_SESSION_DAYS: "365",
-      TARE_AGENT_MODEL_BASE_URL: "http://127.0.0.1:1/v1",
-      TARE_AGENT_MODEL: "fixture",
-      TARE_AGENT_MODEL_API_KEY: testKey,
-    }),
-    clock: { now: () => new Date(nowAt) },
+    config: {
+      ...loadConfig({
+        DATABASE_URL: file,
+        TARE_SESSION_DAYS: "365",
+        TARE_AGENT_MODEL_BASE_URL: "http://127.0.0.1:1/v1",
+        TARE_AGENT_MODEL: "fixture",
+        TARE_AGENT_MODEL_API_KEY: testKey,
+      }),
+      grocy: withPantry ? grocy : null,
+    },
+    clock,
+    pantry,
+    stock: withPantry ? disabledStock : undefined,
     dummyHash,
     verifyPassword: async () => true,
     resolveChatDriver,
@@ -801,13 +824,14 @@ test("Startup settles the in-flight snapshot through HTTP without starting anoth
 
 test("Stop keeps local history and shutdown aborts the next active turn", async (context) => {
   const startedFirst = Promise.withResolvers<void>();
-  const startedAgain = Promise.withResolvers<readonly AgentMessage[]>();
+  const startedAgain =
+    Promise.withResolvers<Pick<AgentTurnRequest, "messages" | "context">>();
   const file = workspace(context)("shutdown.db");
   let stops = 0;
   const app = await setup(context, file, {
     async runTurn(request, save) {
       await save(progress);
-      if (request.messageId === other) startedAgain.resolve(request.messages);
+      if (request.messageId === other) startedAgain.resolve(request);
       else startedFirst.resolve();
       await new Promise<void>((resolve) =>
         request.budget.signal.addEventListener("abort", () => resolve(), {
@@ -838,9 +862,15 @@ test("Stop keeps local history and shutdown aborts the next active turn", async 
   assert.equal(stopped.turn.result.status, "aborted");
   assert.equal(stopped.history_from, 0);
   assert.equal((await app.start(chat_id, other, "Another food")).status, 202);
+  const next = await startedAgain.promise;
+  assert.ok(
+    next.context.includes(
+      JSON.stringify({ role: "user", content: "Example food" }),
+    ),
+  );
   assert.deepEqual(
-    (await startedAgain.promise).map(({ content }) => content),
-    ["Example food", "Another food"],
+    next.messages.map(({ content }) => content),
+    ["Another food"],
   );
   await app.close();
   assert.equal(stops, 2);
@@ -909,6 +939,66 @@ test("Requests settle an orphaned remote turn once and preserve a withheld resul
   assert.equal(
     (await finished(app, context.signal)).turn.result.status,
     "agent_failed",
+  );
+});
+
+test("a stored turn replays a grocery tool call without executing it again", async (context) => {
+  const callId = "fixture-grocery-call";
+  const outputs: object[] = [];
+  const app = await setup(
+    context,
+    workspace(context)("grocery.db"),
+    {
+      async runTurn(request, save) {
+        await save(progress);
+        const toolContext = {
+          callId,
+          reply: "",
+          signal: request.budget.signal,
+        };
+        outputs.push(
+          await request.tools.execute(
+            "grocery_add_lines",
+            { names: ["Example oat drink"] },
+            toolContext,
+          ),
+        );
+        outputs.push(
+          await request.tools.execute(
+            "grocery_add_lines",
+            { names: ["Example oat drink"] },
+            toolContext,
+          ),
+        );
+        return reply;
+      },
+    },
+    true,
+  );
+  const { chat_id } = await app.read();
+  const started = await app.start(
+    chat_id,
+    first,
+    "I bought example oat drink.",
+  );
+  assert.equal(started.status, 202);
+  const { id } = await started.json();
+  assert.equal((await finished(app, context.signal)).turn.result.status, "ok");
+  const expected = { output: { lines: [1], existing: [] }, endTurn: false };
+  assert.deepEqual(outputs, [expected, expected]);
+  assert.equal(
+    selectToolCall(app.database, { turn_id: id, call_id: callId })?.result,
+    JSON.stringify(expected),
+  );
+  const ownerId = resolveGrocyOwner(app.database, grocy);
+  assert.ok(ownerId);
+  const batch = readGroceryBatch(app.database, {
+    config: grocy,
+    userId: ownerId,
+  }).batch;
+  assert.deepEqual(
+    batch?.lines.map(({ draft }) => draft.name),
+    ["Example oat drink"],
   );
 });
 

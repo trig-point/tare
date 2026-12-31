@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { z } from "zod";
+import type { z } from "zod";
 import type { Person } from "../auth/middleware.ts";
 import type { AppOptions } from "../auth/routes.ts";
 import { writeTransaction } from "../db.ts";
@@ -46,6 +46,7 @@ import {
   resetHistory,
 } from "./chat-store.ts";
 import { agentRequestCaps } from "./contract.ts";
+import { buildDefinition } from "./definition.ts";
 import {
   type AgentDriver,
   type AgentMessage,
@@ -55,7 +56,6 @@ import {
 } from "./driver.ts";
 import { type FoodTurnResult, foodTurnResult } from "./food-contract.ts";
 import type { SentRow } from "./food-tools.ts";
-import { foodInstructions, foodToolSchemas } from "./food-turn.ts";
 import { createAgentDriver } from "./own-key-driver.ts";
 import {
   agentEgress,
@@ -81,13 +81,7 @@ type TurnKey = Pick<
   "id" | "chat_id" | "user_id" | "history" | "card_revision"
 >;
 
-const foodDefinition = JSON.stringify([
-  foodInstructions,
-  Object.entries(foodToolSchemas.parameters).map(([name, schema]) => [
-    name,
-    z.toJSONSchema(schema),
-  ]),
-]);
+const sourceHash = buildDefinition().sourceHash;
 
 function selectDriver(deps: Deps, userId: number): Selection {
   const { model, view } = resolveAgentSettings(deps, userId);
@@ -97,7 +91,7 @@ function selectDriver(deps: Deps, userId: number): Selection {
     .update(
       JSON.stringify([
         "own-key",
-        foodDefinition,
+        sourceHash,
         view.source,
         model.baseURL,
         model.model,

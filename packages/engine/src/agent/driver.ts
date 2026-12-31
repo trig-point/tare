@@ -34,6 +34,7 @@ export type AgentSettlement =
 export interface AgentToolSchemas {
   schemas: Record<string, z.ZodType>;
   parameters: Record<string, z.ZodType>;
+  descriptions?: Record<string, string>;
 }
 
 export interface AgentToolResult {
@@ -53,6 +54,7 @@ export interface AgentToolSet extends AgentToolSchemas {
 
 export interface AgentTurnRequest {
   messageId: string;
+  definitionHash?: string;
   resume?: AgentProgress;
   messages: readonly AgentMessage[];
   instructions: string;
@@ -63,6 +65,9 @@ export interface AgentTurnRequest {
 
 export interface AgentDriver {
   readonly history: "local" | "remote";
+  contextByteLimit?: number;
+  /** The definition pinned by a driver that uses a remotely imported prompt. */
+  definitionHash?: string;
   /** Saves newly known references and event positions before proceeding. */
   runTurn(
     request: AgentTurnRequest,

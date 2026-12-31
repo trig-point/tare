@@ -14,9 +14,10 @@ const reply = (finish_reason: string, message: object) => ({
 });
 const text = (content: string) => reply("stop", { content });
 type Call = [name: string, args: object, extra?: object];
-const tools = (...calls: Call[]) =>
+const tools = (...calls: Call[]) => toolReply(null, calls);
+const toolReply = (content: string | null, calls: Call[]) =>
   reply("tool_calls", {
-    content: null,
+    content,
     tool_calls: calls.map(([name, args, extra], index) => ({
       id: `call-${index}`,
       type: "function",
@@ -25,7 +26,7 @@ const tools = (...calls: Call[]) =>
     })),
   });
 const unknownLine = (count: number): Call[] =>
-  Array.from({ length: count }, () => ["find_food", { line: 99 }]);
+  Array.from({ length: count }, () => ["grocery_find_food", { line: 99 }]);
 const toolResults = (request?: { messages: Record<string, unknown>[] }) =>
   (request?.messages ?? [])
     .filter(({ role }) => role === "tool")
@@ -88,9 +89,13 @@ test("a loopback provider turn binds each tool to its line and carries the signa
   const fake = await setup(context, (index) =>
     index === 0
       ? tools(
-          ["update_line", { line: 1, fields: { amount: 5 } }, signature],
-          ["update_line", { line: 2, fields: { amount: 4 } }],
-          ["find_food", { line: 99 }],
+          [
+            "grocery_update_line",
+            { line: 1, fields: { amount: 5 } },
+            signature,
+          ],
+          ["grocery_update_line", { line: 2, fields: { amount: 4 } }],
+          ["grocery_find_food", { line: 99 }],
         )
       : text("Updated"),
   );
@@ -175,7 +180,6 @@ test("nothing is written after the caller aborts during a tool call", async (con
   const result = await runAgentTurn({
     deps: wiring.deps,
     identity: wiring.identity,
-    owner: wiring.owner,
     grocery,
     batchId: fake.readBatch()?.id ?? null,
     messages: [{ role: "user", content: "Fill the batch" }],
@@ -183,8 +187,8 @@ test("nothing is written after the caller aborts during a tool call", async (con
     fetcher: async () =>
       Response.json(
         tools(
-          ["grocy_lookup", { line: 1 }],
-          ["update_line", { line: 2, fields: { amount: 3 } }],
+          ["grocery_grocy_lookup", { line: 1 }],
+          ["grocery_update_line", { line: 2, fields: { amount: 3 } }],
         ),
       ),
   });
@@ -242,7 +246,7 @@ test("a turn for a batch that is no longer the current one is refused", async (c
         user_id: swapped.admin.user.id,
       });
       await swapped.add({ name: "Example rice cakes" }, null);
-      return tools(["update_line", { line: 1, fields: { amount: 9 } }]);
+      return tools(["grocery_update_line", { line: 1, fields: { amount: 9 } }]);
     }
     return text("never");
   });
@@ -252,4 +256,127 @@ test("a turn for a batch that is no longer the current one is refused", async (c
     [409, "batch_changed", 1],
   );
   assert.equal(swapped.read()?.[0]?.draft.amount, undefined);
+});
+
+test("the food route saves a new grocery draft and returns the food card", async (context) => {
+  const fake = await setup(context, (index) =>
+    index === 0
+      ? tools(
+          ["grocery_add_lines", { names: ["Example crackers", "💫"] }],
+          [
+            "grocery_add_lines",
+            { names: ["  Example   oat drink  ", "Example rice cakes"] },
+          ],
+        )
+      : tools(
+          ["grocery_update_line", { line: 2, fields: { amount: 3 } }],
+          [
+            "propose_entries",
+            {
+              rows: [
+                { words: "Example muffin", reference: null, servings: null },
+              ],
+            },
+          ],
+          ["grocery_add_lines", { names: ["Example crackers"] }],
+        ),
+  );
+  const batch = fake.readBatch();
+  assert.ok(batch);
+  closeBatch(fake.database, {
+    batch_id: batch.id,
+    user_id: fake.admin.user.id,
+  });
+  const { status, body } = await json(fake.admin, "/api/food/agent/turn", {
+    messages: [
+      {
+        role: "user",
+        content:
+          "I ate an example muffin and bought example oat drink and rice cakes.",
+      },
+    ],
+    rows: [],
+  });
+  assert.equal(status, 200);
+  assert.equal(body.reply, "Grocery list updated.");
+  assert.deepEqual(toolResults(fake.requests[1]), [
+    { error: "invalid_grocery_name" },
+    { lines: [1, 2], existing: [] },
+  ]);
+  assert.deepEqual(
+    body.rows.map(({ words }: { words: string }) => words),
+    ["Example muffin"],
+  );
+  assert.deepEqual(
+    fake.read()?.map(({ draft }) => [draft.name, draft.amount]),
+    [
+      ["Example oat drink", undefined],
+      ["Example rice cakes", 3],
+    ],
+  );
+});
+
+test("retrying grocery names after a provider failure keeps one draft line", async (context) => {
+  const fake = await setup(context, (index) => {
+    if (index === 0)
+      return tools([
+        "grocery_add_lines",
+        { names: ["  Example   oat drink  ", "example oat drink"] },
+      ]);
+    if (index === 1) return { choices: [] };
+    if (index === 2)
+      return tools(["grocery_add_lines", { names: ["EXAMPLE OAT DRINK"] }]);
+    return toolReply("The grocery draft is ready.", [
+      [
+        "propose_entries",
+        {
+          rows: [{ words: "Example muffin", reference: null, servings: null }],
+        },
+      ],
+    ]);
+  });
+  const batch = fake.readBatch();
+  assert.ok(batch);
+  closeBatch(fake.database, {
+    batch_id: batch.id,
+    user_id: fake.admin.user.id,
+  });
+  assert.equal((await fake.turn(null)).body.status, "agent_invalid_response");
+  const retry = await fake.turn();
+  assert.equal(retry.status, 200);
+  assert.deepEqual(
+    fake.read()?.map(({ draft }) => draft.name),
+    ["Example oat drink"],
+  );
+  assert.deepEqual(toolResults(fake.requests[1]), [
+    { lines: [1], existing: [1] },
+  ]);
+  assert.deepEqual(toolResults(fake.requests[3]), [
+    { lines: [], existing: [1] },
+  ]);
+  assert.equal(
+    retry.body.reply,
+    "The grocery draft is ready. Use food chat for food entries.",
+  );
+});
+
+test("the food route refuses grocery calls from a person who does not own the pantry", async (context) => {
+  const fake = await setup(context, (index) =>
+    index === 0
+      ? tools(
+          ["grocery_add_lines", { names: ["Example rice cakes"] }],
+          ["grocery_find_food", { line: 1 }],
+        )
+      : text("Pantry unavailable"),
+  );
+  const { status } = await json(fake.member, "/api/food/agent/turn", {
+    messages: [{ role: "user", content: "I bought example rice cakes." }],
+    rows: [],
+  });
+  assert.equal(status, 200);
+  assert.deepEqual(toolResults(fake.requests[1]), [
+    { error: "grocery_not_found" },
+    { error: "grocery_not_found" },
+  ]);
+  assert.equal(fake.read()?.length, 1);
 });
