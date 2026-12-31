@@ -6,10 +6,9 @@ import { batchResponse } from "../grocery/batch-operations.ts";
 import {
   addReceiptLines,
   batchRevisionSchema,
-  fieldsSchema,
   upsertBatchLine,
 } from "../grocery/batch-store.ts";
-import { findable } from "../grocy/grocery.ts";
+import { suggestedName } from "../grocery/draft-name.ts";
 import { OperationError } from "../operations/registry.ts";
 import { configuredEgressPredicate } from "../pantry/egress.ts";
 import { createPhotoExtractor } from "./extract.ts";
@@ -45,32 +44,6 @@ const labelQuery = z.strictObject({
   line: lineNumber,
   line_revision: revision,
 });
-const plainPrint: Record<string, string> = {
-  "½": "1/2",
-  "¼": "1/4",
-  "¾": "3/4",
-  "‘": "'",
-  "’": "'",
-  "“": '"',
-  "”": '"',
-};
-const nameRule = fieldsSchema.shape.name.unwrap().unwrap();
-
-// Printed names may hold characters the product-name rule refuses; drop those so one name cannot fail the receipt.
-function suggestedName(printed: string) {
-  const plain = [
-    ...printed.replace(/\s+/g, " ").replace(/([0-9])([½¼¾])/g, "$1 $2"),
-  ]
-    .map((character) => plainPrint[character] ?? character)
-    .join("");
-  const kept = [...plain]
-    .filter((character) => character === " " || findable(character))
-    .join("")
-    .replace(/ +/g, " ")
-    .trim();
-  const name = kept.slice(0, nameRule.maxLength ?? kept.length).trim();
-  return nameRule.safeParse(name).success ? { name } : {};
-}
 const unfinished = new Set([
   "vision_incomplete",
   "receipt_too_long",

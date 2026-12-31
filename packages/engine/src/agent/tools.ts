@@ -22,7 +22,7 @@ import {
   type OperationOptions,
 } from "../operations/registry.ts";
 import type { VendorRequest } from "../sources/vendor-request.ts";
-import type { AgentToolInput, AgentToolName } from "./client.ts";
+import type { AgentToolInput, AgentToolName } from "./registry.ts";
 
 export interface ToolContext {
   /** Carries the turn's budgeted vendor adapters. */
@@ -293,7 +293,7 @@ async function grocyLookup(context: ToolContext, bound: Bound) {
   };
 }
 
-/** Every model tool: add an entry here and its schema in client.ts; the turn loop reads only this table. */
+/** Grocery line handlers use the tool schemas in registry.ts. */
 export const agentToolTable = {
   find_food: lineTool<"find_food">(async (context, bound) => {
     const { name } = bound.draft;
