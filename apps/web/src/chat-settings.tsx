@@ -307,6 +307,11 @@ export function ChatSettings({
               </div>
             </>
           )}
+          {data.pending_deletions && (
+            <p className={hint}>
+              Remote chat deletions pending: {data.pending_deletions}
+            </p>
+          )}
           {data.source === "saved" && (
             <Button
               type="button"

@@ -118,7 +118,11 @@ export function mountAgentChat(
         chatTarget,
         await context.req.json().catch(() => undefined),
       );
-      runner.reset(currentPerson(context), input.chat_id, method === "DELETE");
+      await runner.reset(
+        currentPerson(context),
+        input.chat_id,
+        method === "DELETE",
+      );
       return context.body(null, 204);
     });
   }

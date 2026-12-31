@@ -36,8 +36,14 @@ export function mountAgentSettings(
   app.on(["GET"], [agentSettingsPath], ...guards, (context) =>
     context.json(resolveAgentSettings(deps, currentPerson(context).id).view),
   );
-  app.on(["DELETE"], [agentSettingsPath], ...guards, (context) =>
-    context.json(saveSettings(deps, currentPerson(context).id)),
+  app.on(["DELETE"], [agentSettingsPath], ...guards, async (context) =>
+    context.json(
+      await saveSettings(
+        deps,
+        currentPerson(context).id,
+        deps.clock.now().toISOString(),
+      ),
+    ),
   );
   async function readDraft(context: Context<AuthEnv>) {
     const request = settingsDraft.safeParse(
@@ -48,7 +54,12 @@ export function mountAgentSettings(
   }
   app.on(["PUT"], [agentSettingsPath], ...guards, limit, async (context) =>
     context.json(
-      saveSettings(deps, currentPerson(context).id, await readDraft(context)),
+      await saveSettings(
+        deps,
+        currentPerson(context).id,
+        deps.clock.now().toISOString(),
+        await readDraft(context),
+      ),
     ),
   );
   app.on(

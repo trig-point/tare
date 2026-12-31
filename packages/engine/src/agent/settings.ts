@@ -16,6 +16,9 @@ import {
   configuredEgressPredicate,
   createEgressPredicate,
 } from "../pantry/egress.ts";
+import { completeChatDeletion } from "../queries/agent-chat/complete-chat-deletion.ts";
+import { listDeletionOwners } from "../queries/agent-chat/list-deletion-owners.ts";
+import { pendingChatDeletions } from "../queries/agent-chat/pending-chat-deletions.ts";
 import { selectChat } from "../queries/agent-chat/select-chat.ts";
 import { clearAgentSettings } from "../queries/agent-settings/clear-agent-settings.ts";
 import { insertHarborwallUser } from "../queries/agent-settings/insert-harborwall-user.ts";
@@ -23,7 +26,7 @@ import { readAgentSettings } from "../queries/agent-settings/read-agent-settings
 import { readHarborwallUser } from "../queries/agent-settings/read-harborwall-user.ts";
 import { saveAgentSettings } from "../queries/agent-settings/save-agent-settings.ts";
 import { unsafeVendorUrl } from "../sources/vendor-request.ts";
-import { requireIdleChat } from "./chat-store.ts";
+import { requireIdleChat, resetHistory } from "./chat-store.ts";
 import {
   createHarborwallDriver,
   type HarborwallOptions,
@@ -32,6 +35,11 @@ import {
 import type { agentSettingsView } from "./settings-contract.ts";
 
 const harborwallEnabled = false;
+const deletionBudgetMs = 2_000;
+const draining = new WeakMap<
+  SettingsDeps["database"],
+  Map<string, Promise<Set<string>>>
+>();
 type SettingsDeps = Pick<
   OperationDependencies,
   "config" | "database" | "harborwallAvailable"
@@ -165,6 +173,7 @@ export function resolveAgentSettings(deps: SettingsDeps, person: number) {
       : saved?.apiKey || model
         ? "set"
         : "missing";
+  const pending = pendingChatDeletions(database, { user_id: person }).length;
   const view: View = {
     source: row ? "saved" : model ? "environment" : "none",
     key_status,
@@ -174,6 +183,7 @@ export function resolveAgentSettings(deps: SettingsDeps, person: number) {
     model: row?.driver === "own_key" ? row.model : null,
     ...(row?.driver === "harborwall" && { driver: "harborwall" }),
     ...(harborwallAvailable(deps) && { harborwall_available: true }),
+    ...(pending > 0 && { pending_deletions: pending }),
   };
   return { view, model };
 }
@@ -199,6 +209,29 @@ function harborwallId(deps: SettingsDeps, user_id: number) {
   const created = readHarborwallUser(database, { user_id });
   if (!created) throw new Error("Missing Harborwall user");
   return created.app_user_id;
+}
+
+export function savedHarborwall(
+  deps: SettingsDeps,
+  person: number,
+): HarborwallOptions | null {
+  if (!harborwallAvailable(deps)) return null;
+  const row = readAgentSettings(deps.database, { user_id: person });
+  if (row?.driver !== "harborwall") return null;
+  const appUserId = readHarborwallUser(deps.database, {
+    user_id: person,
+  })?.app_user_id;
+  const { apiKey, access } = credentials(deps, person, row);
+  const hadAccess =
+    row.access_id_envelope !== null || row.access_secret_envelope !== null;
+  if (!appUserId || !apiKey || (hadAccess && !access)) return null;
+  return {
+    address: row.address,
+    appUserId,
+    apiKey,
+    access,
+    unsafe: configuredEgressPredicate(deps.config),
+  };
 }
 
 function draftCredentials(deps: SettingsDeps, person: number, draft: Draft) {
@@ -264,9 +297,10 @@ export function draftDriver(deps: SettingsDeps, person: number, draft: Draft) {
   };
 }
 
-export function saveSettings(
+export async function saveSettings(
   deps: SettingsDeps,
   person: number,
+  now: string,
   draft?: Draft,
 ) {
   const {
@@ -277,12 +311,27 @@ export function saveSettings(
     throw new OperationError(409, "secrets_key_required");
   if (draft?.driver === "harborwall" && !harborwallAvailable(deps))
     throw new OperationError(409, "harborwall_unavailable");
-  return writeTransaction(database, () => {
+  const previous = writeTransaction(database, () => {
+    const current = readAgentSettings(database, { user_id: person });
+    const changed =
+      current &&
+      (draft?.address !== current.address || draft.driver !== current.driver);
     const chat = selectChat(database, { user_id: person });
     if (chat) requireIdleChat(database, chat.id);
+    const old = changed ? savedHarborwall(deps, person) : null;
+    if (
+      changed &&
+      chat &&
+      (current.driver === "harborwall" || draft?.driver === "harborwall")
+    )
+      resetHistory(database, chat, now, {
+        local_day: chat.local_day,
+        definition: null,
+        history: draft?.driver === "harborwall" ? "remote" : "local",
+      });
     if (!draft || !secretsKey) {
       clearAgentSettings(database, { user_id: person });
-      return resolveAgentSettings(deps, person).view;
+      return old;
     }
     const { row, model, apiKey } = draftCredentials(deps, person, draft);
     const seal = (field: SecretField, value?: string) =>
@@ -307,6 +356,87 @@ export function saveSettings(
       access_secret_envelope:
         access === null ? null : seal("access_secret", access?.secret),
     });
-    return resolveAgentSettings(deps, person).view;
+    return old;
   });
+  if (previous) await drainChatDeletions(deps, person, previous);
+  else if (draft?.driver === "harborwall")
+    await drainChatDeletions(deps, person);
+  return resolveAgentSettings(deps, person).view;
+}
+
+function reportDeletionFailure() {
+  console.error("agent_chat_deletion_failed");
+}
+
+export async function drainChatDeletions(
+  deps: SettingsDeps,
+  user_id: number,
+  previous?: HarborwallOptions,
+) {
+  const { database } = deps;
+
+  try {
+    const connection = previous ?? savedHarborwall(deps, user_id);
+    if (!connection) return;
+    let active = draining.get(database);
+    if (!active) {
+      active = new Map();
+      draining.set(database, active);
+    }
+    const destination = JSON.stringify([user_id, connection.address]);
+    const existing = active.get(destination);
+    if (existing && !previous) {
+      await existing;
+      return;
+    }
+    const delivery = existing
+      ? existing.then((attempted) => deliver(connection, attempted))
+      : deliver(connection);
+    active.set(destination, delivery);
+    try {
+      await delivery;
+    } finally {
+      if (active.get(destination) === delivery) active.delete(destination);
+    }
+  } catch {
+    reportDeletionFailure();
+  }
+
+  async function deliver(
+    target: HarborwallOptions,
+    attemptedPreviously?: Set<string>,
+  ) {
+    const attempted = new Set<string>();
+    try {
+      const pending = pendingChatDeletions(database, { user_id }).filter(
+        (row) =>
+          row.address === target.address &&
+          !attemptedPreviously?.has(row.conversation_id),
+      );
+      const signal = AbortSignal.timeout(deletionBudgetMs);
+      const driver = createHarborwallDriver(target);
+      for (const row of pending) {
+        if (signal.aborted) break;
+        attempted.add(row.conversation_id);
+        try {
+          await driver.deleteChat(row.conversation_id, signal);
+          completeChatDeletion(database, { user_id, ...row });
+        } catch {
+          reportDeletionFailure();
+        }
+      }
+    } catch {
+      reportDeletionFailure();
+    }
+    return attempted;
+  }
+}
+
+export async function retryChatDeletions(deps: SettingsDeps) {
+  try {
+    for (const { user_id } of listDeletionOwners(deps.database))
+      await drainChatDeletions(deps, user_id);
+  } catch {
+    reportDeletionFailure();
+  }
 }

@@ -79,7 +79,7 @@ export interface AgentDriver {
   ): Promise<AgentTurnOutcome>;
   settle(progress: AgentProgress): Promise<AgentSettlement>;
   stop(progress: AgentTurnProgress): Promise<void>;
-  deleteChat(chat: AgentChatReference): Promise<void>;
+  deleteChat(chat: AgentChatReference, signal?: AbortSignal): Promise<void>;
   test(signal?: AbortSignal): Promise<void>;
 }
 

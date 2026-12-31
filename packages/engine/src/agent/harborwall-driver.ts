@@ -88,17 +88,56 @@ const errorBody = z.object({
   error: z.object({ code: id, message: z.string() }),
 });
 const handledErrors = {
-  invalid_api_key: 401,
   not_found: 404,
   definition_mismatch: 409,
   idempotency_conflict: 409,
   turn_in_progress: 409,
+  worker_node_offline: 503,
+  claude_route_unavailable: 503,
   cursor_expired: 410,
 } as const;
-export class HarborwallError extends Error {}
+export class HarborwallError extends Error {
+  readonly httpStatus?: number;
+
+  constructor(message: string, httpStatus?: number) {
+    super(message);
+    this.httpStatus = httpStatus;
+  }
+}
+type StartRefusalStatus =
+  | "aborted"
+  | "agent_failed"
+  | "agent_invalid_response"
+  | "agent_key_required"
+  | "agent_rate_limited";
+
+export class HarborwallStartUnavailable extends HarborwallError {
+  readonly status: StartRefusalStatus;
+
+  constructor(message: string, status: StartRefusalStatus) {
+    super(message);
+    this.status = status;
+  }
+}
 const hasCode = (error: unknown, code: string) =>
   error instanceof HarborwallError && error.message === code;
 const gatewayFailure = (status: number) => [502, 503, 504].includes(status);
+
+const clientRefusal = (status: number) =>
+  status >= 400 && status < 500 && status !== 408;
+
+function definiteRefusal(
+  error: unknown,
+): error is HarborwallError | AgentDefinitionMismatch {
+  if (error instanceof AgentDefinitionMismatch) return true;
+  if (!(error instanceof HarborwallError)) return false;
+  return (
+    clientRefusal(error.httpStatus ?? 0) ||
+    error.message === "request_blocked" ||
+    error.message === "worker_node_offline" ||
+    error.message === "claude_route_unavailable"
+  );
+}
 
 const outcome = (
   status: AgentTurnOutcome["status"],
@@ -210,7 +249,7 @@ export function createHarborwallDriver(
     const url = new URL(base + path);
     const body = payload === undefined ? undefined : JSON.stringify(payload);
     if (unsafeVendorUrl(url, unsafe) || (body !== undefined && unsafe(body)))
-      throw new HarborwallError("request_failed");
+      throw new HarborwallError("request_blocked");
     const deadline = vendorSignal({ signal }, modelCallTimeoutMs);
     let response: Response;
     try {
@@ -232,23 +271,32 @@ export function createHarborwallDriver(
     }
     if (response.status >= 300 && response.status < 400) {
       discardBody(response);
-      throw new HarborwallError("request_failed");
+      throw new HarborwallError("request_failed", response.status);
     }
-    if (response.status === 429) {
+    const refusal = {
+      401: "invalid_api_key",
+      408: "unreachable",
+      413: "payload_too_large",
+      429: "rate_limited",
+    }[response.status];
+    if (refusal) {
       discardBody(response);
-      throw new HarborwallError("rate_limited");
+      throw new HarborwallError(refusal, response.status);
     }
     let raw: unknown;
     try {
       raw = await readVendorJson(response, deadline);
     } catch (error) {
       discardBody(response);
+      if (clientRefusal(response.status))
+        throw new HarborwallError("request_failed", response.status);
       throw new HarborwallError(
         deadline.aborted ||
           error instanceof TypeError ||
           gatewayFailure(response.status)
           ? "unreachable"
           : "invalid_response",
+        response.status,
       );
     }
     if (!response.ok) {
@@ -258,9 +306,12 @@ export function createHarborwallDriver(
       );
       if (match?.[0] === "definition_mismatch")
         throw new AgentDefinitionMismatch();
-      if (!code && gatewayFailure(response.status))
+      if (!match && gatewayFailure(response.status))
         throw new HarborwallError("unreachable");
-      throw new HarborwallError(match?.[0] ?? "request_failed");
+      throw new HarborwallError(
+        match?.[0] ?? "request_failed",
+        response.status,
+      );
     }
     if (unsafe(JSON.stringify(raw)))
       throw new HarborwallError("invalid_response");
@@ -328,6 +379,9 @@ export function createHarborwallDriver(
       const signal = AbortSignal.any([budget.signal, controller.signal]);
       let activeKey: string | undefined;
       let acceptedOutcome: AgentTurnOutcome | undefined;
+      let checkpointed = false;
+      let turnStarted = false;
+      let submitUncertain = false;
       let nextPause = pollMs;
       async function pause(reason: string) {
         signal.throwIfAborted();
@@ -345,6 +399,7 @@ export function createHarborwallDriver(
           try {
             return await send();
           } catch (error) {
+            if (postingTurn && !definiteRefusal(error)) submitUncertain = true;
             if (
               !(error instanceof HarborwallError) ||
               (error.message !== "rate_limited" &&
@@ -352,7 +407,13 @@ export function createHarborwallDriver(
                 !(postingTurn && error.message === "turn_in_progress"))
             )
               throw error;
-            await pause(error.message);
+            try {
+              await pause(error.message);
+              signal.throwIfAborted();
+            } catch (pauseError) {
+              if (postingTurn && !submitUncertain) throw error;
+              throw pauseError;
+            }
           }
         }
       }
@@ -396,13 +457,15 @@ export function createHarborwallDriver(
           }));
         const chat = remote.conversationId;
         const path = chatPath(chat);
-        verifyPin(remote);
         const eventId = existing ? (resume?.event ?? 0) : 0;
         await save({ kind: "chat", chat, event: eventId });
+        checkpointed = true;
+        verifyPin(remote);
         const turn = await retryTurnCall(
           () => call("POST", `${path}/turns`, started, signal, payload),
           true,
         );
+        turnStarted = true;
         if (turn.conversationId !== chat)
           throw new HarborwallError("invalid_response");
         const key = `${path}/turns/${segment(turn.turnId)}`;
@@ -570,7 +633,27 @@ export function createHarborwallDriver(
           }
         }
       } catch (error) {
-        if (error instanceof AgentDefinitionMismatch) throw error;
+        if (error instanceof AgentDefinitionMismatch) {
+          if (submitUncertain) error.submitUncertain = true;
+          throw error;
+        }
+        if (
+          checkpointed &&
+          !turnStarted &&
+          !submitUncertain &&
+          definiteRefusal(error)
+        ) {
+          const status = budget.caller.aborted
+            ? "aborted"
+            : hasCode(error, "rate_limited")
+              ? "agent_rate_limited"
+              : hasCode(error, "invalid_api_key")
+                ? "agent_key_required"
+                : hasCode(error, "payload_too_large")
+                  ? "agent_invalid_response"
+                  : "agent_failed";
+          throw new HarborwallStartUnavailable(error.message, status);
+        }
         if (hasCode(error, "invalid_api_key"))
           return acceptedOutcome ?? outcome("agent_key_required");
         if (budget.caller.aborted || controller.signal.aborted)
@@ -607,9 +690,9 @@ export function createHarborwallDriver(
       await call("POST", `${key}/stop`, stopped);
     },
 
-    async deleteChat(chat) {
+    async deleteChat(chat, signal) {
       try {
-        const result = await call("DELETE", chatPath(chat), deletion);
+        const result = await call("DELETE", chatPath(chat), deletion, signal);
         if (result.conversationId !== chat)
           throw new HarborwallError("invalid_response");
         if (result.purgeStatus !== "purged")
