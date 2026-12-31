@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { ApiError, type Session } from "./api.ts";
+import { ChatSettings } from "./chat-settings.tsx";
 import { payersQuery } from "./day-delivery-api.ts";
 import { refreshDays } from "./days-api.ts";
 import { ConnectedSources } from "./health.tsx";
@@ -23,7 +24,6 @@ import { ScanReport } from "./scan-report.tsx";
 import {
   type Account,
   accountKey,
-  addUser,
   type Mapping,
   mapClientId,
   mappingsKey,
@@ -103,6 +103,7 @@ export function AccountSettings({
             )}
             {account.data && (
               <>
+                <ChatSettings person={account.data.id} online={online} />
                 <Sources account={account.data} online={online} />
                 {session.mode === "access" && (
                   <AgentMappings account={account.data} online={online} />
@@ -655,68 +656,6 @@ function Skeleton({ label, className }: { label: string; className: string }) {
         )}
       />
     </div>
-  );
-}
-
-// Adding users is post-V1 (single person); kept for later, not rendered.
-export function AddUserForm({
-  mode,
-  online,
-}: {
-  mode: Session["mode"];
-  online: boolean;
-}) {
-  const [username, setUsername] = useState("");
-  const [secret, setSecret] = useState("");
-  const add = useMutation({
-    mutationFn: () =>
-      addUser(
-        mode === "access"
-          ? { username, email: secret }
-          : { username, password: secret },
-      ),
-    onSuccess: () => {
-      setUsername("");
-      setSecret("");
-    },
-  });
-  function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    add.mutate();
-  }
-  return (
-    <form aria-label="Add a person" onSubmit={submit}>
-      <h3>Add a person</h3>
-      <label htmlFor="add-user-username">Username</label>
-      <input
-        id="add-user-username"
-        value={username}
-        onChange={(event) => setUsername(event.target.value)}
-        required
-        maxLength={64}
-      />
-      <label htmlFor="add-user-secret">
-        {mode === "access" ? "Access email" : "Initial password"}
-      </label>
-      <input
-        id="add-user-secret"
-        type={mode === "access" ? "email" : "password"}
-        autoComplete={mode === "access" ? "off" : "new-password"}
-        value={secret}
-        onChange={(event) => setSecret(event.target.value)}
-        required
-        maxLength={mode === "access" ? 320 : 1024}
-      />
-      <button type="submit" disabled={!online || add.isPending}>
-        {add.isPending ? "Adding..." : "Add"}
-      </button>
-      {add.isSuccess && (
-        <output>
-          Added {add.data.username}, ID {add.data.id}
-        </output>
-      )}
-      {add.isError && <p role="alert">{failure(add.error)}</p>}
-    </form>
   );
 }
 

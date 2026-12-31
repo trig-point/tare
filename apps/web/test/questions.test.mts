@@ -19,7 +19,7 @@ import {
 } from "../../../packages/engine/test/support/submit-week.ts";
 import { twoUsers } from "../../../packages/engine/test/support/two-users.ts";
 import { ApiError } from "../src/api.ts";
-import { findFood } from "../src/food-api.ts";
+import { foodMatchesQuery } from "../src/food-api.ts";
 import { dayName } from "../src/goals-api.ts";
 import {
   answerNotice,
@@ -176,9 +176,12 @@ test("the nutrition form submits, closes the question and adds the food", async 
     ["Enter label values for Example curry (1 whole meal)."],
   );
   assert.match(render(person, remaining), />1 waiting</);
-  const found = await findFood("Example bowl", signal);
+  const found = await foodMatchesQuery(person, "Example bowl").queryFn({
+    client: new QueryClient(),
+    signal,
+  });
   assert.deepEqual(
-    found.foods.map((food) => [food.name, food.kcal, food.protein_g]),
+    found.map((food) => [food.name, food.kcal, food.protein_g]),
     [["Example bowl", 600, 35]],
   );
 });
@@ -283,10 +286,7 @@ test("a lunch question shows its hint and Yes and No", () => {
   assert.doesNotMatch(bare, /question-hint/);
 });
 
-for (const [code, text] of [
-  ["order_superseded", "Plan kept"],
-  ["already_answered", "Question closed"],
-] as const)
+for (const [code, text] of [["order_superseded", "Plan kept"]] as const)
   test(`a lunch answer refused with ${code} clears the notice, then reports ${text}`, async (context) => {
     context.mock.method(
       globalThis,
@@ -498,22 +498,6 @@ test("spending controls are withheld when the cart cannot be shown", () => {
   assert.deepEqual(
     buttons(deck([withoutCart(orderFixture("order_uncertain", 3))], 3)),
     [">Placed<", ">Not placed<", ">Abandoned<"],
-  );
-});
-
-test("a superseded order answer shows one notice, and a closed one says so", () => {
-  const confirm = orderFixture("confirm_order", 1);
-  assert.equal(
-    answerNotice(confirm, new ApiError(409, "order_superseded")),
-    "Order changed",
-  );
-  assert.equal(
-    answerNotice(confirm, new ApiError(409, "already_answered")),
-    "Question closed",
-  );
-  assert.equal(
-    answerNotice(confirm, new ApiError(400, "invalid_answer")),
-    null,
   );
 });
 

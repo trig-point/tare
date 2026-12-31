@@ -7,29 +7,6 @@ import { rememberFoodChoiceTags } from "./food-choice-tags.ts";
 import type { OutboxReplay } from "./outbox-replay.ts";
 import type { Intake } from "./today-api.ts";
 
-const catalogNutrient = z
-  .object({ amount: z.number().nonnegative() })
-  .nullable()
-  .transform((value) => value?.amount ?? null);
-const catalogSchema = z.object({
-  result: z.enum(["match", "ambiguous", "no_match"]),
-  foods: z.array(
-    z.object({
-      reference: z.object({
-        kind: z.enum(["food", "source_food"]),
-        id: z.number().int().positive(),
-      }),
-      name: z.string(),
-      brand: z.string().nullable(),
-      serving: z.object({ amount: z.number().positive(), unit: z.string() }),
-      ...foodChoiceFields,
-      nutrients: z.object({
-        kcal: catalogNutrient,
-        protein_g: catalogNutrient,
-      }),
-    }),
-  ),
-});
 const onlineAmount = z.number().nonnegative().nullable();
 const lookupFood = z.object({
   ...foodChoiceFields,
@@ -66,10 +43,6 @@ export type FoodChoice = {
   servings?: number;
   eating_out_default?: boolean | undefined;
   can_tag_eating_out?: boolean | undefined;
-};
-export type CatalogResult = {
-  result: "match" | "ambiguous" | "no_match";
-  foods: FoodChoice[];
 };
 
 export function mergeChoices(...lists: FoodChoice[][]) {
@@ -214,31 +187,6 @@ export function foodMatchesQuery(person: number, name: string) {
       rememberFoodChoiceTags(client, person, result.foods);
       return result.foods;
     },
-  };
-}
-
-export async function findFood(
-  name: string,
-  signal?: AbortSignal,
-): Promise<CatalogResult> {
-  const response = catalogSchema.parse(
-    await api("/api/foods/find", {
-      method: "POST",
-      body: JSON.stringify({ name }),
-      signal,
-    }),
-  );
-  return {
-    result: response.result,
-    foods: response.foods.map((food) => ({
-      reference: food.reference,
-      name: food.name,
-      brand: food.brand,
-      serving: `${food.serving.amount} ${food.serving.unit}`,
-      kcal: food.nutrients.kcal,
-      protein_g: food.nutrients.protein_g,
-      ...choiceTags(food),
-    })),
   };
 }
 

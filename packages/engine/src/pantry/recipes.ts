@@ -8,6 +8,7 @@ import type {
   grocyUnitSchema,
 } from "../grocy/client.ts";
 import type { ListRecipeLinksResult } from "../queries/pantry/list-recipe-links.ts";
+import { pantryError } from "./availability.ts";
 
 const identifier = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const amount = z.number().finite();
@@ -77,6 +78,16 @@ export const pantryRecipe = z.strictObject({
   ingredients: z.array(ingredient),
   nutrition,
 });
+export const pantryRecipesOutput = z
+  .strictObject({
+    state: z.enum(["disabled", "reset_required", "unavailable", "ready"]),
+    generation: z.number().nullable(),
+    fetched_at: z.string().nullable(),
+    error: pantryError.nullable(),
+    deducts_stock: z.literal(false),
+    recipes: z.array(pantryRecipe),
+  })
+  .refine((result) => (result.state === "unavailable") === !!result.error);
 export const recipeLinkOutput = z.strictObject({
   recipe_id: identifier,
   link,

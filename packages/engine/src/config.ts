@@ -63,6 +63,7 @@ export interface Config {
   vision: VisionConfig | null;
   oura: { clientId: string; clientSecret: string; redirectUrl: string } | null;
   ouraTokenKey: Buffer | undefined;
+  secretsKey: Buffer | undefined;
   mqtt: MqttConfig | null;
   scale: ScaleConfig | null;
   water: WaterConfig | null;
@@ -287,14 +288,15 @@ function parseOura(env: Record<string, string | undefined>): Config["oura"] {
   return { clientId, clientSecret, redirectUrl };
 }
 
-function parseOuraKey(value: string | undefined): Buffer | undefined {
-  const text = value?.trim();
+function parseEncryptionKey(
+  env: Record<string, string | undefined>,
+  name: string,
+): Buffer | undefined {
+  const text = env[name]?.trim();
   if (!text) return undefined;
   const key = Buffer.from(text, "base64");
   if (key.length !== 32 || key.toString("base64") !== text)
-    throw new Error(
-      "TARE_OURA_TOKEN_KEY must be canonical base64 for 32 bytes",
-    );
+    throw new Error(`${name} must be canonical base64 for 32 bytes`);
   return key;
 }
 
@@ -597,7 +599,8 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     agentModel: parseAgentModel(env),
     vision: parseVision(env),
     oura: parseOura(env),
-    ouraTokenKey: parseOuraKey(env.TARE_OURA_TOKEN_KEY),
+    ouraTokenKey: parseEncryptionKey(env, "TARE_OURA_TOKEN_KEY"),
+    secretsKey: parseEncryptionKey(env, "TARE_SECRETS_KEY"),
     mqtt,
     scale: parseTopicUsers(
       env,

@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { operationPerson } from "../operations/registry.ts";
-import { configuredEgressPredicate } from "../pantry/egress.ts";
 import {
   type AgentDriver,
   type AgentMessage,
@@ -23,6 +22,11 @@ import {
   type SentRow,
 } from "./food-tools.ts";
 import { createAgentDriver } from "./own-key-driver.ts";
+import {
+  agentEgress,
+  agentUnavailable,
+  resolveAgentSettings,
+} from "./settings.ts";
 
 export const foodInstructions = [
   "You turn what the person ate into rows.",
@@ -93,15 +97,17 @@ export async function runFoodTurn(
     limit: FoodTurnResult["limit"] = null,
     rows: FoodTurnRow[] = [],
   ): FoodTurnResult => ({ status, reply, limit, rows });
-  const driver = input.driver ?? createAgentDriver(config, input.fetcher);
-  if (!driver) return finish("no_agent_configured");
+  const person = operationPerson(identity);
+  const { model, view } = resolveAgentSettings(deps, person.id);
+  const unsafe = agentEgress(config, model);
+  const driver =
+    input.driver ?? (model && createAgentDriver(model, unsafe, input.fetcher));
+  if (!driver) return finish(agentUnavailable(view));
 
   const budget = turnBudget(
     clock,
     input.call.signal ?? new AbortController().signal,
   );
-  const unsafe = configuredEgressPredicate(config);
-  const person = operationPerson(identity);
   const carried = readRows(deps, person, input.rows);
   const tools = foodTools(
     { deps, identity, call: { signal: budget.signal, unsafeEgress: unsafe } },

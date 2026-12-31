@@ -4,7 +4,7 @@ import { z } from "zod";
 import { scopeDatabase, writeTransaction } from "../db.ts";
 import { recoverFrozenPlans } from "../grocery/order-runner.ts";
 import { openSlotCount } from "../grocery/store.ts";
-import { createGrocyClient, type GrocyResult } from "../grocy/client.ts";
+import { createGrocyClient } from "../grocy/client.ts";
 import type { GrocyConfig } from "../grocy/config.ts";
 import { OperationError } from "../operations/registry.ts";
 import { isContainerFood } from "../prep/container-food.ts";
@@ -19,34 +19,29 @@ import { clearRecipeLinks } from "../queries/pantry/clear-recipe-links.ts";
 import { clearStagedSetups } from "../queries/pantry/clear-staged-setups.ts";
 import { countUnresolvedRequests } from "../queries/pantry/count-unresolved-requests.ts";
 import { deleteBinding } from "../queries/pantry/delete-binding.ts";
-import { deleteRecipeLink } from "../queries/pantry/delete-recipe-link.ts";
 import { insertProduct } from "../queries/pantry/insert-product.ts";
 import { listBindingNames } from "../queries/pantry/list-binding-names.ts";
 import { listBindings } from "../queries/pantry/list-bindings.ts";
 import { listProducts } from "../queries/pantry/list-products.ts";
-import { listRecipeLinks } from "../queries/pantry/list-recipe-links.ts";
 import { readBinding } from "../queries/pantry/read-binding.ts";
 import { readConnection } from "../queries/pantry/read-connection.ts";
 import { requestTotals } from "../queries/pantry/request-totals.ts";
 import { saveBinding } from "../queries/pantry/save-binding.ts";
 import { saveConnection } from "../queries/pantry/save-connection.ts";
-import { saveRecipeLink } from "../queries/pantry/save-recipe-link.ts";
 import { updateBindingStatus } from "../queries/pantry/update-binding-status.ts";
 import { selectFood } from "../queries/select-food.ts";
 import { selectSourceFood } from "../queries/select-source-food.ts";
 import {
   assessAvailability,
   bindingStatus,
+  ok,
   pantryError,
+  ReadFailure,
   stockRequests,
   unavailableAvailability,
 } from "./availability.ts";
-import {
-  assembleRecipes,
-  pantryRecipe,
-  type recipeLinkInput,
-  recipeNutrition,
-} from "./recipes.ts";
+import { createRecipeService } from "./recipe-service.ts";
+import type { recipeLinkInput } from "./recipes.ts";
 import { createReconciliation, type reconcileInput } from "./reconcile.ts";
 
 const identifier = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -157,16 +152,6 @@ const activeTargets = (rows: { id: number; name: string; active: number }[]) =>
         left.name.localeCompare(right.name) || left.id - right.id,
     );
 
-export const pantryRecipesOutput = z
-  .strictObject({
-    state: z.enum(["disabled", "reset_required", "unavailable", "ready"]),
-    generation: z.number().nullable(),
-    fetched_at: z.string().nullable(),
-    error: pantryError.nullable(),
-    deducts_stock: z.literal(false),
-    recipes: z.array(pantryRecipe),
-  })
-  .refine((result) => (result.state === "unavailable") === !!result.error);
 type Product = z.infer<typeof pantryProduct>;
 type PantryError = z.infer<typeof pantryError>;
 type Reference = z.infer<typeof pantryReference>;
@@ -175,25 +160,6 @@ const outcome = (
   value: z.infer<typeof proposalOutcome>,
   error: PantryError | null = null,
 ): Proposal => ({ outcome: value, proposal: null, error });
-class ReadFailure extends Error {
-  readonly detail: PantryError;
-  constructor(detail: PantryError) {
-    super("Pantry read failed");
-    this.detail = detail;
-  }
-}
-function ok<Value>(result: GrocyResult<Value> | undefined): Value {
-  if (result?.status === "ok") return result.value;
-  throw new ReadFailure(
-    pantryError.parse({
-      reason:
-        result && "reason" in result ? result.reason : "response_withheld",
-      ...(result && "httpStatus" in result && result.httpStatus !== undefined
-        ? { http_status: result.httpStatus }
-        : {}),
-    }),
-  );
-}
 export type PantryService = ReturnType<typeof createPantryService>;
 
 export function createPantryService({
@@ -342,88 +308,6 @@ export function createPantryService({
     if (!current(generation))
       throw new OperationError(409, "pantry_generation_changed");
   }
-  async function recipes(userId: number) {
-    authorize(userId);
-    const empty = {
-      generation: null,
-      fetched_at: null,
-      error: null,
-      deducts_stock: false,
-      recipes: [],
-    };
-    if (!config)
-      return pantryRecipesOutput.parse({ ...empty, state: "disabled" });
-    const row = readConnection(database);
-    if (!row) throw new Error("Pantry connection missing");
-    const { generation } = row;
-    if (row.reset_required)
-      return pantryRecipesOutput.parse({
-        ...empty,
-        state: "reset_required",
-        generation,
-      });
-    ensure(generation);
-    const fetchedAt = clock.now().toISOString();
-    const settled = async <Value>(
-      work: Promise<GrocyResult<Value> | undefined>,
-    ) => {
-      const value = ok(await work);
-      ensure(generation);
-      return value;
-    };
-    let assembled: ReturnType<typeof assembleRecipes> = null;
-    let error: PantryError = { reason: "invalid_response" };
-    try {
-      assembled = assembleRecipes({
-        recipes: await settled(client.recipes(owner)),
-        positions: await settled(client.recipePositions(owner)),
-        products: await settled(client.catalog(owner)),
-        fulfillment: await settled(client.fulfillment(owner)),
-        units: await settled(client.units(owner)),
-        conversions: await settled(client.conversions(owner)),
-      });
-    } catch (caught) {
-      if (!(caught instanceof ReadFailure)) throw caught;
-      error = caught.detail;
-    }
-    ensure(generation);
-    if (!assembled)
-      return pantryRecipesOutput.parse({
-        ...empty,
-        state: "unavailable",
-        generation,
-        fetched_at: fetchedAt,
-        error,
-      });
-    const links = new Map(
-      listRecipeLinks(database, { user_id: userId, generation }).map((row) => [
-        row.recipe_id,
-        row,
-      ]),
-    );
-    return pantryRecipesOutput.parse({
-      ...empty,
-      state: "ready",
-      generation,
-      fetched_at: fetchedAt,
-      recipes: assembled.map((recipe) => {
-        const saved = links.get(recipe.recipe_id);
-        const food =
-          saved &&
-          (saved.reference_kind === "food"
-            ? selectFood(database, { user_id: userId, id: saved.reference_id })
-            : selectSourceFood(database, { id: saved.reference_id }));
-        return {
-          ...recipe,
-          nutrition: recipeNutrition(
-            saved,
-            recipe.desired_servings,
-            food ?? null,
-          ),
-        };
-      }),
-    });
-  }
   async function products(userId: number) {
     authorize(userId);
     const empty = { generation: null, error: null, products: [] };
@@ -503,48 +387,6 @@ export function createPantryService({
       if (!(error instanceof ReadFailure)) throw error;
       throw new OperationError(503, "pantry_unavailable");
     }
-  }
-  async function saveLink(
-    userId: number,
-    input: z.infer<typeof recipeLinkInput>,
-  ) {
-    authorize(userId);
-    const { generation } = connection();
-    if (!referenced(database, userId, input))
-      throw new OperationError(404, "food_not_found");
-    const catalog = await client.recipes(owner);
-    ensure(generation);
-    let desiredServings: number | null | undefined;
-    try {
-      desiredServings = ok(catalog).find(
-        (recipe) => recipe.id === input.recipe_id && recipe.type === "normal",
-      )?.desired_servings;
-    } catch {
-      throw new OperationError(503, "pantry_read_failed");
-    }
-    if (desiredServings === undefined)
-      throw new OperationError(404, "pantry_recipe_missing");
-    if (desiredServings === null || !(desiredServings > 0))
-      throw new OperationError(409, "pantry_recipe_servings_invalid");
-    const link = {
-      reference_kind: input.reference_kind,
-      reference_id: input.reference_id,
-      servings: input.servings,
-      desired_servings_at_link: desiredServings,
-    };
-    writeTransaction(database, (scope) => {
-      const database = scopeDatabase(scope);
-      ensure(generation);
-      if (!referenced(database, userId, input))
-        throw new OperationError(404, "food_not_found");
-      saveRecipeLink(database, {
-        ...link,
-        user_id: userId,
-        generation,
-        recipe_id: input.recipe_id,
-      });
-    });
-    return { recipe_id: input.recipe_id, link };
   }
   async function activeProducts() {
     return new Set(
@@ -874,6 +716,17 @@ export function createPantryService({
     );
     return assessed.reasons.length ? assessed : null;
   }
+  const recipeService = createRecipeService({
+    database,
+    config,
+    clock,
+    owner,
+    client,
+    authorize,
+    ensure,
+    connection,
+    referenced,
+  });
   const reconciliation = createReconciliation({
     database,
     ownerId: owner,
@@ -904,29 +757,13 @@ export function createPantryService({
       if (userId !== ownerId) throw new OperationError(403, "forbidden");
       return reconciliation.decide(userId, input);
     },
-    recipes: (userId: number) => track(recipes(userId)),
+    recipes: (userId: number) => track(recipeService.recipes(userId)),
     products: (userId: number) => track(products(userId)),
     stockTargets: (userId: number, generation: number) =>
       track(stockTargets(userId, generation)),
     saveLink: (userId: number, input: z.infer<typeof recipeLinkInput>) =>
-      track(saveLink(userId, input)),
-    removeLink(userId: number, recipeId: number) {
-      authorize(userId);
-      if (!config) return { outcome: "disabled" as const };
-      const row = readConnection(database);
-      if (!row) throw new Error("Pantry connection missing");
-      if (row.reset_required) return { outcome: "reset_required" as const };
-      const { changes } = writeTransaction(database, (scope) =>
-        deleteRecipeLink(scopeDatabase(scope), {
-          user_id: userId,
-          generation: row.generation,
-          recipe_id: recipeId,
-        }),
-      );
-      return {
-        outcome: changes ? ("deleted" as const) : ("not_found" as const),
-      };
-    },
+      track(recipeService.saveLink(userId, input)),
+    removeLink: recipeService.removeLink,
     propose: (userId: number, ref: Reference) => track(propose(userId, ref)),
     save: (userId: number, input: z.infer<typeof pantryBindingInput>) =>
       track(save(userId, input)),

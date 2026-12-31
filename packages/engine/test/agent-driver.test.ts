@@ -9,6 +9,7 @@ import {
 } from "../src/agent/driver.ts";
 import { createAgentDriver } from "../src/agent/own-key-driver.ts";
 import { loadConfig } from "../src/config.ts";
+import { configuredEgressPredicate } from "../src/pantry/egress.ts";
 import { test } from "./support/hang-ceiling.ts";
 import { fakeRemoteDriver } from "./support/remote-agent.ts";
 
@@ -18,6 +19,9 @@ const config = loadConfig({
   TARE_AGENT_MODEL: "fixture-model",
   TARE_AGENT_MODEL_API_KEY: "invented-agent-placeholder",
 });
+const model = config.agentModel;
+assert.ok(model);
+const unsafe = configuredEgressPredicate(config);
 const schemas = { example: z.strictObject({ value: z.string() }) };
 const call = (id: string, args = '{"value":"fixture"}') => ({
   id,
@@ -59,7 +63,7 @@ for (const kind of ["own-key", "remote"] as const) {
   const setup = () => {
     const remote = fakeRemoteDriver();
     const systems: unknown[][] = [];
-    const own = createAgentDriver(config, async (_url, init) => {
+    const own = createAgentDriver(model, unsafe, async (_url, init) => {
       const body = await new Response(init?.body).json();
       if (!body.tools?.length) {
         assert.equal(Object.hasOwn(body, "tools"), false);
@@ -70,7 +74,6 @@ for (const kind of ["own-key", "remote"] as const) {
       );
       return envelope("", call("example-call"));
     });
-    assert.ok(own);
     return {
       driver: kind === "own-key" ? own : remote.driver,
       systems,
@@ -192,7 +195,7 @@ test("endTurn preserves the accepted result across sibling calls and turn limits
   for (const limit of ["none", "tool_calls", "turn_time"] as const) {
     let requests = 0;
     let now = 0;
-    const driver = createAgentDriver(config, async (_url, init) => {
+    const driver = createAgentDriver(model, unsafe, async (_url, init) => {
       if (++requests === 1)
         return envelope("", call("bad", "{"), call("valid"));
       const body = await new Response(init?.body).json();
@@ -211,7 +214,6 @@ test("endTurn preserves the accepted result across sibling calls and turn limits
         ),
       );
     });
-    assert.ok(driver);
     const executed: string[] = [];
     const input = request(async (_name, payload) => {
       const { value } = schemas.example.parse(payload);

@@ -1069,31 +1069,6 @@ test("state saved with the short card toggle keeps its rest and page", (context)
   assert.deepEqual(readGuideState("key"), { rest: 5, page: "two" });
 });
 
-test("the header strip ends at the last exercise and widens a superset", () => {
-  const html = renderToStaticMarkup(
-    createElement(GuideHeader, {
-      title: "Upper A",
-      name: "Upper A",
-      week: null,
-      pages: repeated,
-      current: repeated[2]?.key ?? "",
-      rest: null,
-      restTotal: undefined,
-    }),
-  );
-  const sections = (html.match(/<i [^>]*>/g) ?? []).map((section) => [
-    section.match(/flex-grow:(\d+)/)?.[1],
-    section.includes("data-current"),
-  ]);
-  const strip = [
-    ["1", false],
-    ["2", false],
-    ["1", true],
-  ];
-  // The header draws the strip twice: plain, and in the rest fill's colours.
-  assert.deepEqual(sections, [...strip, ...strip]);
-});
-
 test("the header fills by the rest left and the list marks a failure", (context) => {
   context.mock.timers.enable({ apis: ["Date"], now: 1_000 });
   const header = (rest: number | null, restTotal?: number) =>

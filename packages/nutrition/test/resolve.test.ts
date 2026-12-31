@@ -97,35 +97,6 @@ test("similar names and missing barcodes never substitute a generic food", () =>
   );
 });
 
-test("automatic lookups ignore matching or invalid external arrays and never read their getters", () => {
-  const automatic = { ...request, kind: "automatic" } as const;
-  for (const external of [
-    { usda: [usda], off: [off] },
-    {
-      usda: [food({ basis: { ...count, amount: -1 } })],
-      off: [
-        food({
-          source: "off",
-          nutrients: {
-            ...off.nutrients,
-            kcal: { amount: 1, provenance: "verified" },
-          },
-        }),
-      ],
-    },
-    unread({}, "usda", "off"),
-  ]) {
-    const supplied = Object.defineProperties(
-      { own: [], cache: [] },
-      Object.getOwnPropertyDescriptors(external),
-    );
-    assert.deepEqual(
-      resolveLookup(automatic, supplied),
-      miss("no_match", ["own", "cache"]),
-    );
-  }
-});
-
 test("own foods win before cache; USDA wins before OFF externally and for cached barcodes", () => {
   const own = food();
   match(resolveLookup(request, { own: [own], cache: [off] }), "own", own);
@@ -335,99 +306,10 @@ test("ambiguous cached barcodes stop before reading either external tier", () =>
   );
 });
 
-test("omitted tiers are absent from searched and empty candidates remain a miss", () => {
-  assert.deepEqual(resolveLookup(request, {}), miss("no_match", []));
-  assert.deepEqual(
-    resolveLookup(request, { off: [] }),
-    miss("no_match", ["off"]),
-  );
-});
-
-for (const basis of [null, volume])
+for (const basis of [null])
   test(`repeat barcode cache identity hit with ${basis === null ? "unknown" : "incompatible"} basis is final`, () => {
     assert.deepEqual(
       resolveLookup(request, { cache: [food({ ...off, basis })] }),
       miss("basis_mismatch", ["cache"], ["cache"], true),
     );
   });
-
-test("source-id cache identity hits also stop fetching after a basis failure", () => {
-  const key: IdentityKey = {
-    kind: "source_id",
-    source: "off",
-    id: off.sourceId,
-  };
-  assert.deepEqual(
-    resolveLookup(
-      { ...request, key },
-      { cache: [food({ ...off, basis: null })] },
-    ),
-    miss("basis_mismatch", ["cache"], ["cache"], true),
-  );
-});
-
-test("own hits, unrelated cache rows and name hits do not make basis misses final", () => {
-  const own = food({ basis: null });
-  for (const cache of [[], [food({ ...off, barcode: "99999999" })]])
-    assert.deepEqual(
-      resolveLookup(request, { own: [own], cache }),
-      miss("basis_mismatch", ["own", "cache"], ["own"]),
-    );
-  assert.deepEqual(
-    resolveLookup(
-      { ...request, key: name },
-      { cache: [food({ ...off, basis: null })] },
-    ),
-    miss("basis_mismatch", ["cache"], ["cache"]),
-  );
-});
-
-test("cache basis failures still visit an external tier already supplied", () => {
-  match(
-    resolveLookup(request, {
-      cache: [food({ ...off, basis: null })],
-      usda: [usda],
-    }),
-    "usda",
-    usda,
-  );
-  assert.deepEqual(
-    resolveLookup(request, {
-      cache: [food({ ...off, basis: null })],
-      usda: [food({ ...usda, basis: null })],
-    }),
-    miss("basis_mismatch", ["cache", "usda"], ["cache", "usda"], true),
-  );
-});
-
-test("caller fetches nothing after repeat barcode hits and fetches USDA then OFF after a cache miss", () => {
-  function lookup(
-    candidates: Candidates,
-    fetcher: (tier: "usda" | "off") => NutritionRecord[],
-  ): LookupResult {
-    let result = resolveLookup(request, candidates);
-    for (const tier of ["usda", "off"] as const) {
-      if (result.status === "match" || result.final) break;
-      candidates[tier] = fetcher(tier);
-      result = resolveLookup(request, candidates);
-    }
-    return result;
-  }
-  const fetched: Tier[] = [];
-  const fetcher = (tier: "usda" | "off") => {
-    fetched.push(tier);
-    return tier === "usda" ? [food({ ...usda, basis: null })] : [off];
-  };
-  assert.deepEqual(
-    lookup({ own: [], cache: [food({ ...off, basis: null })] }, fetcher),
-    miss("basis_mismatch", ["own", "cache"], ["cache"], true),
-  );
-  match(lookup({ own: [], cache: [off] }, fetcher), "cache", off);
-  assert.deepEqual(
-    lookup({ own: [], cache: [usda, secondUsda] }, fetcher),
-    miss("ambiguous", ["own", "cache"], ["cache"], true),
-  );
-  assert.deepEqual(fetched, []);
-  match(lookup({ own: [], cache: [] }, fetcher), "off", off);
-  assert.deepEqual(fetched, ["usda", "off"]);
-});

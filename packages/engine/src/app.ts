@@ -12,6 +12,11 @@ import {
   mountFoodTurn,
 } from "./agent/food-route.ts";
 import { agentTurnPath, mountAgentTurn } from "./agent/route.ts";
+import {
+  agentSettingsPath,
+  agentSettingsTestPath,
+} from "./agent/settings-contract.ts";
+import { mountAgentSettings } from "./agent/settings-route.ts";
 import { createAccessVerifier } from "./auth/access.ts";
 import { type AuthEnv, accessAuth } from "./auth/middleware.ts";
 import type { AppOptions } from "./auth/routes.ts";
@@ -104,6 +109,8 @@ export function createApp(
     labelPhotoPath,
     scanReportPath,
     agentTurnPath,
+    agentSettingsPath,
+    agentSettingsTestPath,
     foodTurnPath,
     foodRowsPath,
     agentChatPath,
@@ -172,6 +179,7 @@ export function createApp(
   mountPhotoExtraction(app, dependencies);
   mountScanReport(app, dependencies);
   mountAgentTurn(app, dependencies);
+  mountAgentSettings(app, dependencies);
   mountFoodTurn(app, dependencies);
   mountAgentChat(app, dependencies, chat);
   mountOperations(app, operations, dependencies);

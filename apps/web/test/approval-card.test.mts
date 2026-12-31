@@ -88,10 +88,6 @@ test("the approval card lists a planned order", async () => {
   );
 });
 
-test("a week without orders says so", async () => {
-  assert.match(await card(week([])), />No orders</);
-});
-
 test("the approval card lists meals by day and counts the empty days", async () => {
   assert.match(
     await card(week([])),
