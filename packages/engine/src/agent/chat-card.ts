@@ -16,6 +16,7 @@ import {
 import { actOnPlannedItem, eatOrderMeal } from "../orders/eat.ts";
 import { updateCard } from "../queries/agent-chat/update-card.ts";
 import {
+  archivedRowLimit,
   type chatCardConfirm,
   type chatCardEdit,
   type StoredFoodCard,
@@ -28,8 +29,7 @@ import {
   resetHistory,
 } from "./chat-store.ts";
 import type { FoodTurnRow, ReadDish } from "./food-contract.ts";
-import type { SentRow } from "./food-tools.ts";
-import { readRows } from "./food-turn.ts";
+import { noClaims, readRow, type SentRow } from "./food-tools.ts";
 
 type CardRow = StoredFoodCard["rows"][number];
 type CardEdit = z.output<typeof chatCardEdit>;
@@ -66,10 +66,15 @@ export function carriedRows(chat: Chat): SentRow[] {
   });
 }
 
-function saveCard(db: Database, chat: Chat, card: StoredFoodCard): Chat {
+function saveCard(
+  db: Database,
+  chat: Chat,
+  card: StoredFoodCard,
+  card_revision: number,
+): Chat {
   const saved = {
     card: JSON.stringify(card),
-    card_revision: chat.card_revision + 1,
+    card_revision,
   };
   if (
     updateCard(db, saved, {
@@ -81,12 +86,66 @@ function saveCard(db: Database, chat: Chat, card: StoredFoodCard): Chat {
   return { ...chat, ...saved };
 }
 
-export function proposeCard(db: Database, chat: Chat, rows: FoodTurnRow[]) {
-  saveCard(db, chat, {
-    local_day: chat.local_day,
-    dish_key: randomUUID(),
-    rows: rows.map((row) => ({ ...row, id: randomUUID(), logged: false })),
+const referenceKey = ({ reference }: FoodTurnRow) =>
+  reference && `${reference.kind}:${reference.id}`;
+
+function restoreEatingOut(previous: CardRow[], proposed: FoodTurnRow[]) {
+  const unmatched = new Set(
+    previous.filter((row) => !row.logged && row.reference),
+  );
+  const matches = proposed.map((row) => {
+    const match = [...unmatched].find(
+      (before) =>
+        referenceKey(row) === referenceKey(before) &&
+        foldName(row.words) === foldName(before.words),
+    );
+    if (match) unmatched.delete(match);
+    return match;
   });
+  const missingCounts = new Map<string, number>();
+  for (const [index, row] of proposed.entries()) {
+    const key = referenceKey(row);
+    if (key !== null && !matches[index])
+      missingCounts.set(key, (missingCounts.get(key) ?? 0) + 1);
+  }
+  return proposed.map((row, index) => {
+    const key = referenceKey(row);
+    const candidates = [...unmatched].filter(
+      (before) => referenceKey(before) === key,
+    );
+    const only =
+      key !== null && missingCounts.get(key) === 1 && candidates.length === 1
+        ? candidates[0]
+        : undefined;
+    return {
+      ...row,
+      id: randomUUID(),
+      logged: false,
+      eating_out: (matches[index] ?? only)?.eating_out,
+    };
+  });
+}
+
+export function proposeCard(db: Database, chat: Chat, rows: FoodTurnRow[]) {
+  const previous = readCard(chat);
+  saveCard(
+    db,
+    chat,
+    {
+      local_day: chat.local_day,
+      dish_key: randomUUID(),
+      rows: restoreEatingOut(
+        previous?.local_day === chat.local_day ? previous.rows : [],
+        rows,
+      ),
+      archived_logged_ids: [
+        ...(previous?.archived_logged_ids ?? []),
+        ...(previous?.rows.flatMap(({ id, logged }) => (logged ? [id] : [])) ??
+          []),
+      ].slice(-archivedRowLimit),
+    },
+    chat.card_revision + 1,
+  );
 }
 
 const dayAt = (person: Person, instant: string) =>
@@ -118,35 +177,61 @@ export function editCard(
     const pending = new Map(
       card.rows.filter((row) => !row.logged).map((row) => [row.id, row]),
     );
-    const edits = input.rows.map(({ id, eating_out, ...row }) => {
-      const before = pending.get(id);
-      if (!before || Boolean(row.dish) !== Boolean(before.dish))
-        throw new OperationError(409, "card_changed");
-      pending.delete(id);
-      return { id, eating_out, row };
-    });
-    const read = readRows(
-      deps,
-      person,
-      edits.map(({ row }) => row),
-    );
-    const updated = new Map(
-      edits.map(({ id, eating_out }, index) => {
-        const row = read[index];
-        if (!row) throw new Error("Missing card row");
-        return [id, { ...row, id, eating_out, logged: false }];
+    const remove = new Set(input.remove_row_ids);
+    for (const id of input.remove_row_ids ?? []) {
+      if (!pending.delete(id)) throw new OperationError(409, "card_changed");
+    }
+    const edits = new Map(
+      input.rows.map(({ id, ...row }) => {
+        const before = pending.get(id);
+        if (!before || Boolean(row.dish) !== Boolean(before.dish))
+          throw new OperationError(409, "card_changed");
+        pending.delete(id);
+        return [id, row];
       }),
     );
-    const rows = card.rows.flatMap((row) => {
-      const keep = row.logged ? row : updated.get(row.id);
-      return keep ? [keep] : [];
+    const claims = noClaims();
+    for (const { on_hand } of pending.values()) {
+      if (!on_hand) continue;
+      claims.units.set(
+        on_hand.meal_id,
+        (claims.units.get(on_hand.meal_id) ?? 0) + 1,
+      );
+      if (on_hand.planned) claims.items.add(on_hand.planned.id);
+    }
+    const rows = card.rows.flatMap((before) => {
+      if (remove.has(before.id)) return [];
+      const edit = edits.get(before.id);
+      if (!edit) return [before];
+      const { eating_out, ...sent } = edit;
+      const row = readRow(deps, person, sent, claims);
+      const sameReference = referenceKey(before) === referenceKey(row);
+      const on_hand = row.on_hand ?? (sameReference ? before.on_hand : null);
+      if (row.servings !== null && row.servings > 1 && on_hand)
+        throw new OperationError(400, "card_meal_servings_exceeded");
+      return [
+        {
+          ...row,
+          on_hand,
+          id: before.id,
+          logged: false,
+          eating_out:
+            eating_out === undefined
+              ? sameReference
+                ? before.eating_out
+                : undefined
+              : (eating_out ?? undefined),
+        },
+      ];
     });
-    return saveCard(database, chat, { ...card, rows });
+    return saveCard(database, chat, { ...card, rows }, chat.card_revision + 1);
   });
 }
 
 function dishPart(dish: ReadDish) {
   const { ate, of, low, high, origin, published, saved, overwrite } = dish;
+  if (!dish.dish || ate === null || of === null)
+    throw new OperationError(400, "card_row_incomplete");
   const part = { dish: dish.dish, ate, of };
   if (
     published?.kcal != null ||
@@ -154,6 +239,8 @@ function dishPart(dish: ReadDish) {
     (saved && low === null && high === null)
   )
     return part;
+  if (low === null || high === null)
+    throw new OperationError(400, "card_row_incomplete");
   return {
     ...part,
     kcal_low: low,
@@ -177,6 +264,8 @@ function logDishes(
     dish && !logged ? [{ id, dish }] : [],
   );
   if (!dishes.some(({ id }) => selected.has(id))) return;
+  if (dishes.some(({ dish }) => !dish.place))
+    throw new OperationError(400, "card_row_incomplete");
   const place = dishes[0]?.dish.place;
   if (
     !place ||
@@ -199,7 +288,7 @@ function logDishes(
     restaurant: place,
     parts: dishes.map(({ dish }) => dishPart(dish)),
   });
-  if (!input.success) throw new OperationError(400, "invalid_card_dishes");
+  if (!input.success) throw new OperationError(400, "card_row_incomplete");
   writeMealParts(scope, person, input.data, clock);
 }
 
@@ -266,19 +355,24 @@ export function confirmCard(
   const { database, clock } = deps;
   return writeTransaction(database, (scope) => {
     const chat = currentChat(database, person.id, input.chat_id);
-    requireIdleChat(database, chat.id);
     const card = requireCard(chat);
     const ids = new Set(input.row_ids);
+    if (ids.size !== input.row_ids.length)
+      throw new OperationError(409, "card_changed");
+    const loggedIds = new Set([
+      ...card.archived_logged_ids,
+      ...card.rows.flatMap(({ id, logged }) => (logged ? [id] : [])),
+    ]);
+    if (input.row_ids.every((id) => loggedIds.has(id))) return chat;
     const matching = card.rows.filter(({ id }) => ids.has(id));
     if (matching.length !== input.row_ids.length)
       throw new OperationError(409, "card_changed");
-    // A replay carries the revision from before its rows were marked.
-    if (matching.every(({ logged }) => logged)) return chat;
     requireEditable(chat, input.card_revision);
+    requireIdleChat(database, chat.id);
     const now = clock.now().toISOString();
-    const eaten_at =
+    const tap =
       input.eaten_at === undefined ? now : canonicalInstant(input.eaten_at);
-    if (eaten_at > now) throw new OperationError(400, "invalid_time");
+    const eaten_at = tap > now ? now : tap;
     if (dayAt(person, eaten_at) !== card.local_day)
       throw new OperationError(409, "card_expired");
     const rows = [...card.rows];
@@ -308,7 +402,12 @@ export function confirmCard(
         }
       }
     }
-    const saved = saveCard(database, chat, { ...card, rows });
+    const saved = saveCard(
+      database,
+      chat,
+      { ...card, rows },
+      chat.card_revision,
+    );
     afterCommit(
       scope,
       () => deps.homeAssistant?.refreshAll(),
@@ -320,15 +419,6 @@ export function confirmCard(
         if (message) console.error(message);
       },
     );
-    return resetHistory(
-      database,
-      saved,
-      now,
-      {
-        ...saved,
-        local_day: dayAt(person, now),
-      },
-      "always",
-    );
+    return resetHistory(database, saved, now, saved, "always");
   });
 }

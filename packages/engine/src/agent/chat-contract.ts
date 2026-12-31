@@ -21,21 +21,25 @@ export const chatStart = chatTarget.extend({
 });
 const revision = z.int().nonnegative();
 const cardTarget = chatTarget.extend({ card_revision: revision });
+const rowIds = z.array(z.uuid()).max(foodRowCaps.rows);
 export const chatCardEdit = cardTarget.extend({
   rows: z
     .array(
       foodRowsRequest.shape.rows.element.extend({
         id: z.uuid(),
-        eating_out: z.boolean().optional(),
+        eating_out: z.boolean().nullable().optional(),
       }),
     )
     .max(foodRowCaps.rows),
+  // Omitted rows are kept. Only these IDs are removed.
+  remove_row_ids: rowIds.optional(),
 });
 export const chatCardConfirm = cardTarget.extend({
-  row_ids: z.array(z.uuid()).min(1).max(foodRowCaps.rows),
+  row_ids: rowIds.min(1),
   eaten_at: z.string().max(40).optional(),
 });
-export const storedFoodCard = z.object({
+export const archivedRowLimit = foodRowCaps.rows * 32;
+const foodCard = z.object({
   local_day: z.iso.date(),
   dish_key: z.uuid(),
   rows: z
@@ -47,6 +51,9 @@ export const storedFoodCard = z.object({
       }),
     )
     .max(foodRowCaps.rows),
+});
+export const storedFoodCard = foodCard.extend({
+  archived_logged_ids: z.array(z.uuid()).max(archivedRowLimit).default([]),
 });
 export type StoredFoodCard = z.output<typeof storedFoodCard>;
 export const chatMessage = z.object({
@@ -72,5 +79,5 @@ export const chatSnapshot = z.object({
   messages: z.array(chatMessage),
   turn: chatTurn.nullable(),
   card_revision: revision,
-  card: storedFoodCard.extend({ read_only: z.boolean() }).nullable(),
+  card: foodCard.extend({ read_only: z.boolean() }).nullable(),
 });

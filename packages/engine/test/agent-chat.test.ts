@@ -181,6 +181,17 @@ for (const scenario of [
   "offline replay",
   "retry",
   "deleted entry",
+  "replays while a turn is running",
+  "a fast device clock",
+  "an incomplete dish name",
+  "an incomplete dish share",
+  "an incomplete dish range",
+  "a partial edit and an explicit removal",
+  "a returning eating-out edit",
+  "the next day after a confirmation",
+  "two rows of one meal",
+  "a planned item with another row of the same meal",
+  "an oversized meal edit",
 ]) {
   test(`A stored food card handles ${scenario}`, async (context) => {
     const file = workspace(context)("card.db");
@@ -206,7 +217,16 @@ for (const scenario of [
           );
         await request.tools.execute(
           "propose_entries",
-          { rows: [proposal] },
+          {
+            rows:
+              scenario === "a partial edit and an explicit removal" ||
+              (scenario === "deleted entry" && turns === 1)
+                ? [
+                    proposal,
+                    { words: "Another food", reference: null, servings: 1 },
+                  ]
+                : [proposal],
+          },
           {
             callId: "example-proposal",
             reply: "",
@@ -236,17 +256,12 @@ for (const scenario of [
     app.database.prepare("UPDATE users SET day_start_hour = 4").run();
     const tapped = "2026-01-01T03:59:00.000Z";
     app.setNow(tapped);
-    if (scenario === "second tab") {
-      const food = insertFood(app.database, {
-        ...nutrients,
-        user_id: 1,
-        source: null,
-        source_food_id: null,
-        restaurant: null,
-      });
-      assert.ok(food);
-      proposal.reference = { kind: "food", id: food.id };
-    } else if (scenario === "offline replay") {
+    const onHand =
+      scenario === "deleted entry" ||
+      scenario === "two rows of one meal" ||
+      scenario === "a planned item with another row of the same meal" ||
+      scenario === "an oversized meal edit";
+    if (scenario === "offline replay") {
       const food = insertSourceFood(app.database, {
         ...nutrients,
         source: "usda",
@@ -256,19 +271,35 @@ for (const scenario of [
       });
       assert.ok(food);
       proposal.reference = { kind: "source_food", id: food.id };
-    } else if (scenario === "retry") {
+    } else if (
+      scenario === "retry" ||
+      scenario.startsWith("an incomplete dish")
+    ) {
       proposal = {
         ...proposal,
         servings: null,
         dish: {
           place: "Example restaurant",
-          dish: words,
-          low: 100,
-          high: 200,
-          ate: 1,
+          dish: scenario === "an incomplete dish name" ? null : words,
+          low: scenario === "an incomplete dish range" ? null : 100,
+          high: scenario === "an incomplete dish range" ? null : 200,
+          ate: scenario === "an incomplete dish share" ? null : 1,
           of: 2,
         },
       };
+    } else if (!onHand) {
+      const food = insertFood(app.database, {
+        ...nutrients,
+        user_id: 1,
+        source: null,
+        source_food_id: null,
+        restaurant:
+          scenario === "a returning eating-out edit"
+            ? "Example restaurant"
+            : null,
+      });
+      assert.ok(food);
+      proposal.reference = { kind: "food", id: food.id };
     } else {
       const meal = { service: "Example service", name: words, chef: null };
       const order = insertOrder(app.database, {
@@ -279,15 +310,14 @@ for (const scenario of [
         created_at: tapped,
       });
       assert.ok(order);
-      assert.ok(
-        insertOrderMeal(app.database, {
-          ...meal,
-          user_id: 1,
-          order_id: order.id,
-          quantity: 1,
-          updated_at: tapped,
-        }),
-      );
+      const orderMeal = insertOrderMeal(app.database, {
+        ...meal,
+        user_id: 1,
+        order_id: order.id,
+        quantity: 2,
+        updated_at: tapped,
+      });
+      assert.ok(orderMeal);
       const food = insertMealFood(app.database, {
         ...nutrients,
         ...meal,
@@ -300,13 +330,51 @@ for (const scenario of [
       });
       assert.ok(food);
       proposal.reference = { kind: "food", id: food.id };
+      if (
+        scenario === "two rows of one meal" ||
+        scenario === "a planned item with another row of the same meal"
+      )
+        proposal.servings = 2;
+      if (scenario === "a planned item with another row of the same meal") {
+        const make = async (resource: string, body: object, status: number) => {
+          const response = await app.request(`/api/plan/${resource}`, {
+            method: "POST",
+            body: JSON.stringify(body),
+          });
+          const result = await response.json();
+          assert.equal(response.status, status, JSON.stringify(result));
+          return result;
+        };
+        const { template } = await make(
+          "templates",
+          {
+            action: "create",
+            name: "Example day",
+            slots: [
+              { name: "Dinner", start_minute: 0, end_minute: 1440, share: 100 },
+            ],
+          },
+          201,
+        );
+        const { day_type } = await make(
+          "day-types",
+          {
+            action: "create",
+            name: "Example type",
+            template_id: template.id,
+          },
+          201,
+        );
+        await make("day-type", { day_type_id: day_type.id }, 200);
+        await make("slot", { position: 0, meal_id: orderMeal.id }, 201);
+      }
     }
     const { chat_id } = await app.read();
     assert.equal((await app.start(chat_id, first)).status, 202);
     await finished(app, context.signal);
     const initial = await app.read();
     assert.ok(initial.card, "The proposal was saved as an active card");
-    const [row] = initial.card.rows;
+    const [row, second] = initial.card.rows;
     assert.ok(row);
     const target = { chat_id, card_revision: initial.card_revision };
     const edit = {
@@ -315,11 +383,11 @@ for (const scenario of [
         { id: row.id, words: row.words, reference: row.reference, servings: 2 },
       ],
     };
-    const confirm = (revision: number, eaten_at?: string) =>
+    const confirm = (revision: number, eaten_at?: string, id = row.id) =>
       app.change("/card/confirm", {
         chat_id,
         card_revision: revision,
-        row_ids: [row.id],
+        row_ids: [id],
         eaten_at,
       });
     const entries = () =>
@@ -328,6 +396,156 @@ for (const scenario of [
           "SELECT id, client_id, day, eaten_at, servings FROM intake_entries",
         )
         .all();
+    const startAnother = async () => {
+      assert.equal((await app.start(chat_id, other)).status, 202);
+      await entered.promise;
+    };
+    if (scenario === "replays while a turn is running") {
+      assert.equal((await confirm(initial.card_revision)).status, 200);
+      await startAnother();
+      try {
+        assert.equal((await confirm(initial.card_revision)).status, 200);
+        assert.equal(entries().length, 1);
+      } finally {
+        release.resolve();
+      }
+      return;
+    }
+    if (scenario === "a fast device clock") {
+      assert.equal(
+        (await confirm(initial.card_revision, "2026-01-01T04:00:00.000Z"))
+          .status,
+        200,
+      );
+      assert.equal((entries()[0] as { eaten_at: string }).eaten_at, tapped);
+      return;
+    }
+    if (scenario.startsWith("an incomplete dish")) {
+      const result = await confirm(initial.card_revision);
+      assert.equal(result.status, 400);
+      assert.equal((await result.json()).error.code, "card_row_incomplete");
+      assert.deepEqual(entries(), []);
+      return;
+    }
+    if (scenario === "a partial edit and an explicit removal") {
+      assert.ok(second);
+      assert.equal((await app.change("/card", edit, "PATCH")).status, 200);
+      const afterEdit = await app.read();
+      assert.deepEqual(
+        afterEdit.card?.rows.map(({ id }) => id),
+        [row.id, second.id],
+      );
+      assert.equal(
+        (
+          await app.change(
+            "/card",
+            {
+              ...target,
+              card_revision: afterEdit.card_revision,
+              rows: [],
+              remove_row_ids: [second.id],
+            },
+            "PATCH",
+          )
+        ).status,
+        200,
+      );
+      assert.deepEqual(
+        (await app.read()).card?.rows.map(({ id }) => id),
+        [row.id],
+      );
+      return;
+    }
+    if (scenario === "a returning eating-out edit") {
+      assert.equal(
+        (
+          await app.change(
+            "/card",
+            {
+              ...edit,
+              rows: [{ ...edit.rows[0], eating_out: false }],
+            },
+            "PATCH",
+          )
+        ).status,
+        200,
+      );
+      await startAnother();
+      release.resolve();
+      const afterTurn = await finished(app, context.signal);
+      const returned = afterTurn.card?.rows[0];
+      assert.ok(returned && returned.id !== row.id);
+      assert.equal(returned.eating_out, false);
+      assert.equal(
+        (await confirm(afterTurn.card_revision, undefined, returned.id)).status,
+        200,
+      );
+      assert.deepEqual(
+        app.database.prepare("SELECT eating_out FROM intake_entries").get(),
+        { eating_out: 0 },
+      );
+      return;
+    }
+    if (scenario === "the next day after a confirmation") {
+      assert.equal((await confirm(initial.card_revision)).status, 200);
+      const logged = await app.read();
+      app.setNow("2026-01-01T04:00:00.000Z");
+      const nextDay = await app.read(logged.history_from);
+      assert.ok(nextDay.history_from > logged.history_from);
+      assert.deepEqual(
+        nextDay.messages.map(({ role }) => role),
+        ["divider"],
+      );
+      return;
+    }
+    if (scenario === "an oversized meal edit") {
+      assert.ok(row.on_hand);
+      const result = await app.change("/card", edit, "PATCH");
+      assert.equal(result.status, 400);
+      assert.equal(
+        (await result.json()).error.code,
+        "card_meal_servings_exceeded",
+      );
+      return;
+    }
+    if (
+      scenario === "two rows of one meal" ||
+      scenario === "a planned item with another row of the same meal"
+    ) {
+      assert.ok(second && row.on_hand && second.on_hand);
+      assert.equal(row.on_hand.meal_id, second.on_hand.meal_id);
+      const [firstResult, secondResult] = await Promise.all([
+        confirm(initial.card_revision),
+        confirm(initial.card_revision, undefined, second.id),
+      ]);
+      assert.deepEqual([firstResult.status, secondResult.status], [200, 200]);
+      assert.deepEqual(
+        entries()
+          .map((entry) => (entry as { client_id: string }).client_id)
+          .sort(),
+        [row.id, second.id].sort(),
+      );
+      assert.deepEqual(
+        app.database.prepare("SELECT quantity FROM order_meals").get(),
+        { quantity: 0 },
+      );
+      if (scenario.startsWith("a planned")) {
+        assert.ok(row.on_hand.planned);
+        assert.deepEqual(
+          app.database.prepare("SELECT state FROM planned_items").get(),
+          { state: "eaten" },
+        );
+        assert.deepEqual(
+          app.database
+            .prepare(
+              "SELECT planned_item_id FROM meal_actions WHERE mutation_id = ?",
+            )
+            .get(row.id),
+          { planned_item_id: row.on_hand.planned.id },
+        );
+      }
+      return;
+    }
     if (scenario === "second tab") {
       assert.equal((await app.start(chat_id, other)).status, 202);
       await entered.promise;
@@ -400,6 +618,15 @@ for (const scenario of [
         app.database.prepare("SELECT mutation_id FROM meal_actions").get(),
         { mutation_id: row.id },
       );
+      assert.ok(second);
+      await startAnother();
+      release.resolve();
+      const replaced = await finished(app, context.signal);
+      assert.ok(replaced.card?.rows[0]?.id !== row.id);
+      assert.equal(
+        (await confirm(initial.card_revision, undefined, second.id)).status,
+        409,
+      );
       const [entry] = entries() as { id: number }[];
       assert.ok(entry);
       assert.equal(
@@ -413,7 +640,8 @@ for (const scenario of [
     }
     assert.equal((await confirm(initial.card_revision)).status, 200);
     assert.equal(entries().length, scenario === "deleted entry" ? 0 : 1);
-    assert.equal((await app.read()).card?.rows[0]?.logged, true);
+    if (scenario === "retry")
+      assert.equal((await app.read()).card?.rows[0]?.logged, true);
   });
 }
 
@@ -661,6 +889,7 @@ test("Requests settle an orphaned remote turn once and preserve a withheld resul
   app.setNow("2026-02-01T00:00:00.000Z");
   app.cleanup();
   try {
+    assert.equal((await app.read()).turn?.state, "settling");
     assert.equal((await app.start(chat_id, other)).status, 409);
     assert.equal(settlements, 1);
     assert.equal((await app.read()).turn?.state, "settling");

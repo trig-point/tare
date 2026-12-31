@@ -297,11 +297,18 @@ export function createAgentTurnRunner(
 
   function refresh(chat: Chat, person: Person, selected: Selection) {
     const next = metadata(person, selected, chat);
-    return (chat.local_day !== next.local_day ||
+    const newDay = chat.local_day !== next.local_day;
+    return (newDay ||
       chat.definition !== next.definition ||
       chat.history !== next.history) &&
       !activeTurn(db, chat.id)
-      ? resetHistory(db, chat, now(), next)
+      ? resetHistory(
+          db,
+          chat,
+          now(),
+          next,
+          newDay && chat.card !== null ? "always" : "when_history",
+        )
       : chat;
   }
 
@@ -347,7 +354,7 @@ export function createAgentTurnRunner(
   return {
     read(person: Person, after: number) {
       const selected = resolveDriver(person.id);
-      const { chat, reply } = writeTransaction(db, () => {
+      return writeTransaction(db, () => {
         const existing = selectChat(db, { user_id: person.id });
         const chat = existing
           ? refresh(existing, person, selected)
@@ -356,10 +363,9 @@ export function createAgentTurnRunner(
               ...metadata(person, selected),
             });
         if (!chat) throw new Error("Chat creation failed");
-        return { chat, reply: snapshot(chat, person, after) };
+        recoverChat(chat, selected);
+        return snapshot(chat, person, after);
       });
-      recoverChat(chat, selected);
-      return reply;
     },
     editCard(person: Person, input: Parameters<typeof editCard>[2]) {
       const chat = editCard(deps, person, input);
