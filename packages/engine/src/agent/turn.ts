@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readGroceryBatch } from "../grocery/batch-store.ts";
 import type { GrocyConfig } from "../grocy/config.ts";
 import type { createGroceryClient } from "../grocy/grocery.ts";
@@ -8,13 +9,13 @@ import type {
 import { configuredEgressPredicate } from "../pantry/egress.ts";
 import { budgetAdapters } from "./budget.ts";
 import {
-  type AgentMessage,
   type AgentToolInput,
   type AgentToolName,
   groceryToolSchemas,
 } from "./client.ts";
 import type { AgentTurnResult } from "./contract.ts";
-import { runAgentLoop, turnBudget } from "./loop.ts";
+import { type AgentMessage, turnBudget } from "./driver.ts";
+import { createAgentDriver } from "./own-key-driver.ts";
 import { runTool, type ToolContext } from "./tools.ts";
 
 const instructions =
@@ -49,8 +50,8 @@ export async function runAgentTurn(
     limit,
     progress: [...progress].sort((left, right) => left - right),
   });
-  const { agentModel } = config;
-  if (!agentModel) return finish("no_agent_configured");
+  const driver = createAgentDriver(config, input.fetcher);
+  if (!driver) return finish("no_agent_configured");
 
   const budget = turnBudget(clock, callerSignal);
   const unsafe = configuredEgressPredicate(config);
@@ -75,25 +76,29 @@ export async function runAgentTurn(
     name: draft.name ?? null,
     state: lifecycle,
   }));
-  const { status, reply, limit } = await runAgentLoop({
-    model: agentModel,
-    tools: {
-      ...groceryToolSchemas,
-      instructions: `${instructions} Lines: ${JSON.stringify(lines)}`,
-      execute: (name, toolInput) =>
-        runTool(
-          context,
-          name as AgentToolName,
-          toolInput as AgentToolInput<AgentToolName>,
-        ),
-      // Same tick as the tool's own read, so another tab cannot swap the batch between them.
-      check: () =>
-        (readBatch()?.id ?? null) === input.batchId ? null : "batch_changed",
+  const { status, reply, limit } = await driver.runTurn(
+    {
+      messageId: randomUUID(),
+      instructions,
+      context: `Lines: ${JSON.stringify(lines)}`,
+      tools: {
+        ...groceryToolSchemas,
+        execute: async (name, toolInput, { signal }) => ({
+          output: await runTool(
+            { ...context, call: { ...context.call, signal } },
+            name as AgentToolName,
+            toolInput as AgentToolInput<AgentToolName>,
+          ),
+          endTurn: false,
+        }),
+        // Same tick as the tool's own read, so another tab cannot swap the batch between them.
+        check: () =>
+          (readBatch()?.id ?? null) === input.batchId ? null : "batch_changed",
+      },
+      messages: input.messages,
+      budget,
     },
-    messages: input.messages,
-    unsafe,
-    budget,
-    fetcher: input.fetcher,
-  });
+    () => {},
+  );
   return finish(status, reply, limit);
 }
