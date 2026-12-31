@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
   envelopeSchema,
@@ -5,19 +6,39 @@ import {
   sealSecret,
 } from "../auth/secret-envelope.ts";
 import type { AgentModel, Config } from "../config.ts";
+import { writeTransaction } from "../db.ts";
 import { isPrivateServiceHost } from "../grocy/config.ts";
 import {
   type OperationDependencies,
   OperationError,
 } from "../operations/registry.ts";
-import { configuredEgressPredicate } from "../pantry/egress.ts";
+import {
+  configuredEgressPredicate,
+  createEgressPredicate,
+} from "../pantry/egress.ts";
+import { selectChat } from "../queries/agent-chat/select-chat.ts";
+import { clearAgentSettings } from "../queries/agent-settings/clear-agent-settings.ts";
+import { insertHarborwallUser } from "../queries/agent-settings/insert-harborwall-user.ts";
 import { readAgentSettings } from "../queries/agent-settings/read-agent-settings.ts";
+import { readHarborwallUser } from "../queries/agent-settings/read-harborwall-user.ts";
 import { saveAgentSettings } from "../queries/agent-settings/save-agent-settings.ts";
 import { unsafeVendorUrl } from "../sources/vendor-request.ts";
+import { requireIdleChat } from "./chat-store.ts";
+import {
+  createHarborwallDriver,
+  type HarborwallOptions,
+  isHarborwallLoopback,
+} from "./harborwall-driver.ts";
 import type { agentSettingsView } from "./settings-contract.ts";
 
-type SettingsDeps = Pick<OperationDependencies, "config" | "database">;
+const harborwallEnabled = false;
+type SettingsDeps = Pick<
+  OperationDependencies,
+  "config" | "database" | "harborwallAvailable"
+>;
 type View = z.infer<typeof agentSettingsView>;
+export const harborwallAvailable = (deps: SettingsDeps) =>
+  deps.harborwallAvailable ?? harborwallEnabled;
 
 const keyField = z
   .string()
@@ -25,21 +46,40 @@ const keyField = z
   .min(1)
   .max(4096)
   .regex(/^[!-~]+$/);
+const baseDraft = z.strictObject({
+  address: z.string().trim().min(1).max(2048),
+  api_key: keyField.optional(),
+});
+const normalizeAddress = (url: URL) =>
+  url.origin + url.pathname.replace(/\/+$/, "");
+
 export const settingsDraft = z
-  .strictObject({
-    address: z.string().trim().min(1).max(2048),
-    model: z.string().trim().min(1).max(256),
-    api_key: keyField.optional(),
-  })
+  .union([
+    baseDraft.extend({
+      driver: z.literal("own_key").default("own_key"),
+      model: z.string().trim().min(1).max(256),
+    }),
+    baseDraft.extend({
+      driver: z.literal("harborwall"),
+      access: z
+        .strictObject({ clientId: keyField, secret: keyField })
+        .nullish(),
+    }),
+  ])
   .transform((draft, context) => {
     const url = URL.canParse(draft.address) ? new URL(draft.address) : null;
-    if (url) {
-      const privateHost = isPrivateServiceHost(url.hostname);
+    if (
+      url &&
+      /^https?:\/\/[^/]+/i.test(draft.address) &&
+      !/[?#\\\s]/.test(draft.address) &&
+      !/^https?:\/\/[^/]*@/i.test(draft.address) &&
+      !/^(169\.254\.|\[::ffff:a9fe:|\[fe[89ab][0-9a-f]:)/i.test(url.hostname)
+    ) {
+      const privateHost =
+        draft.driver === "own_key"
+          ? isPrivateServiceHost(url.hostname)
+          : isHarborwallLoopback(url.hostname);
       if (
-        /^https?:\/\/[^/]+/i.test(draft.address) &&
-        !/[?#\\\s]/.test(draft.address) &&
-        !/^https?:\/\/[^/]*@/i.test(draft.address) &&
-        !/^(169\.254\.|\[::ffff:a9fe:)/i.test(url.hostname) &&
         (url.protocol === "https:" || privateHost) &&
         (privateHost ||
           draft.api_key === undefined ||
@@ -47,7 +87,7 @@ export const settingsDraft = z
       )
         return {
           ...draft,
-          address: url.origin + url.pathname.replace(/\/+$/, ""),
+          address: normalizeAddress(url),
         };
     }
     context.addIssue({ code: "custom" });
@@ -55,60 +95,92 @@ export const settingsDraft = z
   });
 
 type Draft = z.output<typeof settingsDraft>;
-type Saved = ReturnType<typeof readAgentSettings>;
-
-const aad = (person: number, address: string) => (version: number) =>
-  Buffer.from(JSON.stringify([person, "own_key", "api_key", version, address]));
-
-function savedKey(
-  row: NonNullable<Saved>,
-  person: number,
-  key: Buffer | undefined,
-) {
-  if (!key || row.api_key_envelope === null) return null;
-  try {
-    const envelope = envelopeSchema.parse(JSON.parse(row.api_key_envelope));
-    const result = keyField.safeParse(
-      openSecret(envelope, key, aad(person, row.address)),
+type Saved = NonNullable<ReturnType<typeof readAgentSettings>>;
+type SecretField = "api_key" | "access_id" | "access_secret";
+const aad =
+  (
+    person: number,
+    row: Pick<Saved, "address" | "driver">,
+    field: SecretField,
+  ) =>
+  (version: number) =>
+    Buffer.from(
+      JSON.stringify([person, row.driver, field, version, row.address]),
     );
-    return result.success ? result.data : null;
+
+function savedSecret(
+  deps: SettingsDeps,
+  person: number,
+  row: Saved,
+  field: SecretField,
+) {
+  const raw = row[`${field}_envelope`];
+  if (raw === null || !deps.config.secretsKey) return null;
+  try {
+    const secret = openSecret(
+      envelopeSchema.parse(JSON.parse(raw)),
+      deps.config.secretsKey,
+      aad(person, row, field),
+    );
+    return keyField.safeParse(secret).data ?? null;
   } catch {
     return null;
   }
 }
 
-export function resolveAgentSettings(
-  deps: SettingsDeps,
-  person: number,
-): {
-  view: View;
-  model: AgentModel | null;
-} {
-  const { database, config } = deps;
-  const row = readAgentSettings(database, { user_id: person });
-  const apiKey = row ? savedKey(row, person, config.secretsKey) : null;
-  const model = !row
-    ? config.agentModel
-    : apiKey
-      ? { baseURL: row.address, model: row.model, apiKey }
-      : null;
+function credentials(deps: SettingsDeps, person: number, row: Saved) {
+  const apiKey = savedSecret(deps, person, row, "api_key");
+  const clientId = savedSecret(deps, person, row, "access_id");
+  const secret = savedSecret(deps, person, row, "access_secret");
   return {
-    model,
-    view: {
-      source: row ? "saved" : model ? "environment" : "none",
-      key_status: model
-        ? "set"
-        : row?.api_key_envelope != null
-          ? "reenter"
-          : "missing",
-      can_save: Boolean(config.secretsKey),
-      address: row?.address ?? null,
-      model: row?.model ?? null,
-    },
+    apiKey,
+    access: clientId && secret ? { clientId, secret } : undefined,
   };
 }
 
+function environmentAddress(config: Config, model: AgentModel | null) {
+  if (!model) return null;
+  const url = new URL(model.baseURL);
+  const startup = configuredEgressPredicate(config);
+  const key = createEgressPredicate(model.apiKey);
+  return unsafeVendorUrl(url, (value) => startup(value) || key(value))
+    ? null
+    : normalizeAddress(url);
+}
+
+export function resolveAgentSettings(deps: SettingsDeps, person: number) {
+  const { database, config } = deps;
+  const row = readAgentSettings(database, { user_id: person });
+  const saved = row && credentials(deps, person, row);
+  const model = !row
+    ? config.agentModel
+    : row.driver === "own_key" && saved?.apiKey
+      ? { baseURL: row.address, model: row.model, apiKey: saved.apiKey }
+      : null;
+  const hasAccess =
+    row?.access_id_envelope != null || row?.access_secret_envelope != null;
+  const key_status =
+    row?.api_key_envelope != null && !saved?.apiKey
+      ? "reenter"
+      : saved?.apiKey || model
+        ? "set"
+        : "missing";
+  const view: View = {
+    source: row ? "saved" : model ? "environment" : "none",
+    key_status,
+    ...(hasAccess && { access_status: saved?.access ? "set" : "reenter" }),
+    can_save: Boolean(config.secretsKey),
+    address: row?.address ?? environmentAddress(config, model),
+    model: row?.driver === "own_key" ? row.model : null,
+    ...(row?.driver === "harborwall" && { driver: "harborwall" }),
+    ...(harborwallAvailable(deps) && { harborwall_available: true }),
+  };
+  return { view, model };
+}
+
 export function agentUnavailable(view: View) {
+  if (view.driver === "harborwall" && !view.harborwall_available)
+    return "no_agent_configured";
   return view.source === "saved" ? "agent_key_required" : "no_agent_configured";
 }
 
@@ -119,57 +191,122 @@ export function agentEgress(config: Config, agentModel: AgentModel | null) {
   return (text: string) => startup(text) || effective(text);
 }
 
-export function draftModel(
-  deps: SettingsDeps,
-  person: number,
-  draft: Draft,
-): AgentModel | null {
-  const row = readAgentSettings(deps.database, { user_id: person });
+function harborwallId(deps: SettingsDeps, user_id: number) {
+  const { database } = deps;
+  const existing = readHarborwallUser(database, { user_id });
+  if (existing) return existing.app_user_id;
+  insertHarborwallUser(database, { user_id, app_user_id: randomUUID() });
+  const created = readHarborwallUser(database, { user_id });
+  if (!created) throw new Error("Missing Harborwall user");
+  return created.app_user_id;
+}
+
+function draftCredentials(deps: SettingsDeps, person: number, draft: Draft) {
+  const saved = readAgentSettings(deps.database, { user_id: person });
+  const row =
+    saved?.address === draft.address && saved.driver === draft.driver
+      ? saved
+      : null;
   const apiKey =
-    draft.api_key ??
-    (row?.address === draft.address
-      ? savedKey(row, person, deps.config.secretsKey)
-      : null);
+    draft.api_key ?? (row && savedSecret(deps, person, row, "api_key"));
   const model = {
     baseURL: draft.address,
-    model: draft.model,
+    model: draft.driver === "own_key" ? draft.model : "",
     apiKey: apiKey ?? "",
   };
   const unsafe = agentEgress(deps.config, model);
-  if (unsafe(draft.model) || unsafeVendorUrl(new URL(draft.address), unsafe))
+  if (unsafe(model.model) || unsafeVendorUrl(new URL(draft.address), unsafe))
     throw new OperationError(400, "invalid_request");
-  return apiKey ? model : null;
+  return { row, model, apiKey, unsafe };
 }
 
-export function putAgentSettings(
+function validateAccess(
+  address: string,
+  access?: HarborwallOptions["access"] | null,
+  apiKey?: string | null,
+) {
+  for (const secret of [apiKey, access?.clientId, access?.secret]) {
+    if (
+      secret &&
+      unsafeVendorUrl(new URL(address), createEgressPredicate(secret))
+    )
+      throw new OperationError(400, "invalid_request");
+  }
+}
+
+export function draftDriver(deps: SettingsDeps, person: number, draft: Draft) {
+  const { row, model, apiKey, unsafe } = draftCredentials(deps, person, draft);
+  if (draft.driver === "own_key")
+    return { kind: "own_key" as const, model: apiKey ? model : null };
+  if (!harborwallAvailable(deps))
+    throw new OperationError(409, "harborwall_unavailable");
+  const existing = row && credentials(deps, person, row);
+  const access =
+    draft.access === undefined ? existing?.access : (draft.access ?? undefined);
+  if (
+    !apiKey ||
+    (draft.access === undefined &&
+      row &&
+      !access &&
+      (row.access_id_envelope || row.access_secret_envelope))
+  )
+    throw new OperationError(409, "agent_key_required");
+  validateAccess(draft.address, access, apiKey);
+  return {
+    kind: "harborwall" as const,
+    driver: createHarborwallDriver({
+      address: draft.address,
+      apiKey,
+      access,
+      appUserId: harborwallId(deps, person),
+      unsafe,
+    }),
+  };
+}
+
+export function saveSettings(
   deps: SettingsDeps,
   person: number,
-  draft: Draft,
+  draft?: Draft,
 ) {
   const {
     database,
     config: { secretsKey },
   } = deps;
-  if (!secretsKey) throw new OperationError(409, "secrets_key_required");
-  return database
-    .transaction(() => {
-      draftModel(deps, person, draft);
-      saveAgentSettings(database, {
-        user_id: person,
-        address: draft.address,
-        model: draft.model,
-        api_key_envelope:
-          draft.api_key === undefined
-            ? null
-            : JSON.stringify(
-                sealSecret(
-                  draft.api_key,
-                  secretsKey,
-                  aad(person, draft.address),
-                ),
-              ),
-      });
+  if (draft && !secretsKey)
+    throw new OperationError(409, "secrets_key_required");
+  if (draft?.driver === "harborwall" && !harborwallAvailable(deps))
+    throw new OperationError(409, "harborwall_unavailable");
+  return writeTransaction(database, () => {
+    const chat = selectChat(database, { user_id: person });
+    if (chat) requireIdleChat(database, chat.id);
+    if (!draft || !secretsKey) {
+      clearAgentSettings(database, { user_id: person });
       return resolveAgentSettings(deps, person).view;
-    })
-    .immediate();
+    }
+    const { row, model, apiKey } = draftCredentials(deps, person, draft);
+    const seal = (field: SecretField, value?: string) =>
+      value === undefined
+        ? (row?.[`${field}_envelope`] ?? null)
+        : JSON.stringify(
+            sealSecret(value, secretsKey, aad(person, draft, field)),
+          );
+    const access = draft.driver === "harborwall" ? draft.access : null;
+    if (draft.driver === "harborwall") {
+      validateAccess(draft.address, access, apiKey);
+      harborwallId(deps, person);
+    }
+    saveAgentSettings(database, {
+      user_id: person,
+      driver: draft.driver,
+      address: draft.address,
+      model: model.model,
+      api_key_envelope: seal("api_key", draft.api_key),
+      access_id_envelope:
+        access === null ? null : seal("access_id", access?.clientId),
+      access_secret_envelope:
+        access === null ? null : seal("access_secret", access?.secret),
+    });
+    return resolveAgentSettings(deps, person).view;
+  });
 }

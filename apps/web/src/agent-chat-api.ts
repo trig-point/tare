@@ -3,6 +3,7 @@ import {
   agentLimits,
   agentRequestCaps,
   agentTurnResult,
+  definitionMismatchIssue,
 } from "../../../packages/engine/src/agent/contract.ts";
 import { ApiError, request } from "./api.ts";
 import type { GroceryBatch } from "./grocery-batch-api.ts";
@@ -55,6 +56,7 @@ const limitMessages = {
 } as const;
 const statusMessages = {
   no_agent_configured: "No agent is set up",
+  agent_definition_mismatch: definitionMismatchIssue,
   agent_key_required: "Enter the key again in Settings",
   agent_rate_limited: "Agent is busy. Try again in a minute",
   agent_failed: "Agent failed. Try again",

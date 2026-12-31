@@ -7,6 +7,9 @@ export const agentLimits = {
   toolCalls: 60,
 } as const;
 
+export const harborwallDefinitionFile = "tare.harborwall.json";
+export const definitionMismatchIssue = `Import ${harborwallDefinitionFile} in Harborwall.`;
+
 export const agentLimitNames = [
   "turn_time",
   "model_calls",
@@ -16,6 +19,7 @@ export const agentStatuses = [
   "ok",
   "no_agent_configured",
   "agent_key_required",
+  "agent_definition_mismatch",
   "limit_reached",
   "agent_failed",
   "agent_rate_limited",

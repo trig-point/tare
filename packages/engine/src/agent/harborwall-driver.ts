@@ -95,7 +95,7 @@ const handledErrors = {
   turn_in_progress: 409,
   cursor_expired: 410,
 } as const;
-class HarborwallError extends Error {}
+export class HarborwallError extends Error {}
 const hasCode = (error: unknown, code: string) =>
   error instanceof HarborwallError && error.message === code;
 const gatewayFailure = (status: number) => [502, 503, 504].includes(status);
@@ -128,12 +128,16 @@ function finished(reason: z.infer<typeof reasons>, reply: string | undefined) {
   }
 }
 
-interface HarborwallOptions {
+export interface HarborwallOptions {
   address: string;
   apiKey: string;
   appUserId: string;
   access?: { clientId: string; secret: string };
   unsafe?: (value: string) => boolean;
+}
+
+export function isHarborwallLoopback(hostname: string) {
+  return ["127.0.0.1", "[::1]", "localhost"].includes(hostname);
 }
 
 function endpoint(address: string) {
@@ -144,8 +148,7 @@ function endpoint(address: string) {
     /[?#\\\s]/.test(address) ||
     url.username ||
     url.password ||
-    (url.protocol !== "https:" &&
-      !["127.0.0.1", "[::1]", "localhost"].includes(url.hostname))
+    (url.protocol !== "https:" && !isHarborwallLoopback(url.hostname))
   )
     throw new HarborwallError("invalid_address");
   return `${url.origin}${url.pathname.replace(/\/+$/, "")}/api/app/v${contractVersion}`;

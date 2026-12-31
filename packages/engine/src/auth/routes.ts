@@ -33,6 +33,7 @@ import {
 import { createSession, hashToken } from "./sessions.ts";
 
 export interface AppOptions {
+  harborwallAvailable?: boolean;
   pantry?: PantryService;
   grocery?: GroceryService;
   groceryOrderIssuers?: GroceryOrderIssuers;
