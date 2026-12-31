@@ -1,3 +1,4 @@
+import { validStepMarkers } from "@tare/nutrition";
 import { z as zod } from "zod";
 
 const text = zod.string().trim().min(1);
@@ -12,7 +13,12 @@ export const methodInput = {
     .optional(),
   source_name: text.max(120).nullable().optional(),
   source_changes: text.max(500).nullable().optional(),
-  steps: zod.array(text.max(400)).min(1).max(30).nullable().optional(),
+  steps: zod
+    .array(text.max(400).refine(validStepMarkers, "invalid_step"))
+    .min(1)
+    .max(30)
+    .nullable()
+    .optional(),
 };
 
 export const methodView = {
@@ -51,4 +57,13 @@ export function methodColumns(
     source_changes: pick("source_changes"),
     steps: steps === null ? null : JSON.stringify(steps),
   };
+}
+
+export function unmarkedStepsAtScale(
+  steps: readonly string[] | null,
+  scale: number,
+) {
+  return (
+    scale !== 1 && !!steps?.length && !steps.some((step) => step.includes("{"))
+  );
 }

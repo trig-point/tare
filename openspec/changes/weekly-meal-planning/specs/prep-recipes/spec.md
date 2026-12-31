@@ -71,3 +71,16 @@ Once the person's last N recipe draft questions (the graduation count setting, d
 #### Scenario: Drop from the notice
 - **WHEN** the person answers Drop on a joined recipe
 - **THEN** the recipe is `dropped` and existing batches made from it are unchanged
+
+### Requirement: Scaled cooking steps
+
+Steps SHALL mark every ingredient amount with braces around a whole number, decimal, fraction or mixed fraction and an optional unit. Times, temperatures and pan sizes SHALL remain unmarked. Invalid markers SHALL be refused with the step number. Recipe reads SHALL preserve markers for edits. Recipe and question screens SHALL show steps at scale 1. Batch reads and prep cards SHALL show steps without braces at the stored batch scale when current inputs have the same foods in the same positions and each calorie-bearing input matches its stored amount after the planner rounds it at that scale, or its unrounded scaled amount differs from the stored amount by at most 5 g, 1/4 serving or 5 percent of the stored amount, whichever is larger. Zero-calorie inputs SHALL be compared by food only. Otherwise steps SHALL appear at scale 1 with "The recipe changed after this batch was planned". Differences within that limit are accepted as too small to matter in the kitchen. At scale 1, amounts SHALL appear exactly as written. At other scales, teaspoons and tablespoons under 1/2 SHALL round to eighths and larger amounts to quarters. Cups SHALL round to the nearest quarter or third. Grams and milliliters under 20 SHALL round to whole units and larger amounts to 5. Pounds and ounces SHALL round to tenths, other units to halves, and amounts without a unit to whole numbers. Every amount SHALL remain above zero. Unmarked older steps SHALL remain unchanged, and a scaled prep card SHALL say "Step amounts are for the original size" when no step has a marker. Updating only the method SHALL preserve an approved recipe state.
+
+
+#### Scenario: Scaled batch steps
+- **WHEN** a batch has scale 1.2 and its recipe still has matching inputs and a step says `Add {1 1/2 cups} rice`
+- **THEN** the prep card and batch read show `Add 1 3/4 cups rice`
+
+#### Scenario: Recipe inputs change after planning
+- **WHEN** a recipe's input is doubled after a batch is planned
+- **THEN** that batch shows the step amounts at scale 1 and says "The recipe changed after this batch was planned"

@@ -38,6 +38,9 @@ import {
   readInputs,
   recipeNutrition,
 } from "../recipes/nutrition.ts";
+import { gramStep, servingStep } from "./amounts.ts";
+
+export { servingStep } from "./amounts.ts";
 
 const identifier = zod.number().int().positive();
 const planBatchInput = zod.strictObject({
@@ -92,7 +95,6 @@ const planBatchOutput = zod.strictObject({
 
 type ReadyRead = Exclude<RecipeInputRead, { error: OperationError }>;
 
-const gramStep = 5;
 const maxAmount = 100_000;
 
 type StoredBatch = Pick<
@@ -158,11 +160,6 @@ function requestHash(input: PlanBatchInput) {
       }),
     )
     .digest("hex");
-}
-
-/** A serving input moves by a quarter serving, never finer than a quarter of its label unit. */
-export function servingStep(basisAmount: number) {
-  return 0.25 * Math.max(1, 1 / basisAmount);
 }
 
 function refuseNoFit(): never {

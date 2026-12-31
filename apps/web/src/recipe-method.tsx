@@ -1,3 +1,4 @@
+import { renderSteps } from "@tare/nutrition";
 import type { RecipeMethodFields } from "./week-api.ts";
 
 export function RecipeMethod({
@@ -5,7 +6,12 @@ export function RecipeMethod({
   source_name,
   source_changes,
   steps,
-}: RecipeMethodFields) {
+  originalSizeSteps = false,
+  recipeChanged = false,
+}: RecipeMethodFields & {
+  originalSizeSteps?: boolean;
+  recipeChanged?: boolean;
+}) {
   if (!steps && !source_url && !source_name && !source_changes) return null;
   return (
     <div className="mb-3 [overflow-wrap:anywhere]">
@@ -13,11 +19,19 @@ export function RecipeMethod({
         <>
           <p className="m-0 mt-2">Steps</p>
           <ol className="m-0 list-decimal pl-5">
-            {steps.map((step, index) => (
+            {renderSteps(steps, 1).map((step, index) => (
               // biome-ignore lint/suspicious/noArrayIndexKey: steps are ordered text and can repeat
               <li key={index}>{step}</li>
             ))}
           </ol>
+          {recipeChanged && (
+            <p className="body-note">
+              The recipe changed after this batch was planned
+            </p>
+          )}
+          {originalSizeSteps && !recipeChanged && (
+            <p className="body-note">Step amounts are for the original size</p>
+          )}
         </>
       )}
       {source_url ? (

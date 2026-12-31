@@ -56,6 +56,8 @@ A rotation recipe belongs to one person and one slot kind (lunch, dinner or snac
 
 A rotation recipe may link to a Grocy recipe id so `pantry_suggestion_context` and the shopping list report missing amounts; the link is optional and uses the existing recipe nutrition link only for availability, never for the batch's nutrition.
 
+On Dec 30, the operator chose scalable recipes and step amounts as variables with a multiplier (ask b8fb8bcd-9345-45bb-8df7-3d737c57d464): "No I totally am open to the idea of these recipes being scalable. No we shouldn't limit ourselves. It's pretty simple since everything is linear." and "just keep the amounts as a variable and then have a multiplier code go in the constructor."
+
 ### Drafts, approval and graduation as question kinds
 
 Eight new kinds join the registry: `recipe_draft` (Approve, or Change with a note), `recipe_joined` (Keep or Drop), `approve_week` (Approve, or Change with a note), `freeze_container` (Frozen), `order_lunch_today` (Yes or No), `confirm_order` (Yes or No), `order_over_limit` (Approve once or Skip) and `order_uncertain` (Placed, Not placed or Abandoned). Each has answer controls on the Questions screen. A Change answer stores the note on the recipe or week, where the agent reads it from the week context; the agent revises, which advances the revision and supersedes the open question. Graduation: once the last five recipe drafts (setting, default 5) were each approved unchanged on their first question, a newly saved recipe joins the rotation as approved and raises `recipe_joined` instead of `recipe_draft`. Any Change answer resets the count.
