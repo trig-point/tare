@@ -10,14 +10,21 @@ import {
   agentChatPath as path,
 } from "../src/agent/chat-contract.ts";
 import type { AgentDriver, AgentMessage } from "../src/agent/driver.ts";
+import type { SentRow } from "../src/agent/food-tools.ts";
 import { createApp } from "../src/app.ts";
 import { loadConfig } from "../src/config.ts";
 import { openDatabase } from "../src/db.ts";
+import { mealKey } from "../src/meal-nutrition/index.ts";
 import { insertMessage } from "../src/queries/agent-chat/insert-message.ts";
 import { insertTurn } from "../src/queries/agent-chat/insert-turn.ts";
 import { updateTurnProgress } from "../src/queries/agent-chat/update-turn-progress.ts";
 import { countUsers } from "../src/queries/count-users.ts";
 import { insertAccount } from "../src/queries/insert-account.ts";
+import { insertFood } from "../src/queries/insert-food.ts";
+import { insertMealFood } from "../src/queries/insert-meal-food.ts";
+import { insertSourceFood } from "../src/queries/insert-source-food.ts";
+import { insertOrder } from "../src/queries/orders/insert-order.ts";
+import { insertOrderMeal } from "../src/queries/orders/insert-order-meal.ts";
 import {
   cookie,
   credentials,
@@ -124,8 +131,8 @@ async function setup(
       body: JSON.stringify(credentials),
     }),
   );
-  const call = (suffix = "", init: RequestInit = {}) =>
-    fetch(`${base}${path}${suffix}`, {
+  const request = (resource: string, init: RequestInit = {}) =>
+    fetch(`${base}${resource}`, {
       ...init,
       headers: {
         ...requestedWith,
@@ -134,6 +141,8 @@ async function setup(
         "Content-Type": "application/json",
       },
     });
+  const call = (suffix = "", init: RequestInit = {}) =>
+    request(`${path}${suffix}`, init);
   const read = async (after?: number) => {
     const response = await call(after === undefined ? "" : `?after=${after}`);
     assert.equal(response.status, 200);
@@ -146,12 +155,13 @@ async function setup(
   ) =>
     call("/turn", {
       method: "POST",
-      body: JSON.stringify({ chat_id, client_message_id, text, rows: [] }),
+      body: JSON.stringify({ chat_id, client_message_id, text }),
     });
   const change = (suffix: string, body: object, method = "POST") =>
     call(suffix, { method, body: JSON.stringify(body) });
   return {
     read,
+    request,
     start,
     change,
     close,
@@ -164,6 +174,247 @@ async function setup(
     },
     cleanup: app.cleanAgentChats,
   };
+}
+
+for (const scenario of [
+  "second tab",
+  "offline replay",
+  "retry",
+  "deleted entry",
+]) {
+  test(`A stored food card handles ${scenario}`, async (context) => {
+    const file = workspace(context)("card.db");
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const words = "Example food";
+    let proposal: SentRow = { words, reference: null, servings: 1 };
+    let turns = 0;
+    let app = await setup(context, file, {
+      history: "remote",
+      async runTurn(request, save) {
+        turns++;
+        await save(progress);
+        if (proposal.reference)
+          await request.tools.execute(
+            "search_foods",
+            { name: words },
+            {
+              callId: "example-search",
+              reply: "",
+              signal: request.budget.signal,
+            },
+          );
+        await request.tools.execute(
+          "propose_entries",
+          { rows: [proposal] },
+          {
+            callId: "example-proposal",
+            reply: "",
+            signal: request.budget.signal,
+          },
+        );
+        if (turns === 2) {
+          entered.resolve();
+          await release.promise;
+        }
+        return reply;
+      },
+    });
+    const nutrients = {
+      name: words,
+      serving_size: 100,
+      serving_unit: "g",
+      kcal: 50,
+      protein_g: 1,
+      carbs_g: 1,
+      fat_g: 1,
+      fiber_g: null,
+      kcal_low: null,
+      kcal_high: null,
+      provenance: "label" as const,
+    };
+    app.database.prepare("UPDATE users SET day_start_hour = 4").run();
+    const tapped = "2026-01-01T03:59:00.000Z";
+    app.setNow(tapped);
+    if (scenario === "second tab") {
+      const food = insertFood(app.database, {
+        ...nutrients,
+        user_id: 1,
+        source: null,
+        source_food_id: null,
+        restaurant: null,
+      });
+      assert.ok(food);
+      proposal.reference = { kind: "food", id: food.id };
+    } else if (scenario === "offline replay") {
+      const food = insertSourceFood(app.database, {
+        ...nutrients,
+        source: "usda",
+        source_key: "example",
+        brand: null,
+        fetched_at: tapped,
+      });
+      assert.ok(food);
+      proposal.reference = { kind: "source_food", id: food.id };
+    } else if (scenario === "retry") {
+      proposal = {
+        ...proposal,
+        servings: null,
+        dish: {
+          place: "Example restaurant",
+          dish: words,
+          low: 100,
+          high: 200,
+          ate: 1,
+          of: 2,
+        },
+      };
+    } else {
+      const meal = { service: "Example service", name: words, chef: null };
+      const order = insertOrder(app.database, {
+        user_id: 1,
+        service: meal.service,
+        delivery_date: "2025-12-31",
+        status: "scheduled",
+        created_at: tapped,
+      });
+      assert.ok(order);
+      assert.ok(
+        insertOrderMeal(app.database, {
+          ...meal,
+          user_id: 1,
+          order_id: order.id,
+          quantity: 1,
+          updated_at: tapped,
+        }),
+      );
+      const food = insertMealFood(app.database, {
+        ...nutrients,
+        ...meal,
+        user_id: 1,
+        source: "Example label",
+        serving_size: 1,
+        serving_unit: "meal",
+        meal_name: words,
+        meal_key: mealKey(meal),
+      });
+      assert.ok(food);
+      proposal.reference = { kind: "food", id: food.id };
+    }
+    const { chat_id } = await app.read();
+    assert.equal((await app.start(chat_id, first)).status, 202);
+    await finished(app, context.signal);
+    const initial = await app.read();
+    assert.ok(initial.card, "The proposal was saved as an active card");
+    const [row] = initial.card.rows;
+    assert.ok(row);
+    const target = { chat_id, card_revision: initial.card_revision };
+    const edit = {
+      ...target,
+      rows: [
+        { id: row.id, words: row.words, reference: row.reference, servings: 2 },
+      ],
+    };
+    const confirm = (revision: number, eaten_at?: string) =>
+      app.change("/card/confirm", {
+        chat_id,
+        card_revision: revision,
+        row_ids: [row.id],
+        eaten_at,
+      });
+    const entries = () =>
+      app.database
+        .prepare(
+          "SELECT id, client_id, day, eaten_at, servings FROM intake_entries",
+        )
+        .all();
+    if (scenario === "second tab") {
+      assert.equal((await app.start(chat_id, other)).status, 202);
+      await entered.promise;
+      try {
+        assert.equal((await confirm(initial.card_revision)).status, 409);
+        assert.equal((await app.change("/card", edit, "PATCH")).status, 200);
+      } finally {
+        release.resolve();
+      }
+      await finished(app, context.signal);
+      await app.close();
+      app = await setup(context, file, { history: "remote" });
+      app.setNow(tapped);
+      app.setDefinition("changed");
+      const edited = await app.read();
+      assert.ok(edited.history_from > initial.history_from);
+      assert.equal(edited.card?.rows[0]?.id, row.id);
+      assert.equal(edited.card?.rows[0]?.servings, 2);
+      assert.equal((await confirm(initial.card_revision)).status, 409);
+      assert.deepEqual(entries(), []);
+      const confirmations = await Promise.all([
+        confirm(edited.card_revision),
+        confirm(edited.card_revision),
+      ]);
+      assert.deepEqual(
+        confirmations.map(({ status }) => status),
+        [200, 200],
+      );
+      assert.deepEqual(
+        entries().map((entry) => (entry as { servings: number }).servings),
+        [2],
+      );
+      return;
+    }
+    if (scenario === "offline replay") {
+      app.setNow("2026-01-01T04:00:00.000Z");
+      const newDay = await app.read();
+      assert.equal(newDay.card?.read_only, true);
+      assert.equal((await app.change("/card", edit, "PATCH")).status, 409);
+      const late = await confirm(initial.card_revision);
+      assert.equal(late.status, 409);
+      assert.equal((await late.json()).error.code, "card_expired");
+      assert.deepEqual(entries(), []);
+      assert.equal((await confirm(initial.card_revision, tapped)).status, 200);
+      assert.ok((await app.read()).history_from > newDay.history_from);
+      assert.deepEqual(entries(), [
+        {
+          id: 1,
+          client_id: row.id,
+          day: "2025-12-31",
+          eaten_at: tapped,
+          servings: 1,
+        },
+      ]);
+      return;
+    }
+    assert.equal((await confirm(initial.card_revision)).status, 200);
+    const saved = await app.read();
+    assert.equal(saved.card?.rows[0]?.logged, true);
+    assert.ok(saved.history_from > initial.history_from);
+    assert.equal(saved.messages.at(-1)?.role, "divider");
+    assert.equal(entries().length, 1);
+    if (scenario === "retry") {
+      assert.deepEqual(
+        app.database.prepare("SELECT client_id FROM meal_receipts").get(),
+        { client_id: initial.card.dish_key },
+      );
+    } else {
+      assert.deepEqual(
+        app.database.prepare("SELECT mutation_id FROM meal_actions").get(),
+        { mutation_id: row.id },
+      );
+      const [entry] = entries() as { id: number }[];
+      assert.ok(entry);
+      assert.equal(
+        (await app.request(`/api/intake/${entry.id}`, { method: "DELETE" }))
+          .status,
+        200,
+      );
+      await app.close();
+      app = await setup(context, file, { history: "remote" });
+      app.setNow(tapped);
+    }
+    assert.equal((await confirm(initial.card_revision)).status, 200);
+    assert.equal(entries().length, scenario === "deleted entry" ? 0 : 1);
+    assert.equal((await app.read()).card?.rows[0]?.logged, true);
+  });
 }
 
 async function finished(
@@ -396,7 +647,12 @@ test("Requests settle an orphaned remote turn once and preserve a withheld resul
     created_at: now,
   });
   assert.ok(user);
-  insertTurn(app.database, { id: user.id, chat_id, client_message_id: first });
+  insertTurn(app.database, {
+    id: user.id,
+    chat_id,
+    client_message_id: first,
+    card_revision: 0,
+  });
   updateTurnProgress(
     app.database,
     { progress: JSON.stringify(progress) },
