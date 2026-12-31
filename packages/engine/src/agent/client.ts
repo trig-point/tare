@@ -9,6 +9,8 @@ import {
 } from "../sources/vendor-request.ts";
 import { type AgentToolSchemas, parseAgentArguments } from "./driver.ts";
 
+export const modelCallTimeoutMs = 30_000;
+
 const line = z.strictObject({ line: z.int().positive() });
 const schemas = {
   find_food: line,
@@ -116,7 +118,7 @@ export async function agentCompletion(
     return { status: "agent_failed" };
   const requestSignal = vendorSignal(
     { signal },
-    Math.ceil(Math.min(30_000, remaining)),
+    Math.ceil(Math.min(modelCallTimeoutMs, remaining)),
   );
   let response: Response;
   try {

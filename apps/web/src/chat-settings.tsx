@@ -11,6 +11,8 @@ import { foodChatProbeQuery, rememberFoodChatProbe } from "./food-chat-api.ts";
 import { heading, hint, press, quietDanger } from "./settings-shared.ts";
 import { Button, cn } from "./shared/ui/index.ts";
 
+const enterKey = "Enter a key";
+const cannotSaveKeys = "This server can’t save keys";
 const methods = { save: "PUT", clear: "DELETE", test: "POST" } as const;
 const testMessages = {
   ok: "Connection works",
@@ -91,13 +93,20 @@ export function ChatSettings({
       setEdits({});
       setNotice(action === "save" ? "Saved" : "Cleared");
     } catch (error) {
-      setNotice(
-        error instanceof ApiError && error.code === "agent_key_required"
-          ? "Enter the key again"
-          : error instanceof ApiError && error.code === "invalid_request"
-            ? "Check the address, model and key"
-            : "Couldn’t update chat settings",
-      );
+      const code = error instanceof ApiError ? error.code : undefined;
+      switch (code) {
+        case "agent_key_required":
+          setNotice(enterKey);
+          break;
+        case "secrets_key_required":
+          setNotice(cannotSaveKeys);
+          break;
+        case "invalid_request":
+          setNotice("Check the address, model and key");
+          break;
+        default:
+          setNotice("Couldn’t update chat settings");
+      }
     } finally {
       setBusy(false);
     }
@@ -163,7 +172,13 @@ export function ChatSettings({
                       required={field !== "key"}
                       autoComplete={field === "key" ? "new-password" : "off"}
                       onChange={(event) => {
-                        setEdits({ ...edits, [field]: event.target.value });
+                        const value = event.target.value;
+                        setEdits((previous) => ({
+                          ...previous,
+                          ...(field === "key" && { address }),
+                          [field]: value,
+                          ...(field === "address" && { key: "" }),
+                        }));
                         setNotice("");
                       }}
                     />
@@ -176,12 +191,13 @@ export function ChatSettings({
               {data.source === "saved" &&
                 data.key_status === "set" &&
                 address === data.address && <p className={hint}>Key set</p>}
+              {data.source === "saved" && data.key_status === "missing" && (
+                <p className={hint}>{enterKey}</p>
+              )}
               {data.key_status === "reenter" && (
                 <p className={hint}>Enter the key again</p>
               )}
-              {!data.can_save && (
-                <p className={hint}>This server can’t save keys</p>
-              )}
+              {!data.can_save && <p className={hint}>{cannotSaveKeys}</p>}
               <div className="flex flex-wrap gap-2">
                 <Button
                   type="submit"

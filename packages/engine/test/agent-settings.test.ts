@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { modelCallTimeoutMs } from "../src/agent/client.ts";
 import { createApp } from "../src/app.ts";
 import { loadConfig } from "../src/config.ts";
 import { insertAgentToken } from "../src/queries/insert-agent-token.ts";
@@ -16,6 +17,7 @@ import {
 import { test } from "./support/hang-ceiling.ts";
 
 const path = "/api/settings/agent";
+const foodTurnPath = "/api/food/agent/turn";
 const testPath = `${path}/test`;
 const address = "https://model.example.test/v1";
 const api_key = "invented-model-key";
@@ -119,7 +121,7 @@ test("saved settings replace environment settings until cleared, including after
     (await body(await request("GET", undefined, path, rotated))).key_status,
     "reenter",
   );
-  const probe = "/api/food/agent/turn";
+  const probe = foodTurnPath;
   assert.equal(
     (await (await request("POST", undefined, probe, rotated)).json()).status,
     "agent_key_required",
@@ -140,4 +142,140 @@ test("saved settings replace environment settings until cleared, including after
   );
   assert.equal((await body(await request("DELETE"))).source, "environment");
   assert.equal((await request("POST", undefined, probe)).status, 400);
+});
+
+test("food turns use saved credentials and keep the key after a model-only edit", async (context) => {
+  const { app, signIn } = fixture(context, {
+    config: loadConfig({ ...env, TARE_SECRETS_KEY: key }),
+  });
+  const headers = { ...requestedWith, Cookie: cookie(await signIn()) };
+  const request = (target: string, method: string, body: object) =>
+    app.request(target, { method, headers, body: JSON.stringify(body) });
+  const turn = () =>
+    request(foodTurnPath, "POST", {
+      messages: [{ role: "user", content: "I ate example toast" }],
+      rows: [],
+    });
+  const requests: unknown[] = [];
+  let reply = "Fixture reply";
+  context.mock.method(
+    globalThis,
+    "fetch",
+    async (url: URL, init: RequestInit) => {
+      const { model } = await new Response(init.body).json();
+      requests.push([
+        url.href,
+        new Headers(init.headers).get("Authorization"),
+        model,
+      ]);
+      return completion("stop", { content: reply });
+    },
+  );
+
+  assert.equal((await request(path, "PUT", draft)).status, 200);
+  assert.equal((await (await turn()).json()).reply, reply);
+  const endpoint = `${address}/chat/completions`;
+  const bearer = `Bearer ${api_key}`;
+  assert.deepEqual(requests.at(-1), [endpoint, bearer, draft.model]);
+
+  reply = api_key;
+  const echoed = await turn();
+  assert.equal(echoed.status, 503);
+  assert.deepEqual(await echoed.json(), {
+    status: "agent_failed",
+    reply: "",
+    limit: null,
+    rows: [],
+  });
+
+  reply = "Fixture reply";
+  const model = "example-next-model";
+  const edited = await request(path, "PUT", { address, model });
+  assert.equal(edited.status, 200);
+  assert.equal((await edited.json()).key_status, "set");
+  assert.equal((await (await turn()).json()).reply, reply);
+  assert.deepEqual(requests.at(-1), [endpoint, bearer, model]);
+});
+
+const completion = (finish_reason: string, message: object) =>
+  Response.json({
+    choices: [{ finish_reason, message: { role: "assistant", ...message } }],
+  });
+
+test("Settings Test reports the tool result and classifies provider failures", async (context) => {
+  const { app, signIn } = fixture(context, {
+    config: loadConfig({ ...env, TARE_SECRETS_KEY: key }),
+  });
+  const headers = { ...requestedWith, Cookie: cookie(await signIn()) };
+  const invalidKey = {
+    error: {
+      code: 400,
+      message: "Please pass a valid API key",
+      status: "INVALID_ARGUMENT",
+    },
+  };
+  const refused = () => {
+    throw new TypeError("Fixture connection refused");
+  };
+  const timeout = () => {
+    throw new DOMException("Fixture deadline", "TimeoutError");
+  };
+  for (const [label, answer, expected] of [
+    [
+      "tool with extra arguments",
+      () =>
+        completion("tool_calls", {
+          tool_calls: [
+            {
+              id: "fixture-call",
+              type: "function",
+              function: {
+                name: "connection_check",
+                arguments: '{"extra":true}',
+              },
+            },
+          ],
+        }),
+      "ok",
+    ],
+    ["401", () => new Response(null, { status: 401 }), "bad_key"],
+    [
+      "Gemini 400",
+      () => Response.json([invalidKey], { status: 400 }),
+      "bad_key",
+    ],
+    [
+      "400 with null code",
+      () =>
+        Response.json(
+          { error: { ...invalidKey.error, code: null } },
+          { status: 400 },
+        ),
+      "bad_key",
+    ],
+    [
+      "unknown model",
+      () =>
+        Response.json({ error: { code: "model_not_found" } }, { status: 404 }),
+      "unknown_model",
+    ],
+    ["connection refused", refused, "unreachable"],
+    ["timeout", timeout, "test_failed"],
+  ] as const) {
+    await context.test(label, async (scenario) => {
+      const deadline = scenario.mock.method(AbortSignal, "timeout");
+      scenario.mock.method(globalThis, "fetch", async () => answer());
+      const response = await app.request(testPath, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(draft),
+      });
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), { status: expected });
+      assert.deepEqual(
+        deadline.mock.calls.map(({ arguments: args }) => args),
+        [[modelCallTimeoutMs]],
+      );
+    });
+  }
 });

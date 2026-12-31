@@ -9,7 +9,7 @@ import {
 import { photoGuards } from "../photo/mount.ts";
 import { clearAgentSettings } from "../queries/agent-settings/clear-agent-settings.ts";
 import { readVendorJson } from "../sources/vendor-request.ts";
-import { agentCompletion } from "./client.ts";
+import { agentCompletion, modelCallTimeoutMs } from "./client.ts";
 import {
   agentEgress,
   draftModel,
@@ -25,7 +25,9 @@ import {
 
 const schemas = { connection_check: z.strictObject({}) };
 const tools = { schemas, parameters: schemas };
-const providerError = z.object({ error: z.object({ code: z.string() }) });
+const providerError = z.object({
+  error: z.object({ code: z.unknown(), message: z.string().optional() }),
+});
 type TestStatus = z.infer<typeof agentSettingsTestResult>["status"];
 
 export function mountAgentSettings(
@@ -86,35 +88,44 @@ export function mountAgentSettings(
         ],
         agentEgress(deps.config, model),
         context.req.raw.signal,
-        10_000,
+        modelCallTimeoutMs,
         async (url, init) => {
           let response: Response;
           try {
             response = await fetch(url, init);
           } catch (error) {
-            status = "unreachable";
+            if (
+              !init?.signal?.aborted &&
+              !(error instanceof Error && error.name === "TimeoutError")
+            )
+              status = "unreachable";
             throw error;
           }
           if (response.status === 401 || response.status === 403)
             status = "bad_key";
           if (response.status === 400 || response.status === 404) {
-            const body = providerError.safeParse(
-              await readVendorJson(response, init?.signal ?? undefined).catch(
-                () => null,
-              ),
-            );
-            if (body.data?.error.code === "model_not_found")
-              status = "unknown_model";
+            const raw = await readVendorJson(
+              response,
+              init?.signal ?? undefined,
+            ).catch(() => null);
+            for (const entry of Array.isArray(raw) ? raw : [raw]) {
+              const error = providerError.safeParse(entry).data?.error;
+              if (
+                response.status === 400 &&
+                /\bapi[\s_-]+key\b/i.test(error?.message ?? "")
+              ) {
+                status = "bad_key";
+                break;
+              }
+              if (error?.code === "model_not_found") status = "unknown_model";
+            }
           }
           return response;
         },
       );
       return context.json({
         status:
-          result.status === "ok" &&
-          result.calls.some(({ kind }) => kind === "valid")
-            ? "ok"
-            : status,
+          result.status === "ok" && result.calls.length > 0 ? "ok" : status,
       });
     },
   );
