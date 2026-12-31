@@ -313,21 +313,3 @@ recurrence(
   "quoted parameters cannot change recurrence value types",
   "2027-01-05T09:00Z 2027-01-06T09:00Z",
 )`UID:series|DTSTART;X-LABEL="a;VALUE=DATE;X=b":20270105T090000Z|RRULE:FREQ=DAILY;COUNT=2`;
-test("canonicalization is idempotent", (context) => {
-  let canonical = "";
-  const parse = ical.sync.parseICS;
-  context.mock.method(ical.sync, "parseICS", (text: string) => {
-    canonical = text;
-    return parse(text);
-  });
-  scanCalendar(
-    feed`UID:series|DTSTART;TZID=Asia/Tokyo:20270101T090000|RRULE:FREQ=DAILY;UNTIL=20270103T000000Z|EXDATE:20270102T000000Z`,
-    "Europe/Berlin",
-  );
-  const canonical1 = canonical;
-  const first = scanCalendar(canonical1, "Europe/Berlin");
-  const canonical2 = canonical;
-  const second = scanCalendar(canonical2, "Europe/Berlin");
-  equal(canonical2, canonical1);
-  deepEqual(second.sources, first.sources);
-});

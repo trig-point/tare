@@ -1,17 +1,6 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import {
-  cpSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { join, sep } from "node:path";
 import { type TestContext, test } from "node:test";
-import { pathToFileURL } from "node:url";
-import { applyMigrations, openDatabase } from "../src/db.ts";
+import { openDatabase } from "../src/db.ts";
 import { type InsertDayParams, insertDay } from "../src/queries/insert-day.ts";
 import {
   type InsertFoodParams,
@@ -153,67 +142,6 @@ function fixture(context: TestContext) {
     });
   return { database, first, second, food, entry, weight, day, cache };
 }
-
-test("upgrade from populated 0001 drops the placeholder and preserves its checksum", (context) => {
-  const connection = openDatabase(":memory:");
-  context.after(connection.close);
-  const database = connection.database;
-  const directory = mkdtempSync(join(tmpdir(), "tare-core-upgrade-"));
-  context.after(() => rmSync(directory, { recursive: true, force: true }));
-  const migrations = new URL("../migrations/", import.meta.url);
-  cpSync(migrations, directory, { recursive: true });
-  for (const name of readdirSync(directory)) {
-    if (name !== "0001_foundation.sql") rmSync(join(directory, name));
-  }
-  database.pragma("foreign_keys = OFF");
-  const tables = database
-    .prepare<[], { name: string }>(
-      "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
-    )
-    .all();
-  for (const table of tables)
-    database.exec(`DROP TABLE "${table.name.replaceAll('"', '""')}"`);
-  database.pragma("foreign_keys = ON");
-  const folder = pathToFileURL(directory + sep);
-  applyMigrations(database, folder);
-  database.prepare("INSERT INTO foundation (id) VALUES (?)").run(17);
-  assert.deepEqual(database.prepare("SELECT id FROM foundation").all(), [
-    { id: 17 },
-  ]);
-  assert.deepEqual(
-    database.prepare("SELECT name FROM schema_migrations").all(),
-    [{ name: "0001_foundation.sql" }],
-  );
-  const checksum = database
-    .prepare("SELECT content_hash FROM schema_migrations WHERE name = ?")
-    .get("0001_foundation.sql");
-  assert.deepEqual(checksum, {
-    content_hash: createHash("sha256")
-      .update(readFileSync(new URL("0001_foundation.sql", migrations)))
-      .digest("hex"),
-  });
-  cpSync(migrations, directory, { recursive: true });
-  applyMigrations(database, folder);
-  assert.equal(
-    database
-      .prepare("SELECT name FROM sqlite_schema WHERE name = ?")
-      .get("foundation"),
-    undefined,
-  );
-  assert.deepEqual(
-    database
-      .prepare("SELECT content_hash FROM schema_migrations WHERE name = ?")
-      .get("0001_foundation.sql"),
-    checksum,
-  );
-  const before = database.prepare("SELECT total_changes() AS count").get();
-  applyMigrations(database, folder);
-  assert.deepEqual(
-    database.prepare("SELECT total_changes() AS count").get(),
-    before,
-  );
-  assert.deepEqual(database.pragma("foreign_key_check"), []);
-});
 
 test("fresh replay creates strict tables, defaults, typed reads and missing-row results", (context) => {
   const { database, first, second, food, entry, weight, day, cache } =

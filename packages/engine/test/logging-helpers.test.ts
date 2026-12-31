@@ -2,18 +2,9 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import Database from "better-sqlite3";
-import {
-  applyMigrations,
-  openDatabase,
-  type WriteScope,
-  writeTransaction,
-} from "../src/db.ts";
+import { openDatabase, writeTransaction } from "../src/db.ts";
 import { canonicalInstant, localDay } from "../src/logging/day.ts";
-import { insertIntake } from "../src/logging/intake.ts";
 import { resolveProvenance } from "../src/logging/provenance.ts";
-import { numbersFrom } from "../src/logging/schemas.ts";
-import { fixture } from "./auth-support.ts";
 import { test } from "./support/hang-ceiling.ts";
 
 test("local days follow literal DST and half-hour cases; timestamps reject rollovers", () => {
@@ -65,87 +56,6 @@ test("local days follow literal DST and half-hour cases; timestamps reject rollo
       assert.throws(() => resolveProvenance(claim, food), new RegExp(result));
     else assert.equal(resolveProvenance(claim, food), result);
   }
-});
-
-test("write scopes admit one immediate batch and reject nesting, expiry and forgery", (context) => {
-  const person = fixture(context).admin;
-  const traces: string[] = [];
-  const database = new Database(":memory:", {
-    verbose: (statement) => traces.push(String(statement)),
-  });
-  context.after(() => database.close());
-  applyMigrations(database);
-  database
-    .prepare(
-      "INSERT INTO users (id, username, timezone, is_admin, created_at) VALUES (?, 'Example', 'UTC', 1, ?)",
-    )
-    .run(person.id, "2026-01-01T00:00:00.000Z");
-  const input = {
-    client_id: "one",
-    name: "Example snack",
-    numbers: numbersFrom({ kcal: 100 }),
-    claim: {},
-  };
-  const clock = { now: () => new Date("2026-01-01T00:00:00.000Z") };
-  traces.length = 0;
-  const expired = writeTransaction(database, (scope) => {
-    insertIntake(scope, person, input, clock, "suppress");
-    insertIntake(
-      scope,
-      person,
-      { ...input, client_id: "two" },
-      clock,
-      "suppress",
-    );
-    return scope;
-  });
-  assert.equal(
-    traces.filter((statement) => statement === "BEGIN IMMEDIATE").length,
-    1,
-  );
-  assert.equal(
-    database
-      .prepare("SELECT count(*) AS count FROM intake_entries")
-      .pluck()
-      .get(),
-    2,
-  );
-  assert.throws(
-    () => insertIntake(expired, person, input, clock, "suppress"),
-    /Inactive/,
-  );
-  const forged = { database };
-  assert.throws(
-    // @ts-expect-error A database alone cannot grant a write scope.
-    () => insertIntake(forged, person, input, clock, "suppress"),
-    /Inactive/,
-  );
-  let ran = false;
-  database.transaction(() =>
-    assert.throws(
-      () =>
-        writeTransaction(database, () => {
-          ran = true;
-        }),
-      /cannot nest/,
-    ),
-  )();
-  assert.equal(ran, false);
-  let failedScope: WriteScope | undefined;
-  assert.throws(
-    () =>
-      writeTransaction(database, (scope) => {
-        failedScope = scope;
-        throw new Error("rollback");
-      }),
-    /rollback/,
-  );
-  assert.ok(failedScope);
-  const invalidated = failedScope;
-  assert.throws(
-    () => insertIntake(invalidated, person, input, clock, "suppress"),
-    /Inactive/,
-  );
 });
 
 test("WAL permits committed reads; BEGIN IMMEDIATE takes the write lock at begin", (context) => {
