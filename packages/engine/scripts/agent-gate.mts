@@ -41,7 +41,7 @@ export function runGroceryGate(config: Config, drivers: GateDrivers) {
         {
           messageId: randomUUID(),
           definitionHash: joined
-            ? buildDefinition().hash
+            ? buildDefinition().sourceHash
             : driver.definitionHash,
           instructions: joined ? chatInstructions : groceryInstructions,
           context:

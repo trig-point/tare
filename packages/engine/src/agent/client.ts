@@ -7,7 +7,6 @@ import {
   vendorSignal,
 } from "../sources/vendor-request.ts";
 import { type AgentToolSchemas, parseAgentArguments } from "./driver.ts";
-
 import { groceryToolSchemas, toolDefinitions } from "./registry.ts";
 
 export const modelCallTimeoutMs = 30_000;

@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { OperationError } from "../operations/registry.ts";
-import { agentLimits } from "./contract.ts";
+import { defaultContextBytes } from "./context.ts";
+import { agentLimits, agentRequestBytes } from "./contract.ts";
 import { chatInstructions } from "./prompt.ts";
 import { chatToolSchemas, toolDefinitions } from "./registry.ts";
 
@@ -11,7 +12,12 @@ export const definitionFile = new URL(fileName, import.meta.url);
 
 export function buildDefinition() {
   const definition = {
+    appId: "tare",
+    name: "Tare",
+    definitionVersion: 1,
     kind: "claude",
+    model: "claude-sonnet-5-6",
+    effort: "medium",
     systemPrompt: chatInstructions,
     tools: toolDefinitions(chatToolSchemas).map(
       ({ name, description, parameters }) => ({
@@ -21,12 +27,20 @@ export function buildDefinition() {
       }),
     ),
     corpusGrants: [],
-    limits: agentLimits,
+    limits: {
+      maxToolCalls: agentLimits.toolCalls,
+      turnTimeoutMs: agentLimits.turnMs,
+      questionTimeoutMs: 60_000,
+      idleStopMs: 300_000,
+      maxConcurrentTurns: 1,
+      maxBodyBytes: agentRequestBytes,
+      maxContextNoteBytes: defaultContextBytes,
+    },
   };
-  const hash = createHash("sha256")
+  const sourceHash = createHash("sha256")
     .update(JSON.stringify(definition))
     .digest("hex");
-  return { ...definition, hash };
+  return { ...definition, sourceHash };
 }
 
 export const renderDefinition = () =>
@@ -37,7 +51,8 @@ export function assertChatDefinition(pinnedHash?: string) {
   const mismatch = new OperationError(503, "agent_definition_mismatch", {}, [
     `Import ${fileName} in Harborwall.`,
   ]);
-  if (pinnedHash !== undefined && pinnedHash !== expected.hash) throw mismatch;
+  if (pinnedHash !== undefined && pinnedHash !== expected.sourceHash)
+    throw mismatch;
   let bundled: unknown;
   try {
     bundled = JSON.parse(readFileSync(definitionFile, "utf8"));
@@ -45,5 +60,5 @@ export function assertChatDefinition(pinnedHash?: string) {
     throw mismatch;
   }
   if (!isDeepStrictEqual(bundled, expected)) throw mismatch;
-  return expected.hash;
+  return expected.sourceHash;
 }

@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { Ajv2020 } from "ajv/dist/2020.js";
 import { scoreGate } from "../scripts/chat-gate.mts";
 import { packChatContext } from "../src/agent/context.ts";
 import {
   assertChatDefinition,
   buildDefinition,
+  definitionFile,
 } from "../src/agent/definition.ts";
 import { turnBudget } from "../src/agent/driver.ts";
 import { createAgentDriver } from "../src/agent/own-key-driver.ts";
@@ -70,8 +74,32 @@ test("the model gate refuses a majority regression or failure on a new case", as
   }
 });
 
+test("the bundled definition passes Harborwall's appDefinition schema", () => {
+  // appDefinition from trig-point/cairn at 871e4c9acfb9254b53a0682dfd0a2cb15017e8fa.
+  const fixture = new URL(
+    "./fixtures/harborwall-v1/app-definition.schema.json",
+    import.meta.url,
+  );
+  const schema = JSON.parse(readFileSync(fixture, "utf8"));
+  const validate = new Ajv2020({ allErrors: true }).compile<
+    ReturnType<typeof buildDefinition>
+  >(schema);
+  const definition: unknown = JSON.parse(readFileSync(definitionFile, "utf8"));
+  assert.ok(validate(definition), JSON.stringify(validate.errors));
+  const { sourceHash, ...hashedFields } = definition;
+  assert.equal(
+    sourceHash,
+    createHash("sha256").update(JSON.stringify(hashedFields)).digest("hex"),
+  );
+  const proposal = definition.tools.find(
+    ({ name }) => name === "propose_entries",
+  );
+  assert.ok(proposal);
+  assert.equal(Object.hasOwn(proposal, "terminal"), false);
+});
+
 test("the bundled definition matches the engine and an obsolete remote hash is refused", () => {
-  assert.equal(assertChatDefinition(), buildDefinition().hash);
+  assert.equal(assertChatDefinition(), buildDefinition().sourceHash);
   assert.throws(() => assertChatDefinition("obsolete"), {
     code: "agent_definition_mismatch",
     issues: ["Import tare.harborwall.json in Harborwall."],
