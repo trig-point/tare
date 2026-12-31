@@ -22,7 +22,7 @@ import {
   type OperationOptions,
 } from "../operations/registry.ts";
 import type { VendorRequest } from "../sources/vendor-request.ts";
-import type { AgentToolInput, AgentToolName } from "./client.ts";
+import type { AgentToolInput, AgentToolName } from "./registry.ts";
 
 export interface ToolContext {
   /** Carries the turn's budgeted vendor adapters. */

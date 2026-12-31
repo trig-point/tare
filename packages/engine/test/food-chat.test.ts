@@ -147,7 +147,11 @@ test("rows hold only foods this turn returned, read as this person", async (cont
     fetched_at: now,
   })?.id as number;
   fake.script.push(
-    completion(null, search("oats")),
+    completion(
+      null,
+      ["grocery_add_lines", { names: ["Example rice cakes"] }],
+      search("oats"),
+    ),
     completion(
       null,
       propose(
@@ -170,7 +174,8 @@ test("rows hold only foods this turn returned, read as this person", async (cont
   ]);
   assert.equal(status, 200);
   assert.deepEqual([body.status, body.reply], ["ok", ""]);
-  const [found] = fake.results();
+  const [pantry, found] = fake.results();
+  assert.deepEqual(pantry, { error: "pantry_disabled" });
   assert.deepEqual(
     found.foods.map((entry: { reference: object }) => entry.reference),
     [

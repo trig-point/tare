@@ -1,6 +1,5 @@
 import { z } from "zod";
 import type { Config } from "../config.ts";
-import { fieldsSchema } from "../grocery/batch-store.ts";
 import {
   discardBody,
   readVendorJson,
@@ -9,39 +8,18 @@ import {
 } from "../sources/vendor-request.ts";
 import { type AgentToolSchemas, parseAgentArguments } from "./driver.ts";
 
+import { groceryToolSchemas, toolDefinitions } from "./registry.ts";
+
 export const modelCallTimeoutMs = 30_000;
 
-const line = z.strictObject({ line: z.int().positive() });
-const schemas = {
-  find_food: line,
-  grocy_lookup: line,
-  lookup_barcode: line,
-  search_food_candidates: line,
-  search_online: line,
-  update_line: line.extend({
-    fields: fieldsSchema.pick({
-      name: true,
-      amount: true,
-      purchased_date: true,
-      best_before_date: true,
-      quantity_per_serving: true,
-    }),
-  }),
-};
-export type AgentToolName = keyof typeof schemas;
-export type AgentToolInput<Name extends AgentToolName> = z.output<
-  (typeof schemas)[Name]
->;
-const wireTools = (parameters: Record<string, z.ZodType>) =>
-  Object.entries(parameters).map(([name, schema]) => ({
+const wireTools = (tools: AgentToolSchemas) =>
+  toolDefinitions(tools).map((definition) => ({
     type: "function",
-    function: { name, parameters: z.toJSONSchema(schema, { io: "input" }) },
+    function: definition,
   }));
-export const agentTools = wireTools(schemas);
-export const groceryToolSchemas: AgentToolSchemas = {
-  schemas,
-  parameters: schemas,
-};
+
+export { groceryToolSchemas } from "./registry.ts";
+export const agentTools = wireTools(groceryToolSchemas);
 // Gemini 3 and later reject the next request unless its tool calls carry this back.
 const extraContent = z
   .object({
@@ -105,7 +83,7 @@ export async function agentCompletion(
 > {
   if (signal.aborted || !(remaining > 0)) return { status: "agent_failed" };
   const url = new URL(`${config.baseURL.replace(/\/+$/, "")}/chat/completions`);
-  const offeredTools = wireTools(tools.parameters);
+  const offeredTools = wireTools(tools);
   const body = JSON.stringify({
     model: config.model,
     stream: false,

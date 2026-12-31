@@ -61,6 +61,7 @@ const barcodePatterns = {
   ean_8: /^\d{8}$/,
   upc_e: /^[01]\d{7}$/,
 } satisfies Record<BarcodeFormat, RegExp>;
+export const batchLineLimit = 40;
 export const fieldsSchema = z
   .strictObject({
     name: groceryInput.shape.product.options[1].shape.create.shape.name.nullable(),
@@ -561,7 +562,7 @@ export function addReceiptLines(
       ...identity,
       batch_id: batch.id,
     });
-    if (existing.length + input.lines.length > 40)
+    if (existing.length + input.lines.length > batchLineLimit)
       throw new OperationError(409, "grocery_batch_full");
     const resolve = resolveFood(database, batch);
     const taken = new Set(existing.map(({ number }) => number));
