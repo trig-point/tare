@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { serve } from "@hono/node-server";
+import { writeEntry } from "../../../apps/web/src/outbox-http.ts";
 import {
   chatSnapshot,
   agentChatPath as path,
@@ -204,6 +205,7 @@ for (const scenario of [
   "second tab",
   "offline replay",
   "retry",
+  "outbox retry after a lost response",
   "deleted entry",
   "replays while a turn is running",
   "a fast device clock",
@@ -314,6 +316,7 @@ for (const scenario of [
       proposal.reference = { kind: "source_food", id: food.id };
     } else if (
       scenario === "retry" ||
+      scenario === "outbox retry after a lost response" ||
       scenario === "a partial selection of shared dishes" ||
       scenario.startsWith("an incomplete dish")
     ) {
@@ -438,6 +441,45 @@ for (const scenario of [
           "SELECT id, client_id, day, eaten_at, servings FROM intake_entries",
         )
         .all();
+    if (scenario === "outbox retry after a lost response") {
+      const queued = {
+        seq: 1,
+        client_id: first,
+        person_id: 1,
+        kind: "card_confirm" as const,
+        state: "pending" as const,
+        revision: 0,
+        body: {
+          chat_id,
+          card_revision: initial.card_revision,
+          row_ids: [row.id],
+          rows: [{ id: row.id, name: words, kcal: 75, dish: true }],
+          dish_key: initial.card.dish_key,
+          day: initial.card.local_day,
+          eaten_at: tapped,
+        },
+      };
+      let loseResponse = true;
+      const fetcher: typeof fetch = async (resource, init) => {
+        const response = await app.request(String(resource), init);
+        if (loseResponse) {
+          loseResponse = false;
+          throw new Error("Connection lost");
+        }
+        return response;
+      };
+      assert.equal(
+        (await writeEntry(queued, { fetch: fetcher })).type,
+        "retry",
+      );
+      assert.equal(entries().length, 1);
+      assert.equal(
+        (await writeEntry(queued, { fetch: fetcher })).type,
+        "card_acknowledged",
+      );
+      assert.equal(entries().length, 1);
+      return;
+    }
     const startAnother = async () => {
       assert.equal((await app.start(chat_id, other)).status, 202);
       await entered.promise;

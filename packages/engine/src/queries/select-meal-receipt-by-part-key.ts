@@ -8,6 +8,7 @@ export type SelectMealReceiptByPartKeyParams = {
 export type SelectMealReceiptByPartKeyResult = {
   created_at: string;
   part_count: number;
+  client_id: string;
 };
 
 export function selectMealReceiptByPartKey(
@@ -15,7 +16,7 @@ export function selectMealReceiptByPartKey(
   params: SelectMealReceiptByPartKeyParams,
 ): SelectMealReceiptByPartKeyResult | null {
   const sql = `
-	SELECT created_at, part_count FROM meal_receipts WHERE user_id = ? AND part_key = ? LIMIT 1;
+	SELECT created_at, part_count, client_id FROM meal_receipts WHERE user_id = ? AND part_key = ? LIMIT 1;
 	
 	`;
   const res = db.prepare(sql).raw(true).get([params.user_id, params.part_key]);
@@ -27,6 +28,7 @@ function mapArrayToSelectMealReceiptByPartKeyResult(data: any) {
   const result: SelectMealReceiptByPartKeyResult = {
     created_at: data[0],
     part_count: data[1],
+    client_id: data[2],
   };
   return result;
 }

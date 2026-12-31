@@ -3,6 +3,7 @@ import { localDay } from "../logging/day.ts";
 import {
   foodChoiceEatingOut,
   foodChoiceFields,
+  mealReceiptClientId,
 } from "../logging/eating-out.ts";
 import { intakeReadRow, weightRow } from "../logging/schemas.ts";
 import {
@@ -49,6 +50,7 @@ export const dayReadOperations = [
       entries: zod.array(
         intakeReadRow.extend({
           food_choice: zod.object(foodChoiceFields).optional(),
+          meal_client_id: zod.string().optional(),
         }),
       ),
       kcal_range: kcalRangeSchema,
@@ -96,6 +98,7 @@ export const dayReadOperations = [
           ),
           entries: ledger.entries.map((entry) => ({
             ...entry,
+            meal_client_id: mealReceiptClientId(context.database, entry),
             food_choice: foodChoiceEatingOut(
               context.database,
               person.id,

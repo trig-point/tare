@@ -272,6 +272,78 @@ test("pending markers are shown without duplicate synced entries", async (contex
   );
   assert.doesNotMatch(synced, />Pending</);
 });
+
+test("today counts a queued card confirmation until the meal appears", async (context) => {
+  const setupData = await setup(context);
+  const today = await setupData.read();
+  today.target = {
+    status: "ready",
+    kcal: 2000,
+    base_kcal: 2000,
+    protein_g: 100,
+    protein_low_g: null,
+    lean_scan_day: null,
+    basis: "live_formula",
+    adaptive: { status: "learning" },
+    bonus: {
+      status: "no_source",
+      kcal: 0,
+      capped: false,
+      mode: "same-day",
+      day: today.day,
+      source: null,
+      burn_kcal: null,
+      average_kcal: null,
+      last_synced_at: null,
+    },
+  };
+  today.remaining = { kcal: 1800, protein_g: 90 };
+  today.kcal_range = { low: 180, high: 220 };
+  const rowId = "0eaf7279-f5d9-4e20-b98f-9beec622f04e";
+  const dishKey = crypto.randomUUID();
+  const queued = {
+    seq: 1,
+    client_id: "example-confirm",
+    person_id: setupData.person.id,
+    kind: "card_confirm" as const,
+    state: "pending" as const,
+    revision: 0,
+    body: {
+      chat_id: 1,
+      card_revision: 1,
+      day: today.day,
+      dish_key: dishKey,
+      rows: [{ id: rowId, name: "Example dish", kcal: 100, dish: true }],
+      eaten_at: "2026-01-01T06:00:00.000Z",
+    },
+  };
+  const pendingHtml = await render(setupData.person, today, [queued]);
+  assert.match(pendingHtml, /300<\/span> eaten/);
+  assert.match(pendingHtml, /280 to 320 kcal<\/span> eaten/);
+  assert.match(
+    pendingHtml,
+    /Calories<\/th><td>2,000 kcal<\/td><td>300<\/td><td>1,700 kcal/,
+  );
+  assert.match(pendingHtml, /Example dish<\/strong>.*Pending/s);
+  const saved = {
+    ...today,
+    entries: today.entries.map((entry) => ({
+      ...entry,
+      meal_client_id: dishKey,
+    })),
+  };
+  const savedHtml = await render(setupData.person, saved, [queued]);
+  assert.match(savedHtml, /200<\/span> eaten/);
+  assert.doesNotMatch(savedHtml, /Example dish<\/strong>.*Pending/s);
+  const unknown = {
+    ...queued,
+    body: { ...queued.body, rows: [{ ...queued.body.rows[0], kcal: null }] },
+  };
+  assert.doesNotMatch(
+    await render(setupData.person, today, [unknown]),
+    /\d+ to \d+ kcal<\/span> eaten/,
+  );
+});
 test("edit updates totals and weight values", async (context) => {
   const setupData = await setup(context);
   assert.equal(setupData.entry.food_id, 1);

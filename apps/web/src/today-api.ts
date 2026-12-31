@@ -34,6 +34,7 @@ export const nutrientLabels = {
 export const intakeSchema = z.object({
   id: z.number().int().positive(),
   client_id: z.string(),
+  meal_client_id: z.string().optional(),
   name: z.string().nullable(),
   food_id: z.number().nullable(),
   source_food_id: z.number().nullable(),
