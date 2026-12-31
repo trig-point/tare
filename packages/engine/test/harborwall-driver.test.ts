@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { z } from "zod";
+import { modelCallTimeoutMs } from "../src/agent/client.ts";
 import {
   assertChatDefinition,
   buildDefinition,
@@ -412,7 +413,7 @@ test("Harborwall saves and stops a turn on question, revocation, timeout or exha
         if (url.pathname.endsWith("/stop")) {
           stopped = true;
           assert.equal(saved?.event, scenario === "rate_limited" ? 0 : 1);
-          return Response.json(valid.stopResponse[0]);
+          return Response.json(error("internal_error"), { status: 500 });
         }
         if (scenario === "rate_limited" || scenario === "invalid_api_key")
           return Response.json(error(scenario), {
@@ -555,28 +556,41 @@ test("a rejected tool sends ok:false, and text after tools starts a new reply", 
 
 test("lost start replies leave a chat position that can find and stop the active turn", async () => {
   let lost = 0;
+  let now = 0;
   let stopped = false;
   let saved: AgentProgress | undefined;
-  const driver = createHarborwallDriver(options, async (url) => {
-    switch (new URL(String(url)).pathname) {
-      case `${api}/capabilities`:
-        return Response.json(pin(capability));
-      case chatPath:
-        return Response.json(
-          snapshot(lost && !stopped ? "running" : stopped ? "stopped" : null),
-        );
-      case `${chatPath}/turns`:
-        lost++;
-        throw new TypeError("Fixture lost reply");
-      case `${chatPath}/turns/${turn}/stop`:
-        stopped = true;
-        return Response.json(valid.stopResponse[0]);
-      default:
-        return assert.fail(String(url));
-    }
-  });
+  const driver = createHarborwallDriver(
+    options,
+    async (url) => {
+      switch (new URL(String(url)).pathname) {
+        case `${api}/capabilities`:
+          return Response.json(pin(capability));
+        case chatPath:
+          return Response.json(
+            snapshot(lost && !stopped ? "running" : stopped ? "stopped" : null),
+          );
+        case `${chatPath}/turns`:
+          lost++;
+          throw new TypeError("Fixture lost reply");
+        case `${chatPath}/turns/${turn}/stop`:
+          stopped = true;
+          return Response.json(valid.stopResponse[0]);
+        default:
+          return assert.fail(String(url));
+      }
+    },
+    async (ms) => {
+      now += ms;
+    },
+  );
+  const input = request();
+  const budget = {
+    ...input.budget,
+    clock: { now: () => new Date(now) },
+    deadline: 250,
+  };
   await assert.rejects(
-    driver.runTurn({ ...request(), resume }, (next) => {
+    driver.runTurn({ ...input, resume, budget }, (next) => {
       saved = next;
     }),
     /unreachable/,
@@ -588,4 +602,124 @@ test("lost start replies leave a chat position that can find and stop the active
   assert.equal(state.progress.turn, turn);
   await driver.stop(state.progress);
   assert.ok(stopped);
+});
+
+test("the stored turn is replaced, then the same submission and tool answer survive temporary failures", async (context) => {
+  const payloads: unknown[] = [];
+  const results: unknown[] = [];
+  const waits: number[] = [];
+  let reads = 0;
+  let polls = 0;
+  let requestTimeout = new AbortController();
+  const timeout = AbortSignal.timeout;
+  context.mock.method(AbortSignal, "timeout", (milliseconds: number) => {
+    if (milliseconds !== modelCallTimeoutMs) return timeout(milliseconds);
+    requestTimeout = new AbortController();
+    return requestTimeout.signal;
+  });
+  const missing = { ...resume, chat: "gone", event: 99 };
+  const driver = createHarborwallDriver(
+    options,
+    async (url, init) => {
+      const path = new URL(String(url));
+      if (path.pathname === `${api}/capabilities`)
+        return Response.json(pin(capability));
+      if (path.pathname === `${api}/conversations/gone`)
+        return Response.json(error("not_found"), { status: 404 });
+      if (path.pathname === `${api}/conversations`)
+        return Response.json(snapshot(null));
+      if (path.pathname === `${chatPath}/turns`) {
+        payloads.push(await new Response(init?.body).json());
+        return payloads.length === 1
+          ? Response.json(error("turn_in_progress"), { status: 409 })
+          : Response.json(created);
+      }
+      if (path.pathname === chatPath) {
+        if (++reads === 1) throw new TypeError("Lost conversation response");
+        return Response.json(snapshot("running"));
+      }
+      if (path.pathname === toolPath) {
+        results.push(await new Response(init?.body).json());
+        if (results.length === 1) throw new TypeError("Lost accepted result");
+        if (results.length === 2)
+          return new Response("gateway", { status: 502 });
+        return Response.json(valid.toolResultResponse[0]);
+      }
+      if (++polls === 1) {
+        assert.equal(path.search, "?afterEventId=0");
+        return new Response("gateway", { status: 503 });
+      }
+      if (polls === 2)
+        return new Response(
+          new ReadableStream({
+            pull() {
+              requestTimeout.abort(
+                new DOMException("Fixture body stall", "TimeoutError"),
+              );
+            },
+          }),
+        );
+      if (polls === 3)
+        return Response.json(error("cursor_expired"), { status: 410 });
+      if (polls === 4) return Response.json(page(1, "text_delta", "tool_call"));
+      return Response.json(page(3, "tool_ended_turn"));
+    },
+    async (ms) => {
+      waits.push(ms);
+    },
+  );
+  assert.deepEqual(
+    await driver.runTurn({ ...request(), resume: missing }, () => {}),
+    success,
+  );
+  assert.equal(payloads.length, 2);
+  assert.deepEqual(payloads[0], payloads[1]);
+  assert.deepEqual(results, [toolResult, toolResult, toolResult]);
+  assert.deepEqual(waits, [200, 400, 800, 1000, 200, 400]);
+});
+
+test("a terminal tool without new text keeps the earlier reply and receives an empty tool context", async () => {
+  const contexts: string[] = [];
+  const input = request();
+  const tools = {
+    ...input.tools,
+    async execute(_name: string, _args: unknown, { reply }: { reply: string }) {
+      contexts.push(reply);
+      return { output, endTurn: contexts.length === 2 };
+    },
+  };
+  const driver = scriptedTurn((url) => {
+    if (url.pathname.includes("/tool-results/"))
+      return Response.json({
+        ...valid.toolResultResponse[0],
+        endedTurn: contexts.length === 2,
+      });
+    const { events } = page(
+      1,
+      "text_delta",
+      "tool_call",
+      "tool_call",
+      "tool_ended_turn",
+    );
+    const second = events[2] ?? assert.fail();
+    events[2] = { ...second, event: { ...second.event, callId: "next-call" } };
+    return Response.json({ events });
+  });
+  assert.deepEqual(
+    await driver.runTurn({ ...input, tools }, () => {}),
+    success,
+  );
+  assert.deepEqual(contexts, ["Hello", ""]);
+});
+
+test("a terminal tool with no text returns a string reply", async () => {
+  const driver = scriptedTurn((url) => {
+    if (url.pathname === toolPath)
+      return Response.json(valid.toolResultResponse[0]);
+    return Response.json(page(1, "tool_call", "tool_ended_turn"));
+  });
+  assert.deepEqual(await driver.runTurn(request(), () => {}), {
+    ...success,
+    reply: "",
+  });
 });

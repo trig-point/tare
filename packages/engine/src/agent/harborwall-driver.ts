@@ -84,21 +84,25 @@ const deletion = z.object({
   purgeStatus: z.enum(["purged", "purge_pending"]),
 });
 const stopped = z.object({ stopped: z.literal(true) });
-const errorBody = z.object({ error: z.object({ code: z.string() }) });
+const errorBody = z.object({
+  error: z.object({ code: id, message: z.string() }),
+});
 const handledErrors = {
   invalid_api_key: 401,
   not_found: 404,
   definition_mismatch: 409,
   idempotency_conflict: 409,
+  turn_in_progress: 409,
   cursor_expired: 410,
 } as const;
 class HarborwallError extends Error {}
 const hasCode = (error: unknown, code: string) =>
   error instanceof HarborwallError && error.message === code;
+const gatewayFailure = (status: number) => [502, 503, 504].includes(status);
 
 const outcome = (
   status: AgentTurnOutcome["status"],
-  reply = "",
+  reply: string = "",
   limit: AgentTurnOutcome["limit"] = null,
 ): AgentTurnOutcome => ({ status, reply, limit });
 
@@ -237,7 +241,11 @@ export function createHarborwallDriver(
     } catch (error) {
       discardBody(response);
       throw new HarborwallError(
-        error instanceof TypeError ? "unreachable" : "invalid_response",
+        deadline.aborted ||
+          error instanceof TypeError ||
+          gatewayFailure(response.status)
+          ? "unreachable"
+          : "invalid_response",
       );
     }
     if (!response.ok) {
@@ -247,6 +255,8 @@ export function createHarborwallDriver(
       );
       if (match?.[0] === "definition_mismatch")
         throw new AgentDefinitionMismatch();
+      if (!code && gatewayFailure(response.status))
+        throw new HarborwallError("unreachable");
       throw new HarborwallError(match?.[0] ?? "request_failed");
     }
     if (unsafe(JSON.stringify(raw)))
@@ -254,18 +264,6 @@ export function createHarborwallDriver(
     const parsed = schema.safeParse(raw);
     if (!parsed.success) throw new HarborwallError("invalid_response");
     return parsed.data;
-  }
-
-  async function retry<Result>(
-    signal: AbortSignal,
-    request: () => Promise<Result>,
-  ) {
-    try {
-      return await request();
-    } catch (error) {
-      if (!hasCode(error, "unreachable") || signal.aborted) throw error;
-      return request();
-    }
   }
 
   async function readConversation(chat: string, signal?: AbortSignal) {
@@ -328,20 +326,30 @@ export function createHarborwallDriver(
       let activeKey: string | undefined;
       let acceptedOutcome: AgentTurnOutcome | undefined;
       let nextPause = pollMs;
-      async function pause(reason: "rate_limited" | "turn_timeout") {
+      async function pause(reason: string) {
+        signal.throwIfAborted();
         if (budget.deadline - budget.clock.now().getTime() <= nextPause)
           throw new HarborwallError(reason);
         await wait(nextPause, signal);
         nextPause = Math.min(nextPause * 2, maxPollMs);
       }
 
-      async function retryTurnCall<Result>(send: () => Promise<Result>) {
+      async function retryTurnCall<Result>(
+        send: () => Promise<Result>,
+        postingTurn = false,
+      ) {
         while (true) {
           try {
-            return await retry(signal, send);
+            return await send();
           } catch (error) {
-            if (!hasCode(error, "rate_limited")) throw error;
-            await pause("rate_limited");
+            if (
+              !(error instanceof HarborwallError) ||
+              (error.message !== "rate_limited" &&
+                error.message !== "unreachable" &&
+                !(postingTurn && error.message === "turn_in_progress"))
+            )
+              throw error;
+            await pause(error.message);
           }
         }
       }
@@ -352,14 +360,9 @@ export function createHarborwallDriver(
             { signal: budget.caller },
             stopTimeoutMs,
           );
-          try {
-            await call("POST", `${activeKey}/stop`, stopped, stopSignal);
-          } catch (error) {
-            if (acceptedOutcome) return acceptedOutcome;
-            if (hasCode(error, "invalid_api_key"))
-              return outcome("agent_key_required");
-            if (!hasCode(error, "not_found")) return outcome("agent_failed");
-          }
+          await call("POST", `${activeKey}/stop`, stopped, stopSignal).catch(
+            () => undefined,
+          );
         }
         return acceptedOutcome ?? result;
       }
@@ -375,8 +378,14 @@ export function createHarborwallDriver(
           Buffer.byteLength(JSON.stringify(payload)) > limits.maxBodyBytes
         )
           return outcome("agent_invalid_response");
-        const existing =
-          resume && (await readConversation(resume.chat, signal));
+        let existing: z.infer<typeof conversation> | undefined;
+        if (resume) {
+          try {
+            existing = await readConversation(resume.chat, signal);
+          } catch (error) {
+            if (!hasCode(error, "not_found")) throw error;
+          }
+        }
         const remote =
           existing ??
           (await call("POST", "/conversations", conversation, signal, {
@@ -385,9 +394,11 @@ export function createHarborwallDriver(
         const chat = remote.conversationId;
         const path = chatPath(chat);
         verifyPin(remote);
-        await save({ kind: "chat", chat, event: resume?.event ?? 0 });
-        const turn = await retry(signal, () =>
-          call("POST", `${path}/turns`, started, signal, payload),
+        const eventId = existing ? (resume?.event ?? 0) : 0;
+        await save({ kind: "chat", chat, event: eventId });
+        const turn = await retryTurnCall(
+          () => call("POST", `${path}/turns`, started, signal, payload),
+          true,
         );
         if (turn.conversationId !== chat)
           throw new HarborwallError("invalid_response");
@@ -399,10 +410,13 @@ export function createHarborwallDriver(
           kind: "turn",
           chat,
           turn: turn.turnId,
-          event: resume?.event ?? 0,
+          event: eventId,
           reply: "",
         };
-        const resumed = resume?.kind === "turn" && resume.turn === turn.turnId;
+        const resumed =
+          resume?.kind === "turn" &&
+          resume.chat === chat &&
+          resume.turn === turn.turnId;
         let position = resumed ? resume : progress;
         if (position.reply && unsafe(position.reply))
           throw new HarborwallError("invalid_response");
@@ -428,7 +442,7 @@ export function createHarborwallDriver(
             if (!hasCode(error, "cursor_expired") || replayRetained)
               throw error;
             const state = readState(
-              await readConversation(chat, signal),
+              await retryTurnCall(() => readConversation(chat, signal)),
               position,
             );
             if (resumed && state.kind === "finished") return state.outcome;
@@ -526,8 +540,8 @@ export function createHarborwallDriver(
               )
                 throw new HarborwallError("invalid_response");
               if (result?.endTurn) {
-                const acceptedText = finalText(position);
-                acceptedOutcome = outcome("ok", acceptedText?.trim());
+                const acceptedText = position.reply?.trim() ?? "";
+                acceptedOutcome = outcome("ok", acceptedText);
                 position = {
                   ...position,
                   reply: acceptedText,

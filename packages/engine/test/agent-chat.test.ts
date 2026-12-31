@@ -790,6 +790,34 @@ test("the stored chat keeps an accepted Harborwall reply when its deadline expir
   assert.equal(snapshot.messages.at(-1)?.content, reply.reply);
 });
 
+test("a remote failure keeps its status after settlement stops the turn", async (context) => {
+  let stopped = false;
+  const app = await setup(context, workspace(context)("chat.db"), {
+    history: "remote",
+    async runTurn(_request, save) {
+      await save(progress);
+      return { status: "limit_reached", limit: "turn_time", reply: "" };
+    },
+    async settle() {
+      return stopped
+        ? {
+            kind: "finished",
+            progress,
+            outcome: { status: "aborted", reply: "", limit: null },
+          }
+        : { kind: "active", progress };
+    },
+    async stop() {
+      stopped = true;
+    },
+  });
+  const { chat_id } = await app.read();
+  assert.equal((await app.start(chat_id, first)).status, 202);
+  const snapshot = await finished(app, context.signal);
+  assert.equal(snapshot.turn.result.status, "limit_reached");
+  assert.equal(stopped, true);
+});
+
 test("A disconnected tab gets its reply on return and a second tab cannot start a turn", async (context) => {
   const gate = Promise.withResolvers<void>();
   let runs = 0;

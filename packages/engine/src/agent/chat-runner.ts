@@ -499,6 +499,7 @@ export function createAgentTurnRunner(
             return;
           }
           if (
+            (turn.history === "remote" && result.status !== "ok") ||
             result.status === "agent_failed" ||
             result.status === "agent_incomplete" ||
             result.status === "aborted"
