@@ -15,6 +15,8 @@ export type CreateChatResult = {
   history_from: number;
   progress: string | null;
   history: string;
+  card: string | null;
+  card_revision: number;
 };
 
 export function createChat(
@@ -44,6 +46,8 @@ function mapArrayToCreateChatResult(data: any) {
     history_from: data[4],
     progress: data[5],
     history: data[6],
+    card: data[7],
+    card_revision: data[8],
   };
   return result;
 }

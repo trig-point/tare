@@ -8,7 +8,10 @@ import {
 } from "../operations/registry.ts";
 import { photoGuards } from "../photo/mount.ts";
 import {
+  agentChatCardPath,
   agentChatPath,
+  chatCardConfirm,
+  chatCardEdit,
   chatStart,
   chatStop,
   chatTarget,
@@ -56,17 +59,40 @@ export function mountAgentChat(
       );
       const person = currentPerson(context);
       const identity = { person, credential: context.get("credential") };
-      const turn = runner.start(person, input, (driver, messages, signal) =>
-        runFoodTurn({
-          deps,
-          identity,
-          driver,
-          messages,
-          call: { signal },
-          rows: input.rows,
-        }),
+      const turn = runner.start(
+        person,
+        input,
+        (driver, messages, signal, rows) =>
+          runFoodTurn({
+            deps,
+            identity,
+            driver,
+            messages,
+            call: { signal },
+            rows,
+          }),
       );
       return context.json(turn, turn.state === "finished" ? 200 : 202);
+    },
+  );
+  app.on(["PATCH"], [agentChatCardPath], ...guards, body, async (context) => {
+    const input = parse(
+      chatCardEdit,
+      await context.req.json().catch(() => undefined),
+    );
+    return context.json(runner.editCard(currentPerson(context), input));
+  });
+  app.on(
+    ["POST"],
+    [`${agentChatCardPath}/confirm`],
+    ...guards,
+    body,
+    async (context) => {
+      const input = parse(
+        chatCardConfirm,
+        await context.req.json().catch(() => undefined),
+      );
+      return context.json(runner.confirmCard(currentPerson(context), input));
     },
   );
   app.on(

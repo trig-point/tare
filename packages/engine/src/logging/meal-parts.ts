@@ -73,7 +73,7 @@ const mealInput = zod.strictObject({
   parts: zod.array(mealPart).min(1).max(12),
   restaurant: placeName.optional(),
 });
-const restaurantMealInput = mealInput.refine(
+export const restaurantMealInput = mealInput.refine(
   ({ parts, restaurant }) =>
     parts.some((part) => "dish" in part) === (restaurant !== undefined),
 );
@@ -322,53 +322,61 @@ export const logMealParts = defineOperation({
   },
   output: mealOutput,
   handler(input, context) {
-    const person = operationPerson(context);
-    const request_hash = createHash("sha256")
-      .update(JSON.stringify(input))
-      .digest("hex");
-    return writeTransaction(context.database, (scope) => {
-      const database = scopeDatabase(scope);
-      const key = { user_id: person.id, client_id: input.client_id };
-      const receipt = selectMealReceipt(database, key);
-      if (receipt) {
-        if (receipt.request_hash !== request_hash)
-          throw new OperationError(409, "mutation_conflict");
-        const entries = Array.from(
-          { length: receipt.part_count },
-          (_part, index) => {
-            const entry = selectIntakeByClient(database, {
-              user_id: person.id,
-              client_id: mealPartClientId(receipt.part_key, index + 1),
-            });
-            if (!entry) throw new OperationError(409, "meal_part_deleted");
-            return entry;
-          },
-        );
-        return {
-          status: 200,
-          body: mealSummary(context.database, input, entries),
-        };
-      }
-
-      const now = context.clock.now();
-      const part_key = randomUUID();
-      const receiptInsert = insertMealReceipt(database, {
-        ...key,
-        part_key,
-        request_hash,
-        part_count: input.parts.length,
-        created_at: now.toISOString(),
-      });
-      if (receiptInsert.changes !== 1)
-        throw new Error("Meal receipt was not inserted");
-      const clock = { now: () => now };
-      const entries = input.parts.map((part, index) =>
-        writePart(scope, person, clock, input, part, index + 1, part_key),
-      );
-      return {
-        status: 201,
-        body: mealSummary(context.database, input, entries),
-      };
-    });
+    return writeTransaction(context.database, (scope) =>
+      writeMealParts(scope, operationPerson(context), input, context.clock),
+    );
   },
 });
+
+export function writeMealParts(
+  scope: WriteScope,
+  person: Person,
+  input: zod.infer<typeof restaurantMealInput>,
+  clock: Clock,
+): { status: 200 | 201; body: ReturnType<typeof mealSummary> } {
+  const request_hash = createHash("sha256")
+    .update(JSON.stringify(input))
+    .digest("hex");
+  const database = scopeDatabase(scope);
+  const key = { user_id: person.id, client_id: input.client_id };
+  const receipt = selectMealReceipt(database, key);
+  if (receipt) {
+    if (receipt.request_hash !== request_hash)
+      throw new OperationError(409, "mutation_conflict");
+    const entries = Array.from(
+      { length: receipt.part_count },
+      (_part, index) => {
+        const entry = selectIntakeByClient(database, {
+          user_id: person.id,
+          client_id: mealPartClientId(receipt.part_key, index + 1),
+        });
+        if (!entry) throw new OperationError(409, "meal_part_deleted");
+        return entry;
+      },
+    );
+    return {
+      status: 200,
+      body: mealSummary(database, input, entries),
+    };
+  }
+
+  const now = clock.now();
+  const part_key = randomUUID();
+  const receiptInsert = insertMealReceipt(database, {
+    ...key,
+    part_key,
+    request_hash,
+    part_count: input.parts.length,
+    created_at: now.toISOString(),
+  });
+  if (receiptInsert.changes !== 1)
+    throw new Error("Meal receipt was not inserted");
+  const writeClock = { now: () => now };
+  const entries = input.parts.map((part, index) =>
+    writePart(scope, person, writeClock, input, part, index + 1, part_key),
+  );
+  return {
+    status: 201,
+    body: mealSummary(database, input, entries),
+  };
+}

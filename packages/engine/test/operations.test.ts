@@ -244,6 +244,8 @@ test("registry constrains public and administrator operations and inventories ev
       "ALL /api/agent/chat/*",
       "GET /api/agent/chat",
       "POST /api/agent/chat/turn",
+      "PATCH /api/agent/chat/card",
+      "POST /api/agent/chat/card/confirm",
       "POST /api/agent/chat/stop",
       "POST /api/agent/chat/new",
       "DELETE /api/agent/chat",

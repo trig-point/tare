@@ -5,7 +5,10 @@ import type { AppOptions } from "../auth/routes.ts";
 import { writeTransaction } from "../db.ts";
 import { safeGrocyText } from "../grocy/config.ts";
 import { localDay } from "../logging/day.ts";
-import { OperationError } from "../operations/registry.ts";
+import {
+  type OperationDependencies,
+  OperationError,
+} from "../operations/registry.ts";
 import { createChat } from "../queries/agent-chat/create-chat.ts";
 import { finishToolCall } from "../queries/agent-chat/finish-tool-call.ts";
 import { finishTurn } from "../queries/agent-chat/finish-turn.ts";
@@ -22,6 +25,13 @@ import { selectLatestTurn } from "../queries/agent-chat/select-latest-turn.ts";
 import { selectToolCall } from "../queries/agent-chat/select-tool-call.ts";
 import { updateChatProgress } from "../queries/agent-chat/update-chat-progress.ts";
 import { updateTurnProgress } from "../queries/agent-chat/update-turn-progress.ts";
+import {
+  carriedRows,
+  confirmCard,
+  editCard,
+  proposeCard,
+  readCard,
+} from "./chat-card.ts";
 import { chatSnapshot, type chatStart } from "./chat-contract.ts";
 import {
   activeTurn,
@@ -45,6 +55,7 @@ import {
   turnBudget,
 } from "./driver.ts";
 import { type FoodTurnResult, foodTurnResult } from "./food-contract.ts";
+import type { SentRow } from "./food-tools.ts";
 import { createAgentDriver } from "./own-key-driver.ts";
 import {
   agentEgress,
@@ -61,10 +72,14 @@ type Work = (
   driver: AgentDriver,
   messages: AgentMessage[],
   signal: AbortSignal,
+  rows: readonly SentRow[],
 ) => Promise<FoodTurnResult>;
 type Active = { controller: AbortController; task: Promise<void> };
 type UnfinishedTurn = ReturnType<typeof listUnfinishedTurns>[number];
-type TurnKey = Pick<UnfinishedTurn, "id" | "chat_id" | "user_id" | "history">;
+type TurnKey = Pick<
+  UnfinishedTurn,
+  "id" | "chat_id" | "user_id" | "history" | "card_revision"
+>;
 
 const sourceHash = buildDefinition().sourceHash;
 
@@ -109,7 +124,7 @@ async function bounded<Result>(
 }
 
 export function createAgentTurnRunner(
-  deps: Deps,
+  deps: OperationDependencies,
   resolveDriver: ResolveChatDriver = (userId) => selectDriver(deps, userId),
 ) {
   const { database: db, clock } = deps;
@@ -157,6 +172,9 @@ export function createAgentTurnRunner(
     writeTransaction(db, () => {
       if (!finishTurn(db, { result: JSON.stringify(result) }, { id }).changes)
         throw new Error("Chat turn no longer active");
+      const chat = currentChat(db, user_id, chat_id);
+      if (chat.card_revision === turn.card_revision && result.rows.length > 0)
+        proposeCard(db, chat, result.rows);
       if (result.reply)
         insertMessage(db, {
           chat_id,
@@ -170,8 +188,7 @@ export function createAgentTurnRunner(
           { progress: JSON.stringify(progress) },
           { id: chat_id },
         );
-      if (lost && turn.history === "remote")
-        resetHistory(db, currentChat(db, user_id, chat_id), now());
+      if (lost && turn.history === "remote") resetHistory(db, chat, now());
       else if (lost) dropChatReference(db, chat_id);
     });
   }
@@ -259,23 +276,35 @@ export function createAgentTurnRunner(
     };
   }
 
-  function snapshot(chat: Chat, after: number) {
+  function snapshot(chat: Chat, person: Person, after: number) {
     const turn = selectLatestTurn(db, { chat_id: chat.id });
+    const card = readCard(chat);
     return chatSnapshot.parse({
       chat_id: chat.id,
       history_from: chat.history_from,
       messages: listMessages(db, { chat_id: chat.id, after_id: after }),
       turn: turn ? decodeTurn(turn) : null,
+      card_revision: chat.card_revision,
+      card: card && { ...card, read_only: card.local_day !== day(person) },
     });
   }
 
   function refresh(chat: Chat, person: Person, selected: Selection) {
     const next = metadata(person, selected, chat);
-    return (chat.local_day !== next.local_day ||
+    const newDay = chat.local_day !== next.local_day;
+    return (newDay ||
       chat.definition !== next.definition ||
       chat.history !== next.history) &&
       !activeTurn(db, chat.id)
-      ? resetHistory(db, chat, now(), next)
+      ? resetHistory(
+          db,
+          chat,
+          now(),
+          next,
+          newDay && readCard(chat)?.local_day === chat.local_day
+            ? "always"
+            : "when_history",
+        )
       : chat;
   }
 
@@ -312,6 +341,7 @@ export function createAgentTurnRunner(
           history: chat.history,
           progress: turn.progress,
           chat_progress: chat.progress,
+          card_revision: turn.card_revision,
         },
         selected,
       );
@@ -320,18 +350,26 @@ export function createAgentTurnRunner(
   return {
     read(person: Person, after: number) {
       const selected = resolveDriver(person.id);
-      const chat = writeTransaction(db, () => {
+      return writeTransaction(db, () => {
         const existing = selectChat(db, { user_id: person.id });
-        if (existing) return refresh(existing, person, selected);
-        const created = createChat(db, {
-          user_id: person.id,
-          ...metadata(person, selected),
-        });
-        if (!created) throw new Error("Chat creation failed");
-        return created;
+        const chat = existing
+          ? refresh(existing, person, selected)
+          : createChat(db, {
+              user_id: person.id,
+              ...metadata(person, selected),
+            });
+        if (!chat) throw new Error("Chat creation failed");
+        recoverChat(chat, selected);
+        return snapshot(chat, person, after);
       });
-      recoverChat(chat, selected);
-      return snapshot(chat, after);
+    },
+    editCard(person: Person, input: Parameters<typeof editCard>[2]) {
+      const chat = editCard(deps, person, input);
+      return snapshot(chat, person, 0);
+    },
+    confirmCard(person: Person, input: Parameters<typeof confirmCard>[2]) {
+      const chat = confirmCard(deps, person, input);
+      return snapshot(chat, person, 0);
     },
     start(person: Person, input: z.output<typeof chatStart>, work: Work) {
       if (shutdown.signal.aborted)
@@ -361,6 +399,7 @@ export function createAgentTurnRunner(
           id: message.id,
           chat_id: chat.id,
           client_message_id: input.client_message_id,
+          card_revision: current.card_revision,
         });
         if (!turn) throw new Error("Chat turn insert failed");
         const messages = modelMessages(db, {
@@ -372,11 +411,18 @@ export function createAgentTurnRunner(
         const resume = decodeProgress(current.progress);
         return {
           turn: decodeTurn(turn),
-          run: { selected, id, messages, resume },
+          run: {
+            selected,
+            id,
+            messages,
+            resume,
+            current,
+            rows: carriedRows(current),
+          },
         };
       });
       if (claim.run) {
-        const { selected, id, messages, resume } = claim.run;
+        const { selected, id, messages, resume, current, rows } = claim.run;
         track(id, async (signal) => {
           const budget = turnBudget(clock, signal);
           let progress: AgentProgress | undefined;
@@ -408,12 +454,13 @@ export function createAgentTurnRunner(
             chat_id: input.chat_id,
             user_id: person.id,
             history: selected.driver.history,
+            card_revision: current.card_revision,
           };
           let result: FoodTurnResult;
           try {
             result = foodTurnResult.parse(
               await bounded(budget.signal, () =>
-                work(driver, messages, budget.signal),
+                work(driver, messages, budget.signal, rows),
               ),
             );
           } catch {
