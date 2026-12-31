@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { z } from "zod";
+import { agentLimits } from "../src/agent/contract.ts";
 import {
   type AgentProgress,
   type AgentTurnProgress,
@@ -60,7 +61,10 @@ for (const kind of ["own-key", "remote"] as const) {
     const systems: unknown[][] = [];
     const own = createAgentDriver(config, async (_url, init) => {
       const body = await new Response(init?.body).json();
-      if (!body.tools.length) return envelope("OK");
+      if (!body.tools?.length) {
+        assert.equal(Object.hasOwn(body, "tools"), false);
+        return envelope("OK");
+      }
       systems.push(
         body.messages.filter(({ role }: { role: string }) => role === "system"),
       );
@@ -184,36 +188,63 @@ for (const kind of ["own-key", "remote"] as const) {
   });
 }
 
-test("an endTurn result preserves sibling calls and malformed arguments are corrected", async () => {
-  let requests = 0;
-  const driver = createAgentDriver(config, async (_url, init) => {
-    if (++requests === 1) return envelope("", call("bad", "{"), call("valid"));
-    const body = await new Response(init?.body).json();
-    assert.deepEqual(
-      body.messages
-        .filter(({ role }: { role: string }) => role === "tool")
-        .map(({ content }: { content: string }) => JSON.parse(content)),
-      [{ error: "invalid_arguments" }, { value: "fixture" }],
-    );
-    return envelope("", call("end", '{"value":"end"}'), call("next"));
-  });
-  assert.ok(driver);
-  const executed: string[] = [];
-  const outcome = await driver.runTurn(
-    request(async (_name, payload) => {
+test("endTurn preserves the accepted result across sibling calls and turn limits", async () => {
+  for (const limit of ["none", "tool_calls", "turn_time"] as const) {
+    let requests = 0;
+    let now = 0;
+    const driver = createAgentDriver(config, async (_url, init) => {
+      if (++requests === 1)
+        return envelope("", call("bad", "{"), call("valid"));
+      const body = await new Response(init?.body).json();
+      assert.deepEqual(
+        body.messages
+          .filter(({ role }: { role: string }) => role === "tool")
+          .map(({ content }: { content: string }) => JSON.parse(content)),
+        [{ error: "invalid_arguments" }, { value: "fixture" }],
+      );
+      const siblings = limit === "tool_calls" ? agentLimits.toolCalls - 2 : 1;
+      return envelope(
+        "Updated",
+        call("end", '{"value":"end"}'),
+        ...Array.from({ length: siblings }, (_, index) =>
+          call(`sibling-${index}`),
+        ),
+      );
+    });
+    assert.ok(driver);
+    const executed: string[] = [];
+    const input = request(async (_name, payload) => {
       const { value } = schemas.example.parse(payload);
       executed.push(value);
+      if (value === "end" && limit === "turn_time") now += agentLimits.turnMs;
       return { output: { value }, endTurn: value === "end" };
-    }),
-    () => {},
-  );
-  assert.deepEqual(executed, ["fixture", "end", "fixture"]);
-  assert.deepEqual(outcome, { status: "ok", reply: "", limit: null });
-  assert.equal(requests, 2);
+    });
+    input.budget = turnBudget(
+      { now: () => new Date(now) },
+      input.budget.caller,
+    );
+    const outcome = await driver.runTurn(input, () => {});
+    const siblings = {
+      none: 1,
+      tool_calls: agentLimits.toolCalls - 3,
+      turn_time: 0,
+    };
+    assert.deepEqual(
+      executed,
+      ["fixture", "end", ...Array(siblings[limit]).fill("fixture")],
+      limit,
+    );
+    assert.deepEqual(
+      outcome,
+      { status: "ok", reply: "Updated", limit: null },
+      limit,
+    );
+    assert.equal(requests, 2, limit);
+  }
 });
 
 test("fake remote retries a lost start and a lost tool reply without repeating the tool", async () => {
-  const { driver, faults, history } = fakeRemoteDriver();
+  const { driver, faults, history, accepted } = fakeRemoteDriver();
   faults.loseStart = true;
   faults.loseResult = true;
   let progress: AgentProgress | undefined;
@@ -235,6 +266,7 @@ test("fake remote retries a lost start and a lost tool reply without repeating t
   const outcome = await driver.runTurn({ ...input, resume: progress }, save);
   assert.deepEqual(outcome, { status: "ok", reply: "Updated", limit: null });
   assert.equal(calls, 1);
+  assert.deepEqual(accepted, [{ taken: true }]);
   assert.deepEqual(history(turnProgress(progress).chat), ["Example request"]);
 });
 

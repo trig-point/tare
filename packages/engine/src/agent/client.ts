@@ -103,11 +103,12 @@ export async function agentCompletion(
 > {
   if (signal.aborted || !(remaining > 0)) return { status: "agent_failed" };
   const url = new URL(`${config.baseURL.replace(/\/+$/, "")}/chat/completions`);
+  const offeredTools = wireTools(tools.parameters);
   const body = JSON.stringify({
     model: config.model,
     stream: false,
     messages,
-    tools: wireTools(tools.parameters),
+    tools: offeredTools.length ? offeredTools : undefined,
     // JSON.stringify drops it when unset, for providers that reject the field.
     reasoning_effort: config.reasoningEffort,
   });

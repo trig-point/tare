@@ -29,6 +29,7 @@ const outcome = (status: AgentTurnOutcome["status"]): AgentTurnOutcome => ({
 export function fakeRemoteDriver() {
   const chats = new Map<string, RemoteChat>();
   const contexts: string[] = [];
+  const accepted: object[] = [];
   const faults = { loseStart: false, loseResult: false, expireCall: false };
   const driver: AgentDriver = {
     async runTurn(request, save) {
@@ -101,6 +102,7 @@ export function fakeRemoteDriver() {
             { reply: "", signal },
           );
           signal.throwIfAborted();
+          if (!faults.expireCall) accepted.push(result.output);
           answer = faults.expireCall
             ? outcome("agent_failed")
             : { ...outcome("ok"), reply: result.endTurn ? "" : "Updated" };
@@ -150,6 +152,7 @@ export function fakeRemoteDriver() {
   };
   return {
     driver,
+    accepted,
     contexts,
     faults,
     history: (chat: string) => chats.get(chat)?.history,
