@@ -1,5 +1,6 @@
 import type { Database } from "better-sqlite3";
 import { z } from "zod";
+import type { GrocyResult } from "../grocy/client.ts";
 import { listStockRequests } from "../queries/pantry/list-stock-requests.ts";
 
 const identifier = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -19,6 +20,26 @@ export const pantryError = z.strictObject({
   ]),
   http_status: z.number().int().optional(),
 });
+type PantryError = z.infer<typeof pantryError>;
+export class ReadFailure extends Error {
+  readonly detail: PantryError;
+  constructor(detail: PantryError) {
+    super("Pantry read failed");
+    this.detail = detail;
+  }
+}
+export function ok<Value>(result: GrocyResult<Value> | undefined): Value {
+  if (result?.status === "ok") return result.value;
+  throw new ReadFailure(
+    pantryError.parse({
+      reason:
+        result && "reason" in result ? result.reason : "response_withheld",
+      ...(result && "httpStatus" in result && result.httpStatus !== undefined
+        ? { http_status: result.httpStatus }
+        : {}),
+    }),
+  );
+}
 export const bindingStatus = z.enum([
   "valid",
   "product_missing",
