@@ -3,16 +3,19 @@ import { Dialog } from "radix-ui";
 import {
   createContext,
   type ReactNode,
+  useCallback,
   useContext,
   useEffect,
   useRef,
   useState,
 } from "react";
+import {
+  chatButtonSize,
+  clampChatPosition,
+  type Position,
+} from "./chat-position.ts";
 
-type Position = { left: number; top: number };
 const positionKey = "tare-chat-position";
-const buttonSize = 56;
-const margin = 8;
 const dragDistance = 8;
 const keyStep = 20;
 const ChatContext = createContext<() => void>(() => {});
@@ -23,7 +26,7 @@ export function ChatPopup({
   chat,
   requested,
 }: {
-  children: ReactNode;
+  children?: ReactNode;
   chat: (open: boolean, close: () => void) => ReactNode;
   requested: boolean;
 }) {
@@ -45,15 +48,15 @@ export function ChatPopup({
     moved: boolean;
   } | null>(null);
   const suppressClick = useRef(false);
-  const openChat = () => {
+  const openChat = useCallback(() => {
     setMounted(true);
     setOpen(true);
-  };
+  }, []);
   const closeChat = () => {
     setOpen(false);
     if (!hidden) requestAnimationFrame(() => button.current?.focus());
   };
-  function clamp(next: Position): Position {
+  const clamp = useCallback((next: Position): Position => {
     const insets = safeArea.current ? getComputedStyle(safeArea.current) : null;
     const top = Number.parseFloat(insets?.paddingTop ?? "") || 0;
     const right = Number.parseFloat(insets?.paddingRight ?? "") || 0;
@@ -64,28 +67,28 @@ export function ChatPopup({
       bar?.getBoundingClientRect().top ?? window.innerHeight,
       window.innerHeight - bottomInset,
     );
-    return {
-      left: Math.max(
-        left + 44 + margin,
-        Math.min(next.left, window.innerWidth - right - buttonSize - margin),
-      ),
-      top: Math.max(
-        top + margin,
-        Math.min(next.top, bottom - buttonSize - margin),
-      ),
-    };
-  }
-  function move(next: Position, save: boolean) {
-    const safe = clamp(next);
-    setPosition(safe);
-    if (save) {
-      try {
-        localStorage.setItem(positionKey, JSON.stringify(safe));
-      } catch {
-        /* Position is optional. */
+    return clampChatPosition(next, {
+      width: window.innerWidth,
+      top,
+      right,
+      bottom,
+      left,
+    });
+  }, []);
+  const move = useCallback(
+    (next: Position, save: boolean) => {
+      const safe = clamp(next);
+      setPosition(safe);
+      if (save) {
+        try {
+          localStorage.setItem(positionKey, JSON.stringify(safe));
+        } catch {
+          /* Position is optional. */
+        }
       }
-    }
-  }
+    },
+    [clamp],
+  );
   useEffect(() => {
     let saved: Position | null = null;
     try {
@@ -97,7 +100,7 @@ export function ChatPopup({
     }
     move(
       saved ?? {
-        left: window.innerWidth - buttonSize - 16,
+        left: window.innerWidth - chatButtonSize - 16,
         top: window.innerHeight,
       },
       false,
@@ -123,10 +126,18 @@ export function ChatPopup({
       window.visualViewport?.removeEventListener("resize", resize);
       window.visualViewport?.removeEventListener("scroll", resize);
     };
-  }, []);
+  }, [clamp, move]);
   useEffect(() => {
     if (requested) openChat();
-  }, [requested]);
+  }, [requested, openChat]);
+  useEffect(() => {
+    const main = document.querySelector("main");
+    if (!main) return;
+    main.inert = mobile && open;
+    return () => {
+      main.inert = false;
+    };
+  }, [mobile, open]);
   return (
     <ChatContext.Provider value={openChat}>
       {children}
@@ -229,22 +240,26 @@ export function ChatPopup({
         <Dialog.Root
           open={open}
           onOpenChange={(next) => (next ? openChat() : closeChat())}
-          modal={mobile}
+          modal={false}
         >
           <Dialog.Portal forceMount>
             {mobile && (
-              <Dialog.Overlay
-                forceMount
+              <div
                 className="chat-overlay"
                 hidden={!open}
+                onClick={closeChat}
+                aria-hidden="true"
               />
             )}
             <Dialog.Content
               forceMount
               className="chat-popup"
               hidden={!open}
+              aria-modal={mobile || undefined}
+              aria-describedby={undefined}
               style={{ top: viewport.top, height: viewport.height }}
               onCloseAutoFocus={(event) => event.preventDefault()}
+              onInteractOutside={(event) => event.preventDefault()}
             >
               <div className="chat-panel">
                 <header className="chat-header">

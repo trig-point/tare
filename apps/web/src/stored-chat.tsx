@@ -275,6 +275,20 @@ export function StoredChat({
     return () => document.removeEventListener("visibilitychange", visible);
   }, [queryClient, person.id, open]);
   const snapshot = chat.data;
+  const hasSnapshot = !!snapshot;
+  useEffect(() => {
+    if (!open || !hasSnapshot || !conversation.current) return;
+    const observer = new MutationObserver(() => {
+      if (nearEnd.current && conversation.current)
+        conversation.current.scrollTop = conversation.current.scrollHeight;
+    });
+    observer.observe(conversation.current, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+    return () => observer.disconnect();
+  }, [open, hasSnapshot]);
   useEffect(() => {
     if (open && conversation.current) {
       conversation.current.scrollTop = conversation.current.scrollHeight;
@@ -282,7 +296,7 @@ export function StoredChat({
     }
   }, [open]);
   useEffect(() => {
-    if (open && nearEnd.current && conversation.current)
+    if (snapshot && open && nearEnd.current && conversation.current)
       conversation.current.scrollTop = conversation.current.scrollHeight;
   }, [snapshot, open]);
   useEffect(() => {
@@ -780,6 +794,7 @@ export function StoredChat({
         }
         turn={active}
         stop={stop}
+        stopDisabled={!online || mutate.isPending}
         attach={setAttachTarget}
       />
     </section>

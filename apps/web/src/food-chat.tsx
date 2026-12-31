@@ -186,6 +186,7 @@ export function ChatComposer({
   busy,
   turn,
   stop,
+  stopDisabled,
   attach,
 }: {
   draft: string;
@@ -194,6 +195,7 @@ export function ChatComposer({
   busy: boolean;
   turn: boolean;
   stop: () => void;
+  stopDisabled: boolean;
   attach: (element: HTMLDivElement | null) => void;
 }) {
   const submit = () => {
@@ -232,6 +234,7 @@ export function ChatComposer({
           type="button"
           className="chat-send"
           aria-label="Stop"
+          disabled={stopDisabled}
           onClick={stop}
         >
           <Square size={18} aria-hidden="true" />

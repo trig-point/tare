@@ -22,6 +22,7 @@ const { createMemoryHistory, Outlet, RouterProvider } = await import(
   "@tanstack/react-router"
 );
 const { BottomNav, createAppRouter } = await import("../src/nav.tsx");
+const { ChatPopup } = await import("../src/chat-popup.tsx");
 
 async function open(path: string, questions?: number) {
   const screen = (name: string) => () => `screen ${name}`;
@@ -115,4 +116,22 @@ test("the old chat address opens Today with chat requested", async () => {
     (router.state.location.state as { openChat?: boolean }).openChat,
     true,
   );
+});
+
+test("chat is not mounted before it is opened", () => {
+  let mounts = 0;
+  renderToStaticMarkup(
+    createElement(
+      ChatPopup,
+      {
+        requested: false,
+        chat: () => {
+          mounts++;
+          return null;
+        },
+      },
+      "Today",
+    ),
+  );
+  assert.equal(mounts, 0);
 });
