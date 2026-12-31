@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { RefreshCw } from "lucide-react";
 import { type FormEvent, useRef, useState } from "react";
 import { ApiError, liveRefresh } from "./api.ts";
@@ -91,7 +92,7 @@ export function PantrySection({ person, online }: Props) {
     queryKey: shoppingKey(person, pantry.data?.generation ?? null),
     queryFn: ({ signal }) => readShopping(signal),
   });
-  if (forbidden(pantry.error)) return <a href="/chat">Open chat</a>;
+  if (forbidden(pantry.error)) return <Link to="/chat">Open chat</Link>;
   return (
     <PantryView
       person={person}
@@ -188,7 +189,7 @@ export function PantryView({
             <p className={cn(hint, "m-0 mt-1")}>Stock from Grocy</p>
           )}
         </div>
-        <a href="/chat">Open chat</a>
+        <Link to="/chat">Open chat</Link>
       </div>
       <div
         className={cn(

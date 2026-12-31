@@ -59,6 +59,7 @@ export function FoodChatView({
   state,
   online,
   formOpen = false,
+  allowDirtyConfirm = false,
   sendDisabled = false,
   search,
   loggedRows = [],
@@ -67,6 +68,7 @@ export function FoodChatView({
   state: FoodChatState;
   online: boolean;
   formOpen?: boolean;
+  allowDirtyConfirm?: boolean;
   sendDisabled?: boolean;
   search: SavedSearch;
   loggedRows?: CardRow[];
@@ -138,7 +140,9 @@ export function FoodChatView({
                   key={row.id}
                   row={row}
                   locked={confirming || turn}
-                  loggable={!formOpen && canLogMeal(row, state)}
+                  loggable={
+                    (!formOpen || allowDirtyConfirm) && canLogMeal(row, state)
+                  }
                   online={online}
                   search={search}
                   {...actions}
@@ -151,7 +155,7 @@ export function FoodChatView({
           <Button
             type="button"
             size="lg"
-            disabled={formOpen || !canConfirm(state)}
+            disabled={(formOpen && !allowDirtyConfirm) || !canConfirm(state)}
             onClick={actions.confirm}
           >
             Confirm

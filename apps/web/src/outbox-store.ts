@@ -26,6 +26,7 @@ export const cardConfirm = z.object({
     .min(1),
   dish_key: z.uuid().nullable(),
   day: z.iso.date(),
+  eaten_at: z.string().optional(),
 });
 export type CardConfirm = z.infer<typeof cardConfirm>;
 type StoredEntry = {

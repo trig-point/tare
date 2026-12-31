@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createElement } from "react";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterContextProvider,
+} from "@tanstack/react-router";
+import { type ComponentType, createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { pantryHarness } from "../../../packages/engine/test/support/pantry-fake.ts";
 import { ApiError } from "../src/api.ts";
@@ -22,6 +28,14 @@ import { test } from "./support.mts";
 import "./tsx.mts";
 
 const { FoodResults, PantryView } = await import("../src/pantry.tsx");
+const router = createRouter({
+  routeTree: createRootRoute(),
+  history: createMemoryHistory({ initialEntries: ["/"] }),
+});
+const TestRouter = RouterContextProvider as ComponentType<{
+  router: typeof router;
+  children?: ReactNode;
+}>;
 
 const ready: Pantry = {
   state: "ready",
@@ -49,16 +63,20 @@ const render = (
     createElement(
       QueryClientProvider,
       { client: new QueryClient() },
-      createElement(PantryView, {
-        person: 1,
-        online: true,
-        pantry,
-        failed: false,
-        requests,
-        requestsFailed: false,
-        link: "https://grocy.example.com/",
-        catalog,
-      }),
+      createElement(
+        TestRouter,
+        { router },
+        createElement(PantryView, {
+          person: 1,
+          online: true,
+          pantry,
+          failed: false,
+          requests,
+          requestsFailed: false,
+          link: "https://grocy.example.com/",
+          catalog,
+        }),
+      ),
     ),
   );
 const text = (markup: string) =>
@@ -386,17 +404,21 @@ test("the shopping tab groups items under store headings, counts items not done,
         createElement(
           QueryClientProvider,
           { client: new QueryClient() },
-          createElement(PantryView, {
-            person: 1,
-            online: true,
-            pantry,
-            failed: false,
-            requests: undefined,
-            requestsFailed: false,
-            link: null,
-            shopping,
-            shoppingFailed,
-          }),
+          createElement(
+            TestRouter,
+            { router },
+            createElement(PantryView, {
+              person: 1,
+              online: true,
+              pantry,
+              failed: false,
+              requests: undefined,
+              requestsFailed: false,
+              link: null,
+              shopping,
+              shoppingFailed,
+            }),
+          ),
         ),
       ),
     );

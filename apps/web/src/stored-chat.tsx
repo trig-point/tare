@@ -32,7 +32,11 @@ import {
   readProducts,
 } from "./pantry-api.ts";
 import { Button } from "./shared/ui/index.ts";
-import { type ChatSnapshot, StoredChatClient } from "./stored-chat-api.ts";
+import {
+  ChatMessageRefused,
+  type ChatSnapshot,
+  StoredChatClient,
+} from "./stored-chat-api.ts";
 import { todayQuery } from "./today-api.ts";
 
 type Props = {
@@ -88,7 +92,13 @@ export function StoredChat({ person, online, replay, records }: Props) {
         client.hasPending() &&
         (!snapshot.turn || snapshot.turn.state === "finished")
       ) {
-        await client.retry(snapshot.chat_id);
+        try {
+          await client.retry(snapshot.chat_id);
+        } catch (error) {
+          if (!(error instanceof ChatMessageRefused)) throw error;
+          setDraft(error.text);
+          setNotice("Message not sent");
+        }
         snapshot = await client.read();
       }
       return snapshot;
@@ -192,8 +202,11 @@ export function StoredChat({ person, online, replay, records }: Props) {
   const update = (next: ChatSnapshot) => queryClient.setQueryData(key, next);
   const mutate = useMutation({
     mutationFn: async (work: () => Promise<void>) => work(),
-    onError: () => {
-      setNotice("Couldn’t update chat");
+    onError: (error) => {
+      if (error instanceof ChatMessageRefused) {
+        setDraft(error.text);
+        setNotice("Message not sent");
+      } else setNotice("Couldn’t update chat");
       void refresh();
     },
   });
@@ -201,7 +214,11 @@ export function StoredChat({ person, online, replay, records }: Props) {
     return (
       <section className="pt-6">
         <h1>Chat</h1>
-        <p>{online ? "Couldn’t load chat" : "Chat unavailable offline"}</p>
+        {!online ? (
+          <p>Chat unavailable offline</p>
+        ) : chat.isError ? (
+          <p>Couldn’t load chat</p>
+        ) : null}
       </section>
     );
   const card = snapshot.card;
@@ -255,6 +272,16 @@ export function StoredChat({ person, online, replay, records }: Props) {
     role: message.role === "divider" ? ("note" as const) : message.role,
     text: message.content,
   }));
+  for (const [index, message] of client.pending().entries()) {
+    if (
+      message.chat_id === snapshot.chat_id &&
+      !(
+        snapshot.messages.at(-1)?.role === "user" &&
+        snapshot.messages.at(-1)?.content === message.text
+      )
+    )
+      messages.push({ id: -1000000 - index, role: "user", text: message.text });
+  }
   if (
     snapshot.turn?.state === "finished" &&
     snapshot.turn.result.status !== "ok"
@@ -293,44 +320,56 @@ export function StoredChat({ person, online, replay, records }: Props) {
     revision = snapshot.card_revision,
   ) => {
     await flush();
-    update(
-      await client.edit({
-        chat_id: snapshot.chat_id,
-        card_revision: revision,
-        rows,
-        remove_row_ids,
-      }),
-    );
-  };
-  const save = () => {
-    if (!dirty) return;
-    mutate.mutate(async () => {
-      await edit(
-        Object.values(dirty.rows).map((row) => ({
-          id: row.id,
-          words: row.words,
-          reference: row.reference,
-          servings: rowServings(row),
-          ...(row.dish && { dish: sentDish(row.dish) }),
-          eating_out: row.eatingOut ?? null,
-        })),
-        dirty.removed,
-        dirty.revision,
-      );
-      setDirty(undefined);
-      setNotice("");
+    const next = await client.edit({
+      chat_id: snapshot.chat_id,
+      card_revision: revision,
+      rows,
+      remove_row_ids,
     });
+    update(next);
+    return next;
   };
+  const saveDirty = async () => {
+    if (!dirty) return snapshot;
+    const next = await edit(
+      Object.values(dirty.rows).map((row) => ({
+        id: row.id,
+        words: row.words,
+        reference: row.reference,
+        servings: rowServings(row),
+        ...(row.dish && { dish: sentDish(row.dish) }),
+        eating_out: row.eatingOut ?? null,
+      })),
+      dirty.removed,
+      dirty.revision,
+    );
+    setDirty(undefined);
+    setNotice("");
+    return next;
+  };
+  const save = () =>
+    mutate.mutate(async () => {
+      await saveDirty();
+    });
   const confirm = (chosen: CardRow[]) => {
     if (!card || chosen.length === 0) return;
+    const eatenAt = new Date().toISOString();
     mutate.mutate(async () => {
+      const next = await saveDirty();
+      if (!next.card) throw new Error("Food card missing");
+      const chosenIds = new Set(chosen.map((row) => row.id));
+      const savedRows = next.card.rows
+        .filter((row) => chosenIds.has(row.id) && !row.logged)
+        .map((row) => cardRow(row, row.id));
+      if (!savedRows.length) throw new Error("Food rows missing");
       await replay.enqueueCardConfirm(
         {
-          chat_id: snapshot.chat_id,
-          card_revision: snapshot.card_revision,
-          day: card.local_day,
-          dish_key: card.dish_key,
-          rows: chosen.map((row) => ({
+          chat_id: next.chat_id,
+          card_revision: next.card_revision,
+          day: next.card.local_day,
+          dish_key: next.card.dish_key,
+          eaten_at: eatenAt,
+          rows: savedRows.map((row) => ({
             id: row.id,
             name: row.dish?.dish || row.food?.name || row.words,
             kcal: rowCalories(row),
@@ -339,7 +378,10 @@ export function StoredChat({ person, online, replay, records }: Props) {
         },
         person,
       );
-      setConfirmed((current) => [...current, ...chosen.map((row) => row.id)]);
+      setConfirmed((current) => [
+        ...current,
+        ...savedRows.map((row) => row.id),
+      ]);
       setNotice("");
       if (online) void refresh();
     });
@@ -384,7 +426,9 @@ export function StoredChat({ person, online, replay, records }: Props) {
           {unavailable} in <Link to="/settings">Settings</Link>
         </p>
       )}
-      {chat.isError && <p role="alert">Couldn’t refresh chat</p>}
+      {chat.isError && !(chat.error instanceof ChatMessageRefused) && (
+        <p role="alert">Couldn’t refresh chat</p>
+      )}
       {notice && <p role="alert">{notice}</p>}
       {refused.length > 0 && (
         <RejectedEntries entries={refused} replay={replay} units="metric" />
@@ -396,6 +440,7 @@ export function StoredChat({ person, online, replay, records }: Props) {
         online={online}
         sendDisabled={!!unavailable}
         formOpen={blocked}
+        allowDirtyConfirm={!!dirty && online && !manual && !card?.read_only}
         search={{
           query: (term) => addFoodSearchQuery(person.id, term, online),
           choices: (found, term) =>
@@ -405,8 +450,7 @@ export function StoredChat({ person, online, replay, records }: Props) {
         send={(text) =>
           mutate.mutate(async () => {
             await flush();
-            await client.send(snapshot.chat_id, text);
-            setDraft("");
+            await client.send(snapshot.chat_id, text, () => setDraft(""));
             await refresh();
           })
         }

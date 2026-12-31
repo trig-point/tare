@@ -9,6 +9,13 @@ import { ApiError, request } from "./api.ts";
 import { clientId } from "./outbox-store.ts";
 
 export type ChatSnapshot = ReturnType<typeof chatSnapshot.parse>;
+export class ChatMessageRefused extends Error {
+  text: string;
+  constructor(text: string) {
+    super("Message not sent");
+    this.text = text;
+  }
+}
 type StorageAccess = Pick<
   Storage,
   "length" | "key" | "getItem" | "setItem" | "removeItem"
@@ -52,8 +59,11 @@ export class StoredChatClient {
       },
       this.fetcher,
     );
+    if (!response.ok) {
+      const value = await response.json().catch(() => null);
+      throw new ApiError(response.status, value?.error?.code);
+    }
     const value = response.status === 204 ? null : await response.json();
-    if (!response.ok) throw new ApiError(response.status, value?.error?.code);
     return value;
   }
 
@@ -73,18 +83,48 @@ export class StoredChatClient {
     ).some((key) => key?.startsWith(this.prefix));
   }
 
+  pending() {
+    return Array.from({ length: this.storage.length }, (_, index) =>
+      this.storage.key(index),
+    ).flatMap((key) => {
+      if (!key?.startsWith(this.prefix)) return [];
+      const value = this.storage.getItem(key);
+      if (!value) return [];
+      try {
+        const result = chatStart.safeParse(JSON.parse(value));
+        return result.success ? [result.data] : [];
+      } catch {
+        return [];
+      }
+    });
+  }
+
   private async transmit(
     key: string,
     message: ReturnType<typeof chatStart.parse>,
   ) {
-    const result = chatTurn.parse(
-      await this.call(`${agentChatPath}/turn`, "POST", message),
-    );
+    let result: ReturnType<typeof chatTurn.parse>;
+    try {
+      result = chatTurn.parse(
+        await this.call(`${agentChatPath}/turn`, "POST", message),
+      );
+    } catch (error) {
+      if (
+        error instanceof ApiError &&
+        error.status >= 400 &&
+        error.status < 500 &&
+        error.code !== "turn_active"
+      ) {
+        this.storage.removeItem(key);
+        throw new ChatMessageRefused(message.text);
+      }
+      throw error;
+    }
     this.storage.removeItem(key);
     return result;
   }
 
-  async send(chat_id: number, text: string) {
+  async send(chat_id: number, text: string, stored?: () => void) {
     const message = chatStart.parse({
       chat_id,
       text,
@@ -92,6 +132,7 @@ export class StoredChatClient {
     });
     const key = this.prefix + message.client_message_id;
     this.storage.setItem(key, JSON.stringify(message));
+    stored?.();
     return this.transmit(key, message);
   }
 
@@ -103,7 +144,11 @@ export class StoredChatClient {
       const value = this.storage.getItem(key);
       if (value === null) continue;
       const message = chatStart.parse(JSON.parse(value));
-      if (message.chat_id === chat) await this.transmit(key, message);
+      if (message.chat_id !== chat) {
+        this.storage.removeItem(key);
+        throw new ChatMessageRefused(message.text);
+      }
+      await this.transmit(key, message);
     }
   }
 

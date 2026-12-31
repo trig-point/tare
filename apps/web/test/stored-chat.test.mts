@@ -66,7 +66,14 @@ test("a lost send is retried with the same ID and a reply appears on return", as
     });
   };
   const first = new StoredChatClient(1, storage, fetcher);
-  await assert.rejects(first.send(1, "Example"));
+  let draft = "Example";
+  await assert.rejects(
+    first.send(1, draft, () => {
+      draft = "";
+    }),
+  );
+  assert.equal(draft, "");
+  assert.equal(first.pending()[0]?.text, "Example");
   const returning = new StoredChatClient(1, storage, fetcher);
   await returning.retry(1);
   assert.equal(sent.length, 2);
@@ -107,4 +114,42 @@ test("a lost send is retried with the same ID and a reply appears on return", as
     ),
   );
   assert.match(markup, /Example reply/);
+});
+
+test("a refused or replaced message keeps its text and releases the chat", async () => {
+  for (const replaced of [false, true]) {
+    const storage = new MemoryStorage();
+    const fetcher: typeof fetch = async () =>
+      Response.json({ error: { code: "chat_changed" } }, { status: 409 });
+    const client = new StoredChatClient(1, storage, fetcher);
+    let saved = false;
+    if (replaced) {
+      const disconnected = new StoredChatClient(1, storage, async () => {
+        throw new Error("Disconnected");
+      });
+      await assert.rejects(disconnected.send(1, "Keep this"));
+    }
+    await assert.rejects(
+      replaced
+        ? client.retry(2)
+        : client.send(1, "Keep this", () => {
+            saved = true;
+          }),
+      (error: unknown) =>
+        error instanceof Error && "text" in error && error.text === "Keep this",
+    );
+    assert.equal(client.hasPending(), false);
+    if (!replaced) assert.equal(saved, true);
+  }
+  for (const [status, code] of [
+    [409, "turn_active"],
+    [503, "unavailable"],
+  ] as const) {
+    const client = new StoredChatClient(1, new MemoryStorage(), async () =>
+      Response.json({ error: { code } }, { status }),
+    );
+    await assert.rejects(client.send(1, "Retry this"));
+    assert.equal(client.hasPending(), true);
+    assert.equal(client.pending()[0]?.text, "Retry this");
+  }
 });
