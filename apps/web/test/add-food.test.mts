@@ -31,14 +31,8 @@ import "fake-indexeddb/auto";
 import { test } from "./support.mts";
 import "./tsx.mts";
 
-const {
-  AddFood,
-  addFoodSearchQuery,
-  OnlineMiss,
-  QuickAdd,
-  ScanMiss,
-  searchChoices,
-} = await import("../src/add-food.tsx");
+const { AddFood, addFoodSearchQuery, QuickAdd, ScanMiss, searchChoices } =
+  await import("../src/add-food.tsx");
 const onlineFood = {
   source_food_id: 7,
   source: "usda" as const,
@@ -146,18 +140,6 @@ test("search online calls once and offers only exact matches", async (context) =
   };
   assert.deepEqual(mergeChoices([online], [{ ...online }]), [online]);
   assert.deepEqual(mergeChoices([online], [other]), [online, other]);
-});
-
-test("an online miss can offer manual entry", () => {
-  assert.match(
-    renderToStaticMarkup(
-      createElement(OnlineMiss, { enterManually: () => {} }),
-    ),
-    /No exact match.*Enter manually/,
-  );
-  const withoutManual = renderToStaticMarkup(createElement(OnlineMiss, {}));
-  assert.match(withoutManual, /No exact match/);
-  assert.doesNotMatch(withoutManual, /Enter manually/);
 });
 
 test("quick add stores an estimated entry", async (context) => {

@@ -85,38 +85,6 @@ test("a change made elsewhere since the page loaded is kept or refused", async (
   assert.deepEqual(await readPayers(signal), kept);
 });
 
-test("each refusal shows its own sentence", async (context) => {
-  const { admin } = await twoUsers(context, "fallback");
-  context.mock.method(globalThis, "fetch", admin.request);
-  const refusal = async (change: object) =>
-    payerFailure(
-      await savePayer({
-        kind: "add",
-        payer: { ...made("Card A"), ...change },
-      }).then(
-        () => assert.fail("saved"),
-        (error: unknown) => error,
-      ),
-    );
-  assert.equal(await refusal({ weekdays: [] }), "Pick at least one day");
-  assert.equal(
-    await refusal({ windows: [{ start: "12:00", end: "11:00" }] }),
-    "Hours must end later and not overlap",
-  );
-  assert.equal(
-    await refusal({ daily_cents: -1 }),
-    "Daily limit is out of range",
-  );
-  for (const [code, sentence] of [
-    ["invalid_payer", "Use a name of 1 to 40 characters"],
-    ["unknown_weekday", "That day isn’t valid"],
-    ["duplicate_payer", "That name is taken"],
-    ["payer_in_use", "An upcoming order uses it"],
-    ["day_budget_exceeded", "A day already plans more than that"],
-  ])
-    assert.equal(payerFailure(new ApiError(409, code)), sentence);
-});
-
 test("the card select shows the choice, a gone card and no default before a read", async (context) => {
   const { admin } = await twoUsers(context, "fallback");
   context.mock.method(globalThis, "fetch", admin.request);

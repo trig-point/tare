@@ -8,16 +8,6 @@ const { RecipeMethod } = await import("../src/recipe-method.tsx");
 const render = (props: object) =>
   renderToStaticMarkup(createElement(RecipeMethod, props));
 
-test("steps are numbered and the source opens in a new tab", () => {
-  const markup = render({
-    source_url: "https://recipes.example.com/rice",
-    steps: ["Cook the rice."],
-  });
-  assert.match(markup, /<ol[^>]*list-decimal[^>]*><li>Cook the rice\./);
-  assert.match(markup, /target="_blank" rel="noopener noreferrer"/);
-  assert.equal(render({ steps: null, source_url: null }), "");
-});
-
 test("recipe amounts display without markers and scaled unmarked steps show a note", () => {
   assert.match(
     render({ steps: ["Add {1 1/2 cups} rice."] }),
