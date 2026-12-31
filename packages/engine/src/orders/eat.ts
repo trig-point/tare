@@ -149,13 +149,7 @@ export function linkMealEntry(
     throw new OperationError(409, "entry_client_id_too_long");
   if (meal.revision !== input.revision)
     throw new OperationError(409, "stale_revision");
-  if (meal.quantity < 1) throw new OperationError(409, "meal_out_of_stock");
-  const order = selectOrder(database, {
-    user_id: person.id,
-    id: meal.order_id,
-  });
-  if (!order) throw new Error("Meal order is missing");
-  if (!isDue(order, person, now)) throw new OperationError(409, "meal_not_due");
+  availableMealOrder(database, person, meal, now);
   const result = eatMealReceipt.parse({
     entry,
     meal: consumeMeal(database, person, meal, now),
@@ -172,6 +166,22 @@ export function linkMealEntry(
   });
   if (inserted.changes !== 1) throw new Error("Meal action insert failed");
   return eatMealOutput.parse(readMealAction(scope, result));
+}
+
+function availableMealOrder(
+  database: ReturnType<typeof scopeDatabase>,
+  person: Person,
+  meal: { quantity: number; order_id: number },
+  now: string,
+) {
+  if (meal.quantity < 1) throw new OperationError(409, "meal_out_of_stock");
+  const order = selectOrder(database, {
+    user_id: person.id,
+    id: meal.order_id,
+  });
+  if (!order) throw new Error("Meal order is missing");
+  if (!isDue(order, person, now)) throw new OperationError(409, "meal_not_due");
+  return order;
 }
 
 function consumeMeal(
@@ -269,14 +279,7 @@ function applyMealAction(
       throw new OperationError(400, "invalid_request");
     let foodId = item?.food_id ?? null;
     if (meal) {
-      if (meal.quantity < 1) throw new OperationError(409, "meal_out_of_stock");
-      const order = selectOrder(database, {
-        user_id: person.id,
-        id: meal.order_id,
-      });
-      if (!order) throw new Error("Meal order is missing");
-      if (!isDue(order, person, now))
-        throw new OperationError(409, "meal_not_due");
+      const order = availableMealOrder(database, person, meal, now);
       const nutrition = mealNutritionState(database, person.id, {
         service: order.service,
         name: meal.name,

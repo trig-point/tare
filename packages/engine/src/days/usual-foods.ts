@@ -6,6 +6,7 @@ import {
   foodChoiceFields,
 } from "../logging/eating-out.ts";
 import { selectUsualFoods } from "../queries/select-usual-foods.ts";
+import { foodReference } from "./food-reference.ts";
 
 export const usualFoodsWindowDays = 30;
 const usualFoodsLimit = 10;
@@ -14,10 +15,7 @@ export const usualFoodsOutput = zod.strictObject({
   since: zod.string(),
   foods: zod.array(
     zod.strictObject({
-      reference: zod.strictObject({
-        kind: zod.enum(["food", "source_food"]),
-        id: zod.number().int().positive(),
-      }),
+      reference: foodReference,
       ...foodChoiceFields,
       name: zod.string(),
       brand: zod.string().nullable(),

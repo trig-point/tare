@@ -1,3 +1,4 @@
+import { kilogramsPerPound } from "@tare/nutrition";
 import { z } from "zod";
 import { scanFields } from "../trend/body-scans.ts";
 
@@ -25,8 +26,8 @@ const format = {
 const kilograms: Record<string, number> = {
   kg: 1,
   g: 0.001,
-  lb: 0.45359237,
-  lbs: 0.45359237,
+  lb: kilogramsPerPound,
+  lbs: kilogramsPerPound,
 };
 
 /** A printed mass such as "20150 g", in kg; anything without a known unit is refused. */

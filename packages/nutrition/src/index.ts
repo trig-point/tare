@@ -5,5 +5,10 @@ export * from "./record.ts";
 export * from "./resolve.ts";
 export * from "./step-amounts.ts";
 export * from "./stored.ts";
-export { amountFor, type ConversionResult, servingsFor } from "./units.ts";
+export {
+  amountFor,
+  type ConversionResult,
+  kilogramsPerPound,
+  servingsFor,
+} from "./units.ts";
 export * from "./week-check.ts";

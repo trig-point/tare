@@ -18,6 +18,7 @@ import { selectTodayWeights } from "../queries/select-today-weights.ts";
 import { targetNoticeSchema } from "../target/operations.ts";
 import { readTarget, targetSchema } from "../target/reader.ts";
 import { findFood, findFoodInput, findFoodOutput } from "./find-food.ts";
+import { foodReference } from "./food-reference.ts";
 import { isHoliday } from "./holiday.ts";
 import {
   dayRange,
@@ -180,10 +181,7 @@ export const dayReadOperations = [
     output: zod.strictObject({
       foods: zod.array(
         zod.strictObject({
-          reference: zod.strictObject({
-            kind: zod.enum(["food", "source_food"]),
-            id: zod.number().int().positive(),
-          }),
+          reference: foodReference,
           ...foodChoiceFields,
           restaurant: zod.string().nullable(),
           kcal_low: zod.number().nullable(),

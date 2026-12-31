@@ -4,8 +4,12 @@ export function validCalendarKeyword(keyword: string): boolean {
   return /^[\p{L}\p{N}_]{1,40}$/u.test(keyword);
 }
 
+export const calendarFeedMaxBytes = 1_000_000;
 export const calendarInput = schema.strictObject({
-  feed_text: schema.string().max(1_000_000),
+  feed_text: schema
+    .string()
+    .max(calendarFeedMaxBytes)
+    .refine((text) => Buffer.byteLength(text) <= calendarFeedMaxBytes),
   timezone: schema.string().min(1),
   day_start_hour: schema.number().int().min(0).max(23),
   day: schema.iso.date(),

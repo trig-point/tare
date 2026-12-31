@@ -19,7 +19,7 @@ import {
 } from "../../../packages/engine/test/support/submit-week.ts";
 import { twoUsers } from "../../../packages/engine/test/support/two-users.ts";
 import { ApiError } from "../src/api.ts";
-import { findFood } from "../src/food-api.ts";
+import { foodMatchesQuery } from "../src/food-api.ts";
 import { dayName } from "../src/goals-api.ts";
 import {
   answerNotice,
@@ -176,9 +176,12 @@ test("the nutrition form submits, closes the question and adds the food", async 
     ["Enter label values for Example curry (1 whole meal)."],
   );
   assert.match(render(person, remaining), />1 waiting</);
-  const found = await findFood("Example bowl", signal);
+  const found = await foodMatchesQuery(person, "Example bowl").queryFn({
+    client: new QueryClient(),
+    signal,
+  });
   assert.deepEqual(
-    found.foods.map((food) => [food.name, food.kcal, food.protein_g]),
+    found.map((food) => [food.name, food.kcal, food.protein_g]),
     [["Example bowl", 600, 35]],
   );
 });

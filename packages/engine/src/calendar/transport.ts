@@ -1,6 +1,7 @@
 import type { ClientRequest, IncomingMessage } from "node:http";
 import { type Agent, request } from "node:https";
 import { RequestFilteringHttpsAgent } from "request-filtering-agent";
+import { calendarFeedMaxBytes } from "./contract.ts";
 export type CalendarTransport = (
   url: string,
   signal: AbortSignal,
@@ -80,7 +81,7 @@ export function createCalendarTransport({
             }
             incoming.on("data", (chunk: Buffer) => {
               bytes += chunk.length;
-              if (bytes > 1_000_000) fail();
+              if (bytes > calendarFeedMaxBytes) fail();
               else chunks.push(chunk);
             });
             incoming.once("end", () => {
