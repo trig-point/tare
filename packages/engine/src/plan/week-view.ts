@@ -145,7 +145,7 @@ export const readWeekView = defineOperation({
           stored.id,
         ),
         check: checkPart(context, stored),
-        batches: weekBatches(context.database, person.id, week.start_day).map(
+        batches: weekBatches(context.database, person, week.start_day).map(
           (batch) => viewBatch(context, person.id, keepDays, batch),
         ),
         order_intents: intents.intents,

@@ -1,6 +1,7 @@
 import { renderSteps } from "@tare/nutrition";
 import type { Database } from "better-sqlite3";
 import { z as zod } from "zod";
+import type { Person } from "../auth/middleware.ts";
 import {
   defineOperation,
   type Operation,
@@ -12,11 +13,14 @@ import { orderOperations } from "../orders/operations.ts";
 import { shoppingContext } from "../pantry/shopping.ts";
 import { pantrySuggestionContext } from "../pantry/suggestions.ts";
 import { boughtSchema } from "../prep/mark-bought.ts";
+import { listRecipeInputs } from "../queries/list-recipe-inputs.ts";
 import { listPrepBatchInputs } from "../queries/prep/list-prep-batch-inputs.ts";
 import { listWeekBatches } from "../queries/prep/list-week-batches.ts";
 import { listWeekContainers } from "../queries/prep/list-week-containers.ts";
 import { selectRecipe } from "../queries/select-recipe.ts";
+import { batchInputsMatch } from "../recipes/batch-ingredients.ts";
 import { methodOf, methodView } from "../recipes/method.ts";
+import { readInputs } from "../recipes/nutrition.ts";
 import { recipeOperations } from "../recipes/operations.ts";
 import { listRestaurantPicks } from "../restaurant-items/picks.ts";
 import { readWeekPlannedItems } from "./items.ts";
@@ -97,6 +101,7 @@ export const batchSchema = zod.strictObject({
   scale: zod.number().positive(),
   ...methodView,
   original_size_steps: zod.boolean(),
+  recipe_changed: zod.boolean(),
   food_id: identifier,
   per_container: zod.strictObject({
     kcal: zod.number().nullable(),
@@ -132,14 +137,41 @@ export const batchSchema = zod.strictObject({
 
 export function weekBatches(
   database: Database,
-  userId: number,
+  person: Person,
   weekStart: string,
 ) {
+  const userId = person.id;
   const key = { user_id: userId, week_start: weekStart };
+  const recipeInputs = listRecipeInputs(database, { user_id: userId });
   const containers = listWeekContainers(database, key);
   return listWeekBatches(database, key).map((batch) => {
     const method = methodOf(
       selectRecipe(database, { user_id: userId, id: batch.recipe_id }) ?? null,
+    );
+    const storedInputs = listPrepBatchInputs(database, {
+      user_id: userId,
+      batch_id: batch.id,
+    });
+    const current = recipeInputs.filter(
+      (input) => input.recipe_id === batch.recipe_id,
+    );
+    const reads = readInputs(
+      database,
+      person,
+      current.map((input) => ({
+        ...(input.food_id === null
+          ? { source_food_id: input.source_food_id as number }
+          : { food_id: input.food_id }),
+        ...(input.grams === null
+          ? { servings: input.servings as number }
+          : { grams: input.grams }),
+      })),
+    );
+    const recipeChanged = !batchInputsMatch(
+      current,
+      reads,
+      storedInputs,
+      batch.scale,
     );
     return {
       id: batch.id,
@@ -159,7 +191,10 @@ export function weekBatches(
       scale: batch.scale,
       ...method,
       steps:
-        method.steps === null ? null : renderSteps(method.steps, batch.scale),
+        method.steps === null
+          ? null
+          : renderSteps(method.steps, recipeChanged ? 1 : batch.scale),
+      recipe_changed: recipeChanged,
       original_size_steps:
         batch.scale !== 1 &&
         !!method.steps?.length &&
@@ -172,10 +207,7 @@ export function weekBatches(
         fat_g: batch.fat_g,
         fiber_g: batch.fiber_g,
       },
-      inputs: listPrepBatchInputs(database, {
-        user_id: userId,
-        batch_id: batch.id,
-      }).map((input) => ({
+      inputs: storedInputs.map((input) => ({
         position: input.position,
         food_name: input.food_name,
         amount: input.amount_text,
@@ -351,7 +383,7 @@ export const readWeekContext = defineOperation({
         recipes: (await run<{ recipes: unknown[] }>(listRecipes, {}, context))
           .recipes,
         batches: week
-          ? weekBatches(context.database, person.id, week.start_day)
+          ? weekBatches(context.database, person, week.start_day)
           : [],
         order_intents: intents.intents,
         placed_grocery_orders: week

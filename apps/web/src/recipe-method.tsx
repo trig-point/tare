@@ -7,7 +7,11 @@ export function RecipeMethod({
   source_changes,
   steps,
   originalSizeSteps = false,
-}: RecipeMethodFields & { originalSizeSteps?: boolean }) {
+  recipeChanged = false,
+}: RecipeMethodFields & {
+  originalSizeSteps?: boolean;
+  recipeChanged?: boolean;
+}) {
   if (!steps && !source_url && !source_name && !source_changes) return null;
   return (
     <div className="mb-3 [overflow-wrap:anywhere]">
@@ -20,7 +24,12 @@ export function RecipeMethod({
               <li key={index}>{step}</li>
             ))}
           </ol>
-          {originalSizeSteps && (
+          {recipeChanged && (
+            <p className="body-note">
+              The recipe changed after this batch was planned
+            </p>
+          )}
+          {originalSizeSteps && !recipeChanged && (
             <p className="body-note">Step amounts are for the original size</p>
           )}
         </>

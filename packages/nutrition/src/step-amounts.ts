@@ -32,7 +32,7 @@ export function renderSteps(
       .replace(/\{([^{}]*)\}/g, (_marker, content: string) => {
         const parsed = parseAmount(content);
         if (!parsed || multiplier === 1) return content;
-        const unit = parsed.unit.toLowerCase();
+        const unit = parsed.unit.toLowerCase().split(/\s+/)[0] ?? "";
         const scaled = parsed.value * multiplier;
         let increment = 0.5;
         if (unit === "") increment = 1;

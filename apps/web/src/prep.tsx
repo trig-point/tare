@@ -128,7 +128,11 @@ function BatchPrep({ batch, ...shared }: { batch: Batch } & Shared) {
           </li>
         ))}
       </ul>
-      <RecipeMethod {...batch} originalSizeSteps={batch.original_size_steps} />
+      <RecipeMethod
+        {...batch}
+        originalSizeSteps={batch.original_size_steps}
+        recipeChanged={batch.recipe_changed}
+      />
       {(canBuy || purchase) && (
         <div className="mt-2 flex flex-wrap gap-2">
           {canBuy && (

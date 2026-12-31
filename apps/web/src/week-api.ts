@@ -51,6 +51,7 @@ const batch = recipeMethodSchema.extend({
   id: z.number(),
   recipe_name: z.string(),
   original_size_steps: z.boolean().optional(),
+  recipe_changed: z.boolean().optional(),
   slot: z.string(),
   prep_day: z.string(),
   step: z.enum(["planned", "bought", "cooked"]),

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { insertSourceFood } from "../src/queries/insert-source-food.ts";
+import type { RecipeInputValue } from "../src/recipes/nutrition.ts";
 import { mcpSession } from "./auth-support.ts";
 import { test } from "./support/hang-ceiling.ts";
 import { json } from "./support/pantry-fake.ts";
@@ -139,6 +141,22 @@ test("invalid step markers name the step for both recipe operations", async (con
   });
   assert.deepEqual(saved.body.error, { code: "invalid_step", part: 2 });
   assert.equal(saved.status, 400);
+  const saveReply = await client.callTool({
+    name: "save_recipe",
+    arguments: {
+      name: "Example bowl",
+      slot: "Lunch",
+      containers: 2,
+      inputs: [{ food_id: users.rice, servings: 2 }],
+      steps,
+    },
+  });
+  assert.equal(saveReply.isError, true);
+  const saveMessage = (saveReply.content as { text: string }[])[0];
+  assert.ok(saveMessage);
+  assert.deepEqual(JSON.parse(saveMessage.text), {
+    error: { code: "invalid_step", part: 2 },
+  });
 });
 
 test("markers on an approved recipe remain on the recipe and render for its batch", async (context) => {
@@ -153,7 +171,7 @@ test("markers on an approved recipe remain on the recipe and render for its batc
   assert.equal(result.body.recipe.state, "approved");
   assert.deepEqual(result.body.recipe.steps, steps);
   const week = await json(users.admin, "/api/plan/week-view/2026-01-04");
-  assert.doesNotMatch(week.body.batches[0].steps[0], /[{}]/);
+  assert.equal(week.body.batches[0].steps[0], "Add 1 2/3 cups rice.");
 });
 
 test("unmarked steps flag only a scaled batch", async (context) => {
@@ -178,4 +196,116 @@ test("unmarked steps flag only a scaled batch", async (context) => {
     .prepare("UPDATE prep_batches SET scale = ? WHERE id = ?")
     .run(1, batchId);
   assert.equal((await read()).original_size_steps, false);
+});
+
+test("batch steps follow close recipe inputs, including zero-calorie water", async (context) => {
+  const users = await batchSetup(context, "access");
+  const water = insertSourceFood(users.database, {
+    source: "usda",
+    source_key: "example-water",
+    brand: null,
+    name: "Example water",
+    serving_size: 100,
+    serving_unit: "g",
+    kcal: 0,
+    protein_g: 0,
+    carbs_g: 0,
+    fat_g: 0,
+    fiber_g: 0,
+    provenance: "verified",
+    fetched_at: "2026-01-01T00:00:00.000Z",
+  });
+  assert.ok(water);
+  const chicken = { source_food_id: users.chicken, grams: 830 };
+  const rice = { food_id: users.rice, servings: 4.5 };
+  const waterInput = { source_food_id: water.id, grams: 1000 };
+  const inputs = [chicken, rice, waterInput];
+  const save = (revision: number, changedInputs: readonly RecipeInputValue[]) =>
+    json(users.admin, "/api/recipes", {
+      id: users.recipe,
+      revision,
+      name: "Example chicken and rice",
+      slot: "Lunch",
+      containers: 4,
+      inputs: changedInputs,
+      steps: ["Add {1 1/2 cups} rice."],
+    });
+  assert.equal((await save(1, inputs)).status, 200);
+  const [question] = (await json(users.admin, "/api/questions")).body.questions;
+  assert.equal(
+    (
+      await json(users.admin, "/api/questions/answer", {
+        id: question.id,
+        answer: { action: "approve" },
+      })
+    ).status,
+    200,
+  );
+  const planned = await users.batch();
+  assert.equal(planned.status, 201);
+  assert.equal(
+    (
+      await json(users.admin, "/api/recipes/method", {
+        id: users.recipe,
+        revision: 2,
+        steps: ["Add {1 1/2 cups} rice."],
+      })
+    ).status,
+    200,
+  );
+  const read = async () =>
+    (await json(users.admin, "/api/plan/week-view/2026-01-04")).body.batches[0];
+  const same = await read();
+  assert.equal(
+    (await save(3, [chicken, rice, { source_food_id: water.id, grams: 2000 }]))
+      .status,
+    200,
+  );
+  const changedWater = await read();
+  assert.equal(
+    (
+      await save(4, [
+        { source_food_id: users.chicken, grams: 865 },
+        rice,
+        waterInput,
+      ])
+    ).status,
+    200,
+  );
+  const closeAmount = await read();
+  assert.equal(
+    (
+      await save(5, [
+        { source_food_id: users.chicken, grams: 1660 },
+        rice,
+        waterInput,
+      ])
+    ).status,
+    200,
+  );
+  const doubled = await read();
+  assert.equal(
+    (
+      await save(6, [
+        chicken,
+        { source_food_id: water.id, servings: 4.5 },
+        waterInput,
+      ])
+    ).status,
+    200,
+  );
+  const swapped = await read();
+  assert.deepEqual(
+    [same, changedWater, closeAmount, doubled, swapped].map((batch) => [
+      batch.steps[0],
+      batch.recipe_changed,
+    ]),
+    [
+      ["Add 1 2/3 cups rice.", false],
+      ["Add 1 2/3 cups rice.", false],
+      ["Add 1 2/3 cups rice.", false],
+      ["Add 1 1/2 cups rice.", true],
+      ["Add 1 1/2 cups rice.", true],
+    ],
+  );
 });

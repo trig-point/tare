@@ -32,3 +32,10 @@ test("recipe amounts display without markers and scaled unmarked steps show a no
     /original size/,
   );
 });
+
+test("a changed recipe warns on the prep card", () => {
+  assert.match(
+    render({ steps: ["Add 1 cup rice."], recipeChanged: true }),
+    /The recipe changed after this batch was planned/,
+  );
+});
