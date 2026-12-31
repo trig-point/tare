@@ -1,8 +1,13 @@
 import type { Database } from "better-sqlite3";
 import { z } from "zod";
-import type { GrocyResult } from "../grocy/client.ts";
+import type { GrocyResult, grocyUnitSchema } from "../grocy/client.ts";
 import type { GrocyConfig } from "../grocy/config.ts";
-import { type createGroceryClient, findable } from "../grocy/grocery.ts";
+import {
+  type createGroceryClient,
+  findable,
+  type shoppingItemSchema,
+  type shoppingProductSchema,
+} from "../grocy/grocery.ts";
 import {
   defineOperation,
   OperationError,
@@ -114,6 +119,45 @@ async function value<Value>(work: Promise<GrocyResult<Value> | undefined>) {
   throw new GrocyFailed(result);
 }
 
+const plural = (
+  unit: { name: string; name_plural: string | null },
+  amount: number,
+) => (amount === 1 || !unit.name_plural ? unit.name : unit.name_plural);
+
+function joinShoppingRows(
+  items: z.output<typeof shoppingItemSchema>[],
+  products: Pick<
+    z.output<typeof shoppingProductSchema>,
+    "id" | "name" | "shopping_location_id"
+  >[],
+  units: z.output<typeof grocyUnitSchema>[],
+  stores: z.output<typeof store>[],
+) {
+  const productById = new Map(products.map((row) => [row.id, row]));
+  const unitById = new Map(units.map((row) => [row.id, row]));
+  const storeById = new Map(stores.map((row) => [row.id, row]));
+  return items.map((item) => {
+    const product =
+      item.product_id === null ? null : productById.get(item.product_id);
+    if (product === undefined)
+      throw new GrocyFailed({
+        status: "failed",
+        reason: "invalid_response",
+      });
+    const unit = item.qu_id === null ? undefined : unitById.get(item.qu_id);
+    return {
+      id: item.id,
+      product_id: item.product_id,
+      name: product?.name ?? item.note ?? "",
+      amount: item.amount,
+      unit: unit ? plural(unit, item.amount) : null,
+      done: item.done === 1,
+      // A store Grocy no longer has lists its products under no store.
+      store: storeById.get(product?.shopping_location_id ?? 0) ?? null,
+    };
+  });
+}
+
 export type ShoppingService = ReturnType<typeof createShoppingService>;
 
 /** Grocy's own shopping list; Tare stores nothing about it. */
@@ -208,41 +252,18 @@ export function createShoppingService({
         value(client.units(owner)),
         value(client.shoppingLocations(owner)),
       ]);
-      const productById = new Map(products.map((row) => [row.id, row]));
-      const unitById = new Map(units.map((row) => [row.id, row]));
-      const storeById = new Map(stores.map((row) => [row.id, row]));
       const groups = new Map<
         number | null,
         z.infer<typeof shoppingList>["stores"][number]
       >();
-      for (const item of items) {
-        const product =
-          item.product_id === null ? null : productById.get(item.product_id);
-        if (product === undefined)
-          throw new GrocyFailed({
-            status: "failed",
-            reason: "invalid_response",
-          });
-        const unit = item.qu_id === null ? undefined : unitById.get(item.qu_id);
-        // A store Grocy no longer has lists its products under no store.
-        const where = storeById.get(product?.shopping_location_id ?? 0) ?? null;
+      for (const item of joinShoppingRows(items, products, units, stores)) {
+        const { store: where, ...row } = item;
         const group = groups.get(where?.id ?? null) ?? {
           store: where,
           items: [],
         };
         groups.set(where?.id ?? null, group);
-        group.items.push({
-          id: item.id,
-          product_id: item.product_id,
-          name: product?.name ?? item.note ?? "",
-          amount: item.amount,
-          unit: unit
-            ? item.amount === 1 || !unit.name_plural
-              ? unit.name
-              : unit.name_plural
-            : null,
-          done: item.done === 1,
-        });
+        group.items.push(row);
       }
       const sorted = [...groups.values()]
         .map((group) => ({
@@ -299,36 +320,14 @@ export function createShoppingService({
           return [product.product_id, product] as const;
         }),
       );
-      const productById = new Map(products.map((row) => [row.id, row]));
       const unitById = new Map(units.map((row) => [row.id, row]));
       const storeById = new Map(stores.map((row) => [row.id, row]));
-      const plural = (
-        unit: { name: string; name_plural: string | null },
-        amount: number,
-      ) => (amount === 1 || !unit.name_plural ? unit.name : unit.name_plural);
-      const items: z.infer<typeof shoppingContext>["items"] = listed.map(
-        (item) => {
-          const product =
-            item.product_id === null ? null : productById.get(item.product_id);
-          if (product === undefined)
-            throw new GrocyFailed({
-              status: "failed",
-              reason: "invalid_response",
-            });
-          const unit =
-            item.qu_id === null ? undefined : unitById.get(item.qu_id);
-          return {
-            id: item.id,
-            product_id: item.product_id,
-            name: product?.name ?? item.note ?? "",
-            amount: item.amount,
-            unit: unit ? plural(unit, item.amount) : null,
-            done: item.done === 1,
-            store: storeById.get(product?.shopping_location_id ?? 0) ?? null,
-            below_minimum: false,
-          };
-        },
-      );
+      const items: z.infer<typeof shoppingContext>["items"] = joinShoppingRows(
+        listed,
+        products,
+        units,
+        stores,
+      ).map((item) => ({ ...item, below_minimum: false }));
       const onList = new Set(listed.map((item) => item.product_id));
       for (const product of products) {
         // A deactivated product is not in the stock snapshot, so it would always read as missing.

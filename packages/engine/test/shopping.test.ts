@@ -122,8 +122,8 @@ async function setup(context: TestContext) {
 
 test("save_shopping_minimum creates the store once, reuses it and clears it", async (context) => {
   const { tables, save, fake, sent } = await setup(context);
-  const wegmans = { id: 1, name: "Wegmans" };
-  const first = await save(1, 2, "Wegmans");
+  const exampleMarket = { id: 1, name: "Example Market" };
+  const first = await save(1, 2, "Example Market");
   assert.deepEqual(
     [first.status, first.body],
     [
@@ -132,19 +132,19 @@ test("save_shopping_minimum creates the store once, reuses it and clears it", as
         product_id: 1,
         name: "Example broccoli",
         min_stock_amount: 2,
-        store: wegmans,
+        store: exampleMarket,
         store_created: true,
       },
     ],
   );
-  const second = await save(2, 1, "Wegmans");
+  const second = await save(2, 1, "Example Market");
   assert.deepEqual(
     [
       second.body.store,
       second.body.store_created,
       tables.shopping_locations?.length,
     ],
-    [wegmans, false, 1],
+    [exampleMarket, false, 1],
   );
   const cleared = await save(2, 1, null);
   assert.deepEqual(
@@ -176,7 +176,7 @@ test("save_shopping_minimum creates the store once, reuses it and clears it", as
 
 test("refresh_shopping_list over MCP groups items by store, storeless last", async (context) => {
   const harness = await setup(context);
-  await harness.save(1, 2, "Wegmans");
+  await harness.save(1, 2, "Example Market");
   await harness.save(2, 1, null);
   const item = (
     id: number,
@@ -202,7 +202,7 @@ test("refresh_shopping_list over MCP groups items by store, storeless last", asy
     error: null,
     stores: [
       {
-        store: { id: 1, name: "Wegmans" },
+        store: { id: 1, name: "Example Market" },
         items: [item(101, 1, "Example broccoli", 2, "Bags")],
       },
       {
