@@ -65,9 +65,11 @@ for (const kind of ["own-key", "remote"] as const) {
     const systems: unknown[][] = [];
     const own = createAgentDriver(model, unsafe, async (_url, init) => {
       const body = await new Response(init?.body).json();
-      if (!body.tools?.length) {
-        assert.equal(Object.hasOwn(body, "tools"), false);
-        return envelope("OK");
+      if (body.tools[0].function.name === "connection_check") {
+        return envelope("", {
+          ...call("check", "{}"),
+          function: { name: "connection_check", arguments: "{}" },
+        });
       }
       systems.push(
         body.messages.filter(({ role }: { role: string }) => role === "system"),

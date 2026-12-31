@@ -23,7 +23,14 @@ const baseProgress = z.object({
 });
 const progressSchema = z.discriminatedUnion("kind", [
   baseProgress.extend({ kind: z.literal("chat") }),
-  baseProgress.extend({ kind: z.literal("turn"), turn: z.string() }),
+  baseProgress.extend({
+    kind: z.literal("turn"),
+    turn: z.string(),
+    reply: z.string().optional(),
+    replyComplete: z.boolean().optional(),
+    endTurnAccepted: z.boolean().optional(),
+    waitingForReply: z.boolean().optional(),
+  }),
 ]);
 
 export type Chat = NonNullable<ReturnType<typeof selectChat>>;

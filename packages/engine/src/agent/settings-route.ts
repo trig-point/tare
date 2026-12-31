@@ -1,6 +1,6 @@
 import type { Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import { z } from "zod";
+import type { z } from "zod";
 import { type AuthEnv, currentPerson } from "../auth/middleware.ts";
 import {
   type OperationDependencies,
@@ -8,8 +8,7 @@ import {
 } from "../operations/registry.ts";
 import { photoGuards } from "../photo/mount.ts";
 import { clearAgentSettings } from "../queries/agent-settings/clear-agent-settings.ts";
-import { readVendorJson } from "../sources/vendor-request.ts";
-import { agentCompletion, modelCallTimeoutMs } from "./client.ts";
+import { createAgentDriver, OwnKeyTestError } from "./own-key-driver.ts";
 import {
   agentEgress,
   draftModel,
@@ -22,13 +21,6 @@ import {
   agentSettingsTestPath,
   type agentSettingsTestResult,
 } from "./settings-contract.ts";
-
-const schemas = { connection_check: z.strictObject({}) };
-const tools = { schemas, parameters: schemas };
-const providerError = z.object({
-  error: z.object({ code: z.unknown(), message: z.string().optional() }),
-});
-type TestStatus = z.infer<typeof agentSettingsTestResult>["status"];
 
 export function mountAgentSettings(
   app: Hono<AuthEnv>,
@@ -76,57 +68,16 @@ export function mountAgentSettings(
         await readDraft(context),
       );
       if (!model) throw new OperationError(409, "agent_key_required");
-      let status: TestStatus = "test_failed";
-      const result = await agentCompletion(
-        model,
-        tools,
-        [
-          {
-            role: "user",
-            content: "Call connection_check to verify this connection.",
-          },
-        ],
-        agentEgress(deps.config, model),
-        context.req.raw.signal,
-        modelCallTimeoutMs,
-        async (url, init) => {
-          let response: Response;
-          try {
-            response = await fetch(url, init);
-          } catch (error) {
-            if (
-              !init?.signal?.aborted &&
-              !(error instanceof Error && error.name === "TimeoutError")
-            )
-              status = "unreachable";
-            throw error;
-          }
-          if (response.status === 401 || response.status === 403)
-            status = "bad_key";
-          if (response.status === 400 || response.status === 404) {
-            const raw = await readVendorJson(
-              response,
-              init?.signal ?? undefined,
-            ).catch(() => null);
-            for (const entry of Array.isArray(raw) ? raw : [raw]) {
-              const error = providerError.safeParse(entry).data?.error;
-              if (
-                response.status === 400 &&
-                /\bapi[\s_-]+key\b/i.test(error?.message ?? "")
-              ) {
-                status = "bad_key";
-                break;
-              }
-              if (error?.code === "model_not_found") status = "unknown_model";
-            }
-          }
-          return response;
-        },
-      );
-      return context.json({
-        status:
-          result.status === "ok" && result.calls.length > 0 ? "ok" : status,
-      });
+      let status: z.infer<typeof agentSettingsTestResult>["status"] = "ok";
+      try {
+        await createAgentDriver(model, agentEgress(deps.config, model)).test(
+          context.req.raw.signal,
+        );
+      } catch (error) {
+        if (!(error instanceof OwnKeyTestError)) throw error;
+        status = error.status;
+      }
+      return context.json({ status });
     },
   );
 }

@@ -9,6 +9,7 @@ import {
   chatSnapshot,
   agentChatPath as path,
 } from "../src/agent/chat-contract.ts";
+import { agentLimits } from "../src/agent/contract.ts";
 import type { AgentDriver, AgentTurnRequest } from "../src/agent/driver.ts";
 import type { SentRow } from "../src/agent/food-tools.ts";
 import { createApp } from "../src/app.ts";
@@ -755,6 +756,67 @@ async function finished(
     await setImmediate(undefined, { signal });
   }
 }
+
+test("the stored chat keeps an accepted Harborwall reply when its deadline expires", async (context) => {
+  const deadline = new AbortController();
+  const timeout = AbortSignal.timeout;
+  context.mock.method(AbortSignal, "timeout", (ms: number) =>
+    ms === agentLimits.turnMs ? deadline.signal : timeout(ms),
+  );
+  const accepted = Promise.withResolvers<void>();
+  const app = await setup(context, workspace(context)("chat.db"), {
+    history: "remote",
+    async runTurn(request, save) {
+      await save({ ...progress, reply: reply.reply, endTurnAccepted: true });
+      const expired = new Promise<void>((resolve) =>
+        request.budget.signal.addEventListener("abort", () => resolve(), {
+          once: true,
+        }),
+      );
+      accepted.resolve();
+      await expired;
+      return reply;
+    },
+    async settle() {
+      return { kind: "unknown" };
+    },
+  });
+  const { chat_id } = await app.read();
+  assert.equal((await app.start(chat_id, first)).status, 202);
+  await accepted.promise;
+  deadline.abort();
+  const snapshot = await finished(app, context.signal);
+  assert.equal(snapshot.turn.result.status, "ok");
+  assert.equal(snapshot.messages.at(-1)?.content, reply.reply);
+});
+
+test("a remote failure keeps its status after settlement stops the turn", async (context) => {
+  let stopped = false;
+  const app = await setup(context, workspace(context)("chat.db"), {
+    history: "remote",
+    async runTurn(_request, save) {
+      await save(progress);
+      return { status: "limit_reached", limit: "turn_time", reply: "" };
+    },
+    async settle() {
+      return stopped
+        ? {
+            kind: "finished",
+            progress,
+            outcome: { status: "aborted", reply: "", limit: null },
+          }
+        : { kind: "active", progress };
+    },
+    async stop() {
+      stopped = true;
+    },
+  });
+  const { chat_id } = await app.read();
+  assert.equal((await app.start(chat_id, first)).status, 202);
+  const snapshot = await finished(app, context.signal);
+  assert.equal(snapshot.turn.result.status, "limit_reached");
+  assert.equal(stopped, true);
+});
 
 test("A disconnected tab gets its reply on return and a second tab cannot start a turn", async (context) => {
   const gate = Promise.withResolvers<void>();
