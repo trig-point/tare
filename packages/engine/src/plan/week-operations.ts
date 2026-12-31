@@ -173,6 +173,21 @@ function settingsBody(
 
 const startWeekInput = zod.strictObject({ start: date.optional() });
 const readWeekInput = zod.strictObject({ week_start: date.optional() });
+
+export function readPlanWeek(
+  input: zod.output<typeof readWeekInput>,
+  context: OperationContext,
+): { week: zod.output<typeof weekSchema> | null } {
+  const person = operationPerson(context);
+  const today = personToday(person, context.clock.now());
+  const start =
+    input.week_start ?? defaultWeekStart(context.database, person.id, today);
+  const week =
+    start === null ? null : findWeek(context.database, person.id, start);
+  if (!week && input.week_start) throw new OperationError(404, "not_found");
+  return { week: week ? weekView(context.database, week, today) : null };
+}
+
 const setDayInput = zod
   .strictObject({
     day: date,
@@ -398,17 +413,9 @@ export const planWeekOperations = [
     input: readWeekInput,
     output: zod.strictObject({ week: weekSchema.nullable() }),
     handler(input, context) {
-      const person = operationPerson(context);
-      const today = personToday(person, context.clock.now());
-      const start =
-        input.week_start ??
-        defaultWeekStart(context.database, person.id, today);
-      const week =
-        start === null ? null : findWeek(context.database, person.id, start);
-      if (!week && input.week_start) throw new OperationError(404, "not_found");
       return {
         status: 200,
-        body: { week: week ? weekView(context.database, week, today) : null },
+        body: readPlanWeek(input, context),
       };
     },
   }),
