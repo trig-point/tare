@@ -112,9 +112,9 @@ export function agentUnavailable(view: View) {
   return view.source === "saved" ? "agent_key_required" : "no_agent_configured";
 }
 
-export function agentEgress(config: Config, agentModel: AgentModel) {
+export function agentEgress(config: Config, agentModel: AgentModel | null) {
   const startup = configuredEgressPredicate(config);
-  if (config.agentModel === agentModel) return startup;
+  if (!agentModel || config.agentModel === agentModel) return startup;
   const effective = configuredEgressPredicate({ ...config, agentModel });
   return (text: string) => startup(text) || effective(text);
 }

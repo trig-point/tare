@@ -29,13 +29,12 @@ import { readToday } from "../src/today-api.ts";
 import { test } from "./support.mts";
 import "./tsx.mts";
 
-const {
-  ProfileForm,
-  ProfileSection,
-  TargetCard,
-  WeightChart,
-  watchColorScheme,
-} = await import("../src/profile.tsx");
+const { ProfileForm, ProfileSection, TargetCard } = await import(
+  "../src/profile.tsx"
+);
+const { WeightChart, watchColorScheme } = await import(
+  "../src/weight-chart.tsx"
+);
 const signal = new AbortController().signal;
 const render = (
   node: ReactElement,

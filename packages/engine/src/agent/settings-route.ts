@@ -9,7 +9,7 @@ import {
 import { photoGuards } from "../photo/mount.ts";
 import { clearAgentSettings } from "../queries/agent-settings/clear-agent-settings.ts";
 import { readVendorJson } from "../sources/vendor-request.ts";
-import { agentCompletion, wireTools } from "./client.ts";
+import { agentCompletion } from "./client.ts";
 import {
   agentEgress,
   draftModel,
@@ -24,7 +24,7 @@ import {
 } from "./settings-contract.ts";
 
 const schemas = { connection_check: z.strictObject({}) };
-const tools = { schemas, wire: wireTools(schemas) };
+const tools = { schemas, parameters: schemas };
 const providerError = z.object({ error: z.object({ code: z.string() }) });
 type TestStatus = z.infer<typeof agentSettingsTestResult>["status"];
 
@@ -111,7 +111,10 @@ export function mountAgentSettings(
       );
       return context.json({
         status:
-          result.status === "ok" && result.calls.length > 0 ? "ok" : status,
+          result.status === "ok" &&
+          result.calls.some(({ kind }) => kind === "valid")
+            ? "ok"
+            : status,
       });
     },
   );

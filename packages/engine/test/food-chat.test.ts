@@ -386,6 +386,7 @@ test("too many rows is corrected, and a text answer proposes nothing", async (co
   const rows = Array.from({ length: 13 }, () => row("thing"));
   fake.script.push(
     completion(null, propose(...rows), propose(row("skipped"))),
+    completion(null, ["propose_entries", []], propose(row("skipped"))),
     completion(null, propose()),
     completion("Today only"),
   );
@@ -398,6 +399,8 @@ test("too many rows is corrected, and a text answer proposes nothing", async (co
   });
   assert.deepEqual(fake.results(), [
     { error: "too_many_rows", max: 12 },
+    { error: "not_run" },
+    { error: "invalid_arguments" },
     { error: "not_run" },
     { error: "no_rows_answer_in_text" },
   ]);

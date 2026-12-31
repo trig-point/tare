@@ -45,7 +45,6 @@ import { PantrySection } from "./pantry.tsx";
 import {
   BodyUnitsSetting,
   ProfileSection,
-  WeightChart,
   WeightForm,
   WorkoutColorSetting,
 } from "./profile.tsx";
@@ -74,6 +73,7 @@ import {
 import { Today, useSettledRefresh } from "./today.tsx";
 import { UpdateNotice } from "./update-notice.tsx";
 import { Week } from "./week.tsx";
+import { WeightChart } from "./weight-chart.tsx";
 import "./style.css";
 
 const client = new QueryClient();
