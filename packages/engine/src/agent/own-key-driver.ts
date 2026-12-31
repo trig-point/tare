@@ -35,6 +35,7 @@ export function createAgentDriver(
   const chats = new Map<string, LocalChat>();
 
   return {
+    history: "local",
     async runTurn(request, save) {
       const { resume, messageId } = request;
       const chatRef = resume?.chat ?? messageId;

@@ -311,6 +311,7 @@ export function foodTools(
       deps,
       { ...context.call, signal, skipHomeAssistantRefresh: true },
     );
+    signal.throwIfAborted();
     const { foods } = searchBody.parse(body);
     const of = (kind: "food" | "source_food") =>
       foods.filter((food) => food.reference.kind === kind);
