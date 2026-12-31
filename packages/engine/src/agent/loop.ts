@@ -1,62 +1,31 @@
-import type { Config } from "../config.ts";
-import type { Clock } from "../logging/intake.ts";
-import {
-  type AgentToolSchemas,
-  agentCompletion,
-  assistantMessage,
-  toolMessage,
-} from "./client.ts";
-import { type AgentTurnResult, agentLimits } from "./contract.ts";
+import type { AgentModel } from "../config.ts";
+import { agentCompletion, assistantMessage, toolMessage } from "./client.ts";
+import { agentLimits } from "./contract.ts";
+import type { AgentTurnOutcome, AgentTurnRequest } from "./driver.ts";
 
-export type AgentLoopStatus = AgentTurnResult["status"];
-export interface AgentLoopResult {
-  status: AgentLoopStatus;
-  reply: string;
-  limit: AgentTurnResult["limit"];
-}
-export interface AgentToolSet extends AgentToolSchemas {
-  instructions: string;
-  execute(name: string, input: unknown): Promise<object>;
-  /** Runs before each tool; a status ends the turn without running it. */
-  check?(): AgentLoopStatus | null;
-  /** Ends the turn at its first call, unless it returns an error for the model to correct. */
-  terminal?: {
-    name: string;
-    run(input: unknown, reply: string): object | null;
-  };
-}
-
-/** The deadline starts here, so work done before the first model call counts against it. */
-export function turnBudget(clock: Clock, caller: AbortSignal) {
-  return {
-    clock,
-    caller,
-    deadline: clock.now().getTime() + agentLimits.turnMs,
-    signal: AbortSignal.any([caller, AbortSignal.timeout(agentLimits.turnMs)]),
-  };
-}
-
-export async function runAgentLoop(input: {
-  model: NonNullable<Config["agentModel"]>;
-  tools: AgentToolSet;
-  messages: readonly unknown[];
-  unsafe: (text: string) => boolean;
-  budget: ReturnType<typeof turnBudget>;
-  fetcher?: typeof fetch;
-}): Promise<AgentLoopResult> {
+export async function runAgentLoop(
+  input: AgentTurnRequest & {
+    model: AgentModel;
+    unsafe: (text: string) => boolean;
+    checkpoint: () => Promise<void>;
+    fetcher?: typeof fetch;
+  },
+): Promise<AgentTurnOutcome> {
   const { tools, unsafe } = input;
   const { clock, caller, deadline, signal } = input.budget;
   const finish = (
-    status: AgentLoopStatus,
+    status: AgentTurnOutcome["status"],
     reply = "",
-    limit: AgentLoopResult["limit"] = null,
-  ): AgentLoopResult => ({ status, reply, limit });
-  const stopped = () =>
-    caller.aborted
-      ? finish("aborted")
-      : finish("limit_reached", "", "turn_time");
+    limit: AgentTurnOutcome["limit"] = null,
+  ): AgentTurnOutcome => ({ status, reply, limit });
+  let acceptedReply: string | undefined;
+  const stopped = () => {
+    if (caller.aborted) return finish("aborted");
+    if (acceptedReply !== undefined) return finish("ok", acceptedReply);
+    return finish("limit_reached", "", "turn_time");
+  };
   const conversation: unknown[] = [
-    { role: "system", content: tools.instructions },
+    { role: "system", content: `${input.instructions} ${input.context}` },
     ...input.messages,
   ];
   let modelCalls = 0;
@@ -80,37 +49,47 @@ export async function runAgentLoop(input: {
       );
       if (signal.aborted) return stopped();
       if (result.status !== "ok") return finish(result.status);
-      if (result.calls.length === 0) {
-        const reply = result.reply.trim();
+      await input.checkpoint();
+      if (signal.aborted) return stopped();
+      const reply = result.reply.trim();
+      if (result.calls.length === 0)
         return reply ? finish("ok", reply) : finish("agent_invalid_response");
-      }
+
       conversation.push(assistantMessage(result.reply, result.calls));
       let refused = false;
-      for (const { wire, input: toolInput } of result.calls) {
-        if (refused) {
-          conversation.push(toolMessage(wire.id, { error: "not_run" }));
+      for (const call of result.calls) {
+        const {
+          id,
+          function: { name },
+        } = call.wire;
+        if (refused && acceptedReply === undefined) {
+          conversation.push(toolMessage(id, { error: "not_run" }));
           continue;
         }
         if (signal.aborted) return stopped();
         if (toolCalls >= agentLimits.toolCalls)
-          return finish("limit_reached", "", "tool_calls");
-        if (deadline <= clock.now().getTime())
-          return finish("limit_reached", "", "turn_time");
-        const blocked = tools.check?.();
-        if (blocked) return finish(blocked);
+          return acceptedReply === undefined
+            ? finish("limit_reached", "", "tool_calls")
+            : finish("ok", acceptedReply);
+        if (deadline <= clock.now().getTime()) return stopped();
         toolCalls++;
-        const { name } = wire.function;
-        if (name === tools.terminal?.name) {
-          const error = tools.terminal.run(toolInput, result.reply);
-          if (!error) return finish("ok", result.reply.trim());
-          refused = true;
-          conversation.push(toolMessage(wire.id, error));
+        if (call.kind === "invalid") {
+          refused ||= name === tools.skipAfterRefusal;
+          conversation.push(toolMessage(id, { error: "invalid_arguments" }));
           continue;
         }
-        conversation.push(
-          toolMessage(wire.id, await tools.execute(name, toolInput)),
-        );
+        const blocked = tools.check?.();
+        if (blocked) return finish(blocked);
+        const response = await tools.execute(name, call.input, {
+          reply,
+          signal,
+        });
+        if (response.endTurn) acceptedReply = reply;
+        refused ||= name === tools.skipAfterRefusal && !response.endTurn;
+        conversation.push(toolMessage(id, response.output));
       }
+      if (signal.aborted) return stopped();
+      if (acceptedReply !== undefined) return finish("ok", acceptedReply);
     }
   } catch (error) {
     if (signal.aborted) return stopped();
