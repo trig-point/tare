@@ -14,6 +14,7 @@ import {
   foodTurnResult,
 } from "./food-contract.ts";
 import { readRows, runFoodTurn } from "./food-turn.ts";
+import { createAgentDriver } from "./own-key-driver.ts";
 
 export const foodTurnPath = "/api/food/agent/turn";
 export const foodRowsPath = "/api/food/agent/rows";
@@ -45,7 +46,8 @@ export function mountFoodTurn(app: Hono<AuthEnv>, deps: OperationDependencies) {
     ...photoGuards(deps),
     limit,
     async (context) => {
-      if (!deps.config.agentModel)
+      const driver = createAgentDriver(deps.config);
+      if (!driver)
         return context.json(
           foodTurnResult.parse({
             status: "no_agent_configured",
@@ -61,6 +63,7 @@ export function mountFoodTurn(app: Hono<AuthEnv>, deps: OperationDependencies) {
       if (!request.success) throw new OperationError(400, "invalid_request");
       const result = await runFoodTurn({
         deps,
+        driver,
         identity: {
           person: currentPerson(context),
           credential: context.get("credential"),

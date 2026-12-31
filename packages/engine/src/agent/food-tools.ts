@@ -297,9 +297,9 @@ export function foodTools(
       reference ? [referenceKey(reference)] : [],
     ),
   );
-  let proposed: FoodTurnRow[] = [];
+  let proposed: FoodTurnRow[] | null = null;
 
-  async function search(input: { name?: unknown }) {
+  async function search(input: { name?: unknown }, signal: AbortSignal) {
     const name =
       typeof input.name === "string" ? input.name.trim().slice(0, 200) : "";
     if (!name) return { error: "name_required" };
@@ -309,7 +309,7 @@ export function foodTools(
       { name },
       identity,
       deps,
-      { ...context.call, skipHomeAssistantRefresh: true },
+      { ...context.call, signal, skipHomeAssistantRefresh: true },
     );
     const { foods } = searchBody.parse(body);
     const of = (kind: "food" | "source_food") =>
@@ -343,6 +343,7 @@ export function foodTools(
 
   /** Returns an error for the model to correct, or null once the rows are taken. */
   function propose(input: { rows?: unknown }, reply: string) {
+    if (proposed !== null) return { error: "already_proposed" };
     const { rows } = input;
     if (!Array.isArray(rows)) return { error: "rows_required" };
     if (rows.length > foodRowCaps.rows)
@@ -398,5 +399,5 @@ export function foodTools(
     return null;
   }
 
-  return { search, propose, proposed: () => proposed };
+  return { search, propose, proposed: () => proposed ?? [] };
 }

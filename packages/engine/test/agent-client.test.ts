@@ -95,14 +95,19 @@ import { test } from "./support/hang-ceiling.ts";
       assert.equal((await complete(fetcher, signal(), ms)).status, ms > 0 ? "ok" : "agent_failed", String(ms));
     assert.deepEqual([deadlines, sends], [[13, 30_000, 30_000], 3]);
   });
-  test("6: a malformed call invalidates the whole envelope", async () => {
+  test("6: bad arguments are recoverable but malformed envelopes are refused", async () => {
     const valid = await receive(tools(call));
     assert.equal(valid.status === "ok" && (valid.calls[0]?.input as { line: number }).line, 1);
     const extras = ["{", '{"line":1,"name":"raw search"}', "null", "[]"];
+    for (const args of extras) {
+      const result = await receive(tools(call, callFor("find_food", args, "second")));
+      assert.ok(result.status === "ok");
+      assert.deepEqual(result.calls.map(({ kind }) => kind), ["valid", "invalid"]);
+    }
+    assert.equal((await receive(tools(callFor("find_food", '{"line":1,"name":"invented-agent-placeholder"')))).status, "agent_failed");
     for (const response of [
       tools(call, { ...call, id: undefined }),
       tools(call, callFor("execute_grocery", '{"line":1}', "unknown")),
-      ...extras.map((args) => tools(call, callFor("find_food", args, "second"))),
       tools(call, call), tools(),
       envelope(choice("tool_calls", { tool_calls: [call] }), choice("length", {})),
       envelope(choice("stop", { content: "Ready", tool_calls: [call] })),
@@ -118,8 +123,10 @@ import { test } from "./support/hang-ceiling.ts";
     };
     assert.equal((await receive(tools(update(fields)))).status, "ok");
     const forbidden = { kcal: 100, barcode: null, food_id: 1, stock_intent: null, grocy_product_id: 1 };
-    for (const [name, value] of Object.entries(forbidden))
-      assert.deepEqual(await receive(tools(update({ ...fields, [name]: value }))), invalid, name);
+    for (const [name, value] of Object.entries(forbidden)) {
+      const result = await receive(tools(update({ ...fields, [name]: value })));
+      assert.equal(result.status === "ok" && result.calls[0]?.kind, "invalid", name);
+    }
   });
   test("9: the separate agent trio is all-or-none", () => {
     assert.equal(load({}).agentModel, null);

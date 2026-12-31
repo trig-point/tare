@@ -1,11 +1,13 @@
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { operationPerson } from "../operations/registry.ts";
 import { configuredEgressPredicate } from "../pantry/egress.ts";
 import {
+  type AgentDriver,
   type AgentMessage,
   type AgentToolSchemas,
-  wireTools,
-} from "./client.ts";
+  turnBudget,
+} from "./driver.ts";
 import {
   type FoodTurnResult,
   type FoodTurnRow,
@@ -20,7 +22,7 @@ import {
   readRow,
   type SentRow,
 } from "./food-tools.ts";
-import { runAgentLoop, turnBudget } from "./loop.ts";
+import { createAgentDriver } from "./own-key-driver.ts";
 
 const instructions = [
   "You turn what the person ate into rows.",
@@ -48,7 +50,7 @@ export const foodToolSchemas: AgentToolSchemas = {
     search_foods: z.object({ name: z.unknown() }),
     propose_entries: z.object({ rows: z.unknown() }),
   },
-  wire: wireTools({
+  parameters: {
     search_foods: z.strictObject({ name: z.string() }),
     propose_entries: z.strictObject({
       rows: z
@@ -62,7 +64,7 @@ export const foodToolSchemas: AgentToolSchemas = {
         )
         .max(foodRowCaps.rows),
     }),
-  }),
+  },
 };
 
 /** Reads a card's rows in order, so two rows never take the same unit of a meal. */
@@ -80,6 +82,7 @@ export async function runFoodTurn(
     messages: readonly AgentMessage[];
     rows: readonly SentRow[];
     fetcher?: typeof fetch;
+    driver?: AgentDriver;
   },
 ): Promise<FoodTurnResult> {
   const { deps, identity } = input;
@@ -90,8 +93,8 @@ export async function runFoodTurn(
     limit: FoodTurnResult["limit"] = null,
     rows: FoodTurnRow[] = [],
   ): FoodTurnResult => ({ status, reply, limit, rows });
-  const { agentModel } = config;
-  if (!agentModel) return finish("no_agent_configured");
+  const driver = input.driver ?? createAgentDriver(config, input.fetcher);
+  if (!driver) return finish("no_agent_configured");
 
   const budget = turnBudget(
     clock,
@@ -121,22 +124,33 @@ export async function runFoodTurn(
       },
     }),
   }));
-  const result = await runAgentLoop({
-    model: agentModel,
-    tools: {
-      ...foodToolSchemas,
-      instructions: `${instructions} Current rows: ${JSON.stringify(current)}`,
-      execute: (_name, toolInput) => tools.search(toolInput as object),
-      terminal: {
-        name: "propose_entries",
-        run: (toolInput, text) => tools.propose(toolInput as object, text),
+  const result = await driver.runTurn(
+    {
+      messageId: randomUUID(),
+      instructions,
+      context: `Current rows: ${JSON.stringify(current)}`,
+      tools: {
+        ...foodToolSchemas,
+        skipAfterRefusal: "propose_entries",
+        execute: async (name, toolInput, { reply, signal }) => {
+          if (name === "propose_entries") {
+            const error = tools.propose(toolInput as object, reply);
+            return {
+              output: error ?? { accepted: true },
+              endTurn: error === null,
+            };
+          }
+          return {
+            output: await tools.search(toolInput as object, signal),
+            endTurn: false,
+          };
+        },
       },
+      messages: input.messages,
+      budget,
     },
-    messages: input.messages,
-    unsafe,
-    budget,
-    fetcher: input.fetcher,
-  });
+    () => {},
+  );
   const answer = finish(
     // Only the grocery tool set has a check, so the loop cannot report a changed batch here.
     result.status as FoodTurnResult["status"],

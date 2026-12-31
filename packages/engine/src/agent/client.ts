@@ -7,6 +7,7 @@ import {
   unsafeVendorUrl,
   vendorSignal,
 } from "../sources/vendor-request.ts";
+import { type AgentToolSchemas, parseAgentArguments } from "./driver.ts";
 
 const line = z.strictObject({ line: z.int().positive() });
 const schemas = {
@@ -29,12 +30,7 @@ export type AgentToolName = keyof typeof schemas;
 export type AgentToolInput<Name extends AgentToolName> = z.output<
   (typeof schemas)[Name]
 >;
-/** What the provider is offered (`wire`) and what its arguments must parse against (`schemas`). */
-export interface AgentToolSchemas {
-  schemas: Record<string, z.ZodType>;
-  wire: readonly unknown[];
-}
-export const wireTools = (parameters: Record<string, z.ZodType>) =>
+const wireTools = (parameters: Record<string, z.ZodType>) =>
   Object.entries(parameters).map(([name, schema]) => ({
     type: "function",
     function: { name, parameters: z.toJSONSchema(schema, { io: "input" }) },
@@ -42,7 +38,7 @@ export const wireTools = (parameters: Record<string, z.ZodType>) =>
 export const agentTools = wireTools(schemas);
 export const groceryToolSchemas: AgentToolSchemas = {
   schemas,
-  wire: agentTools,
+  parameters: schemas,
 };
 // Gemini 3 and later reject the next request unless its tool calls carry this back.
 const extraContent = z
@@ -66,11 +62,13 @@ const envelope = z.object({
     }),
   ]),
 });
-export type AgentMessage = { role: "user" | "assistant"; content: string };
 type ToolCall = Omit<z.infer<typeof callSchema>, "extra_content"> & {
   extra_content?: { google: { thought_signature: string } };
 };
-export type AgentCall = { wire: ToolCall; input: unknown };
+export type AgentCall = { wire: ToolCall } & (
+  | { kind: "valid"; input: unknown }
+  | { kind: "invalid"; input: null }
+);
 
 export const assistantMessage = (
   reply: string,
@@ -105,11 +103,12 @@ export async function agentCompletion(
 > {
   if (signal.aborted || !(remaining > 0)) return { status: "agent_failed" };
   const url = new URL(`${config.baseURL.replace(/\/+$/, "")}/chat/completions`);
+  const offeredTools = wireTools(tools.parameters);
   const body = JSON.stringify({
     model: config.model,
     stream: false,
     messages,
-    tools: tools.wire,
+    tools: offeredTools.length ? offeredTools : undefined,
     // JSON.stringify drops it when unset, for providers that reject the field.
     reasoning_effort: config.reasoningEffort,
   });
@@ -181,28 +180,29 @@ export async function agentCompletion(
       function: { name, arguments: rawArgs },
       extra_content,
     } of message.tool_calls ?? []) {
-      let unsafeField = false;
-      const args: unknown = JSON.parse(rawArgs, (key, value: unknown) => {
-        if (unsafe(key) || (typeof value === "string" && unsafe(value)))
-          unsafeField = true;
-        return value;
-      });
-      if (unsafeField) return { status: "agent_failed" };
+      const schema = Object.hasOwn(tools.schemas, name) && tools.schemas[name];
+      const args = parseAgentArguments(schema || z.unknown(), rawArgs, unsafe);
+      if (args.kind === "unsafe") return { status: "agent_failed" };
       if (ids.has(id)) return { status: "agent_invalid_response" };
       ids.add(id);
-      const schema = Object.hasOwn(tools.schemas, name) && tools.schemas[name];
       if (!schema) return { status: "agent_invalid_response" };
-      const input = schema.parse(args);
       const signature = extra_content?.google?.thought_signature;
       const wire: ToolCall = {
         id,
         type: "function",
-        function: { name, arguments: JSON.stringify(input) },
+        function: {
+          name,
+          arguments: args.kind === "valid" ? JSON.stringify(args.input) : "{}",
+        },
         ...(signature
           ? { extra_content: { google: { thought_signature: signature } } }
           : {}),
       };
-      calls.push({ wire, input });
+      calls.push(
+        args.kind === "valid"
+          ? { wire, ...args }
+          : { wire, kind: "invalid", input: null },
+      );
     }
     const result = {
       status: "ok" as const,
