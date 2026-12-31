@@ -127,6 +127,9 @@ async function setup(context: TestContext, configured = true) {
 test("food chat retries a missed plural and preserves exact and short words", async (context) => {
   const fake = await setup(context);
   const cases = [
+    ["example cookies", "Example cooked rice", []],
+    ["example brownies", "Example brownie", ["Example brownie"]],
+    ["example fries", "Example fry", ["Example fry"]],
     ["example eggs", "Example egg", ["Example egg"]],
     ["example tomatoes", "Example tomato", ["Example tomato"]],
     ["example strawberries", "Example strawberry", ["Example strawberry"]],
@@ -136,12 +139,35 @@ test("food chat retries a missed plural and preserves exact and short words", as
   ] as const;
   for (const [, name] of cases) fake.food(fake.admin.user.id, name);
   fake.food(fake.admin.user.id, "Example chip");
+  fake.food(fake.admin.user.id, "Example brown rice");
+  writeTransaction(fake.database, (scope) =>
+    createOrder(
+      scope,
+      fake.admin.user,
+      {
+        service: "Example",
+        delivery_date: "2025-12-30",
+        status: "scheduled",
+        meals: ["Example fry", "Example fried rice"].map((name) => ({
+          name,
+          chef: null,
+          quantity: 1,
+        })),
+      },
+      mealNutritionKinds,
+      now,
+    ),
+  );
   for (const [query, , expected] of cases) {
     fake.script.push(completion(null, search(query)), completion("Done"));
     assert.equal((await fake.turn()).status, 200);
+    const { foods, meals } = fake.results()[0];
+    const names = (matches: { name: string }[]) =>
+      matches.map(({ name }) => name);
+    assert.deepEqual(names(foods), expected, query);
     assert.deepEqual(
-      fake.results()[0].foods.map(({ name }: { name: string }) => name),
-      expected,
+      names(meals),
+      query === "example fries" ? ["Example fry"] : [],
       query,
     );
   }

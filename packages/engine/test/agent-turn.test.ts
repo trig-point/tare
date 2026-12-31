@@ -268,7 +268,7 @@ test("the food route saves a new grocery draft and returns the food card", async
             { names: ["  Example   oat drink  ", "Example rice cakes"] },
           ],
         )
-      : toolReply("Grocery draft started.", [
+      : tools(
           ["grocery_update_line", { line: 2, fields: { amount: 3 } }],
           [
             "propose_entries",
@@ -279,7 +279,7 @@ test("the food route saves a new grocery draft and returns the food card", async
             },
           ],
           ["grocery_add_lines", { names: ["Example crackers"] }],
-        ]),
+        ),
   );
   const batch = fake.readBatch();
   assert.ok(batch);
@@ -298,6 +298,7 @@ test("the food route saves a new grocery draft and returns the food card", async
     rows: [],
   });
   assert.equal(status, 200);
+  assert.equal(body.reply, "Grocery list updated.");
   assert.deepEqual(toolResults(fake.requests[1]), [
     { error: "invalid_grocery_name" },
     { lines: [1, 2], existing: [] },

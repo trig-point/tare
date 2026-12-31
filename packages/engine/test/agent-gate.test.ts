@@ -4,16 +4,22 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { printGate, scoreGate } from "../scripts/chat-gate.mts";
-import { packChatContext } from "../src/agent/context.ts";
+import {
+  chatSummary,
+  defaultContextBytes,
+  packChatContext,
+} from "../src/agent/context.ts";
 import {
   assertChatDefinition,
   buildDefinition,
   definitionFile,
 } from "../src/agent/definition.ts";
 import { turnBudget } from "../src/agent/driver.ts";
+import { foodRowCaps } from "../src/agent/food-contract.ts";
 import { createAgentDriver } from "../src/agent/own-key-driver.ts";
 import { agentEgress } from "../src/agent/settings.ts";
 import { loadConfig } from "../src/config.ts";
+import { batchLineLimit } from "../src/grocery/batch-store.ts";
 
 test("the model gate refuses a majority regression or failure on a new case", async () => {
   const config = loadConfig({
@@ -162,4 +168,18 @@ test("the context keeps the card and lines before the newest whole messages with
     packChatContext(summary, [], Buffer.byteLength(summary) - 1),
     null,
   );
+});
+
+test("the compact context fits a full card and grocery batch", () => {
+  const text = "\0".repeat(foodRowCaps.words);
+  const row = { words: text, name: text, dish: { place: text, dish: text } };
+  const card = Array(foodRowCaps.rows).fill(row);
+  const lines = Array(batchLineLimit).fill({
+    name: text,
+    line: batchLineLimit,
+    state: "unresolved",
+  });
+  assert.ok(Buffer.byteLength(chatSummary(card, lines)) > defaultContextBytes);
+  const summary = chatSummary(card, lines, true);
+  assert.ok(Buffer.byteLength(summary) <= defaultContextBytes);
 });

@@ -6,7 +6,11 @@ import { resolveGrocyOwner } from "../grocy/config.ts";
 import { createGroceryClient } from "../grocy/grocery.ts";
 import { OperationError, operationPerson } from "../operations/registry.ts";
 import { budgetAdapters } from "./budget.ts";
-import { defaultContextBytes, packChatContext } from "./context.ts";
+import {
+  chatSummary,
+  defaultContextBytes,
+  packChatContext,
+} from "./context.ts";
 import { assertChatDefinition } from "./definition.ts";
 import {
   type AgentDriver,
@@ -56,9 +60,6 @@ export type ChatTurnInput = FoodToolContext & {
   grocery?: ReturnType<typeof createGroceryClient>;
 };
 
-// At the row and line caps, six JSON bytes per code unit still fit in 32 KiB.
-const compactTextLength = 48;
-
 function cardSummary(rows: readonly FoodTurnRow[]) {
   return rows.map(({ words, reference, servings, food, dish }) => ({
     words,
@@ -82,12 +83,14 @@ export async function runChatTurn(input: ChatTurnInput) {
   const { deps, identity, messages } = input;
   const { database, config, clock } = deps;
   const progress = new Set<number>();
+  let groceryAdded = false;
   const finish = (status: AgentTurnOutcome["status"]) => ({
     status,
     reply: "",
     limit: null,
     rows: [],
     progress: [],
+    groceryAdded: false,
   });
   const person = operationPerson(identity);
   const { model, view } = resolveAgentSettings(deps, person.id);
@@ -136,21 +139,14 @@ export async function runChatTurn(input: ChatTurnInput) {
     name: draft.name ?? null,
     state: lifecycle,
   }));
-  const summarize = (compact = false) => {
-    const encode = (value: unknown) =>
-      JSON.stringify(value, (_key, field: unknown) =>
-        compact && typeof field === "string"
-          ? field.slice(0, compactTextLength)
-          : field,
-      );
-    return `Current rows: ${encode(card)}\nLines: ${encode(lines)}`;
-  };
-  const summary = summarize();
+  const summary = chatSummary(card, lines);
   if (unsafeText(summary)) return finish("agent_failed");
   const byteLimit = driver.contextByteLimit ?? defaultContextBytes;
   const latest = messages.at(-1);
   const context = packChatContext(
-    Buffer.byteLength(summary) <= byteLimit ? summary : summarize(true),
+    Buffer.byteLength(summary) <= byteLimit
+      ? summary
+      : chatSummary(card, lines, true),
     messages.slice(0, -1),
     byteLimit,
   );
@@ -242,6 +238,7 @@ export async function runChatTurn(input: ChatTurnInput) {
                 unsafeText,
               });
               batchId = saved.id;
+              groceryAdded = true;
               const previousNumbers = new Set(
                 previous.map(({ number }) => number),
               );
@@ -295,6 +292,7 @@ export async function runChatTurn(input: ChatTurnInput) {
   );
   const answer = {
     ...result,
+    groceryAdded,
     rows: result.status === "ok" ? food.proposed() : [],
     progress: [...progress].sort((left, right) => left - right),
   };

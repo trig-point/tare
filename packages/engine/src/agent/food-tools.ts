@@ -285,12 +285,33 @@ function mealShares(servings: number) {
   return [whole, Math.round((total - whole) * 1000) / 1000] as const;
 }
 
-function trimPluralWords(name: string) {
-  return name.replace(/\p{L}[\p{L}\p{M}]*/gu, (word) => {
-    if (word.length < 4 || /ss$/i.test(word)) return word;
-    const stem = word.replace(/(?:ies|(?<=o|ch|sh|ss|x|z)es|s)$/i, "");
-    return stem.length >= 3 ? stem : word.replace(/s$/i, "");
+const nameWords = (name: string) =>
+  foldName(name).match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+
+function pluralRetry(name: string) {
+  let hasPlural = false;
+  const terms = nameWords(name).map((word) => {
+    if (word.length < 4 || !word.endsWith("s") || word.endsWith("ss"))
+      return { query: word };
+    hasPlural = true;
+    const singulars = [word.slice(0, -1)];
+    if (word.endsWith("es")) singulars.push(word.slice(0, -2));
+    if (word.endsWith("ies")) singulars.push(`${word.slice(0, -3)}y`);
+    return { query: word.replace(/(?:ies|es|s)$/, ""), singulars };
   });
+  if (!hasPlural) return null;
+  return {
+    query: terms.map(({ query }) => query).join(" "),
+    matches(result: { name: string }) {
+      const folded = foldName(result.name);
+      const words = new Set(nameWords(result.name));
+      return terms.every(({ query, singulars }) =>
+        singulars
+          ? singulars.some((word) => words.has(word))
+          : folded.includes(query),
+      );
+    },
+  };
 }
 
 /** The two food tools for one turn, holding which references this turn has returned. */
@@ -329,8 +350,12 @@ export function foodTools(
     };
     let { foods, meals } = await lookup(name);
     if (!foods.length && !meals.length) {
-      const stemmed = trimPluralWords(name);
-      if (stemmed !== name) ({ foods, meals } = await lookup(stemmed));
+      const retry = pluralRetry(name);
+      if (retry) {
+        const candidates = await lookup(retry.query);
+        foods = candidates.foods.filter(retry.matches);
+        meals = candidates.meals.filter(retry.matches);
+      }
     }
     const of = (kind: "food" | "source_food") =>
       foods.filter((food) => food.reference.kind === kind);
