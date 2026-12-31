@@ -2,6 +2,15 @@ export type Position = { left: number; top: number };
 export const chatButtonSize = 56;
 const margin = 8;
 
+export function chatGesture(
+  start: { x: number; y: number; moved: boolean },
+  point: { x: number; y: number },
+) {
+  const moved =
+    start.moved || Math.hypot(point.x - start.x, point.y - start.y) >= 8;
+  return { moved, opens: !moved };
+}
+
 export function clampChatPosition(
   next: Position,
   bounds: {

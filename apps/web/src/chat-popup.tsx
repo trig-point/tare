@@ -11,12 +11,12 @@ import {
 } from "react";
 import {
   chatButtonSize,
+  chatGesture,
   clampChatPosition,
   type Position,
 } from "./chat-position.ts";
 
 const positionKey = "tare-chat-position";
-const dragDistance = 8;
 const keyStep = 20;
 const ChatContext = createContext<() => void>(() => {});
 export const useOpenChat = () => useContext(ChatContext);
@@ -171,7 +171,10 @@ export function ChatPopup({
               if (!start) return;
               const dx = event.clientX - start.x;
               const dy = event.clientY - start.y;
-              if (Math.hypot(dx, dy) >= dragDistance) start.moved = true;
+              start.moved = chatGesture(start, {
+                x: event.clientX,
+                y: event.clientY,
+              }).moved;
               if (start.moved)
                 move(
                   {
@@ -183,7 +186,11 @@ export function ChatPopup({
             }}
             onPointerUp={(event) => {
               const start = pointer.current;
-              if (start?.moved) {
+              if (
+                start &&
+                !chatGesture(start, { x: event.clientX, y: event.clientY })
+                  .opens
+              ) {
                 suppressClick.current = true;
                 move(
                   {
