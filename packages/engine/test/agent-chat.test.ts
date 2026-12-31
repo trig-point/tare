@@ -471,6 +471,7 @@ for (const scenario of [
         (await writeEntry(queued, { fetch: fetcher })).type,
         "retry",
       );
+      assert.equal(entries().length, 1);
       assert.equal(
         (await writeEntry(queued, { fetch: fetcher })).type,
         "card_acknowledged",

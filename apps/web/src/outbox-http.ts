@@ -8,6 +8,7 @@ export type SessionOutcome =
 export type WriteOutcome =
   | ({ type: "acknowledged" } & schema.infer<typeof acknowledgment>)
   | { type: "card_acknowledged" }
+  | { type: "turn_active" }
   | { type: "rejected"; error_code: string }
   | { type: "retry"; identity?: true }
   | { type: "sign_in_needed" | "aborted" };
@@ -210,7 +211,7 @@ export async function writeEntry(
         ? parsed.data.error.code
         : `http_${response.status}`;
       if (target && response.status === 409 && code === "turn_active")
-        return { type: "retry" };
+        return { type: "turn_active" };
       if (
         (response.status === 409 && code === "person_mismatch") ||
         (response.status === 403 && code === "not_a_member")

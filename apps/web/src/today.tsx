@@ -5,7 +5,7 @@ import { Tabs } from "radix-ui";
 import { useEffect, useRef, useState } from "react";
 import type { Session } from "./api.ts";
 import { type BodyUnits, formatBodyWeight, weightUnit } from "./body-units.ts";
-import { todayWithCardConfirms } from "./card-confirm.ts";
+import { pendingCardFoods, todayWithCardConfirms } from "./card-confirm.ts";
 import { refreshDays } from "./days-api.ts";
 import { DueDoses } from "./due-doses.tsx";
 import { FoodSuggestions } from "./food-suggestions.tsx";
@@ -71,6 +71,7 @@ export function Today({
   );
   const displayToday =
     today.data && todayWithCardConfirms(today.data, records, person.id);
+  const pendingFoods = pendingCardFoods(today.data, records, person.id);
   const open = questions.data?.length ?? 0;
   const status = today.isError ? (
     <p role="alert">Couldn’t load today</p>
@@ -144,12 +145,12 @@ export function Today({
             {(today.data || (online && !today.isError)) && (
               <div className="order-1 md:col-start-1">
                 <Remaining today={displayToday} />
-                {today.data?.kcal_range && (
+                {displayToday?.kcal_range && (
                   <p className="m-0 mt-2 text-step--1 text-ink-2">
                     <span className="numeric">
                       {kcalRangeText(
-                        today.data.kcal_range.low,
-                        today.data.kcal_range.high,
+                        displayToday.kcal_range.low,
+                        displayToday.kcal_range.high,
                       )}
                     </span>{" "}
                     eaten
@@ -184,7 +185,7 @@ export function Today({
                 </Disclosure>
                 <Disclosure summary="How your target is set">
                   <div className="[&_p]:my-2 [&_section]:p-0">
-                    <TargetCard today={today.data} />
+                    <TargetCard today={displayToday ?? today.data} />
                   </div>
                 </Disclosure>
               </div>
@@ -194,6 +195,7 @@ export function Today({
                 person={person.id}
                 today={today.data}
                 pending={pending}
+                pendingFoods={pendingFoods}
                 online={online}
                 units={units}
               />
@@ -330,12 +332,14 @@ function FoodLog({
   person,
   today,
   pending,
+  pendingFoods,
   online,
   units,
 }: {
   person: number;
   today: TodayData | undefined;
   pending: QueueEntry[];
+  pendingFoods: ReturnType<typeof pendingCardFoods>;
   online: boolean;
   units: BodyUnits;
 }) {
@@ -344,6 +348,14 @@ function FoodLog({
     <section aria-label="Food log" className="p-0">
       <h2 className="mt-2 mb-1">Food log</h2>
       <ul className={list} aria-label="Pending entries">
+        {pendingFoods.map((food) => (
+          <li key={food.id} className={row}>
+            <strong>{food.name}</strong>
+            <span className="col-span-2 justify-self-end rounded-(--radius) bg-bg-sunk px-2 py-0.5 text-step--1 text-ink-2">
+              Pending
+            </span>
+          </li>
+        ))}
         {pending.map((entry) => (
           <li key={entry.client_id} className={row}>
             <strong>
@@ -375,7 +387,7 @@ function FoodLog({
               />
             ))}
           </ul>
-          {today.entries.length === 0 && (
+          {today.entries.length === 0 && pendingFoods.length === 0 && (
             <p className="my-3 text-ink-2">No food entries</p>
           )}
           {today.weights.length > 0 && (

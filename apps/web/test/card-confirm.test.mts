@@ -99,6 +99,15 @@ test("pending card rows count once in today and remain logged on the card", asyn
     todayWithCardConfirms(saved, [queued], person.id).totals.kcal.total,
     100,
   );
+  const food = {
+    ...queued,
+    body: { ...queued.body, rows: [{ ...row, dish: false }] },
+  };
+  const foodSaved = { ...today, entries: [{ client_id: row.id }] };
+  assert.equal(
+    todayWithCardConfirms(foodSaved, [food], person.id).totals.kcal.total,
+    100,
+  );
   assert.equal(
     todayWithCardConfirms(today, [queued], other.id).totals.kcal.total,
     100,
@@ -126,6 +135,65 @@ test("a refused card confirmation stays in the queue", async (context) => {
   assert.match(markup, /Food card changed/);
   assert.match(markup, /Example meal/);
   assert.doesNotMatch(markup, /card_revision|row_ids/);
+  for (const [error_code, text] of [
+    ["meal_not_due", "Not delivered yet"],
+    ["meal_nutrition_pending", "Needs label values"],
+  ]) {
+    const refused = renderToStaticMarkup(
+      createElement(RejectedEntries, {
+        entries: [{ ...saved, error_code }],
+        replay: instance,
+        units: "metric",
+      }),
+    );
+    assert.ok(refused.includes(text));
+  }
   await instance.wake();
   assert.equal((await store.entries(person.id)).length, 1);
+  assert.equal(await instance.flushCardConfirm(person.id, 1), true);
+});
+
+test("a running turn leaves its confirmations in order and lets food behind them send", async (context) => {
+  const { store, replay, scheduler } = await fixture(context);
+  await store.enqueueCardConfirm(confirm, person);
+  const secondId = crypto.randomUUID();
+  await store.enqueueCardConfirm(
+    { ...confirm, rows: [{ ...row, id: secondId }] },
+    person,
+  );
+  await store.enqueue("intake", { name: "Example food", kcal: 100 }, person);
+  const paths: string[] = [];
+  const confirmedRows: string[] = [];
+  let running = true;
+  const instance = replay({
+    fetch: async (path, options) => {
+      paths.push(String(path));
+      if (String(path).includes("card/confirm")) {
+        confirmedRows.push(JSON.parse(String(options?.body)).row_ids[0]);
+        return running
+          ? json({ error: { code: "turn_active" } }, 409)
+          : json({ chat_id: 1, card: null });
+      }
+      const body = JSON.parse(String(options?.body));
+      return json(
+        { created: true, entry: { ...body, user_id: person.id } },
+        201,
+      );
+    },
+  });
+  await instance.wake();
+  assert.deepEqual(paths, ["/api/agent/chat/card/confirm", "/api/intake"]);
+  assert.deepEqual(scheduler.delays(), [5000]);
+  assert.equal((await store.entries(person.id)).length, 2);
+  running = false;
+  const drained = Promise.withResolvers<void>();
+  const unsubscribe = instance.subscribe((snapshot) => {
+    if (snapshot.type === "ready" && snapshot.records.length === 0)
+      drained.resolve();
+  });
+  scheduler.fire();
+  await drained.promise;
+  unsubscribe();
+  assert.deepEqual(confirmedRows, [row.id, row.id, secondId]);
+  assert.equal((await store.entries(person.id)).length, 0);
 });

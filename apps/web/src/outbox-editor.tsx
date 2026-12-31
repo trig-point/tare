@@ -23,6 +23,8 @@ const cardRefusal: Record<string, string> = {
   card_expired: "Food card expired",
   stale_revision: "Food changed",
   card_dishes_together: "Log these dishes together",
+  meal_not_due: "Not delivered yet",
+  meal_nutrition_pending: "Needs label values",
 };
 const fieldLabel = (name: string, units: BodyUnits) =>
   name === "weight_kg" ? `Weight (${weightUnit(units)})` : label(name);
