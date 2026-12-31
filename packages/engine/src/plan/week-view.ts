@@ -15,13 +15,13 @@ import {
   dayPlansSchema,
   field,
   readIntents,
-  readWeek,
   ready,
   run,
   unavailable,
   weekBatches,
   weekDayPlans,
 } from "./week-context.ts";
+import { readPlanWeek, weekSchema } from "./week-operations.ts";
 import {
   currentPlanSettings,
   findWeek,
@@ -44,7 +44,6 @@ const containerSchema = batchSchema.shape.containers.element.extend({
 const viewBatchSchema = batchSchema.extend({
   containers: zod.array(containerSchema),
 });
-const weekShape = (field(readWeek, "week") as zod.ZodNullable).unwrap();
 
 type WeekBatch = ReturnType<typeof weekBatches>[number];
 
@@ -92,7 +91,7 @@ export const readWeekView = defineOperation({
     zod.strictObject({
       status: zod.literal("open_week"),
       today: zod.iso.date(),
-      week: weekShape,
+      week: weekSchema,
       day_plans: dayPlansSchema,
       food_purchases: zod.array(weekFoodPurchase),
       check: checkSchema,
@@ -110,13 +109,7 @@ export const readWeekView = defineOperation({
     const person = operationPerson(context);
     const now = context.clock.now();
     const today = personToday(person, now);
-    const { week } = await run<{
-      week: {
-        start_day: string;
-        state: (typeof weekStates)[number];
-        days: { day: string }[];
-      } | null;
-    }>(readWeek, { week_start: input.week_start }, context);
+    const { week } = readPlanWeek({ week_start: input.week_start }, context);
     if (!week)
       return { status: 200, body: { status: "no_open_week" as const, today } };
     const stored = findWeek(context.database, person.id, week.start_day);

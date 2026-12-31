@@ -32,7 +32,11 @@ import { readDayPlan } from "./operations.ts";
 import { planOrderOperations } from "./order-operations.ts";
 import { placedGroceryOrders } from "./prep-grocery-orders.ts";
 import { plannedItemSchema, planSchema } from "./schema.ts";
-import { planWeekOperations, weekSchema } from "./week-operations.ts";
+import {
+  planWeekOperations,
+  readPlanWeek,
+  weekSchema,
+} from "./week-operations.ts";
 import { findWeek, personToday } from "./weeks.ts";
 
 const pickCount = 10;
@@ -43,7 +47,6 @@ export function named(operations: Operation[], name: string) {
   return found;
 }
 const readSettings = named(planWeekOperations, "read_plan_settings");
-export const readWeek = named(planWeekOperations, "read_plan_week");
 export const readIntents = named(planOrderOperations, "read_order_intents");
 const listRecipes = named(recipeOperations, "list_recipes");
 const listMeals = named(orderOperations, "list_meals_on_hand");
@@ -355,9 +358,7 @@ export const readWeekContext = defineOperation({
       {},
       context,
     );
-    const { week } = await run<{
-      week: { start_day: string; days: { day: string }[] } | null;
-    }>(readWeek, { week_start: input.week_start }, context);
+    const { week } = readPlanWeek({ week_start: input.week_start }, context);
     const intents = week
       ? await run<{ intents: unknown[] }>(
           readIntents,
