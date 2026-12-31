@@ -106,3 +106,13 @@ test("the Questions tab shows the open count only when there is one", async () =
   assert.equal(badge((await open("/", 0)).html()), undefined);
   assert.equal(badge((await open("/")).html()), undefined);
 });
+
+test("the old chat address opens Today with chat requested", async () => {
+  const { router, html } = await open("/chat");
+  assert.equal(router.state.location.pathname, "/");
+  assert.match(html(), /screen \/</);
+  assert.equal(
+    (router.state.location.state as { openChat?: boolean }).openChat,
+    true,
+  );
+});

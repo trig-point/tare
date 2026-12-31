@@ -16,7 +16,6 @@ import {
   CalendarDays,
   ChevronLeft,
   CloudCheck,
-  MessageCircle,
   Settings,
   Utensils,
 } from "lucide-react";
@@ -34,6 +33,7 @@ import { AddFood } from "./add-food.tsx";
 import { ApiError, type Session } from "./api.ts";
 import { BodyFatCard } from "./body-fat.tsx";
 import type { BodyUnits } from "./body-units.ts";
+import { ChatPopup } from "./chat-popup.tsx";
 import { BottomNav, createAppRouter } from "./nav.tsx";
 import { RejectedEntries } from "./outbox-editor.tsx";
 import { browserOnline } from "./outbox-http.ts";
@@ -64,12 +64,7 @@ import { questionsKey, readQuestions } from "./questions-api.ts";
 import { RecipesPage } from "./recipes.tsx";
 import { Restaurants } from "./restaurants.tsx";
 import { AccountRow, AccountSettings } from "./settings.tsx";
-import {
-  Button,
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "./shared/ui/index.ts";
+import { Button } from "./shared/ui/index.ts";
 import { StoredChat } from "./stored-chat.tsx";
 import { Today, useSettledRefresh } from "./today.tsx";
 import { UpdateNotice } from "./update-notice.tsx";
@@ -122,16 +117,6 @@ function App() {
         </span>
         <span className="topbar-actions">
           <span ref={setStatusSlot} className="contents" />
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon" asChild>
-                <Link to="/chat" aria-label="Chat">
-                  <MessageCircle />
-                </Link>
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>Chat</TooltipContent>
-          </Tooltip>
         </span>
       </header>
       <UpdateNotice />
@@ -334,6 +319,10 @@ function TabShell() {
   const pathname = useRouterState({
     select: (state) => state.location.pathname,
   });
+  const requested = useRouterState({
+    select: (state) =>
+      (state.location.state as { openChat?: boolean }).openChat === true,
+  });
   useSettledRefresh(session.user.id, runtime.queue, records);
   const questions = useQuery({
     queryKey: questionsKey(session.user.id),
@@ -341,12 +330,24 @@ function TabShell() {
     enabled: online,
   });
   return (
-    <>
+    <ChatPopup
+      requested={requested}
+      chat={(open, close) => (
+        <StoredChat
+          person={session.user}
+          replay={runtime.queue}
+          online={online}
+          records={records}
+          open={open}
+          close={close}
+        />
+      )}
+    >
       <div className="screen" key={`${session.user.id}${pathname}`}>
         <Outlet />
       </div>
       <BottomNav questions={questions.data?.length} />
-    </>
+    </ChatPopup>
   );
 }
 
@@ -375,17 +376,6 @@ function AddFoodScreen() {
 function PantryScreen() {
   const { session, online } = useApp();
   return <PantrySection person={session.user.id} online={online} />;
-}
-function ChatScreen() {
-  const { runtime, session, online, records } = useApp();
-  return (
-    <StoredChat
-      person={session.user}
-      replay={runtime.queue}
-      online={online}
-      records={records}
-    />
-  );
 }
 function RestaurantsScreen() {
   const { session, online } = useApp();
@@ -559,7 +549,6 @@ const router = createAppRouter(App, {
   "/": TodayScreen,
   "/questions": QuestionsScreen,
   "/add": AddFoodScreen,
-  "/chat": ChatScreen,
   "/pantry": PantryScreen,
   "/you": YouScreen,
   "/settings": SettingsScreen,

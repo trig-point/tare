@@ -10,7 +10,7 @@ import { turnEntry } from "./agent-chat-api.ts";
 import { ApiError, api, type Session } from "./api.ts";
 import { cardPendingRows } from "./card-confirm.ts";
 import { usualFoodsQuery } from "./food-api.ts";
-import { FoodChatView } from "./food-chat.tsx";
+import { ChatComposer, FoodChatView } from "./food-chat.tsx";
 import {
   type CardRow,
   canConfirm,
@@ -48,6 +48,8 @@ type Props = {
   online: boolean;
   replay: OutboxReplay;
   records: QueueEntry[];
+  open?: boolean;
+  close?: () => void;
 };
 type Dirty = {
   chat: number;
@@ -179,7 +181,14 @@ export async function sendStoredMessage(
   return client.send(snapshot.chat_id, text, stored, update);
 }
 
-export function StoredChat({ person, online, replay, records }: Props) {
+export function StoredChat({
+  person,
+  online,
+  replay,
+  records,
+  open = true,
+  close = () => {},
+}: Props) {
   const queryClient = useQueryClient();
   const [client] = useState(() => new StoredChatClient(person.id));
   const key = ["stored-chat", person.id] as const;
@@ -190,11 +199,22 @@ export function StoredChat({ person, online, replay, records }: Props) {
   const [confirmed, setConfirmed] = useState<string[]>([]);
   const [notice, setNotice] = useState("");
   const [restored, setRestored] = useState<string>();
+  const [attachTarget, setAttachTarget] = useState<HTMLDivElement | null>(null);
+  const [showGroceries, setShowGroceries] = useState(false);
+  const conversation = useRef<HTMLDivElement>(null);
+  const nearEnd = useRef(true);
   const finished = useRef<number | null>(null);
   const chat = useQuery({
     queryKey: key,
     initialData: () => client.cached(),
-    enabled: online,
+    enabled: (query) =>
+      online &&
+      (open ||
+        client.hasPending() ||
+        (!!query.state.data?.turn &&
+          query.state.data.turn.state !== "finished")),
+    refetchOnWindowFocus: open,
+    refetchOnReconnect: open,
     queryFn: async ({ signal }) => {
       const result = await client.readAndRetry(
         (current) =>
@@ -220,35 +240,51 @@ export function StoredChat({ person, online, replay, records }: Props) {
     queryKey: ["agent_settings", person.id],
     queryFn: async ({ signal }) =>
       agentSettingsView.parse(await api(agentSettingsPath, { signal })),
-    enabled: online,
+    enabled: online && open,
     retry: false,
   });
   const pantry = useQuery({
     queryKey: pantryKey(person.id),
     queryFn: ({ signal }) => readPantry(signal),
-    enabled: online,
+    enabled: online && open,
     retry: false,
   });
   const catalog = useQuery({
     queryKey: productsKey(person.id),
     queryFn: ({ signal }) => readProducts(signal),
     enabled:
-      online && pantry.data !== undefined && pantry.data.state !== "disabled",
+      online &&
+      open &&
+      pantry.data !== undefined &&
+      pantry.data.state !== "disabled",
     retry: false,
   });
-  const today = useQuery({ ...todayQuery(person.id), enabled: online });
-  const usual = useQuery({ ...usualFoodsQuery(person.id), enabled: online });
+  const today = useQuery({ ...todayQuery(person.id), enabled: online && open });
+  const usual = useQuery({
+    ...usualFoodsQuery(person.id),
+    enabled: online && open,
+  });
   useEffect(() => {
     const visible = () => {
-      if (document.visibilityState === "visible")
+      if (open && document.visibilityState === "visible")
         void queryClient.invalidateQueries({
           queryKey: ["stored-chat", person.id],
         });
     };
     document.addEventListener("visibilitychange", visible);
     return () => document.removeEventListener("visibilitychange", visible);
-  }, [queryClient, person.id]);
+  }, [queryClient, person.id, open]);
   const snapshot = chat.data;
+  useEffect(() => {
+    if (open && conversation.current) {
+      conversation.current.scrollTop = conversation.current.scrollHeight;
+      nearEnd.current = true;
+    }
+  }, [open]);
+  useEffect(() => {
+    if (open && nearEnd.current && conversation.current)
+      conversation.current.scrollTop = conversation.current.scrollHeight;
+  }, [snapshot, open]);
   useEffect(() => {
     const refusal = client.refusals()[0];
     if (refusal && !restored) {
@@ -367,8 +403,7 @@ export function StoredChat({ person, online, replay, records }: Props) {
   });
   if (!snapshot)
     return (
-      <section className="pt-6">
-        <h1>Chat</h1>
+      <section className="p-4">
         {!online ? (
           <p>Chat unavailable offline</p>
         ) : chat.isError ? (
@@ -551,179 +586,202 @@ export function StoredChat({ person, online, replay, records }: Props) {
           : settings.data?.source === "none"
             ? "Set the address, model and key"
             : null;
+  const sendText = (text: string) =>
+    mutate.mutate(async () => {
+      await sendStoredMessage(
+        client,
+        replay,
+        person.id,
+        snapshot,
+        text,
+        () => setDraft((current) => (current === text ? "" : current)),
+        (next) => {
+          void queryClient.cancelQueries({ queryKey: key });
+          update(next);
+        },
+      );
+      setNotice("");
+      await refresh();
+    });
+  const stop = () =>
+    mutate.mutate(async () => {
+      if (snapshot.turn) await client.stop(snapshot.chat_id, snapshot.turn.id);
+      setNotice("");
+      await refresh();
+    });
   return (
-    <section className="grid gap-4 pt-6 pb-6" aria-label="Chat">
-      <h1>Chat</h1>
-      {unavailable && (
-        <p>
-          {unavailable} in <Link to="/settings">Settings</Link>
-        </p>
-      )}
-      {chat.isError && !(chat.error instanceof ChatMessageRefused) && (
-        <p role="alert">Couldn’t refresh chat</p>
-      )}
-      {notice && <p role="alert">{notice}</p>}
-      {card?.read_only && <p>Food card expired</p>}
-      <FoodChatView
-        state={state}
-        loggedRows={logged}
-        online={online}
-        sendDisabled={!!unavailable}
-        formOpen={blocked}
-        cardReadOnly={!!card?.read_only}
-        allowDirtyConfirm={!!dirty && online && !manual && !card?.read_only}
-        search={{
-          query: (term) => addFoodSearchQuery(person.id, term, online),
-          choices: (found, term) =>
-            searchChoices(found, usual.data ?? [], [], term),
+    <section className="chat-body" aria-label="Chat conversation">
+      <div
+        ref={conversation}
+        className="chat-scroll"
+        onScroll={(event) => {
+          const element = event.currentTarget;
+          nearEnd.current =
+            element.scrollHeight - element.scrollTop - element.clientHeight <
+            80;
         }}
-        setDraft={setDraft}
-        send={(text) =>
-          mutate.mutate(async () => {
-            await sendStoredMessage(
-              client,
-              replay,
-              person.id,
-              snapshot,
-              text,
-              () => setDraft((current) => (current === text ? "" : current)),
-              (next) => {
-                void queryClient.cancelQueries({ queryKey: key });
-                update(next);
+      >
+        <FoodChatView
+          state={state}
+          loggedRows={logged}
+          online={online}
+          sendDisabled={!!unavailable}
+          formOpen={blocked}
+          cardReadOnly={!!card?.read_only}
+          allowDirtyConfirm={!!dirty && online && !manual && !card?.read_only}
+          search={{
+            query: (term) => addFoodSearchQuery(person.id, term, online),
+            choices: (found, term) =>
+              searchChoices(found, usual.data ?? [], [], term),
+          }}
+          setDraft={setDraft}
+          send={sendText}
+          edit={(id, patch) => changeRow(id, (row) => ({ ...row, ...patch }))}
+          editDish={editDish}
+          pick={(id, food) =>
+            changeRow(id, (row) => ({
+              ...row,
+              eatingOut: undefined,
+              reference: food.reference,
+              food: {
+                name: food.name,
+                brand: food.brand,
+                serving: food.serving,
+                kcal: food.kcal,
+                eating_out_default: food.eating_out_default ?? false,
+                can_tag_eating_out: food.can_tag_eating_out ?? false,
               },
-            );
-            setNotice("");
-            await refresh();
-          })
-        }
-        edit={(id, patch) => changeRow(id, (row) => ({ ...row, ...patch }))}
-        editDish={editDish}
-        pick={(id, food) =>
-          changeRow(id, (row) => ({
-            ...row,
-            eatingOut: undefined,
-            reference: food.reference,
-            food: {
-              name: food.name,
-              brand: food.brand,
-              serving: food.serving,
-              kcal: food.kcal,
-              eating_out_default: food.eating_out_default ?? false,
-              can_tag_eating_out: food.can_tag_eating_out ?? false,
-            },
-          }))
-        }
-        remove={(id) =>
-          setDirty((current) => ({
-            chat: snapshot.chat_id,
-            revision: current?.revision ?? snapshot.card_revision,
-            rows: Object.fromEntries(
-              Object.entries(current?.rows ?? {}).filter(
-                ([rowId]) => rowId !== id,
-              ),
-            ),
-            removed: [...(current?.removed ?? []), id],
-          }))
-        }
-        confirm={() =>
-          confirm(
-            rows.filter((row) => !row.onHand),
-            "food",
-          )
-        }
-        logMeal={(id) =>
-          confirm(
-            rows.filter((row) => row.id === id),
-            "meal",
-          )
-        }
-        enterManually={setManual}
-      />
-      {dirty && (
-        <div className="flex flex-wrap gap-2">
-          <Button
-            type="button"
-            disabled={!online || mutate.isPending || !!card?.read_only}
-            onClick={save}
-          >
-            Save changes
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            disabled={mutate.isPending}
-            onClick={() => setDirty(undefined)}
-          >
-            Discard changes
-          </Button>
-        </div>
-      )}
-      {manual && (
-        <>
-          <p>Logs one serving ({manual.words})</p>
-          <NumbersForm
-            key={manualFormKey(manual)}
-            title="New food"
-            initialName=""
-            entryKey={manualFormKey(manual)}
-            person={person}
-            replay={replay}
-            close={() => setManual(undefined)}
-            done={() => {
-              setManualLogged((current) => [...current, manual.id]);
-              setManual(undefined);
-              setNotice("");
-            }}
-          />
-        </>
-      )}
-      {active && snapshot.turn && (
-        <Button
-          type="button"
-          disabled={!online || mutate.isPending}
-          onClick={() =>
-            mutate.mutate(async () => {
-              if (snapshot.turn)
-                await client.stop(snapshot.chat_id, snapshot.turn.id);
-              setNotice("");
-              await refresh();
-            })
+            }))
           }
-        >
-          Stop
-        </Button>
-      )}
-      {pantry.data && pantry.data.state !== "disabled" && (
+          remove={(id) =>
+            setDirty((current) => ({
+              chat: snapshot.chat_id,
+              revision: current?.revision ?? snapshot.card_revision,
+              rows: Object.fromEntries(
+                Object.entries(current?.rows ?? {}).filter(
+                  ([rowId]) => rowId !== id,
+                ),
+              ),
+              removed: [...(current?.removed ?? []), id],
+            }))
+          }
+          confirm={() =>
+            confirm(
+              rows.filter((row) => !row.onHand),
+              "food",
+            )
+          }
+          logMeal={(id) =>
+            confirm(
+              rows.filter((row) => row.id === id),
+              "meal",
+            )
+          }
+          enterManually={setManual}
+        />
+        {dirty && (
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              disabled={!online || mutate.isPending || !!card?.read_only}
+              onClick={save}
+            >
+              Save changes
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={mutate.isPending}
+              onClick={() => setDirty(undefined)}
+            >
+              Discard changes
+            </Button>
+          </div>
+        )}
+        {manual && (
+          <>
+            <p>Logs one serving ({manual.words})</p>
+            <NumbersForm
+              key={manualFormKey(manual)}
+              title="New food"
+              initialName=""
+              entryKey={manualFormKey(manual)}
+              person={person}
+              replay={replay}
+              close={() => setManual(undefined)}
+              done={() => {
+                setManualLogged((current) => [...current, manual.id]);
+                setManual(undefined);
+                setNotice("");
+              }}
+            />
+          </>
+        )}
         <GroceryBatchSection
           person={person.id}
-          online={online}
+          online={
+            online && open && !!pantry.data && pantry.data.state !== "disabled"
+          }
+          available={!!pantry.data && pantry.data.state !== "disabled"}
+          showEmpty={showGroceries}
+          showEmptyBatch={() => setShowGroceries(true)}
+          attachTarget={attachTarget}
           generation={
+            !pantry.data ||
+            pantry.data.state === "disabled" ||
             pantry.data.state === "reset_required"
               ? null
               : pantry.data.generation
           }
           products={
             catalog.data?.state === "ready" &&
-            catalog.data.generation === pantry.data.generation
+            catalog.data.generation === pantry.data?.generation
               ? catalog.data.products
               : []
           }
         />
-      )}
-      {pantry.data?.state === "disabled" && (
-        <section>
-          <h2>Grocery batch</h2>
-          <p>Pantry not set up</p>
-        </section>
-      )}
-      {!pantry.data && (pantry.isError || !online) && (
-        <section>
-          <h2>Grocery batch</h2>
+        {showGroceries && pantry.data?.state === "disabled" && (
+          <section>
+            <h2>Grocery batch</h2>
+            <p>Pantry not set up</p>
+          </section>
+        )}
+        {showGroceries && !pantry.data && (pantry.isError || !online) && (
+          <section>
+            <h2>Grocery batch</h2>
+            <p>
+              {online ? "Couldn’t load grocery batch" : "Unavailable offline"}
+            </p>
+          </section>
+        )}
+      </div>
+      <div className="chat-notices">
+        {unavailable && (
           <p>
-            {online ? "Couldn’t load grocery batch" : "Unavailable offline"}
+            {unavailable} in{" "}
+            <Link to="/settings" onClick={close}>
+              Settings
+            </Link>
           </p>
-        </section>
-      )}
+        )}
+        {chat.isError && !(chat.error instanceof ChatMessageRefused) && (
+          <p role="alert">Couldn’t refresh chat</p>
+        )}
+        {notice && <p role="alert">{notice}</p>}
+        {card?.read_only && <p>Food card expired</p>}
+        {!online && <p>Offline</p>}
+      </div>
+      <ChatComposer
+        draft={draft}
+        setDraft={setDraft}
+        send={sendText}
+        busy={
+          !online || !!unavailable || state.turn || state.confirming || blocked
+        }
+        turn={active}
+        stop={stop}
+        attach={setAttachTarget}
+      />
     </section>
   );
 }

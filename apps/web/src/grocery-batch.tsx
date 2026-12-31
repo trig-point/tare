@@ -4,7 +4,10 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import { Plus } from "lucide-react";
+import { DropdownMenu } from "radix-ui";
 import { type ComponentProps, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { photoFailure } from "./agent-chat-api.ts";
 import { ApiError } from "./api.ts";
 import { BarcodeScanner } from "./barcode-scan.tsx";
@@ -49,11 +52,19 @@ export function GroceryBatchSection({
   online,
   generation = null,
   products,
+  showEmpty = false,
+  showEmptyBatch,
+  attachTarget,
+  available = true,
 }: {
   person: number;
   online: boolean;
   generation?: number | null;
   products: Products;
+  showEmpty?: boolean;
+  showEmptyBatch?: () => void;
+  attachTarget?: HTMLElement | null;
+  available?: boolean;
 }) {
   const client = useQueryClient();
   const [recoveryNotice, setRecoveryNotice] = useState<GroceryRecovery>();
@@ -88,11 +99,6 @@ export function GroceryBatchSection({
     onSuccess: (batch) => client.setQueryData(queryKey, batch),
     onError: () => client.invalidateQueries({ queryKey }),
   });
-  if (batchQuery.isError && batchQuery.data === undefined)
-    return <p role="alert">Couldn’t load grocery batch</p>;
-  if (batchQuery.data === undefined)
-    return <p>{online ? "Loading grocery batch…" : "Unavailable offline"}</p>;
-
   const refreshPantry = () => {
     void client.invalidateQueries({ queryKey: pantryKey(person) });
     void client.invalidateQueries({ queryKey: productsKey(person) });
@@ -125,6 +131,28 @@ export function GroceryBatchSection({
       }
     });
 
+  if (!available || batchQuery.data === undefined)
+    return (
+      <>
+        <GroceryPhotos
+          batch={null}
+          disabled
+          change={change}
+          attachTarget={attachTarget}
+          showEmptyBatch={showEmptyBatch}
+        />
+        {showEmpty && (
+          <p>
+            {batchQuery.isError
+              ? "Couldn’t load grocery batch"
+              : online
+                ? "Loading grocery batch…"
+                : "Unavailable offline"}
+          </p>
+        )}
+      </>
+    );
+
   return (
     <GroceryBatchCard
       batch={batchQuery.data}
@@ -145,6 +173,9 @@ export function GroceryBatchSection({
       onRecovery={setRecoveryNotice}
       change={change}
       run={run}
+      showCard={!!batchQuery.data || showEmpty}
+      attachTarget={attachTarget}
+      showEmptyBatch={showEmptyBatch}
     />
   );
 }
@@ -239,6 +270,9 @@ export function GroceryBatchCard({
   targetsFailed = false,
   change,
   run,
+  showCard = true,
+  attachTarget,
+  showEmptyBatch,
 }: {
   batch: GroceryBatch | null;
   disabled: boolean;
@@ -252,6 +286,9 @@ export function GroceryBatchCard({
   targetsFailed?: boolean;
   change: Action;
   run: (batch: GroceryBatch) => void;
+  showCard?: boolean;
+  attachTarget?: HTMLElement | null;
+  showEmptyBatch?: () => void;
 }) {
   const recoveryMessage = recoveryNotice?.stopped
     ? "Binding stopped"
@@ -280,7 +317,10 @@ export function GroceryBatchCard({
   const total = lines.filter(({ state }) => state !== "cancelled").length;
 
   return (
-    <section className="grid gap-4 rounded-(--radius) border border-border p-4">
+    <section
+      hidden={!showCard}
+      className="grocery-chat-card grid gap-4 rounded-(--radius) border border-border p-4"
+    >
       <h2 className="m-0 text-(length:--step-2) font-semibold">
         Grocery batch
       </h2>
@@ -306,6 +346,8 @@ export function GroceryBatchCard({
         batch={batch}
         disabled={disabled || (!!batch && !current)}
         change={change}
+        attachTarget={attachTarget}
+        showEmptyBatch={showEmptyBatch}
       />
       {lines.length > 0 && (
         <ul className="m-0 list-none p-0">
@@ -401,10 +443,14 @@ function GroceryPhotos({
   batch,
   disabled,
   change,
+  attachTarget,
+  showEmptyBatch,
 }: {
   batch: GroceryBatch | null;
   disabled: boolean;
   change: Action;
+  attachTarget?: HTMLElement | null;
+  showEmptyBatch?: () => void;
 }) {
   const [selected, setSelected] = useState("");
   const id = useId();
@@ -440,8 +486,8 @@ function GroceryPhotos({
       />
     </label>
   );
-  return (
-    <div className="flex flex-wrap items-center gap-2">
+  const controls = (
+    <>
       {photo("receipt", "Receipt photo")}
       <label htmlFor={id}>Line</label>
       <select
@@ -459,7 +505,36 @@ function GroceryPhotos({
         ))}
       </select>
       {photo("label", "Label photo")}
-    </div>
+    </>
+  );
+  if (attachTarget === undefined)
+    return <div className="flex flex-wrap items-center gap-2">{controls}</div>;
+  if (!attachTarget) return null;
+  return createPortal(
+    <DropdownMenu.Root>
+      <DropdownMenu.Trigger asChild>
+        <button type="button" className="chat-attach" aria-label="Attach">
+          <Plus aria-hidden="true" />
+        </button>
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content
+          className="chat-attach-menu"
+          side="top"
+          align="start"
+          sideOffset={8}
+        >
+          {controls}
+          <DropdownMenu.Item
+            className="chat-attach-item"
+            onSelect={showEmptyBatch}
+          >
+            Add groceries
+          </DropdownMenu.Item>
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>,
+    attachTarget,
   );
 }
 

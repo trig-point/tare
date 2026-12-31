@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { Send, Square } from "lucide-react";
 import { useId, useState } from "react";
 import { dishCaps } from "../../../packages/engine/src/agent/food-contract.ts";
 import { ContinueButton } from "./agent-chat.tsx";
@@ -22,7 +23,7 @@ import {
   shareText,
   shownRange,
 } from "./food-chat-dish.ts";
-import { Button, Input, Textarea } from "./shared/ui/index.ts";
+import { Button, Input } from "./shared/ui/index.ts";
 import { displayNumber } from "./today-api.ts";
 
 const hint = "text-sm text-ink-2";
@@ -75,23 +76,26 @@ export function FoodChatView({
   search: SavedSearch;
   loggedRows?: CardRow[];
 } & Actions) {
-  const { entries, draft, rows, turn, confirming } = state;
+  const { entries, rows, turn, confirming } = state;
   const placeId = useId();
   const place = rows.find((row) => row.dish)?.dish?.place;
   const first = rows.find((row) => row.dish)?.id ?? "";
   const busy = !online || sendDisabled || turn || confirming || formOpen;
   return (
     <section aria-label="Food chat" className="grid gap-3 py-0">
+      {entries.length === 0 && (
+        <p className={hint}>Ask about food or groceries.</p>
+      )}
       <ul aria-label="Chat" className="m-0 grid list-none gap-2 p-0 text-sm">
         {entries.map((entry) => (
           <li
             key={entry.id}
             className={
               entry.role === "user"
-                ? "justify-self-end rounded-(--radius) bg-bg-sunk px-3 py-2"
+                ? "chat-message chat-message-own"
                 : entry.role === "note"
                   ? "text-ink-2"
-                  : "px-1"
+                  : "chat-message chat-message-answer"
             }
           >
             <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">
@@ -100,6 +104,7 @@ export function FoodChatView({
           </li>
         ))}
       </ul>
+      {turn && <p className={hint}>Thinking...</p>}
       {entries.at(-1)?.limit && (
         <ContinueButton busy={busy} send={actions.send} />
       )}
@@ -170,30 +175,78 @@ export function FoodChatView({
           </Button>
         </div>
       )}
-      {!online && <p className={hint}>Offline</p>}
-      <form
-        className="grid gap-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!busy && draft.trim()) actions.send(draft);
+    </section>
+  );
+}
+
+export function ChatComposer({
+  draft,
+  setDraft,
+  send,
+  busy,
+  turn,
+  stop,
+  attach,
+}: {
+  draft: string;
+  setDraft: (text: string) => void;
+  send: (text: string) => void;
+  busy: boolean;
+  turn: boolean;
+  stop: () => void;
+  attach: (element: HTMLDivElement | null) => void;
+}) {
+  const submit = () => {
+    if (!busy && draft.trim()) send(draft);
+  };
+  return (
+    <form
+      className="chat-composer"
+      onSubmit={(event) => {
+        event.preventDefault();
+        submit();
+      }}
+    >
+      <div ref={attach} />
+      <textarea
+        aria-label="Message"
+        placeholder="Message"
+        rows={1}
+        value={draft}
+        maxLength={4000}
+        onChange={(event) => setDraft(event.target.value)}
+        onKeyDown={(event) => {
+          if (
+            event.key === "Enter" &&
+            !event.shiftKey &&
+            !event.nativeEvent.isComposing &&
+            !window.matchMedia("(pointer: coarse)").matches
+          ) {
+            event.preventDefault();
+            submit();
+          }
         }}
-      >
-        <Textarea
-          aria-label="Message"
-          placeholder="Message"
-          value={draft}
-          maxLength={4000}
-          onChange={(event) => actions.setDraft(event.target.value)}
-        />
-        <Button
+      />
+      {turn ? (
+        <button
+          type="button"
+          className="chat-send"
+          aria-label="Stop"
+          onClick={stop}
+        >
+          <Square size={18} aria-hidden="true" />
+        </button>
+      ) : (
+        <button
           type="submit"
-          className="justify-self-start"
+          className="chat-send"
+          aria-label="Send"
           disabled={busy || !draft.trim()}
         >
-          {turn ? "Sending..." : "Send"}
-        </Button>
-      </form>
-    </section>
+          <Send size={18} aria-hidden="true" />
+        </button>
+      )}
+    </form>
   );
 }
 
