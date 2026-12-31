@@ -1,0 +1,3 @@
+ALTER TABLE agent_chats ADD COLUMN card TEXT;
+ALTER TABLE agent_chats ADD COLUMN card_revision INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE agent_chat_turns ADD COLUMN card_revision INTEGER NOT NULL DEFAULT 0;

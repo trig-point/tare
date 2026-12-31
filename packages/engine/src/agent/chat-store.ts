@@ -71,10 +71,14 @@ export function resetHistory(
   chat: Chat,
   created_at: string,
   metadata: Pick<Chat, "local_day" | "definition" | "history"> = chat,
+  divider: "always" | "when_history" = "when_history",
 ) {
   dropChatReference(db, chat.id);
   let history_from = chat.history_from;
-  if (hasChatHistory(db, { chat_id: chat.id, history_from })) {
+  if (
+    divider === "always" ||
+    hasChatHistory(db, { chat_id: chat.id, history_from })
+  ) {
     const divider = insertMessage(db, {
       chat_id: chat.id,
       role: "divider",

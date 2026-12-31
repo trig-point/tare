@@ -8,11 +8,12 @@ export type ListUnfinishedTurnsResult = {
   history: string;
   progress: string | null;
   chat_progress: string | null;
+  card_revision: number;
 };
 
 export function listUnfinishedTurns(db: Database): ListUnfinishedTurnsResult[] {
   const sql = `
-	SELECT turns.id, chats.id AS chat_id, chats.user_id, chats.definition, chats.history, turns.progress, chats.progress AS chat_progress
+	SELECT turns.id, chats.id AS chat_id, chats.user_id, chats.definition, chats.history, turns.progress, chats.progress AS chat_progress, turns.card_revision
 	FROM agent_chat_turns turns JOIN agent_chats chats ON chats.id = turns.chat_id
 	WHERE turns.state IN ('running', 'settling');
 	
@@ -31,6 +32,7 @@ function mapArrayToListUnfinishedTurnsResult(data: any) {
     history: data[4],
     progress: data[5],
     chat_progress: data[6],
+    card_revision: data[7],
   };
   return result;
 }
