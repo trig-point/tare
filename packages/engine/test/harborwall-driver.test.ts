@@ -11,6 +11,7 @@ import {
 import { type AgentProgress, turnBudget } from "../src/agent/driver.ts";
 import { createHarborwallDriver } from "../src/agent/harborwall-driver.ts";
 import { createAgentDriver } from "../src/agent/own-key-driver.ts";
+// Copied from trig-point/cairn at 871e4c9acfb9254b53a0682dfd0a2cb15017e8fa.
 import fixtures from "./fixtures/harborwall-v1/conformance-fixtures.json" with {
   type: "json",
 };
