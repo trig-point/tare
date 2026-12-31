@@ -1,5 +1,6 @@
 import { isIP } from "node:net";
 import type { MiddlewareHandler } from "hono";
+import { agentChatPath } from "../agent/chat-contract.ts";
 import type { AuthEnv } from "../auth/middleware.ts";
 import type { Config } from "../config.ts";
 import type { GrocyConfig } from "../grocy/config.ts";
@@ -94,9 +95,12 @@ const stockOperations = [
 ];
 export const isGuardedOperation = (name: string) =>
   isPantryOperation(name) || stockOperations.includes(name);
+const isAgentChatPath = (path: string) =>
+  path === agentChatPath || path.startsWith(`${agentChatPath}/`);
 const isGuardedPath = (path: string) =>
   isPantryPath(path) ||
   isWeekContextPath(path) ||
+  isAgentChatPath(path) ||
   path === "/api/intake" ||
   path.startsWith("/api/intake/") ||
   [
@@ -251,6 +255,7 @@ export function pantryEgress(
     const key = config?.apiKey;
     let guarded = isGuardedPath(context.req.path);
     let protectLocators =
+      isAgentChatPath(context.req.path) ||
       context.req.path.startsWith("/api/pantry/groceries") ||
       context.req.path.startsWith("/api/pantry/stock-targets/");
 

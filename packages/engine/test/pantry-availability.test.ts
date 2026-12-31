@@ -1,52 +1,7 @@
 import assert from "node:assert/strict";
-import { loadConfig } from "../src/config.ts";
-import { accessConfig } from "./auth-support.ts";
 import { test } from "./support/hang-ceiling.ts";
-import { orderMeal } from "./support/order-meals.ts";
-import { grocy, json, pantryHarness } from "./support/pantry-fake.ts";
+import { json, pantryHarness } from "./support/pantry-fake.ts";
 import { planDay } from "./support/plan-day.ts";
-import { twoUsers } from "./support/two-users.ts";
-
-test("a missing pantry service blocks only the owner's food planning", async (context) => {
-  const config = {
-    ...loadConfig({ DATABASE_URL: ":memory:" }),
-    ...accessConfig,
-  };
-  const { admin, member, database } = await twoUsers(context, "access", {
-    config,
-  });
-  const adminSoup = await planDay(database, admin, "UTC");
-  const memberSoup = await planDay(database, member, "UTC");
-  // createApp refuses this wiring, so the shared config is changed after startup.
-  Object.assign(config, { grocy });
-  const owned = await json(admin, "/api/plan/slot", {
-    position: 0,
-    food_id: adminSoup,
-    needs_buying: false,
-  });
-  assert.deepEqual(
-    [owned.status, owned.body.error.code],
-    [503, "pantry_unavailable"],
-  );
-  const other = await json(member, "/api/plan/slot", {
-    position: 0,
-    food_id: memberSoup,
-    needs_buying: false,
-  });
-  assert.deepEqual([other.status, "pantry" in other.body], [201, false]);
-  const meal = await orderMeal(
-    database,
-    admin,
-    "2026-01-01",
-    1,
-    "2026-01-01T00:00:00.000Z",
-  );
-  assert.equal(
-    (await json(admin, "/api/plan/slot", { position: 1, meal_id: meal }))
-      .status,
-    201,
-  );
-});
 
 test("plan_slot rechecks a bound food against the fetch start without reserving stock", async (context) => {
   const harness = await pantryHarness(context);

@@ -295,15 +295,6 @@ async function startEngine(
   calendar.start();
   if (config.grocy) runner.register(pantry.job);
   if (dispatcher) runner.register(dispatcher.job);
-  runner.start();
-  if (config.grocy) {
-    const reportFailure = () => reportPantry("pantry_startup_failed");
-    for (const job of [pantry.job, dispatcher?.job])
-      if (job)
-        void runner.runNow(job.name).then((result) => {
-          if (result.status === "failed") reportFailure();
-        }, reportFailure);
-  }
   const app = createApp({
     database: connection.database,
     config,
@@ -321,7 +312,22 @@ async function startEngine(
     onEmailQueued: () => runner.runNow("order-email-parse"),
     webRoot: fileURLToPath(new URL("../../../apps/web/dist/", import.meta.url)),
   });
+  runner.register({
+    name: "agent-chat-cleanup",
+    schedule: "0 4 * * *",
+    run: app.cleanAgentChats,
+  });
+  runner.start();
+  if (config.grocy) {
+    const reportFailure = () => reportPantry("pantry_startup_failed");
+    for (const job of [pantry.job, dispatcher?.job])
+      if (job)
+        void runner.runNow(job.name).then((result) => {
+          if (result.status === "failed") reportFailure();
+        }, reportFailure);
+  }
   const server = serve({ port: config.port, fetch: app.fetch }, (address) => {
+    app.startAgentChat();
     console.info(`Engine listening on port ${address.port}`);
   });
 
@@ -336,6 +342,7 @@ async function startEngine(
     try {
       const results = await Promise.allSettled([
         runner.stop(),
+        app.stopAgentChat(),
         dispatchStopped,
         pantryStopped,
         groceryStopped,

@@ -321,6 +321,7 @@ export function foodTools(
         deps,
         { ...context.call, signal, skipHomeAssistantRefresh: true },
       );
+      signal.throwIfAborted();
       return {
         foods: searchBody.parse(body).foods,
         meals: mealMatches(deps, person, foldName(query).split(/\s+/)),

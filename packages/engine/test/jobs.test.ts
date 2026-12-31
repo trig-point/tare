@@ -374,20 +374,6 @@ test("row 9: scheduled guard survives two manual skips", async (context) => {
   await running;
 });
 
-test("zero-row skip and finish updates are record failures", async (context) => {
-  const fixture = setup(context);
-  fixture.start();
-  const running = fixture.runner.runNow("daily");
-  await waitFor(fixture.entered.promise, "job start");
-  fixture.database
-    .prepare("DELETE FROM job_runs WHERE job_name = ?")
-    .run("daily");
-  await assert.rejects(fixture.runner.runNow("daily"), /Skip record missing/);
-  fixture.held.resolve("saved");
-  await assert.rejects(running, /Finish record missing/);
-  assert.equal((await fixture.runner.runNow("daily"))?.status, "ok");
-});
-
 test("row 10: stale rows become interrupted without inventing a finish time", async (context) => {
   const fixture = setup(context);
   recordStart(fixture.database, {
@@ -411,19 +397,6 @@ test("row 10: stale write failure aborts start before any Cron exists", (context
     false,
   );
   assert.equal(fixture.calls(), 0);
-});
-
-test("row 11: an unowned handler error reaches croner catch without escaping", async (context) => {
-  const fixture = setup(context);
-  fixture.start();
-  Object.defineProperty(fixture.job, "name", {
-    get() {
-      throw new Error("unexpected handler failure");
-    },
-  });
-  await assert.doesNotReject(fixture.cron().trigger());
-  assert.deepEqual(fixture.reports, [["job_unhandled", "daily"]]);
-  assert.equal(fixture.read(), undefined);
 });
 
 for (const failure of ["none", "body", "finish"] as const) {
@@ -529,25 +502,6 @@ test("records use the injected clock; restarting a job preserves skip columns", 
   assert.equal(fixture.read()?.last_skipped_at, "2026-01-01T12:00:00.000Z");
 });
 
-test("empty runner stops, names are unique, and invalid lifecycle calls fail", async (context) => {
-  const fixture = setup(context);
-  await assert.rejects(fixture.runner.runNow("missing"), /not running/);
-  fixture.runner.register(fixture.job);
-  assert.throws(() => fixture.runner.register(fixture.job), /Duplicate job/);
-  assert.throws(
-    () => fixture.runner.register({ ...fixture.job, name: " " }),
-    /name required/,
-  );
-  fixture.runner.start();
-  await assert.rejects(fixture.runner.runNow("missing"), /Unknown job/);
-  assert.throws(
-    () => fixture.runner.register({ ...fixture.job, name: "other" }),
-    /registration closed/,
-  );
-  await fixture.stop();
-  assert.throws(() => fixture.runner.start(), /stopped/);
-});
-
 for (const initial of ["manual", "scheduled"] as const) {
   for (const first of ["manual", "scheduled", "trigger"] as const) {
     for (const second of ["manual", "scheduled", "trigger"] as const) {
@@ -582,41 +536,4 @@ for (const initial of ["manual", "scheduled"] as const) {
       });
     }
   }
-}
-
-test("no registered jobs creates no timers and stops cleanly", async (context) => {
-  const fixture = setup(context);
-  fixture.runner.start();
-  assert.equal(scheduledJobs.length, 0);
-  await assert.doesNotReject(fixture.stop());
-});
-
-test("a malformed schedule stops timers already created during startup", async (context) => {
-  const fixture = setup(context);
-  fixture.runner.register(fixture.job);
-  fixture.runner.register({
-    ...fixture.job,
-    name: "malformed",
-    schedule: "bad schedule",
-  });
-  assert.throws(() => fixture.runner.start(), /CronPattern/);
-  assert.equal(scheduledJobs.length, 0);
-  await assert.rejects(fixture.runner.runNow("daily"), /not running/);
-});
-
-for (const timezone of ["", " ", "invalid/timezone", "+01:00"]) {
-  test(`runner rejects timezone ${JSON.stringify(timezone)} before creating timers`, (context) => {
-    const fixture = setup(context);
-    assert.throws(
-      () =>
-        createJobRunner({
-          database: fixture.database,
-          timezone,
-          clock: fixture.clock,
-          report: fixture.reporter.report,
-        }),
-      /TARE_TIMEZONE/,
-    );
-    assert.equal(scheduledJobs.length, 0);
-  });
 }

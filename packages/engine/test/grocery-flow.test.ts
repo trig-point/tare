@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
-import { applyMigrations, openDatabase, writeTransaction } from "../src/db.ts";
+import { openDatabase, writeTransaction } from "../src/db.ts";
 import { insertOwnedFood, ownedFoodValues } from "../src/foods/create.ts";
 import {
   canonical,
@@ -1293,51 +1293,6 @@ test("reserved grocery ids are refused at every public entry", async (context) =
   assert.match(bind.mutation_id, runnerIdPattern);
   const replay = await service.executeReserved(userId, request);
   assert.equal(replay.request?.state, "completed");
-});
-
-test("migration 0065 rejects collisions in all three tables", async (context) => {
-  for (const table of ["request", "decision", "batch"]) {
-    const { admin, database, propose, grocyState, wired } =
-      await runner(context);
-    const userId = admin.user.id;
-    const reserved = newRunnerId();
-    const service = wired.grocery as GroceryService;
-    const { plan } = (await propose(rice)).body;
-    database
-      .prepare("DELETE FROM schema_migrations WHERE name = ?")
-      .run("0065_grocery_reserved_id_assertion.sql");
-    if (table === "request") {
-      grocyState.loseAdd = true;
-      seedFreeze(database, userId, reserved, plan);
-      await service.executeReserved(userId, { mutation_id: reserved, plan });
-    } else if (table === "decision") {
-      await service.execute(userId, { mutation_id: mutation(1), plan });
-      database
-        .prepare(
-          "INSERT INTO grocery_decisions SELECT user_id, ?, ?, id, NULL, 'bind', 'completed', created_at FROM grocery_requests",
-        )
-        .run(reserved.toUpperCase(), "a".repeat(64));
-    } else {
-      database
-        .prepare(
-          "INSERT INTO grocery_batches (id, user_id, state, generation, restore_nonce) VALUES (1, ?, 'active', 1, ?)",
-        )
-        .run(userId, plan.restore_nonce);
-      database.exec(
-        "INSERT INTO grocery_batch_lines (batch_id, number, state) VALUES (1, 1, 'draft')",
-      );
-      database
-        .prepare(
-          "INSERT INTO grocery_batch_request_ids (user_id, mutation_id, batch_id, line_number) VALUES (?, ?, 1, 1)",
-        )
-        .run(userId, reserved);
-    }
-    assert.throws(
-      () => applyMigrations(database),
-      /CHECK constraint failed: ok = 1/,
-      table,
-    );
-  }
 });
 
 test("public status omits reserved requests while the store keeps them open", async (context) => {

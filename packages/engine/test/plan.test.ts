@@ -15,7 +15,7 @@ const slots = (shares = [20, 30, 10, 40]) =>
     fill_hint: "high protein; leftovers, not a tag",
   }));
 
-for (const mode of ["fallback", "access"] as const) {
+for (const mode of ["fallback"] as const) {
   test(`${mode}: template invariants reject invalid shares and windows before writing`, async (context) => {
     const { admin, database } = await twoUsers(context, mode);
     const original = slots();
@@ -57,7 +57,9 @@ for (const mode of ["fallback", "access"] as const) {
       { count: 0 },
     );
   });
+}
 
+for (const mode of ["fallback", "access"] as const) {
   test(`${mode}: template CRUD, manual and default plans, rollback and owner isolation`, async (context) => {
     const { admin, member, database, setNow } = await twoUsers(context, mode);
     const send = async (

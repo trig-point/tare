@@ -46,7 +46,7 @@ export interface AgentToolSet extends AgentToolSchemas {
   execute(
     name: string,
     input: unknown,
-    context: { reply: string; signal: AbortSignal },
+    context: { callId: string; reply: string; signal: AbortSignal },
   ): Promise<AgentToolResult>;
   check?(): AgentTurnOutcome["status"] | null;
   skipAfterRefusal?: string;
@@ -64,6 +64,7 @@ export interface AgentTurnRequest {
 }
 
 export interface AgentDriver {
+  readonly history: "local" | "remote";
   contextByteLimit?: number;
   /** The definition pinned by a driver that uses a remotely imported prompt. */
   definitionHash?: string;

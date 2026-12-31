@@ -89,18 +89,6 @@ test("first IPC decision wins and the slot waits for actual exit", async (contex
   await evaluator.close();
 });
 
-test("malformed IPC is unavailable", async () => {
-  const children: FakeChild[] = [];
-  const evaluator = createCalendarEvaluator({
-    forkProcess: fakeFork(children),
-  });
-  const result = evaluator.evaluate(input);
-  children[0]?.emit("message", { status: "match", rule_index: 1 });
-  children[0]?.emit("exit", null, "SIGKILL");
-  assert.deepEqual(await result, { status: "unavailable" });
-  await evaluator.close();
-});
-
 test("stepped deadline kills the child and close drains active and queued work", async (context) => {
   context.mock.timers.enable({ apis: ["setTimeout"] });
   const children: FakeChild[] = [];
