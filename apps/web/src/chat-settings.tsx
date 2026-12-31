@@ -320,7 +320,7 @@ export function ChatSettings({
           )}
           {data.pending_deletions && (
             <p className={hint}>
-              {data.pending_deletions} remote chat deletions pending
+              Remote chat deletions pending: {data.pending_deletions}
             </p>
           )}
           {data.source === "saved" && (

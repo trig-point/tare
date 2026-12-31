@@ -38,7 +38,7 @@ const harborwallEnabled = false;
 const deletionBudgetMs = 2_000;
 const draining = new WeakMap<
   SettingsDeps["database"],
-  Map<string, Promise<void>>
+  Map<string, Promise<Set<string>>>
 >();
 type SettingsDeps = Pick<
   OperationDependencies,
@@ -364,43 +364,75 @@ export async function saveSettings(
   return resolveAgentSettings(deps, person).view;
 }
 
-export function drainChatDeletions(
+function reportDeletionFailure() {
+  console.error("agent_chat_deletion_failed");
+}
+
+export async function drainChatDeletions(
   deps: SettingsDeps,
   user_id: number,
-  connection = savedHarborwall(deps, user_id),
+  previous?: HarborwallOptions,
 ) {
-  if (!connection) return Promise.resolve();
   const { database } = deps;
-  let active = draining.get(database);
-  if (!active) {
-    active = new Map();
-    draining.set(database, active);
-  }
-  const destination = JSON.stringify([user_id, connection.address]);
-  const existing = active.get(destination);
-  if (existing) return existing;
-  const pending = deliver(connection).finally(() => active.delete(destination));
-  active.set(destination, pending);
-  return pending;
 
-  async function deliver(target: HarborwallOptions) {
-    const pending = pendingChatDeletions(database, { user_id });
-    const signal = AbortSignal.timeout(deletionBudgetMs);
-    const driver = createHarborwallDriver(target);
-    for (const row of pending) {
-      if (signal.aborted) break;
-      if (row.address !== target.address) continue;
-      try {
-        await driver.deleteChat(row.conversation_id, signal);
-      } catch {
-        continue;
-      }
-      completeChatDeletion(database, { user_id, ...row });
+  try {
+    const connection = previous ?? savedHarborwall(deps, user_id);
+    if (!connection) return;
+    let active = draining.get(database);
+    if (!active) {
+      active = new Map();
+      draining.set(database, active);
     }
+    const destination = JSON.stringify([user_id, connection.address]);
+    const existing = active.get(destination);
+    if (existing && !previous) {
+      await existing;
+      return;
+    }
+    const delivery = existing
+      ? existing.then((seen) => deliver(connection, seen))
+      : deliver(connection);
+    active.set(destination, delivery);
+    try {
+      await delivery;
+    } finally {
+      if (active.get(destination) === delivery) active.delete(destination);
+    }
+  } catch {
+    reportDeletionFailure();
+  }
+
+  async function deliver(target: HarborwallOptions, seen?: Set<string>) {
+    const read = new Set<string>();
+    try {
+      const pending = pendingChatDeletions(database, { user_id }).filter(
+        (row) =>
+          row.address === target.address && !seen?.has(row.conversation_id),
+      );
+      for (const row of pending) read.add(row.conversation_id);
+      const signal = AbortSignal.timeout(deletionBudgetMs);
+      const driver = createHarborwallDriver(target);
+      for (const row of pending) {
+        if (signal.aborted) break;
+        try {
+          await driver.deleteChat(row.conversation_id, signal);
+          completeChatDeletion(database, { user_id, ...row });
+        } catch {
+          reportDeletionFailure();
+        }
+      }
+    } catch {
+      reportDeletionFailure();
+    }
+    return read;
   }
 }
 
 export async function retryChatDeletions(deps: SettingsDeps) {
-  for (const { user_id } of listDeletionOwners(deps.database))
-    await drainChatDeletions(deps, user_id);
+  try {
+    for (const { user_id } of listDeletionOwners(deps.database))
+      await drainChatDeletions(deps, user_id);
+  } catch {
+    reportDeletionFailure();
+  }
 }

@@ -18,7 +18,7 @@ import { selectChat } from "../queries/agent-chat/select-chat.ts";
 import { selectLatestTurn } from "../queries/agent-chat/select-latest-turn.ts";
 import { setRemoteAddress } from "../queries/agent-chat/set-remote-address.ts";
 import { updateChatProgress } from "../queries/agent-chat/update-chat-progress.ts";
-import { chatTurn, storedFoodCard } from "./chat-contract.ts";
+import { chatTurn } from "./chat-contract.ts";
 
 export const decodeProgress = (progress: string | null) =>
   progress === null ? undefined : progressSchema.parse(JSON.parse(progress));
@@ -172,13 +172,7 @@ export function cleanAgentChats(db: Database, now: Date) {
         dropChatReference(db, id);
       advanceChatHistory(db, { through_id }, { id });
     }
-    const empty = listEmptyChats(db).filter(
-      ({ card }) =>
-        !card ||
-        storedFoodCard
-          .parse(JSON.parse(card))
-          .rows.every(({ logged }) => logged),
-    );
+    const empty = listEmptyChats(db);
     for (const { id } of empty) removeChat(db, id);
     return `agent_chats_deleted:${empty.length}`;
   });

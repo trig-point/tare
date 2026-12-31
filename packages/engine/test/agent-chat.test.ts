@@ -219,6 +219,7 @@ for (const scenario of [
   "an ineligible eating-out edit",
   "an eating-out edit on a meal on hand",
   "the next day after a confirmation",
+  "an unconfirmed card past retention",
   "two rows of one meal",
   "a planned item with another row of the same meal",
   "an oversized meal edit",
@@ -611,6 +612,16 @@ for (const scenario of [
         "eating_out_not_allowed",
       );
       assert.equal((await app.read()).card_revision, initial.card_revision);
+      return;
+    }
+    if (scenario === "an unconfirmed card past retention") {
+      app.setNow("2026-01-02T04:00:00.000Z");
+      assert.equal((await app.read()).card?.read_only, true);
+      app.setNow("2026-02-03T04:00:00.000Z");
+      await app.cleanup();
+      const cleared = await app.read();
+      assert.notEqual(cleared.chat_id, chat_id);
+      assert.equal(cleared.card, null);
       return;
     }
     if (scenario === "the next day after a confirmation") {

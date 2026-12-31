@@ -206,7 +206,8 @@ export function createAgentTurnRunner(
         chat.progress &&
         decodeProgress(chat.progress)?.chat !== progress.chat;
       if (replaced) {
-        resetHistory(db, chat, now());
+        if (lost) dropChatReference(db, chat.id);
+        else resetHistory(db, chat, now());
         setRemoteAddress(db, { address: chat.remote_address }, { id: chat.id });
       }
       if (chat.card_revision === turn.card_revision && result.rows.length > 0)
@@ -503,12 +504,12 @@ export function createAgentTurnRunner(
             history: selected.driver.history,
             card_revision: current.card_revision,
           };
-          function acceptedAtDeadline() {
+          function canFinishAtDeadline() {
             return (
               budget.signal.aborted &&
               !signal.aborted &&
-              progress?.kind === "turn" &&
-              progress.endTurnAccepted
+              (selected.address ||
+                (progress?.kind === "turn" && progress.endTurnAccepted))
             );
           }
 
@@ -518,8 +519,7 @@ export function createAgentTurnRunner(
             const running = work(driver, messages, budget.signal, rows);
             const completed = await bounded(budget.signal, () => running).catch(
               (error) => {
-                if (!acceptedAtDeadline()) throw error;
-                // Give the driver time to stop the accepted turn and return its card.
+                if (!canFinishAtDeadline()) throw error;
                 const finishSignal = AbortSignal.any([
                   signal,
                   AbortSignal.timeout(settlementMs),
@@ -536,9 +536,13 @@ export function createAgentTurnRunner(
               const failure = outcome(
                 error instanceof AgentDefinitionMismatch
                   ? "agent_definition_mismatch"
-                  : "agent_failed",
+                  : error.status,
               );
-              if (progress?.kind === "turn")
+              if (
+                progress?.kind === "turn" ||
+                (error instanceof AgentDefinitionMismatch &&
+                  error.submitUncertain)
+              )
                 await settle(
                   turn,
                   selected.driver,
@@ -547,7 +551,7 @@ export function createAgentTurnRunner(
                   progress,
                   resume,
                 );
-              else finish(turn, failure, undefined, false);
+              else finish(turn, failure, progress, false);
               return;
             }
             const stopped = budget.signal.aborted;

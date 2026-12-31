@@ -4,9 +4,11 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { setImmediate } from "node:timers/promises";
+import { agentLimits } from "../src/agent/contract.ts";
 import { buildDefinition } from "../src/agent/definition.ts";
 import { loadConfig } from "../src/config.ts";
 import { recoverRequests } from "../src/pantry/requests.ts";
+import { queueChatDeletion } from "../src/queries/agent-chat/queue-chat-deletion.ts";
 import { markBackup } from "../src/queries/pantry/mark-backup.ts";
 import { cookie, fixture, rejection, requestedWith } from "./auth-support.ts";
 import fixtures from "./fixtures/harborwall-v1/conformance-fixtures.json" with {
@@ -31,6 +33,10 @@ const idHeader = "x-harborwall-app-user-id";
 test("saved Harborwall chat keeps its history on refused starts and queues remote deletions", async (context) => {
   let matchingDefinition = false;
   let beforeStart: "online" | "unreachable" | "offline" = "online";
+  let startError: { status: number; code: string } | undefined;
+  let wrongNewPin = false;
+  const deleting = Promise.withResolvers<void>();
+  const releaseDelete = Promise.withResolvers<void>();
   const users = new Set<string>();
   const deleted: string[] = [];
   let serveFailure: unknown;
@@ -54,22 +60,36 @@ test("saved Harborwall chat keeps its history on refused starts and queues remot
         assert.equal(incoming.url, `/api/app/v1/conversations/${id}`);
         assert.equal(queued(id), 1);
         deleted.push(id);
-        if (id !== "old-address")
-          return respond(
-            { error: { code: "not_found", message: "Missing" } },
-            404,
+        if (id === "running-delivery") {
+          deleting.resolve();
+          void releaseDelete.promise.then(() =>
+            respond(
+              { error: { code: "internal_error", message: "Unavailable" } },
+              500,
+            ),
           );
-        return respond({
-          deleted: true,
-          conversationId: id,
-          purgeStatus: "purge_pending",
-        });
+          return;
+        }
+        return respond(
+          { error: { code: "not_found", message: "Missing" } },
+          404,
+        );
       }
       const wire = "/api/app/v1";
       if (incoming.url === `${wire}/conversations`)
         return respond(
-          { ...valid.conversation[0], appId, definitionVersion, sourceHash },
+          {
+            ...valid.conversation[0],
+            appId,
+            definitionVersion,
+            sourceHash: wrongNewPin ? "old" : sourceHash,
+          },
           201,
+        );
+      if (incoming.url === `${wire}/conversations/replaced`)
+        return respond(
+          { error: { code: "not_found", message: "Missing" } },
+          404,
         );
       if (incoming.url === `${wire}/conversations/chat`)
         return respond({
@@ -86,8 +106,21 @@ test("saved Harborwall chat keeps its history on refused starts and queues remot
           { error: { code: "worker_node_offline", message: "Offline" } },
           503,
         );
-      if (incoming.url === `${wire}/conversations/chat/turns`)
+      if (incoming.url === `${wire}/conversations/chat/turns`) {
+        if (startError) {
+          if (startError.status === 429 || startError.status === 502)
+            setNow(
+              new Date(
+                Date.parse(initialTime) + agentLimits.turnMs,
+              ).toISOString(),
+            );
+          return respond(
+            { error: { code: startError.code, message: "Refused" } },
+            startError.status,
+          );
+        }
         return respond(valid.createTurnResponse[0]);
+      }
       if (incoming.url === `${wire}/conversations/chat/events?afterEventId=0`)
         return respond({
           events: ["text_delta", "turn_done"].map((type, index) => ({
@@ -117,7 +150,8 @@ test("saved Harborwall chat keeps its history on refused starts and queues remot
   });
   await once(server, "listening");
   const address = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const { app, signIn, database, setNow } = fixture(context, {
+  const initialTime = "2026-01-01T00:00:00.000Z";
+  const { app, signIn, database, setNow, admin } = fixture(context, {
     config: loadConfig(env),
     harborwallAvailable: true,
   });
@@ -155,6 +189,45 @@ test("saved Harborwall chat keeps its history on refused starts and queues remot
     }
     return chat;
   }
+  for (const [status, code, expected] of [
+    [503, "worker_node_offline", "agent_failed"],
+    [503, "claude_route_unavailable", "agent_failed"],
+    [429, "rate_limited", "agent_rate_limited"],
+    [401, "invalid_api_key", "agent_key_required"],
+    [413, "payload_too_large", "agent_invalid_response"],
+    [400, "invalid_request", "agent_failed"],
+    [409, "definition_mismatch", "agent_definition_mismatch"],
+    [201, "wrong_pin", "agent_definition_mismatch"],
+  ] as const) {
+    await context.test(
+      `first start refused with ${code} keeps the conversation for Delete`,
+      async () => {
+        startError = status === 201 ? undefined : { status, code };
+        wrongNewPin = status === 201;
+        const rejected = await turn();
+        startError = undefined;
+        wrongNewPin = false;
+        setNow(initialTime);
+        const priorDeletes = deleted.length;
+        assert.equal((await send("DELETE", chatPath, { chat_id })).status, 204);
+        ({ chat_id } = await readChat());
+        assert.equal(rejected.turn.result.status, expected);
+        assert.equal(rejected.history_from, 0);
+        assert.deepEqual(
+          rejected.messages.map(({ role }: { role: string }) => role),
+          ["user"],
+        );
+        assert.deepEqual(deleted.slice(priorDeletes), ["chat"]);
+        assert.equal(queued("chat"), 0);
+      },
+    );
+  }
+  assert.equal((await turn()).turn.result.reply, "Hello");
+  const priorDeletes = deleted.length;
+  assert.equal((await send("DELETE", chatPath, { chat_id })).status, 204);
+  assert.deepEqual(deleted.slice(priorDeletes), ["chat"]);
+  deleted.length = 0;
+  ({ chat_id } = await readChat());
   assert.equal((await turn()).turn.result.reply, "Hello");
   for (const state of ["unreachable", "offline", "mismatch"] as const) {
     beforeStart = state === "mismatch" ? "online" : state;
@@ -213,11 +286,26 @@ test("saved Harborwall chat keeps its history on refused starts and queues remot
     204,
   );
   await app.cleanAgentChats();
-  ({ chat_id } = await readChat());
-  attach("delete-chat");
-  assert.equal((await send("DELETE", chatPath, { chat_id })).status, 204);
-  assert.notEqual((await readChat()).chat_id, chat_id);
-  assert.ok(deleted.includes("delete-chat"));
+  await context.test(
+    "a replaced conversation and an uncertain submit add one divider",
+    async () => {
+      const before = (await readChat()).messages.at(-1)?.id ?? 0;
+      attach("replaced");
+      startError = { status: 502, code: "bad_gateway" };
+      const rejected = await turn();
+      startError = undefined;
+      setNow(initialTime);
+      assert.equal(rejected.turn.result.status, "agent_failed");
+      assert.equal(
+        rejected.messages.filter(
+          ({ role, id }: { role: string; id: number }) =>
+            role === "divider" && id > before,
+        ).length,
+        1,
+      );
+    },
+  );
+  await app.cleanAgentChats();
   ({ chat_id } = await readChat());
   attach("expired");
   database
@@ -228,15 +316,46 @@ test("saved Harborwall chat keeps its history on refused starts and queues remot
   setNow("2026-02-02T00:00:00.000Z");
   await app.cleanAgentChats();
   ({ chat_id } = await readChat());
-  attach("old-address");
-  const updated = await save(changed);
+  assert.equal((await turn()).turn.result.reply, "Hello");
+  queueChatDeletion(database, {
+    user_id: admin.id,
+    address,
+    conversation_id: "running-delivery",
+  });
+  const deletionLog = context.mock.method(console, "error", () => {});
+  const delivery = app.cleanAgentChats();
+  await deleting.promise;
+  const saving = save(changed);
+  try {
+    while ((await current()).address === address)
+      await setImmediate(undefined, { signal: context.signal });
+    assert.equal(queued("chat"), 1);
+  } finally {
+    releaseDelete.resolve();
+  }
+  const updated = await saving;
+  await delivery;
   assert.equal(updated.status, 200);
   assert.ok(deleted.includes("new-chat"));
   assert.ok(deleted.includes("expired"));
-  assert.ok(deleted.includes("old-address"));
+  assert.deepEqual(deleted.slice(-2), ["running-delivery", "chat"]);
   const view = await updated.json();
   assert.equal(view.pending_deletions, 1);
+  assert.deepEqual(
+    deletionLog.mock.calls.map(({ arguments: args }) => args),
+    [["agent_chat_deletion_failed"]],
+  );
   assert.equal(view.key_status, "missing");
   assert.ok(!JSON.stringify(view).includes(appKey));
+  assert.equal(
+    (await save({ ...changed, api_key: appKey, access })).status,
+    200,
+  );
+  assert.equal(
+    (await readChat()).messages.filter(
+      ({ role }: { role: string }) => role === "divider",
+    ).length,
+    1,
+  );
   assert.equal(users.size, 1);
 });
