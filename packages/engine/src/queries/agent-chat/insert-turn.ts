@@ -4,6 +4,7 @@ export type InsertTurnParams = {
   id: number | null;
   chat_id: number;
   client_message_id: string;
+  card_revision: number;
 };
 
 export type InsertTurnResult = {
@@ -17,14 +18,20 @@ export function insertTurn(
   params: InsertTurnParams,
 ): InsertTurnResult | null {
   const sql = `
-	INSERT INTO agent_chat_turns (id, chat_id, client_message_id, state)
-	VALUES (?, ?, ?, 'running') RETURNING id, state, result;
+	INSERT INTO agent_chat_turns (id, chat_id, client_message_id, state, card_revision)
+	VALUES (?, ?, ?, 'running', ?)
+	RETURNING id, state, result;
 	
 	`;
   const res = db
     .prepare(sql)
     .raw(true)
-    .get([params.id, params.chat_id, params.client_message_id]);
+    .get([
+      params.id,
+      params.chat_id,
+      params.client_message_id,
+      params.card_revision,
+    ]);
 
   return res ? mapArrayToInsertTurnResult(res) : null;
 }
