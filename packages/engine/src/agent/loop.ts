@@ -81,6 +81,7 @@ export async function runAgentLoop(
         const blocked = tools.check?.();
         if (blocked) return finish(blocked);
         const response = await tools.execute(name, call.input, {
+          callId: `${modelCalls}:${id}`,
           reply,
           signal,
         });

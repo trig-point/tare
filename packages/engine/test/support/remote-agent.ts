@@ -99,7 +99,7 @@ export function fakeRemoteDriver() {
           const result = await request.tools.execute(
             "example",
             { value: "fixture" },
-            { reply: "", signal },
+            { callId: `${turn.progress.turn}:${event}`, reply: "", signal },
           );
           signal.throwIfAborted();
           if (!faults.expireCall) accepted.push(result.output);

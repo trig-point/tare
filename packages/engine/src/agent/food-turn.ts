@@ -24,7 +24,7 @@ import {
 } from "./food-tools.ts";
 import { createAgentDriver } from "./own-key-driver.ts";
 
-const instructions = [
+export const foodInstructions = [
   "You turn what the person ate into rows.",
   "Search for each food; if a search finds nothing, try fewer words.",
   "Use only references a search returned or the current rows carry.",
@@ -127,7 +127,7 @@ export async function runFoodTurn(
   const result = await driver.runTurn(
     {
       messageId: randomUUID(),
-      instructions,
+      instructions: foodInstructions,
       context: `Current rows: ${JSON.stringify(current)}`,
       tools: {
         ...foodToolSchemas,

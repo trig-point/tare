@@ -1,5 +1,11 @@
 import { Hono } from "hono";
 import { createRemoteJWKSet } from "jose";
+import { agentChatPath } from "./agent/chat-contract.ts";
+import { mountAgentChat } from "./agent/chat-route.ts";
+import {
+  createAgentTurnRunner,
+  type ResolveChatDriver,
+} from "./agent/chat-runner.ts";
 import {
   foodRowsPath,
   foodTurnPath,
@@ -42,7 +48,10 @@ export function createApp(
   options: AppOptions &
     InboundOptions &
     PhotoOptions &
-    ExtractionOptions & { webRoot?: string },
+    ExtractionOptions & {
+      webRoot?: string;
+      resolveChatDriver?: ResolveChatDriver;
+    },
 ) {
   if (options.config.grocy && !options.pantry)
     throw new Error("Pantry service required");
@@ -79,6 +88,7 @@ export function createApp(
     },
     signInLimiter: { waiting: 0 },
   };
+  const chat = createAgentTurnRunner(dependencies, options.resolveChatDriver);
   const app = new Hono<AuthEnv>();
   const guards = operationGuards(
     operations,
@@ -96,6 +106,8 @@ export function createApp(
     agentTurnPath,
     foodTurnPath,
     foodRowsPath,
+    agentChatPath,
+    `${agentChatPath}/*`,
   ])
     app.use(path, async (context, next) => {
       context.header("Cache-Control", "no-store");
@@ -161,8 +173,13 @@ export function createApp(
   mountScanReport(app, dependencies);
   mountAgentTurn(app, dependencies);
   mountFoodTurn(app, dependencies);
+  mountAgentChat(app, dependencies, chat);
   mountOperations(app, operations, dependencies);
   if (options.config.identity.mode === "access") mountMcp(app, dependencies);
   mountWeb(app, options.webRoot);
-  return app;
+  return Object.assign(app, {
+    startAgentChat: chat.recover,
+    stopAgentChat: chat.shutdown,
+    cleanAgentChats: chat.cleanup,
+  });
 }
