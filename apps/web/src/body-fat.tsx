@@ -7,16 +7,10 @@ import {
   bodyFatKey,
   readBodyFat,
 } from "./body-fat-api.ts";
-import {
-  Metric,
-  Plot,
-  Skeleton,
-  sectionHead,
-  shortDate,
-  themeColor,
-} from "./profile.tsx";
+import { Metric, Skeleton, sectionHead, shortDate } from "./profile.tsx";
 import { cn } from "./shared/ui/index.ts";
 import { Disclosure } from "./slots.tsx";
+import { Plot, themeColor } from "./weight-chart.tsx";
 
 const points = (label: string, color: string): Series => ({
   label,
