@@ -1,3 +1,5 @@
+import { readBoundedBody } from "./bounded-body.ts";
+
 export interface VendorRequest {
   signal?: AbortSignal;
   vendorCalls?: Partial<Record<"off" | "usda" | "grocy", number>>;
@@ -68,26 +70,7 @@ export async function readVendorJson(
   const cancel = () => {
     void reader.cancel().catch(() => undefined);
   };
-  signal?.addEventListener("abort", cancel, { once: true });
-  const chunks: Uint8Array[] = [];
-  let bytes = 0;
-  try {
-    if (signal?.aborted) cancel();
-    signal?.throwIfAborted();
-    while (true) {
-      const chunk = await reader.read();
-      signal?.throwIfAborted();
-      if (chunk.done) break;
-      bytes += chunk.value.byteLength;
-      if (bytes > 1_000_000) {
-        cancel();
-        throw new Error("invalid_response");
-      }
-      chunks.push(chunk.value);
-    }
-  } finally {
-    signal?.removeEventListener("abort", cancel);
-    reader.releaseLock();
-  }
-  return JSON.parse(new TextDecoder().decode(Buffer.concat(chunks)));
+  const body = await readBoundedBody(reader, 1_000_000, cancel, signal);
+  if (body.kind === "too_large") throw new Error("invalid_response");
+  return JSON.parse(new TextDecoder().decode(Buffer.concat(body.chunks)));
 }
