@@ -61,6 +61,7 @@ function rowCalories(row: CardRow) {
   if (!dish.ate || !dish.of || !ate || !of) return null;
   const fixed = fixedKcal(dish);
   if (fixed !== null) return (fixed * ate) / of;
+  if (dish.read?.published) return null;
   const range = shownRange(dish);
   if (!range.low || !range.high) return null;
   return (((Number(range.low) + Number(range.high)) / 2) * ate) / of;
@@ -133,6 +134,28 @@ export function StoredChat({ person, online, replay, records }: Props) {
     return () => document.removeEventListener("visibilitychange", visible);
   }, [queryClient, person.id]);
   const snapshot = chat.data;
+  useEffect(() => {
+    setConfirmed((current) => {
+      const next = current.filter(
+        (id) =>
+          !records.some(
+            (entry) =>
+              entry.kind === "card_confirm" &&
+              Array.isArray(entry.body.row_ids) &&
+              entry.body.row_ids.includes(id),
+          ) && snapshot?.card?.rows.some((row) => row.id === id && !row.logged),
+      );
+      return next.length === current.length ? current : next;
+    });
+    setManualLogged((current) => {
+      const next = current.filter(
+        (id) =>
+          !records.some((entry) => entry.client_id === id) &&
+          !today.data?.entries.some((entry) => entry.client_id === id),
+      );
+      return next.length === current.length ? current : next;
+    });
+  }, [records, snapshot, today.data]);
   useEffect(() => {
     const turn = snapshot?.turn;
     if (turn?.state === "finished" && finished.current !== turn.id) {
@@ -248,8 +271,6 @@ export function StoredChat({ person, online, replay, records }: Props) {
     turn: active || client.hasPending(),
     confirming:
       mutate.isPending || !!card?.read_only || (online && chat.isFetching),
-    failed: false,
-    since: 0,
   };
   const blocked = !!dirty || !!manual || !!card?.read_only;
   const changeRow = (id: string, change: (row: CardRow) => CardRow) => {
@@ -420,8 +441,6 @@ export function StoredChat({ person, online, replay, records }: Props) {
         confirm={() => confirm(rows.filter((row) => !row.onHand))}
         logMeal={(id) => confirm(rows.filter((row) => row.id === id))}
         enterManually={setManual}
-        retry={save}
-        discard={() => setDirty(undefined)}
       />
       {dirty && (
         <div className="flex flex-wrap gap-2">
@@ -488,6 +507,12 @@ export function StoredChat({ person, online, replay, records }: Props) {
               : []
           }
         />
+      )}
+      {pantry.data?.state === "disabled" && (
+        <section>
+          <h2>Grocery batch</h2>
+          <p>Pantry not set up</p>
+        </section>
       )}
     </section>
   );

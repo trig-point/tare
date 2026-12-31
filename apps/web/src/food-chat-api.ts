@@ -14,13 +14,6 @@ export type CardRow = {
   /** A shared restaurant dish, logged by its place and share instead of a food. */
   dish?: CardDish | undefined;
   eatingOut?: boolean | undefined;
-  /** A picked food the server has not read yet, so it may be a meal on hand. */
-  checking?: boolean | undefined;
-  /** This row's meal write is in flight. */
-  sending?: boolean | undefined;
-  refusal?: string | undefined;
-  /** The write may have been saved, so only the same id may be tried again. */
-  unsure?: boolean | undefined;
 };
 
 export type FoodChatState = {
@@ -29,11 +22,6 @@ export type FoodChatState = {
   rows: CardRow[];
   turn: boolean;
   confirming: boolean;
-  failed: boolean;
-  /** The first entry the model still sees. */
-  since: number;
-  /** The dish write until it is known; a retry sends these exact bytes. */
-  dishWrite?: { body: string; unsure: boolean; sending: boolean } | undefined;
 };
 
 export function cardRow(row: FoodTurnRow, id: string): CardRow {
@@ -60,21 +48,15 @@ const toLog = (rows: CardRow[]) =>
   rows.filter((row) => !row.onHand && !row.dish);
 const dishRows = (rows: CardRow[]) => rows.filter((row) => row.dish);
 
-/** A turn replaces the rows and their ids, so an open or unsure write holds it. */
-export const mealHeld = ({ rows, dishWrite }: FoodChatState) =>
-  dishWrite !== undefined || rows.some((row) => row.sending || row.unsure);
-
 /** Whether the row's Log button can write now. */
-export function canLogMeal(row: CardRow, { rows, turn }: FoodChatState) {
+export function canLogMeal(row: CardRow, { turn, confirming }: FoodChatState) {
   const servings = rowServings(row);
   return (
     !turn &&
+    !confirming &&
     row.onHand?.nutrition === "known" &&
     servings !== null &&
-    servings <= 1 &&
-    !rows.some(
-      (other) => other.sending && other.onHand?.meal_id === row.onHand?.meal_id,
-    )
+    servings <= 1
   );
 }
 
@@ -86,21 +68,15 @@ export function sameDishTwice(rows: CardRow[]) {
   return new Set(names).size < names.length;
 }
 
-export function canConfirm(
-  { rows, turn, confirming, dishWrite }: FoodChatState,
-  _online: boolean,
-) {
+export function canConfirm({ rows, turn, confirming }: FoodChatState) {
   const waiting = toLog(rows);
   const dishes = dishRows(rows);
   return (
     !turn &&
     !confirming &&
-    !dishWrite &&
     waiting.length + dishes.length > 0 &&
     !sameDishTwice(rows) &&
     dishes.every((row) => row.dish && dishPart(row.dish)) &&
-    waiting.every(
-      (row) => !row.checking && row.food !== null && rowServings(row) !== null,
-    )
+    waiting.every((row) => row.food !== null && rowServings(row) !== null)
   );
 }

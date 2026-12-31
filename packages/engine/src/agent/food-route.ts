@@ -15,8 +15,7 @@ import { readRows } from "./food-turn.ts";
 
 export const foodRowsPath = "/api/food/agent/rows";
 
-/** Runs one food chat turn, or reads rows again; neither logs anything. */
-export function mountFoodTurn(app: Hono<AuthEnv>, deps: OperationDependencies) {
+export function mountFoodRows(app: Hono<AuthEnv>, deps: OperationDependencies) {
   const limit = bodyLimit({
     maxSize: foodRequestBytes,
     onError: (context) =>

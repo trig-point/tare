@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import type { TestContext } from "node:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from "@tanstack/react-router";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
 import {
   Children,
   createElement,
@@ -346,8 +351,18 @@ async function renderAddFood(
   person: { id: number; username: string },
   client: QueryClient,
 ) {
-  const routeTree = createRootRoute({ component: () => createElement(AddFood, { person, replay: {} as OutboxReplay, online: true }) });
-  const router = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: ["/"] }) });
+  const routeTree = createRootRoute({
+    component: () =>
+      createElement(AddFood, {
+        person,
+        replay: {} as OutboxReplay,
+        online: true,
+      }),
+  });
+  const router = createRouter({
+    routeTree,
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
   await router.load();
   return renderToStaticMarkup(
     createElement(

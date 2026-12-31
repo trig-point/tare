@@ -1,6 +1,19 @@
 import assert from "node:assert/strict";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { OutboxReplay } from "../src/outbox-replay.ts";
 import { StoredChatClient } from "../src/stored-chat-api.ts";
 import { test } from "./support.mts";
+import "./tsx.mts";
+
+const { StoredChat } = await import("../src/stored-chat.tsx");
 
 class MemoryStorage {
   values = new Map<string, string>();
@@ -24,7 +37,7 @@ class MemoryStorage {
   }
 }
 
-test("a lost send is retried with the same ID and a reply appears on return", async () => {
+test("a lost send is retried with the same ID and a reply appears on return", async (context) => {
   const storage = new MemoryStorage();
   const sent: { client_message_id: string }[] = [];
   let lose = true;
@@ -63,4 +76,35 @@ test("a lost send is retried with the same ID and a reply appears on return", as
     "Example reply",
   );
   assert.equal(storage.length, 1);
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: storage,
+  });
+  context.after(() => {
+    if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  });
+  const routeTree = createRootRoute({
+    component: () =>
+      createElement(StoredChat, {
+        person: { id: 1, username: "example" },
+        online: false,
+        records: [],
+        replay: {} as OutboxReplay,
+      }),
+  });
+  const router = createRouter({
+    routeTree,
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  await router.load();
+  const markup = renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client: new QueryClient() },
+      createElement(RouterProvider, { router }),
+    ),
+  );
+  assert.match(markup, /Example reply/);
 });

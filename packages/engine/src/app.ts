@@ -6,7 +6,7 @@ import {
   createAgentTurnRunner,
   type ResolveChatDriver,
 } from "./agent/chat-runner.ts";
-import { foodRowsPath, mountFoodTurn } from "./agent/food-route.ts";
+import { foodRowsPath, mountFoodRows } from "./agent/food-route.ts";
 import {
   agentSettingsPath,
   agentSettingsTestPath,
@@ -172,7 +172,7 @@ export function createApp(
   mountPhotoExtraction(app, dependencies);
   mountScanReport(app, dependencies);
   mountAgentSettings(app, dependencies);
-  mountFoodTurn(app, dependencies);
+  mountFoodRows(app, dependencies);
   mountAgentChat(app, dependencies, chat);
   mountOperations(app, operations, dependencies);
   if (options.config.identity.mode === "access") mountMcp(app, dependencies);
