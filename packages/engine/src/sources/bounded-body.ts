@@ -1,6 +1,7 @@
+const bodyLimitBytes = 1_000_000;
+
 export async function readBoundedBody(
   reader: ReadableStreamDefaultReader<Uint8Array>,
-  limit: number,
   onOverflow: () => void | Promise<void>,
   signal?: AbortSignal,
 ): Promise<{ kind: "complete"; chunks: Uint8Array[] } | { kind: "too_large" }> {
@@ -18,7 +19,7 @@ export async function readBoundedBody(
       signal?.throwIfAborted();
       if (chunk.done) break;
       bytes += chunk.value.byteLength;
-      if (bytes > limit) {
+      if (bytes > bodyLimitBytes) {
         const cancellation = onOverflow();
         if (cancellation) await cancellation;
         return { kind: "too_large" };

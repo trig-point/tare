@@ -264,7 +264,7 @@ export function createGrocyTransport({
           response.ok ? "invalid_response" : httpReason,
           httpStatus,
         );
-      const read = await readBoundedBody(reader, 1_000_000, async () => {
+      const read = await readBoundedBody(reader, async () => {
         reason = "too_large";
         controller.abort();
         await reader.cancel();

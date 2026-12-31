@@ -152,6 +152,7 @@ function joinShoppingRows(
       amount: item.amount,
       unit: unit ? plural(unit, item.amount) : null,
       done: item.done === 1,
+      // A store Grocy no longer has lists its products under no store.
       store: storeById.get(product?.shopping_location_id ?? 0) ?? null,
     };
   });
@@ -256,7 +257,6 @@ export function createShoppingService({
         z.infer<typeof shoppingList>["stores"][number]
       >();
       for (const item of joinShoppingRows(items, products, units, stores)) {
-        // A store Grocy no longer has lists its products under no store.
         const { store: where, ...row } = item;
         const group = groups.get(where?.id ?? null) ?? {
           store: where,

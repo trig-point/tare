@@ -70,7 +70,7 @@ export async function readVendorJson(
   const cancel = () => {
     void reader.cancel().catch(() => undefined);
   };
-  const body = await readBoundedBody(reader, 1_000_000, cancel, signal);
+  const body = await readBoundedBody(reader, cancel, signal);
   if (body.kind === "too_large") throw new Error("invalid_response");
   return JSON.parse(new TextDecoder().decode(Buffer.concat(body.chunks)));
 }
