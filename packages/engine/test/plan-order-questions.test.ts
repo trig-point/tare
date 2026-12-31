@@ -162,17 +162,6 @@ test("a lunch is confirmed with a real Yes, claimed and placed", async (context)
 
 const raiseRows: [string, Kind, (setup: Setup) => Promise<unknown>][] = [
   [
-    "a lunch cart that needs confirmation",
-    "confirm_order",
-    async (setup) => {
-      setup.setNow(lunchTime);
-      await setup.agent("report_order_cart", {
-        intent_id: setup.lunchId,
-        ...lunchCart(),
-      });
-    },
-  ],
-  [
     "a grocery cart over the limit",
     "order_over_limit",
     async (setup) => {

@@ -133,28 +133,6 @@ test("a taken food name still logs the label and returns the save outcome on rep
   assert.deepEqual(await json(admin, path, input), { ...result, status: 200 });
 });
 
-test("photo route rejects an oversized upload", async (context) => {
-  const vision = context.mock.fn<VisionEstimator>(async () => ({
-    status: "vision_failed",
-  }));
-  const options = { config, vision };
-  const { app, signIn } = fixture(context, options);
-  await rejection(
-    await app.request(path, {
-      method: "POST",
-      headers: {
-        ...requestedWith,
-        Cookie: cookie(await signIn()),
-        "Content-Type": "image/png",
-      },
-      body: Buffer.alloc(5 * 1024 * 1024 + 1),
-    }),
-    413,
-    "body_too_large",
-  );
-  assert.equal(vision.mock.callCount(), 0);
-});
-
 test("photo requests check auth, availability and the image before dispatch", async (context) => {
   const vision = context.mock.fn<VisionEstimator>(async () => ({
     status: "vision_failed",

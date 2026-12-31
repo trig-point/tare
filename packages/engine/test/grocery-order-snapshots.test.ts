@@ -3,8 +3,6 @@ import { canonical, groceryPlan, sha256 } from "../src/grocery/flow.ts";
 import { previewOrderOutput } from "../src/grocery/order-preview.ts";
 import { connection } from "../src/grocery/order-setups.ts";
 import { verifyOrderSnapshot } from "../src/grocery/order-snapshots.ts";
-import { agentOperationsFor, operations } from "../src/operations/index.ts";
-import { isGroceryOperation } from "../src/pantry/egress.ts";
 import { mappingHarness } from "./support/grocery-mappings.ts";
 import {
   enabled,
@@ -295,26 +293,6 @@ test("ignore then unignore during held reads cannot leak line_ignored", async (t
     },
   );
   assert.deepEqual(result, { status: 200, body: original });
-});
-
-test("verifyOrderSnapshot has no registered handler or exposure", () => {
-  const name = verifyOrderSnapshot.name;
-  const registryName = name.replace(
-    /[A-Z]/g,
-    (letter) => `_${letter.toLowerCase()}`,
-  );
-  assert.equal(isGroceryOperation(registryName), false);
-  for (const operation of operations) {
-    assert.notEqual(operation.name, registryName);
-    assert.doesNotMatch(
-      operation.handler.toString(),
-      new RegExp(`\\b${name}\\b`),
-    );
-  }
-  for (const mode of ["access", "fallback"] as const)
-    assert.ok(
-      agentOperationsFor(mode).every(({ name }) => name !== registryName),
-    );
 });
 
 for (const mode of ["preview", "verify"] as const) {

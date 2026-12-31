@@ -3,7 +3,6 @@ import type { Context, MiddlewareHandler } from "hono";
 import { getCookie } from "hono/cookie";
 import { selectPerson } from "../queries/select-person.ts";
 import { selectSessionUser } from "../queries/select-session-user.ts";
-import { selectUser } from "../queries/select-user.ts";
 import { selectUserByAccessEmail } from "../queries/select-user-by-access-email.ts";
 import { useAgentToken } from "../queries/use-agent-token.ts";
 import { type AccessIdentity, normalizeAccessEmail } from "./access.ts";
@@ -110,18 +109,6 @@ export function sessionAuth(
     const { expires_at: _expiresAt, ...authenticated } = person;
     context.set("person", authenticated);
     context.set("credential", "session");
-    await next();
-  };
-}
-
-export function requireAdmin(database: Database): MiddlewareHandler<AuthEnv> {
-  return async (context, next) => {
-    const credential = context.get("credential");
-    if (credential !== "session" && credential !== "access")
-      return context.json({ error: { code: "forbidden" } }, 403);
-    const person = currentPerson(context);
-    if (!selectUser(database, { id: person.id })?.is_admin)
-      return context.json({ error: { code: "forbidden" } }, 403);
     await next();
   };
 }
