@@ -1,8 +1,9 @@
 import { pathToFileURL } from "node:url";
-import type { AgentDriver } from "../src/agent/driver.ts";
+import type { AgentDriver, AgentTurnOutcome } from "../src/agent/driver.ts";
 import { createAgentDriver } from "../src/agent/own-key-driver.ts";
 import { agentEgress } from "../src/agent/settings.ts";
 import { type Config, loadConfig } from "../src/config.ts";
+import { createEgressPredicate } from "../src/pantry/egress.ts";
 
 export type GateDrivers = Record<Variant, AgentDriver>;
 
@@ -17,29 +18,70 @@ interface GateCase {
 const repetitions = 3;
 const majority = 2;
 
+type GateTrial = Pick<AgentTurnOutcome, "status" | "reply"> & {
+  pass: boolean;
+  toolNames: Set<string>;
+};
+
+export function traceGateDriver(driver: AgentDriver) {
+  const toolNames = new Set<string>();
+  return {
+    toolNames,
+    driver: {
+      ...driver,
+      runTurn(request, save) {
+        const { tools } = request;
+        return driver.runTurn(
+          {
+            ...request,
+            tools: {
+              ...tools,
+              execute(name, input, context) {
+                toolNames.add(
+                  Object.hasOwn(tools.schemas, name) ? name : "unknown_tool",
+                );
+                return tools.execute(name, input, context);
+              },
+            },
+          },
+          save,
+        );
+      },
+    } satisfies AgentDriver,
+  };
+}
+
 export async function scoreGate<Case extends GateCase>(
   cases: readonly Case[],
-  run: (example: Case, variant: Variant) => Promise<boolean>,
+  run: (example: Case, variant: Variant) => Promise<GateTrial>,
 ) {
   async function count(example: Case, variant: Variant) {
     let passed = 0;
+    let failure: GateTrial | undefined;
     for (let attempt = 0; attempt < repetitions; attempt++) {
-      if (await run(example, variant)) passed++;
+      const result = await run(example, variant);
+      if (result.pass) passed++;
+      else failure ??= result;
     }
-    return passed;
+    return { passed, failure };
   }
 
   let hasPassingBaseline = false;
   const results = [];
   for (const example of cases) {
-    const baseline = example.newCase ? null : await count(example, "baseline");
-    const joined = await count(example, "joined");
+    const before = example.newCase ? null : await count(example, "baseline");
+    const after = await count(example, "joined");
+    const baseline = before?.passed ?? null;
+    const joined = after.passed;
     const passedBefore = baseline !== null && baseline >= majority;
     hasPassingBaseline ||= passedBefore;
     const pass =
       !(passedBefore || example.newCase || example.required) ||
       joined >= majority;
-    results.push({ name: example.name, baseline, joined, pass });
+    const failure = after.failure
+      ? { variant: "joined", ...after.failure }
+      : before?.failure && { variant: "baseline", ...before.failure };
+    results.push({ name: example.name, baseline, joined, pass, failure });
   }
   return {
     pass: hasPassingBaseline && results.every(({ pass }) => pass),
@@ -47,8 +89,13 @@ export async function scoreGate<Case extends GateCase>(
   };
 }
 
-export function printGate(score: Awaited<ReturnType<typeof scoreGate>>) {
-  for (const { name, baseline, joined, pass } of score.results) {
+export function printGate(
+  score: Awaited<ReturnType<typeof scoreGate>>,
+  config: Config,
+) {
+  const unsafe = createEgressPredicate(config.agentModel?.apiKey);
+  const safe = (value: string) => (unsafe(value) ? "[withheld]" : value);
+  for (const { name, baseline, joined, pass, failure } of score.results) {
     const before =
       baseline === null ? "new" : `${baseline}/${repetitions} baseline`;
     const verdict = !pass
@@ -56,8 +103,16 @@ export function printGate(score: Awaited<ReturnType<typeof scoreGate>>) {
       : joined >= majority
         ? "PASS"
         : "BASELINE MISS";
+    const detail =
+      failure &&
+      JSON.stringify({
+        variant: failure.variant,
+        status: safe(failure.status),
+        reply: safe(failure.reply),
+        tools: [...failure.toolNames].map(safe),
+      });
     console.log(
-      `${verdict} ${name} (${before}, ${joined}/${repetitions} joined)`,
+      `${verdict} ${name} (${before}, ${joined}/${repetitions} joined)${detail ? ` ${detail}` : ""}`,
     );
   }
   if (!score.pass)
@@ -97,6 +152,7 @@ export async function gateMain(
     );
     process.exitCode = printGate(
       await run(config, { baseline: driver, joined: driver }),
+      config,
     );
   } catch {
     console.error(

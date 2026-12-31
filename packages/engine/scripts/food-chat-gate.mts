@@ -6,6 +6,8 @@ import { foodInstructions } from "../src/agent/prompt.ts";
 import { foodToolSchemas } from "../src/agent/registry.ts";
 import type { Config } from "../src/config.ts";
 import { openDatabase, writeTransaction } from "../src/db.ts";
+import { closeBatch, readGroceryBatch } from "../src/grocery/batch-store.ts";
+import { createGroceryClient } from "../src/grocy/grocery.ts";
 import {
   mealNutritionKinds,
   mealNutritionState,
@@ -18,9 +20,15 @@ import { createOrder } from "../src/orders/index.ts";
 import { insertAccount } from "../src/queries/insert-account.ts";
 import { insertFood } from "../src/queries/insert-food.ts";
 import { insertSourceFood } from "../src/queries/insert-source-food.ts";
+import { saveConnection } from "../src/queries/pantry/save-connection.ts";
 import { questionOperations } from "../src/questions/operations.ts";
 
-import { type GateDrivers, gateMain, scoreGate } from "./chat-gate.mts";
+import {
+  type GateDrivers,
+  gateMain,
+  scoreGate,
+  traceGateDriver,
+} from "./chat-gate.mts";
 
 export async function runFoodGate(config: Config, drivers: GateDrivers) {
   const { database, close } = openDatabase(":memory:");
@@ -36,6 +44,27 @@ export async function runFoodGate(config: Config, drivers: GateDrivers) {
       created_at: now,
     });
     if (!person) throw new Error("No account");
+    const grocy = {
+      username: person.username,
+      url: "http://example-pantry/api",
+      apiKey: "invented-pantry-placeholder",
+    };
+    const owner = { userId: person.id, config: grocy };
+    saveConnection(database, {
+      user_id: person.id,
+      username: grocy.username,
+      url: grocy.url,
+      generation: 1,
+      reset_required: 0,
+      fetch_started_at: null,
+      last_success_at: null,
+      error: null,
+    });
+    const grocery = createGroceryClient({
+      config: grocy,
+      ownerId: person.id,
+      fetch: async () => Response.json([]),
+    });
     const numbers = {
       kcal: 100,
       protein_g: 5,
@@ -135,6 +164,7 @@ export async function runFoodGate(config: Config, drivers: GateDrivers) {
       answer?: number;
       required?: boolean;
       newCase?: boolean;
+      pantry?: boolean;
     }
     const cases: Case[] = [
       {
@@ -163,6 +193,16 @@ export async function runFoodGate(config: Config, drivers: GateDrivers) {
         name: "count",
         said: "Three example eggs.",
         rows: [["Example egg", 3]],
+      },
+      {
+        name: "bare list with amounts",
+        said: "150 g of example granola and 200 g of example rice.",
+        rows: [
+          ["Example granola", 3],
+          ["Example rice", 2],
+        ],
+        newCase: true,
+        pantry: true,
       },
       {
         name: "grams",
@@ -254,7 +294,7 @@ export async function runFoodGate(config: Config, drivers: GateDrivers) {
 
     return await scoreGate(
       cases,
-      async ({ said, rows, card, onHand, place, answer }, variant) => {
+      async ({ said, rows, card, onHand, place, answer, pantry }, variant) => {
         const messages = card
           ? ([
               { role: "user", content: `I had ${card}.` },
@@ -262,9 +302,10 @@ export async function runFoodGate(config: Config, drivers: GateDrivers) {
               { role: "user", content: said },
             ] as const)
           : ([{ role: "user", content: said }] as const);
-        const driver = drivers[variant];
+        const { driver, toolNames } = traceGateDriver(drivers[variant]);
         const result = await runFoodTurn({
-          deps,
+          deps: pantry ? { ...deps, config: { ...config, grocy } } : deps,
+          grocery: pantry ? grocery : undefined,
           identity: { person, credential: "session" },
           call: {},
           messages,
@@ -330,14 +371,20 @@ export async function runFoodGate(config: Config, drivers: GateDrivers) {
             dish.high !== null &&
             result.rows[0]?.reference === null
           : dishes.length === 0;
-        const ok =
+        const batch = pantry
+          ? readGroceryBatch(database, { ...owner, clock }).batch
+          : null;
+        if (batch)
+          closeBatch(database, { batch_id: batch.id, user_id: person.id });
+        const pass =
+          !batch &&
           dishOk &&
           result.status === "ok" &&
           (answer === undefined ||
             new RegExp(`\\b${answer}\\b`).test(result.reply)) &&
           describe(got) === describe(rows) &&
           (!onHand || result.rows.every((row) => row.on_hand !== null));
-        return ok;
+        return { ...result, pass, toolNames };
       },
     );
   } finally {

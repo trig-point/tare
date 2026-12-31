@@ -17,7 +17,12 @@ import { createGroceryClient } from "../src/grocy/grocery.ts";
 import type { OperationDependencies } from "../src/operations/registry.ts";
 import { insertAccount } from "../src/queries/insert-account.ts";
 import { saveConnection } from "../src/queries/pantry/save-connection.ts";
-import { type GateDrivers, gateMain, scoreGate } from "./chat-gate.mts";
+import {
+  type GateDrivers,
+  gateMain,
+  scoreGate,
+  traceGateDriver,
+} from "./chat-gate.mts";
 
 const clock = { now: () => new Date() };
 const groceryCases = [
@@ -30,7 +35,7 @@ const groceryCases = [
 export function runGroceryGate(config: Config, drivers: GateDrivers) {
   return scoreGate(groceryCases, async ({ kind }, variant) => {
     const signal = new AbortController().signal;
-    const driver = drivers[variant];
+    const { driver, toolNames } = traceGateDriver(drivers[variant]);
     if (kind === "text" || kind === "round_trip") {
       const joined = variant === "joined";
       const names = ["find_food", "search_online"].map((name) =>
@@ -69,7 +74,7 @@ export function runGroceryGate(config: Config, drivers: GateDrivers) {
         },
         () => {},
       );
-      return (
+      const pass =
         result.status === "ok" &&
         result.reply.trim() !== "" &&
         (kind === "text"
@@ -78,8 +83,8 @@ export function runGroceryGate(config: Config, drivers: GateDrivers) {
             JSON.stringify([
               [names[0], 1],
               [names[1], 2],
-            ]))
-      );
+            ]));
+      return { ...result, pass, toolNames };
     }
 
     const { database, close } = openDatabase(":memory:");
@@ -144,14 +149,14 @@ export function runGroceryGate(config: Config, drivers: GateDrivers) {
               line.state === "draft" && sameName(line.draft.name ?? "", name),
           ),
         );
-      return (
+      const pass =
         result.status === "ok" &&
         groceriesOk === true &&
         (kind === "mixed"
           ? result.rows.length === 1 &&
             /muffin/i.test(result.rows[0]?.words ?? "")
-          : result.rows.length === 0)
-      );
+          : result.rows.length === 0);
+      return { ...result, pass, toolNames };
     } finally {
       close();
     }

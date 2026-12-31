@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { Ajv2020 } from "ajv/dist/2020.js";
-import { scoreGate } from "../scripts/chat-gate.mts";
+import { printGate, scoreGate } from "../scripts/chat-gate.mts";
 import { packChatContext } from "../src/agent/context.ts";
 import {
   assertChatDefinition,
@@ -66,12 +66,48 @@ test("the model gate refuses a majority regression or failure on a new case", as
           },
           () => {},
         );
-        return result.status === "ok" && result.reply === "Y";
+        return {
+          ...result,
+          pass: result.status === "ok" && result.reply === "Y",
+          toolNames: new Set<string>(),
+        };
       },
     );
     assert.equal(score.pass, control.pass);
     assert.equal(replies.length, 0);
   }
+});
+
+test("the gate prints one failed turn per case and withholds a provider key", async (context) => {
+  const key = "secret";
+  const config = loadConfig({
+    DATABASE_URL: ":memory:",
+    TARE_AGENT_MODEL_BASE_URL: "http://127.0.0.1:1/v1",
+    TARE_AGENT_MODEL: "fixture-model",
+    TARE_AGENT_MODEL_API_KEY: key,
+  });
+  const score = await scoreGate(
+    [{ name: "fixture case" }],
+    async (_example, variant) => ({
+      pass: variant === "baseline",
+      status: "ok",
+      reply: `Example reply contains ${key}`,
+      toolNames: new Set(["search_foods"]),
+    }),
+  );
+  const lines = context.mock.method(console, "log", () => {});
+  context.mock.method(console, "error", () => {});
+  assert.equal(printGate(score, config), 1);
+  assert.equal(lines.mock.calls.length, 1);
+  const line = String(lines.mock.calls[0]?.arguments[0]);
+  const detail = line.slice(line.indexOf("{"));
+  assert.ok(!line.includes(key), "Diagnostics exposed the fixture credential");
+  assert.deepEqual(JSON.parse(detail), {
+    variant: "joined",
+    status: "ok",
+    reply: "[withheld]",
+    tools: ["search_foods"],
+  });
 });
 
 test("the bundled definition passes Harborwall's appDefinition schema", () => {
