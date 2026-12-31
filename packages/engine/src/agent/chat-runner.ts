@@ -26,6 +26,7 @@ import { selectToolCall } from "../queries/agent-chat/select-tool-call.ts";
 import { updateChatProgress } from "../queries/agent-chat/update-chat-progress.ts";
 import { updateTurnProgress } from "../queries/agent-chat/update-turn-progress.ts";
 import {
+  cardWithIntakes,
   carriedRows,
   confirmCard,
   editCard,
@@ -278,7 +279,7 @@ export function createAgentTurnRunner(
 
   function snapshot(chat: Chat, person: Person, after: number) {
     const turn = selectLatestTurn(db, { chat_id: chat.id });
-    const card = readCard(chat);
+    const card = cardWithIntakes(db, chat);
     return chatSnapshot.parse({
       chat_id: chat.id,
       history_from: chat.history_from,
@@ -417,7 +418,7 @@ export function createAgentTurnRunner(
             messages,
             resume,
             current,
-            rows: carriedRows(current),
+            rows: carriedRows(db, current),
           },
         };
       });

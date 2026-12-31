@@ -79,6 +79,26 @@ export function wholeRange(row: CardDish) {
   return { low: whole(low, Math.floor), high: whole(high, Math.ceil) };
 }
 
+export function editCardDish(
+  dish: CardDish,
+  patch: Partial<
+    Pick<CardDish, "place" | "dish" | "low" | "high" | "ate" | "of">
+  >,
+): CardDish {
+  const renamed =
+    (patch.dish !== undefined && patch.dish !== dish.dish) ||
+    (patch.place !== undefined && patch.place !== dish.place);
+  const current = renamed ? { ...dish, read: null } : dish;
+  const ranged = patch.low !== undefined || patch.high !== undefined;
+  return {
+    ...current,
+    ...(ranged && !ownRange(current) ? wholeRange(current) : {}),
+    ...patch,
+    typed: current.typed || ranged,
+    ...(ranged && { guess: false }),
+  };
+}
+
 /** What goes back to the server: a range only when the person typed one. */
 export const sentDish = (row: CardDish): RowDish =>
   cleanDish({

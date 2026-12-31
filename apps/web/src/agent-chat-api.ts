@@ -1,4 +1,25 @@
-import type { AgentTurnResult } from "../../../packages/engine/src/agent/contract.ts";
+import {
+  type AgentTurnResult,
+  agentLimits,
+  definitionMismatchIssue,
+} from "../../../packages/engine/src/agent/contract.ts";
+import { ApiError } from "./api.ts";
+import { photoMessages } from "./photo-api.ts";
+
+export const turnTimeoutMs = agentLimits.turnMs + 15_000;
+const extractionMessages: Record<string, string> = {
+  ...photoMessages,
+  vision_incomplete: "Couldn’t read the photo",
+  receipt_too_long: "Receipt too long",
+  receipt_unreadable: "Couldn’t read the receipt",
+  extraction_unconvertible: "Couldn’t read the photo",
+  grocery_line_locked: "That line is locked",
+  grocery_batch_changed: "The batch changed. Try again",
+};
+export function photoFailure(error: unknown) {
+  const code = error instanceof ApiError ? error.code : undefined;
+  return (code && extractionMessages[code]) || "Couldn’t read the photo";
+}
 
 export type ChatEntry = {
   role: "user" | "assistant" | "note";

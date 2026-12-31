@@ -26,10 +26,12 @@ import { updateTurnProgress } from "../src/queries/agent-chat/update-turn-progre
 import { countUsers } from "../src/queries/count-users.ts";
 import { insertAccount } from "../src/queries/insert-account.ts";
 import { insertFood } from "../src/queries/insert-food.ts";
+import { insertIntakeEntry } from "../src/queries/insert-intake-entry.ts";
 import { insertMealFood } from "../src/queries/insert-meal-food.ts";
 import { insertSourceFood } from "../src/queries/insert-source-food.ts";
 import { insertOrder } from "../src/queries/orders/insert-order.ts";
 import { insertOrderMeal } from "../src/queries/orders/insert-order-meal.ts";
+import { selectIntakeByClient } from "../src/queries/select-intake-by-client.ts";
 import {
   cookie,
   credentials,
@@ -798,6 +800,92 @@ async function finished(
     await setImmediate(undefined, { signal });
   }
 }
+
+test("a manually logged card row stays out of the next turn", async (context) => {
+  let turns = 0;
+  let nextContext = "";
+  const app = await setup(context, workspace(context)("manual.db"), {
+    async runTurn(request) {
+      turns++;
+      if (turns === 1)
+        await request.tools.execute(
+          "propose_entries",
+          { rows: [{ words: "Example food", reference: null, servings: 1 }] },
+          { callId: "proposal", reply: "", signal: request.budget.signal },
+        );
+      else nextContext = request.context;
+      return reply;
+    },
+  });
+  const { chat_id } = await app.read();
+  assert.equal((await app.start(chat_id, first)).status, 202);
+  const initial = await finished(app, context.signal);
+  const row = initial.card?.rows[0];
+  assert.ok(row);
+  assert.equal(
+    (
+      await app.request("/api/intake", {
+        method: "POST",
+        body: JSON.stringify({
+          client_id: row.id,
+          name: "Example food",
+          kcal: 100,
+          provenance: "estimated",
+          eaten_at: now,
+        }),
+      })
+    ).status,
+    201,
+  );
+  assert.equal((await app.read()).card?.rows[0]?.logged, true);
+  const otherUser = insertAccount(app.database, {
+    username: "example-other",
+    password_hash: "fixture",
+    access_email: null,
+    timezone: "UTC",
+    is_admin: 0,
+    created_at: now,
+  });
+  const saved = selectIntakeByClient(app.database, {
+    user_id: 1,
+    client_id: row.id,
+  });
+  assert.ok(otherUser && saved);
+  assert.ok(
+    insertIntakeEntry(app.database, {
+      ...saved,
+      user_id: otherUser.id,
+      food_id: null,
+    }),
+  );
+  assert.equal(
+    (await app.request(`/api/intake/${saved.id}`, { method: "DELETE" })).status,
+    200,
+  );
+  assert.equal((await app.read()).card?.rows[0]?.logged, false);
+  assert.equal(
+    (
+      await app.request("/api/intake", {
+        method: "POST",
+        body: JSON.stringify({
+          client_id: row.id,
+          name: "Example food",
+          kcal: 100,
+          provenance: "estimated",
+          eaten_at: now,
+        }),
+      })
+    ).status,
+    201,
+  );
+  assert.equal((await app.read()).card?.rows[0]?.logged, true);
+  assert.equal(
+    (await app.start(chat_id, other, "Another request")).status,
+    202,
+  );
+  await finished(app, context.signal);
+  assert.match(nextContext, /^Current rows: \[\]/);
+});
 
 test("the stored chat keeps an accepted Harborwall reply when its deadline expires", async (context) => {
   const deadline = new AbortController();

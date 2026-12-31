@@ -60,6 +60,7 @@ export function FoodChatView({
   online,
   formOpen = false,
   allowDirtyConfirm = false,
+  cardReadOnly = false,
   sendDisabled = false,
   search,
   loggedRows = [],
@@ -69,6 +70,7 @@ export function FoodChatView({
   online: boolean;
   formOpen?: boolean;
   allowDirtyConfirm?: boolean;
+  cardReadOnly?: boolean;
   sendDisabled?: boolean;
   search: SavedSearch;
   loggedRows?: CardRow[];
@@ -113,7 +115,7 @@ export function FoodChatView({
                 id={placeId}
                 value={place}
                 maxLength={dishCaps.text}
-                disabled={confirming || turn}
+                disabled={confirming || turn || cardReadOnly}
                 onChange={(event) =>
                   actions.editDish(first, { place: event.target.value })
                 }
@@ -132,16 +134,18 @@ export function FoodChatView({
                   key={row.id}
                   row={row}
                   dish={row.dish}
-                  locked={confirming || turn}
+                  locked={confirming || turn || cardReadOnly}
                   {...actions}
                 />
               ) : (
                 <Row
                   key={row.id}
                   row={row}
-                  locked={confirming || turn}
+                  locked={confirming || turn || cardReadOnly}
                   loggable={
-                    (!formOpen || allowDirtyConfirm) && canLogMeal(row, state)
+                    !cardReadOnly &&
+                    (!formOpen || allowDirtyConfirm) &&
+                    canLogMeal(row, state)
                   }
                   online={online}
                   search={search}
@@ -155,7 +159,11 @@ export function FoodChatView({
           <Button
             type="button"
             size="lg"
-            disabled={(formOpen && !allowDirtyConfirm) || !canConfirm(state)}
+            disabled={
+              cardReadOnly ||
+              (formOpen && !allowDirtyConfirm) ||
+              !canConfirm(state)
+            }
             onClick={actions.confirm}
           >
             Confirm

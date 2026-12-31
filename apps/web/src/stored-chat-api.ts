@@ -5,6 +5,7 @@ import {
   chatStart,
   chatTurn,
 } from "../../../packages/engine/src/agent/chat-contract.ts";
+import { turnTimeoutMs } from "./agent-chat-api.ts";
 import { ApiError, request } from "./api.ts";
 import { clientId } from "./outbox-store.ts";
 
@@ -54,6 +55,7 @@ export class StoredChatClient {
       path,
       {
         method,
+        ...(method !== "GET" && { signal: AbortSignal.timeout(turnTimeoutMs) }),
         headers: { "X-Tare-Person": String(this.person) },
         ...(body && { body: JSON.stringify(body) }),
       },
@@ -71,6 +73,25 @@ export class StoredChatClient {
     const snapshot = chatSnapshot.parse(await this.call(agentChatPath, "GET"));
     this.remember(snapshot);
     return snapshot;
+  }
+
+  async readAndRetry(flush: (snapshot: ChatSnapshot) => Promise<boolean>) {
+    let snapshot = await this.read();
+    let refused: string | undefined;
+    if (
+      this.hasPending() &&
+      (!snapshot.turn || snapshot.turn.state === "finished")
+    ) {
+      try {
+        if (await flush(snapshot)) {
+          await this.retry(snapshot.chat_id);
+          snapshot = await this.read();
+        }
+      } catch (error) {
+        if (error instanceof ChatMessageRefused) refused = error.text;
+      }
+    }
+    return { snapshot, refused };
   }
 
   remember(snapshot: ChatSnapshot) {
@@ -111,9 +132,11 @@ export class StoredChatClient {
     } catch (error) {
       if (
         error instanceof ApiError &&
-        error.status >= 400 &&
-        error.status < 500 &&
-        error.code !== "turn_active"
+        ((error.status >= 400 &&
+          error.status < 500 &&
+          error.code !== "turn_active") ||
+          error.code === "no_agent_configured" ||
+          error.code === "agent_key_required")
       ) {
         this.storage.removeItem(key);
         throw new ChatMessageRefused(message.text);

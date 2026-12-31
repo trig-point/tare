@@ -14,15 +14,13 @@ import { FoodChatView } from "./food-chat.tsx";
 import { type CardRow, cardRow, rowServings } from "./food-chat-api.ts";
 import {
   type CardDish,
+  editCardDish,
   fixedKcal,
-  ownRange,
   sentDish,
   shownRange,
-  wholeRange,
 } from "./food-chat-dish.ts";
 import { GroceryBatchSection } from "./grocery-batch.tsx";
 import { groceryBatchKey } from "./grocery-batch-api.ts";
-import { RejectedEntries } from "./outbox-editor.tsx";
 import type { OutboxReplay } from "./outbox-replay.ts";
 import type { QueueEntry } from "./outbox-store.ts";
 import {
@@ -71,6 +69,52 @@ function rowCalories(row: CardRow) {
   return (((Number(range.low) + Number(range.high)) / 2) * ate) / of;
 }
 
+type Confirmation = {
+  snapshot: ChatSnapshot;
+  rowIds: string[];
+  eatenAt: string;
+  kind: "food" | "meal";
+};
+
+export function confirmationOptions(
+  replay: OutboxReplay,
+  person: Session["user"],
+) {
+  return {
+    networkMode: "always" as const,
+    mutationFn: async ({ snapshot, rowIds, eatenAt, kind }: Confirmation) => {
+      if (!snapshot.card) throw new Error("Food card missing");
+      const chosen = new Set(rowIds);
+      const rows = snapshot.card.rows
+        .filter(
+          (row) =>
+            chosen.has(row.id) &&
+            !row.logged &&
+            (kind === "meal" || !row.on_hand),
+        )
+        .map((row) => cardRow(row, row.id));
+      if (!rows.length) throw new Error("Food rows missing");
+      await replay.enqueueCardConfirm(
+        {
+          chat_id: snapshot.chat_id,
+          card_revision: snapshot.card_revision,
+          day: snapshot.card.local_day,
+          dish_key: snapshot.card.dish_key,
+          eaten_at: eatenAt,
+          rows: rows.map((row) => ({
+            id: row.id,
+            name: row.dish?.dish || row.food?.name || row.words,
+            kcal: rowCalories(row),
+            dish: !!row.dish,
+          })),
+        },
+        person,
+      );
+      return rows.map((row) => row.id);
+    },
+  };
+}
+
 export function StoredChat({ person, online, replay, records }: Props) {
   const queryClient = useQueryClient();
   const [client] = useState(() => new StoredChatClient(person.id));
@@ -87,21 +131,18 @@ export function StoredChat({ person, online, replay, records }: Props) {
     initialData: () => client.cached(),
     enabled: online,
     queryFn: async () => {
-      let snapshot = await client.read();
-      if (
-        client.hasPending() &&
-        (!snapshot.turn || snapshot.turn.state === "finished")
-      ) {
-        try {
-          await client.retry(snapshot.chat_id);
-        } catch (error) {
-          if (!(error instanceof ChatMessageRefused)) throw error;
-          setDraft(error.text);
-          setNotice("Message not sent");
-        }
-        snapshot = await client.read();
+      const result = await client.readAndRetry((current) =>
+        replay.flushCardConfirm(
+          person.id,
+          current.chat_id,
+          (current.card?.rows ?? []).map((row) => row.id),
+        ),
+      );
+      if (result.refused !== undefined) {
+        setDraft(result.refused);
+        setNotice("Message not sent");
       }
-      return snapshot;
+      return result.snapshot;
     },
     refetchInterval: (query) =>
       (query.state.data?.turn?.state !== "finished" &&
@@ -210,6 +251,15 @@ export function StoredChat({ person, online, replay, records }: Props) {
       void refresh();
     },
   });
+  const queue = useMutation({
+    ...confirmationOptions(replay, person),
+    onSuccess: (ids) => {
+      setConfirmed((current) => [...current, ...ids]);
+      setNotice("");
+      if (online) void refresh();
+    },
+    onError: () => setNotice("Couldn’t queue confirmation"),
+  });
   if (!snapshot)
     return (
       <section className="pt-6">
@@ -223,12 +273,6 @@ export function StoredChat({ person, online, replay, records }: Props) {
     );
   const card = snapshot.card;
   const pending = cardPendingRows(records, person.id, snapshot.chat_id);
-  const refused = records.filter(
-    (entry) =>
-      entry.kind === "card_confirm" &&
-      entry.state === "rejected" &&
-      entry.body.chat_id === snapshot.chat_id,
-  );
   for (const id of confirmed) {
     const rejected = records.some(
       (entry) =>
@@ -297,9 +341,9 @@ export function StoredChat({ person, online, replay, records }: Props) {
     rows,
     turn: active || client.hasPending(),
     confirming:
-      mutate.isPending || !!card?.read_only || (online && chat.isFetching),
+      mutate.isPending || queue.isPending || (online && chat.isFetching),
   };
-  const blocked = !!dirty || !!manual || !!card?.read_only;
+  const blocked = (!!dirty && !card?.read_only) || !!manual;
   const changeRow = (id: string, change: (row: CardRow) => CardRow) => {
     const row = rows.find((item) => item.id === id);
     if (!row) return;
@@ -311,7 +355,13 @@ export function StoredChat({ person, online, replay, records }: Props) {
     }));
   };
   const flush = async () => {
-    if (!(await replay.flushCardConfirm(person.id, snapshot.chat_id)))
+    if (
+      !(await replay.flushCardConfirm(
+        person.id,
+        snapshot.chat_id,
+        (card?.rows ?? []).map((row) => row.id),
+      ))
+    )
       throw new Error("Pending confirmation");
   };
   const edit = async (
@@ -351,40 +401,16 @@ export function StoredChat({ person, online, replay, records }: Props) {
     mutate.mutate(async () => {
       await saveDirty();
     });
-  const confirm = (chosen: CardRow[]) => {
+  const confirm = (chosen: CardRow[], kind: "food" | "meal") => {
     if (!card || chosen.length === 0) return;
     const eatenAt = new Date().toISOString();
-    mutate.mutate(async () => {
-      const next = await saveDirty();
-      if (!next.card) throw new Error("Food card missing");
-      const chosenIds = new Set(chosen.map((row) => row.id));
-      const savedRows = next.card.rows
-        .filter((row) => chosenIds.has(row.id) && !row.logged)
-        .map((row) => cardRow(row, row.id));
-      if (!savedRows.length) throw new Error("Food rows missing");
-      await replay.enqueueCardConfirm(
-        {
-          chat_id: next.chat_id,
-          card_revision: next.card_revision,
-          day: next.card.local_day,
-          dish_key: next.card.dish_key,
-          eaten_at: eatenAt,
-          rows: savedRows.map((row) => ({
-            id: row.id,
-            name: row.dish?.dish || row.food?.name || row.words,
-            kcal: rowCalories(row),
-            dish: !!row.dish,
-          })),
-        },
-        person,
-      );
-      setConfirmed((current) => [
-        ...current,
-        ...savedRows.map((row) => row.id),
-      ]);
-      setNotice("");
-      if (online) void refresh();
-    });
+    const rowIds = chosen.map((row) => row.id);
+    if (dirty)
+      mutate.mutate(async () => {
+        const next = await saveDirty();
+        await queue.mutateAsync({ snapshot: next, rowIds, eatenAt, kind });
+      });
+    else queue.mutate({ snapshot, rowIds, eatenAt, kind });
   };
   const editDish = (
     id: string,
@@ -399,21 +425,15 @@ export function StoredChat({ person, online, replay, records }: Props) {
     for (const target of targets)
       changeRow(target.id, (row) => {
         if (!row.dish) return row;
-        const ranged = patch.low !== undefined || patch.high !== undefined;
         return {
           ...row,
-          dish: {
-            ...row.dish,
-            ...(ranged && !ownRange(row.dish) ? wholeRange(row.dish) : {}),
-            ...patch,
-            typed: row.dish.typed || ranged,
-            ...(ranged && { guess: false }),
-          },
+          dish: editCardDish(row.dish, patch),
         };
       });
   };
   const unavailable =
-    settings.data?.key_status === "reenter"
+    settings.data?.key_status === "reenter" ||
+    settings.data?.access_status === "reenter"
       ? "Enter the key again"
       : settings.data?.source === "none"
         ? "Set the address, model and key"
@@ -430,9 +450,6 @@ export function StoredChat({ person, online, replay, records }: Props) {
         <p role="alert">Couldn’t refresh chat</p>
       )}
       {notice && <p role="alert">{notice}</p>}
-      {refused.length > 0 && (
-        <RejectedEntries entries={refused} replay={replay} units="metric" />
-      )}
       {card?.read_only && <p>Food card expired</p>}
       <FoodChatView
         state={state}
@@ -440,6 +457,7 @@ export function StoredChat({ person, online, replay, records }: Props) {
         online={online}
         sendDisabled={!!unavailable}
         formOpen={blocked}
+        cardReadOnly={!!card?.read_only}
         allowDirtyConfirm={!!dirty && online && !manual && !card?.read_only}
         search={{
           query: (term) => addFoodSearchQuery(person.id, term, online),
@@ -482,11 +500,21 @@ export function StoredChat({ person, online, replay, records }: Props) {
             removed: [...(current?.removed ?? []), id],
           }))
         }
-        confirm={() => confirm(rows.filter((row) => !row.onHand))}
-        logMeal={(id) => confirm(rows.filter((row) => row.id === id))}
+        confirm={() =>
+          confirm(
+            rows.filter((row) => !row.onHand),
+            "food",
+          )
+        }
+        logMeal={(id) =>
+          confirm(
+            rows.filter((row) => row.id === id),
+            "meal",
+          )
+        }
         enterManually={setManual}
       />
-      {dirty && (
+      {dirty && !card?.read_only && (
         <div className="flex flex-wrap gap-2">
           <Button
             type="button"

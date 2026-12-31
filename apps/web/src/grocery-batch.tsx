@@ -5,6 +5,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { type ComponentProps, useId, useRef, useState } from "react";
+import { photoFailure } from "./agent-chat-api.ts";
 import { ApiError } from "./api.ts";
 import { BarcodeScanner } from "./barcode-scan.tsx";
 import {
@@ -163,6 +164,7 @@ const bindingStopCodes = new Set([
 ]);
 
 export function mutationMessage(error: unknown) {
+  if (error instanceof PhotoError) return error.message;
   if (error instanceof DOMException && error.name === "TimeoutError")
     return "Update timed out. Check the batch and try again.";
   const code = error instanceof ApiError ? error.code : undefined;
@@ -181,6 +183,8 @@ export function mutationMessage(error: unknown) {
     return "Grocery details withheld";
   return "Couldn’t update grocery batch";
 }
+
+class PhotoError extends Error {}
 
 function stateLabel(line: GroceryLine) {
   if (line.restore_hold) return "On hold";
@@ -298,6 +302,7 @@ export function GroceryBatchCard({
       {batch?.withheld && <p>Grocery details withheld</p>}
       {batch?.connection === "changed" && <p>Pantry connection changed</p>}
       <GroceryPhotos
+        key={batch?.id ?? "no-batch"}
         batch={batch}
         disabled={disabled || !editable}
         change={change}
@@ -419,9 +424,18 @@ function GroceryPhotos({
           const file = event.target.files?.[0];
           event.target.value = "";
           if (file)
-            change(async () =>
-              photoGroceryBatch(kind, batch, line, await photoToSend(file)),
-            );
+            change(async () => {
+              try {
+                return await photoGroceryBatch(
+                  kind,
+                  batch,
+                  line,
+                  await photoToSend(file),
+                );
+              } catch (error) {
+                throw new PhotoError(photoFailure(error));
+              }
+            });
         }}
       />
     </label>

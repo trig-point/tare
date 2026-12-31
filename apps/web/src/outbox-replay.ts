@@ -173,7 +173,11 @@ export class OutboxReplay {
     void this.wake();
     return entry;
   }
-  async flushCardConfirm(person: number, chat: number) {
+  async flushCardConfirm(
+    person: number,
+    chat: number,
+    rowIds: readonly string[] = [],
+  ) {
     await this.wake();
     const snapshot = await this.snapshot();
     return (
@@ -181,10 +185,11 @@ export class OutboxReplay {
       snapshot.session.session?.user.id === person &&
       !snapshot.records.some(
         (entry) =>
-          entry.kind === "card_confirm" &&
           entry.state === "pending" &&
-          (typeof entry.body.chat_id !== "number" ||
-            entry.body.chat_id === chat),
+          ((entry.kind === "card_confirm" &&
+            (typeof entry.body.chat_id !== "number" ||
+              entry.body.chat_id === chat)) ||
+            (entry.kind === "intake" && rowIds.includes(entry.client_id))),
       )
     );
   }
