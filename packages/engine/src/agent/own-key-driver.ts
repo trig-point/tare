@@ -1,6 +1,7 @@
+import { z } from "zod";
 import type { AgentModel } from "../config.ts";
-import { agentCompletion } from "./client.ts";
-import { agentLimits } from "./contract.ts";
+import { readVendorJson } from "../sources/vendor-request.ts";
+import { agentCompletion, modelCallTimeoutMs } from "./client.ts";
 import type {
   AgentDriver,
   AgentSettlement,
@@ -8,8 +9,28 @@ import type {
   AgentTurnProgress,
 } from "./driver.ts";
 import { runAgentLoop } from "./loop.ts";
+import type { agentSettingsTestResult } from "./settings-contract.ts";
+
+const schemas = { connection_check: z.strictObject({}) };
+const tools = { schemas, parameters: schemas };
+const providerError = z.object({
+  error: z.object({ code: z.unknown(), message: z.string().optional() }),
+});
+type TestFailure = Exclude<
+  z.infer<typeof agentSettingsTestResult>["status"],
+  "ok"
+>;
+
+export class OwnKeyTestError extends Error {
+  readonly status: TestFailure;
+  constructor(status: TestFailure) {
+    super(status);
+    this.status = status;
+  }
+}
 
 interface LocalTurn {
+  payload: string;
   controller: AbortController;
   state: AgentSettlement;
   task: Promise<AgentTurnOutcome>;
@@ -49,8 +70,15 @@ export function createAgentDriver(
         };
         chats.set(chatRef, chat);
       }
+      const payload = JSON.stringify([
+        request.messages,
+        request.context,
+        request.instructions,
+      ]);
       const existing = chat.turns.get(messageId);
       if (existing) {
+        if (existing.payload !== payload)
+          throw new Error("idempotency_conflict");
         const outcome = await existing.task;
         if (existing.state.kind === "finished")
           await save(existing.state.progress);
@@ -73,6 +101,7 @@ export function createAgentDriver(
         event: chat.event,
       };
       const turn: LocalTurn = {
+        payload,
         controller,
         state: { kind: "active", progress },
         task: Promise.resolve().then(async () => {
@@ -118,19 +147,56 @@ export function createAgentDriver(
       chats.delete(chat);
     },
 
-    async test() {
+    async test(signal = new AbortController().signal) {
+      let status: TestFailure = "test_failed";
       const result = await agentCompletion(
         model,
-        { schemas: {}, parameters: {} },
-        [{ role: "user", content: "Reply with OK." }],
+        tools,
+        [
+          {
+            role: "user",
+            content: "Call connection_check to verify this connection.",
+          },
+        ],
         unsafe,
-        new AbortController().signal,
-        agentLimits.turnMs,
-        fetcher,
+        signal,
+        modelCallTimeoutMs,
+        async (url, init) => {
+          let response: Response;
+          try {
+            response = await (fetcher ?? fetch)(url, init);
+          } catch (error) {
+            if (
+              !init?.signal?.aborted &&
+              !(error instanceof Error && error.name === "TimeoutError")
+            )
+              status = "unreachable";
+            throw error;
+          }
+          if (response.status === 401 || response.status === 403)
+            status = "bad_key";
+          if (response.status === 400 || response.status === 404) {
+            const raw = await readVendorJson(
+              response,
+              init?.signal ?? undefined,
+            ).catch(() => null);
+            for (const entry of Array.isArray(raw) ? raw : [raw]) {
+              const error = providerError.safeParse(entry).data?.error;
+              if (
+                response.status === 400 &&
+                /\bapi[\s_-]+key\b/i.test(error?.message ?? "")
+              ) {
+                status = "bad_key";
+                break;
+              }
+              if (error?.code === "model_not_found") status = "unknown_model";
+            }
+          }
+          return response;
+        },
       );
-      if (result.status !== "ok") throw new Error(result.status);
-      if (result.calls.length || !result.reply.trim())
-        throw new Error("agent_invalid_response");
+      if (result.status !== "ok" || result.calls.length === 0)
+        throw new OwnKeyTestError(status);
     },
   };
 }
