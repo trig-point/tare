@@ -160,7 +160,15 @@ export class OutboxStore {
   }
 
   async enqueueCardConfirm(input: CardConfirm, person: Session["user"]) {
-    return this.enqueue("card_confirm", cardConfirm.parse(input), person);
+    const confirmation = cardConfirm.parse(input);
+    return this.enqueue(
+      "card_confirm",
+      {
+        ...confirmation,
+        row_ids: confirmation.rows.map(({ id }) => id),
+      },
+      person,
+    );
   }
 
   /** Queues every item or none, in one transaction and with one shared time. */

@@ -45,7 +45,7 @@ const cardAcknowledgment = schema.object({
 const cardRequest = schema.object({
   chat_id: schema.int().positive(),
   card_revision: schema.int().nonnegative(),
-  rows: schema.array(schema.object({ id: schema.uuid() })).min(1),
+  row_ids: schema.array(schema.uuid()).min(1),
   eaten_at: schema.string(),
 });
 const errorBody = schema.object({
@@ -168,7 +168,7 @@ export async function writeEntry(
               ? {
                   chat_id: target.chat_id,
                   card_revision: target.card_revision,
-                  row_ids: target.rows.map(({ id }) => id),
+                  row_ids: target.row_ids,
                   eaten_at: target.eaten_at,
                 }
               : entry.body,
@@ -187,8 +187,8 @@ export async function writeEntry(
           const parsed = cardAcknowledgment.safeParse(result.body);
           return parsed.success &&
             parsed.data.chat_id === target.chat_id &&
-            target.rows.every(
-              ({ id }) =>
+            target.row_ids.every(
+              (id) =>
                 !parsed.data.card?.rows.some(
                   (row) => row.id === id && !row.logged,
                 ),

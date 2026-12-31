@@ -38,6 +38,7 @@ test("a card confirmation waits offline, retries a running turn, and settles onc
     },
   });
   const queued = await store.enqueueCardConfirm(confirm, person);
+  assert.deepEqual(queued.body.row_ids, [row.id]);
   await store.enqueue("weight", { weight_kg: 70 }, other);
   await instance.wake();
   assert.equal((await store.entries(person.id))[0]?.state, "pending");

@@ -451,6 +451,7 @@ for (const scenario of [
         body: {
           chat_id,
           card_revision: initial.card_revision,
+          row_ids: [row.id],
           rows: [{ id: row.id, name: words, kcal: 75, dish: true }],
           dish_key: initial.card.dish_key,
           day: initial.card.local_day,
