@@ -311,6 +311,7 @@ export async function enqueueNumbers(
   eatingOut = false,
   postedMenu = false,
   serving?: { serving_size: number; serving_unit: string; barcode?: string },
+  key?: string,
 ) {
   if (required.some((key) => !values[key]?.trim()))
     throw new Error("Missing required number");
@@ -344,6 +345,7 @@ export async function enqueueNumbers(
         : {}),
     },
     person,
+    key,
   );
 }
 

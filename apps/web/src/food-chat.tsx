@@ -114,12 +114,14 @@ export function FoodChatView({
   online,
   formOpen = false,
   search,
+  loggedRows = [],
   ...actions
 }: {
   state: FoodChatState;
   online: boolean;
   formOpen?: boolean;
   search: SavedSearch;
+  loggedRows?: CardRow[];
 } & Actions) {
   const { entries, draft, rows, turn, confirming, failed, since } = state;
   const { dishWrite } = state;
@@ -150,7 +152,7 @@ export function FoodChatView({
       {entries.slice(since).at(-1)?.limit && (
         <ContinueButton busy={busy} send={actions.send} />
       )}
-      {rows.length > 0 && (
+      {(rows.length > 0 || loggedRows.length > 0) && (
         <div className="grid gap-2 rounded-(--radius) border border-border bg-surface p-4">
           {place !== undefined && (
             <label
@@ -170,6 +172,11 @@ export function FoodChatView({
             </label>
           )}
           <ul aria-label="Foods to log" className="m-0 grid list-none p-0">
+            {loggedRows.map((row) => (
+              <li key={row.id} className="border-b border-border py-3">
+                {row.dish?.dish || row.food?.name || row.words} · Logged
+              </li>
+            ))}
             {rows.map((row) =>
               row.dish ? (
                 <DishRow
@@ -218,7 +225,7 @@ export function FoodChatView({
             <Button
               type="button"
               size="lg"
-              disabled={!canConfirm(state, online)}
+              disabled={formOpen || !canConfirm(state, online)}
               onClick={actions.confirm}
             >
               Confirm
@@ -340,7 +347,7 @@ function Row({
           type="button"
           className="justify-self-start"
           aria-label={`Log ${food?.name ?? row.words}`}
-          disabled={!online || !loggable}
+          disabled={!loggable}
           onClick={() => logMeal(row.id)}
         >
           {row.sending ? "Logging..." : "Log"}

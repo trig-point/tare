@@ -70,6 +70,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "./shared/ui/index.ts";
+import { StoredChat } from "./stored-chat.tsx";
 import { Today, useSettledRefresh } from "./today.tsx";
 import { UpdateNotice } from "./update-notice.tsx";
 import { Week } from "./week.tsx";
@@ -380,6 +381,17 @@ function PantryScreen() {
   const { session, online } = useApp();
   return <PantrySection person={session.user.id} online={online} />;
 }
+function ChatScreen() {
+  const { runtime, session, online, records } = useApp();
+  return (
+    <StoredChat
+      person={session.user}
+      replay={runtime.queue}
+      online={online}
+      records={records}
+    />
+  );
+}
 function RestaurantsScreen() {
   const { session, online } = useApp();
   return <Restaurants person={session.user.id} online={online} />;
@@ -552,6 +564,7 @@ const router = createAppRouter(App, {
   "/": TodayScreen,
   "/questions": QuestionsScreen,
   "/add": AddFoodScreen,
+  "/chat": ChatScreen,
   "/pantry": PantryScreen,
   "/you": YouScreen,
   "/settings": SettingsScreen,

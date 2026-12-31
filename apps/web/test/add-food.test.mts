@@ -184,6 +184,22 @@ test("quick add stores an estimated entry", async (context) => {
     [stored.name, stored.kcal, stored.protein_g, stored.provenance],
     ["Quick add", 320, null, "estimated"],
   );
+  const rowId = crypto.randomUUID();
+  for (let attempt = 0; attempt < 2; attempt++)
+    await enqueueNumbers(
+      replay,
+      owner,
+      "Example food",
+      { kcal: "100" },
+      [],
+      false,
+      false,
+      { serving_size: 1, serving_unit: "piece" },
+      rowId,
+    );
+  const queued = await store.entries(owner.id);
+  assert.equal(queued.length, 2);
+  assert.equal(queued[1]?.client_id, rowId);
 });
 
 test("a matched food logs by reference with servings", async (context) => {

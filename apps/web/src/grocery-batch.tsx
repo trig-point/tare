@@ -15,6 +15,7 @@ import {
   type GroceryRecovery,
   type GroceryRecoveryDecision,
   groceryBatchKey,
+  photoGroceryBatch,
   pickGroceryLine,
   readGroceryBatch,
   recoverGroceryLine,
@@ -29,6 +30,7 @@ import {
   readStockTargets,
   type StockTargets,
 } from "./pantry-api.ts";
+import { photoToSend } from "./photo-api.ts";
 import { Button, Input } from "./shared/ui/index.ts";
 
 type Products = PantryProducts["products"];
@@ -295,6 +297,11 @@ export function GroceryBatchCard({
       {targetsFailed && <p role="alert">Couldn’t load units and locations</p>}
       {batch?.withheld && <p>Grocery details withheld</p>}
       {batch?.connection === "changed" && <p>Pantry connection changed</p>}
+      <GroceryPhotos
+        batch={batch}
+        disabled={disabled || !editable}
+        change={change}
+      />
       {lines.length > 0 && (
         <ul className="m-0 list-none p-0">
           {lines.map((line) => (
@@ -382,6 +389,63 @@ export function GroceryBatchCard({
         </Button>
       )}
     </section>
+  );
+}
+
+function GroceryPhotos({
+  batch,
+  disabled,
+  change,
+}: {
+  batch: GroceryBatch | null;
+  disabled: boolean;
+  change: Action;
+}) {
+  const [selected, setSelected] = useState("");
+  const id = useId();
+  const lines = batch?.withheld
+    ? []
+    : (batch?.lines ?? []).filter((line) => line.state === "draft");
+  const line = lines.find((item) => String(item.number) === selected) ?? null;
+  const photo = (kind: "receipt" | "label", title: string) => (
+    <label className="inline-flex min-h-11 cursor-pointer items-center rounded-md border border-border px-3 text-sm has-[:disabled]:opacity-50">
+      {title}
+      <input
+        type="file"
+        accept="image/*"
+        className="sr-only"
+        disabled={disabled || (kind === "label" && !line)}
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (file)
+            change(async () =>
+              photoGroceryBatch(kind, batch, line, await photoToSend(file)),
+            );
+        }}
+      />
+    </label>
+  );
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {photo("receipt", "Receipt photo")}
+      <label htmlFor={id}>Line</label>
+      <select
+        id={id}
+        value={selected}
+        disabled={disabled}
+        onChange={(event) => setSelected(event.target.value)}
+        className="min-h-11 min-w-0 rounded-md border border-input px-2"
+      >
+        <option value="">Choose</option>
+        {lines.map((item) => (
+          <option key={item.number} value={item.number}>
+            {item.draft.name ?? `Item ${item.number}`}
+          </option>
+        ))}
+      </select>
+      {photo("label", "Label photo")}
+    </div>
   );
 }
 

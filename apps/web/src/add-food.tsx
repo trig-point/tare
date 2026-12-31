@@ -1,11 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  Fragment,
-  type ReactNode,
-  useMemo,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { Link } from "@tanstack/react-router";
+import { Fragment, type ReactNode, useMemo, useState } from "react";
 import { ApiError, type Session } from "./api.ts";
 import type { BarcodeScan } from "./barcode.ts";
 import { BarcodeScanner } from "./barcode-scan.tsx";
@@ -13,7 +8,6 @@ import { EatingOutSwitch, useFoodChoiceTag } from "./eating-out.tsx";
 import {
   attachFoodBarcode,
   enqueueFood,
-  enqueueFoods,
   enqueueNumbers,
   type FoodChoice,
   type FoodMatch,
@@ -26,12 +20,6 @@ import {
   todayFoods,
   usualFoodsQuery,
 } from "./food-api.ts";
-import { FoodChatPanel } from "./food-chat.tsx";
-import {
-  foodChatFor,
-  foodChatProbeQuery,
-  savedFoodChatProbe,
-} from "./food-chat-api.ts";
 import {
   rememberFoodChoiceTags,
   useFoodChoiceTags,
@@ -51,7 +39,6 @@ import {
 import {
   displayNumber,
   nutrients,
-  refreshToday,
   todayQuery,
 } from "./today-api.ts";
 
@@ -69,20 +56,7 @@ const panel =
 const hint = "text-sm text-ink-2";
 
 export function AddFood({ person, replay, online }: Props) {
-  const [chat] = useState(() => foodChatFor(person.id));
-  // An unconfirmed dish write is shown on return, whatever the connection.
-  const [tab, setTab] = useState(() =>
-    chat.state().dishWrite || (online && savedFoodChatProbe(person.id) === true)
-      ? "chat"
-      : "search",
-  );
-  /** The chat row the manual form was opened for. */
-  const [manualRow, setManualRow] = useState<{ id: string; words: string }>();
-  const card = useSyncExternalStore(chat.subscribe, chat.state, chat.state);
-  // A row given a food, or gone, must not be logged again from the form.
-  const rowSettled =
-    manualRow !== undefined &&
-    !card.rows.some((row) => row.id === manualRow.id && row.food === null);
+  const [tab, setTab] = useState("search");
   const [name, setName] = useState("");
   const [manual, setManual] = useState<string | null>(null);
   const [manualBarcode, setManualBarcode] = useState<string>();
@@ -117,15 +91,7 @@ export function AddFood({ person, replay, online }: Props) {
   const scan = barcode.variables;
   const probe = useQuery({ ...photoProbeQuery(person.id), enabled: online });
   const photo = (probe.data ?? savedPhotoProbe(person.id)) !== false;
-  const chatProbe = useQuery({
-    ...foodChatProbeQuery(person.id),
-    enabled: online,
-  });
-  const chatting = (chatProbe.data ?? savedFoodChatProbe(person.id)) !== false;
-  const shown =
-    (!photo && tab === "photo") || (!chatting && tab === "chat")
-      ? "search"
-      : tab;
+  const shown = !photo && tab === "photo" ? "search" : tab;
   const searched = lookup.variables === term ? lookup : undefined;
   const recent = todayFoods(today.data?.entries ?? []);
   const refreshTags = useFoodChoiceTags(person.id);
@@ -140,10 +106,8 @@ export function AddFood({ person, replay, online }: Props) {
   const resetManual = () => {
     setManual(null);
     setManualBarcode(undefined);
-    setManualRow(undefined);
   };
   const openManual = (initialName: string, barcode?: string) => {
-    setManualRow(undefined);
     setManualBarcode(barcode);
     setManual(initialName);
   };
@@ -172,6 +136,7 @@ export function AddFood({ person, replay, online }: Props) {
         <h1 className="text-(length:--step-3) font-semibold tracking-tight">
           Add food
         </h1>
+        <Link to="/chat">Open chat</Link>
       </div>
       <Tabs
         value={shown}
@@ -186,58 +151,18 @@ export function AddFood({ person, replay, online }: Props) {
           variant="line"
           className="w-full border-b border-border p-0 group-data-[orientation=horizontal]/tabs:h-auto"
         >
-          {[
-            ...(chatting ? ["Chat"] : []),
-            "Search",
-            "Scan",
-            ...(photo ? ["Photo"] : []),
-            "Quick add",
-          ].map((title) => (
-            <TabsTrigger
-              key={title}
-              value={title.toLowerCase().replace(" ", "-")}
-              className="min-h-11 py-2.5 duration-(--motion-tab) group-data-[orientation=horizontal]/tabs:after:bottom-[-1px] after:duration-(--motion-tab)"
-            >
-              {title}
-            </TabsTrigger>
-          ))}
+          {["Search", "Scan", ...(photo ? ["Photo"] : []), "Quick add"].map(
+            (title) => (
+              <TabsTrigger
+                key={title}
+                value={title.toLowerCase().replace(" ", "-")}
+                className="min-h-11 py-2.5 duration-(--motion-tab) group-data-[orientation=horizontal]/tabs:after:bottom-[-1px] after:duration-(--motion-tab)"
+              >
+                {title}
+              </TabsTrigger>
+            ),
+          )}
         </TabsList>
-        {chatting && (
-          <TabsContent
-            value="chat"
-            forceMount
-            className={cn(panel, "data-[state=inactive]:hidden")}
-          >
-            <FoodChatPanel
-              chat={chat}
-              online={online}
-              formOpen={manualRow !== undefined && !rowSettled}
-              search={{
-                query: (term) => addFoodSearchQuery(person.id, term, online),
-                choices: (found, term) =>
-                  searchChoices(found, usualList ?? [], [], term),
-              }}
-              log={(items) => enqueueFoods(replay, person, items)}
-              logged={(names) =>
-                announceLogged(
-                  names.length === 1
-                    ? `Logged ${names[0]}`
-                    : `Logged ${names.length} foods`,
-                )
-              }
-              mealLogged={(name) => {
-                setLogged(`Logged ${name}`);
-                void refreshToday(client, person.id);
-              }}
-              mealUnsure={() => void refreshToday(client, person.id)}
-              enterManually={(row) => {
-                // The words describe a portion, so they are not a food's name.
-                openManual("");
-                setManualRow(row);
-              }}
-            />
-          </TabsContent>
-        )}
         <TabsContent
           value="search"
           className={cn(panel, "gap-3 data-[state=active]:grid")}
@@ -386,27 +311,21 @@ export function AddFood({ person, replay, online }: Props) {
           </TabsContent>
         )}
       </Tabs>
-      {manual !== null && !rowSettled && (
+      {manual !== null && (
         <NumbersForm
-          key={manualRow?.id ?? manualBarcode ?? manual}
+          key={manualBarcode ?? manual}
           barcode={manualBarcode}
           title="New food"
           initialName={manual}
           person={person}
           replay={replay}
-          note={manualRow && `Logs one serving (${manualRow.words})`}
-          close={manualRow && resetManual}
-          done={(food) => {
-            if (!manualRow) return onLogged(food);
-            chat.queued(manualRow.id);
-            announceLogged(`Logged ${food}`);
-          }}
+          done={onLogged}
         />
       )}
       <output aria-live="polite" className={cn(hint, "min-h-5")}>
         {logged}
       </output>
-      {!online && shown !== "photo" && shown !== "chat" && (
+      {!online && shown !== "photo" && (
         <p className={hint}>Logs send when you reconnect.</p>
       )}
     </section>
@@ -759,10 +678,11 @@ export function QuickAdd(props: {
   return <NumbersForm title="Quick add" required={["kcal"]} {...props} />;
 }
 
-function NumbersForm({
+export function NumbersForm({
   title,
   initialName,
   barcode,
+  entryKey,
   note,
   close,
   required = [],
@@ -773,6 +693,7 @@ function NumbersForm({
   title: string;
   initialName?: string;
   barcode?: string | undefined;
+  entryKey?: string | undefined;
   note?: string | undefined;
   close?: (() => void) | undefined;
   required?: Nutrient[];
@@ -807,6 +728,7 @@ function NumbersForm({
               ...(barcode === undefined ? {} : { barcode }),
             }
           : undefined,
+        entryKey,
       ),
     onSuccess: () => {
       setValues(empty());

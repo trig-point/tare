@@ -122,6 +122,12 @@ test("confirmation waits for every line and the card shows line states", () => {
   assert.equal(confirmDisabled(render(batch)), false);
 });
 
+test("the grocery card offers receipt and line label photos", () => {
+  assert.match(render(null), /Receipt photo/);
+  assert.match(render(batch), /Label photo/);
+  assert.match(render(batch), /synthetic-vendor-key/);
+});
+
 test("the browser card hides text refused by the server egress predicate", async (context) => {
   const unsafe = line.draft.name;
   assert.match(render(batch), /synthetic-vendor-key/);

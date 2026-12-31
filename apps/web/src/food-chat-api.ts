@@ -167,7 +167,7 @@ export function sameDishTwice(rows: CardRow[]) {
 /** A card with a dish needs a connection; ordinary rows are queued without one. */
 export function canConfirm(
   { rows, turn, confirming, dishWrite }: FoodChatState,
-  online: boolean,
+  _online: boolean,
 ) {
   const waiting = toLog(rows);
   const dishes = dishRows(rows);
@@ -176,7 +176,6 @@ export function canConfirm(
     !confirming &&
     !dishWrite &&
     waiting.length + dishes.length > 0 &&
-    (dishes.length === 0 || online) &&
     !sameDishTwice(rows) &&
     dishes.every((row) => row.dish && dishPart(row.dish)) &&
     waiting.every(

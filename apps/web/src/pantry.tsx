@@ -1,10 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { RefreshCw } from "lucide-react";
 import { type FormEvent, useRef, useState } from "react";
-import { AgentChat } from "./agent-chat.tsx";
 import { ApiError, liveRefresh } from "./api.ts";
 import { type FoodMatch, foodMatchesQuery } from "./food-api.ts";
-import { GroceryBatchSection } from "./grocery-batch.tsx";
 import { GroceryOrders } from "./grocery-orders.tsx";
 import {
   deleteBinding,
@@ -343,20 +342,7 @@ export function PantryView({
             </TabsContent>
           )}
           <TabsContent value="groceries" forceMount className={panel}>
-            <GroceryBatchSection
-              person={person}
-              online={online}
-              generation={
-                pantry.state === "reset_required" ? null : pantry.generation
-              }
-              products={
-                catalog?.state === "ready" &&
-                catalog.generation === pantry.generation
-                  ? catalog.products
-                  : []
-              }
-            />
-            <AgentChat person={person} online={online} />
+            <Link to="/chat">Open chat</Link>
           </TabsContent>
           <TabsContent value="orders" className={panel}>
             {shown === "orders" && (
