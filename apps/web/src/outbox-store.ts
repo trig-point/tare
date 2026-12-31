@@ -10,7 +10,24 @@ import type { Session } from "./api.ts";
 const bodySchema = z.record(z.string(), z.json());
 export type EntryBody = z.infer<typeof bodySchema>;
 export type JsonValue = EntryBody[string];
-export type EntryKind = "intake" | "weight";
+export type EntryKind = "intake" | "weight" | "card_confirm";
+export const cardConfirm = z.object({
+  chat_id: z.int().positive(),
+  card_revision: z.int().nonnegative(),
+  rows: z
+    .array(
+      z.object({
+        id: z.uuid(),
+        name: z.string(),
+        kcal: z.number().nullable(),
+        dish: z.boolean(),
+      }),
+    )
+    .min(1),
+  dish_key: z.uuid().nullable(),
+  day: z.iso.date(),
+});
+export type CardConfirm = z.infer<typeof cardConfirm>;
 type StoredEntry = {
   client_id: string;
   kind: EntryKind;
@@ -59,7 +76,7 @@ export function clientId(crypto: NonNullable<StoreOptions["crypto"]>): string {
 }
 
 function requireTime(kind: EntryKind, body: EntryBody) {
-  const time = body[kind === "intake" ? "eaten_at" : "measured_at"];
+  const time = body[kind === "weight" ? "measured_at" : "eaten_at"];
   if (typeof time !== "string" || time.length === 0)
     throw new Error("Event time required");
 }
@@ -142,13 +159,17 @@ export class OutboxStore {
     return entry;
   }
 
+  async enqueueCardConfirm(input: CardConfirm, person: Session["user"]) {
+    return this.enqueue("card_confirm", cardConfirm.parse(input), person);
+  }
+
   /** Queues every item or none, in one transaction and with one shared time. */
   async enqueueAll(
     kind: EntryKind,
     items: readonly { fields: EntryBody; key?: string | undefined }[],
     person: Session["user"],
   ): Promise<QueueEntry[]> {
-    const timeField = kind === "intake" ? "eaten_at" : "measured_at";
+    const timeField = kind === "weight" ? "measured_at" : "eaten_at";
     const now = (this.#options.clock?.() ?? new Date()).toISOString();
     const records = items.map(({ fields, key }) => {
       if (Object.hasOwn(fields, "client_id"))

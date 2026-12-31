@@ -165,6 +165,27 @@ export class OutboxReplay {
     void this.wake();
     return entries;
   }
+  async enqueueCardConfirm(
+    ...args: Parameters<OutboxStore["enqueueCardConfirm"]>
+  ) {
+    const entry = await this.#options.store.enqueueCardConfirm(...args);
+    void this.wake();
+    return entry;
+  }
+  async flushCardConfirm(person: number, chat: number) {
+    await this.wake();
+    const snapshot = await this.snapshot();
+    return (
+      snapshot.type === "ready" &&
+      snapshot.session.session?.user.id === person &&
+      !snapshot.records.some(
+        (entry) =>
+          entry.kind === "card_confirm" &&
+          (typeof entry.body.chat_id !== "number" ||
+            entry.body.chat_id === chat),
+      )
+    );
+  }
   edit(...args: Parameters<OutboxStore["edit"]>) {
     return this.#change(this.#options.store.edit(...args));
   }
@@ -335,7 +356,9 @@ export class OutboxReplay {
         // The server's response stands after a session change: a lost
         // acknowledgement would resend an edit as already_saved, and a lost
         // retry would skip the backoff.
-        if (result.type === "acknowledged") {
+        if (result.type === "card_acknowledged") {
+          await this.#options.store.settle(entry);
+        } else if (result.type === "acknowledged") {
           const settled = await this.#options.store.settle(
             entry,
             !result.created && entry.revision > 0

@@ -5,6 +5,7 @@ import { Tabs } from "radix-ui";
 import { useEffect, useRef, useState } from "react";
 import type { Session } from "./api.ts";
 import { type BodyUnits, formatBodyWeight, weightUnit } from "./body-units.ts";
+import { todayWithCardConfirms } from "./card-confirm.ts";
 import { refreshDays } from "./days-api.ts";
 import { DueDoses } from "./due-doses.tsx";
 import { FoodSuggestions } from "./food-suggestions.tsx";
@@ -63,8 +64,13 @@ export function Today({
     ),
   );
   const pending = records.filter(
-    (entry) => entry.state === "pending" && !saved.has(entry.client_id),
+    (entry) =>
+      entry.kind !== "card_confirm" &&
+      entry.state === "pending" &&
+      !saved.has(entry.client_id),
   );
+  const displayToday =
+    today.data && todayWithCardConfirms(today.data, records, person.id);
   const open = questions.data?.length ?? 0;
   const status = today.isError ? (
     <p role="alert">Couldn’t load today</p>
@@ -137,7 +143,7 @@ export function Today({
           <div className="grid gap-5 md:grid-cols-2 md:grid-rows-[auto_auto_auto_1fr] md:gap-x-8">
             {(today.data || (online && !today.isError)) && (
               <div className="order-1 md:col-start-1">
-                <Remaining today={today.data} />
+                <Remaining today={displayToday} />
                 {today.data?.kcal_range && (
                   <p className="m-0 mt-2 text-step--1 text-ink-2">
                     <span className="numeric">
@@ -169,7 +175,9 @@ export function Today({
                     {nutrients.map((key) => (
                       <div key={key}>
                         <dt>{nutrientLabels[key]}</dt>
-                        <dd>{totalText(today.data.totals[key])}</dd>
+                        <dd>
+                          {totalText((displayToday ?? today.data).totals[key])}
+                        </dd>
                       </div>
                     ))}
                   </dl>
