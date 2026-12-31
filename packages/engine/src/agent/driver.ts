@@ -10,6 +10,8 @@ export type AgentTurnProgress = {
   chat: AgentChatReference;
   turn: string;
   event: number;
+  reply?: string;
+  replyComplete?: boolean;
 };
 export type AgentProgress =
   | { kind: "chat"; chat: AgentChatReference; event: number }
@@ -76,7 +78,7 @@ export interface AgentDriver {
   settle(progress: AgentProgress): Promise<AgentSettlement>;
   stop(progress: AgentTurnProgress): Promise<void>;
   deleteChat(chat: AgentChatReference): Promise<void>;
-  test(): Promise<void>;
+  test(signal?: AbortSignal): Promise<void>;
 }
 
 /** Work done preparing the first model request counts against the deadline. */
