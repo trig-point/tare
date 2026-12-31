@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Database } from "better-sqlite3";
 import type { z } from "zod";
+import { restoreChatReferences } from "../agent/chat-store.ts";
 import {
   afterCommit,
   scopeDatabase,
@@ -454,6 +455,7 @@ export function recoverRequests(database: Database, clock: { now(): Date }) {
     recoverRecords(database, { now });
     recoverQuery(database, { uncertain_since: now, updated_at: now });
     recoverGroceries(scope, now);
+    restoreChatReferences(database, now);
     clearBackupMarker(database);
   });
 }

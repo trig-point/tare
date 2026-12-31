@@ -14,6 +14,7 @@ export type SelectChatResult = {
   history: string;
   card: string | null;
   card_revision: number;
+  remote_address: string | null;
 };
 
 export function selectChat(
@@ -40,6 +41,7 @@ function mapArrayToSelectChatResult(data: any) {
     history: data[6],
     card: data[7],
     card_revision: data[8],
+    remote_address: data[9],
   };
   return result;
 }

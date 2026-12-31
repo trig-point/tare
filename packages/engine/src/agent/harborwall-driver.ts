@@ -93,9 +93,12 @@ const handledErrors = {
   definition_mismatch: 409,
   idempotency_conflict: 409,
   turn_in_progress: 409,
+  worker_node_offline: 503,
+  claude_route_unavailable: 503,
   cursor_expired: 410,
 } as const;
 export class HarborwallError extends Error {}
+export class HarborwallStartUnavailable extends Error {}
 const hasCode = (error: unknown, code: string) =>
   error instanceof HarborwallError && error.message === code;
 const gatewayFailure = (status: number) => [502, 503, 504].includes(status);
@@ -328,6 +331,8 @@ export function createHarborwallDriver(
       const signal = AbortSignal.any([budget.signal, controller.signal]);
       let activeKey: string | undefined;
       let acceptedOutcome: AgentTurnOutcome | undefined;
+      let turnStarted = false;
+      let submitUncertain = false;
       let nextPause = pollMs;
       async function pause(reason: string) {
         signal.throwIfAborted();
@@ -352,6 +357,8 @@ export function createHarborwallDriver(
                 !(postingTurn && error.message === "turn_in_progress"))
             )
               throw error;
+            if (postingTurn && error.message === "unreachable")
+              submitUncertain = true;
             await pause(error.message);
           }
         }
@@ -403,6 +410,7 @@ export function createHarborwallDriver(
           () => call("POST", `${path}/turns`, started, signal, payload),
           true,
         );
+        turnStarted = true;
         if (turn.conversationId !== chat)
           throw new HarborwallError("invalid_response");
         const key = `${path}/turns/${segment(turn.turnId)}`;
@@ -570,6 +578,13 @@ export function createHarborwallDriver(
           }
         }
       } catch (error) {
+        if (
+          !turnStarted &&
+          !submitUncertain &&
+          (hasCode(error, "worker_node_offline") ||
+            hasCode(error, "claude_route_unavailable"))
+        )
+          throw new HarborwallStartUnavailable("agent_failed");
         if (error instanceof AgentDefinitionMismatch) throw error;
         if (hasCode(error, "invalid_api_key"))
           return acceptedOutcome ?? outcome("agent_key_required");
@@ -607,9 +622,9 @@ export function createHarborwallDriver(
       await call("POST", `${key}/stop`, stopped);
     },
 
-    async deleteChat(chat) {
+    async deleteChat(chat, signal) {
       try {
-        const result = await call("DELETE", chatPath(chat), deletion);
+        const result = await call("DELETE", chatPath(chat), deletion, signal);
         if (result.conversationId !== chat)
           throw new HarborwallError("invalid_response");
         if (result.purgeStatus !== "purged")

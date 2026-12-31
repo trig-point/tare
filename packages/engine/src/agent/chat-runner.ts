@@ -23,6 +23,7 @@ import { selectChat } from "../queries/agent-chat/select-chat.ts";
 import { selectClientTurn } from "../queries/agent-chat/select-client-turn.ts";
 import { selectLatestTurn } from "../queries/agent-chat/select-latest-turn.ts";
 import { selectToolCall } from "../queries/agent-chat/select-tool-call.ts";
+import { setRemoteAddress } from "../queries/agent-chat/set-remote-address.ts";
 import { updateChatProgress } from "../queries/agent-chat/update-chat-progress.ts";
 import { updateTurnProgress } from "../queries/agent-chat/update-turn-progress.ts";
 import {
@@ -46,7 +47,7 @@ import {
   resetHistory,
 } from "./chat-store.ts";
 import { agentRequestCaps } from "./contract.ts";
-import { buildDefinition } from "./definition.ts";
+import { AgentDefinitionMismatch, buildDefinition } from "./definition.ts";
 import {
   type AgentDriver,
   type AgentMessage,
@@ -56,16 +57,31 @@ import {
 } from "./driver.ts";
 import { type FoodTurnResult, foodTurnResult } from "./food-contract.ts";
 import type { SentRow } from "./food-tools.ts";
+import {
+  createHarborwallDriver,
+  HarborwallStartUnavailable,
+} from "./harborwall-driver.ts";
 import { createAgentDriver } from "./own-key-driver.ts";
 import {
   agentEgress,
   agentUnavailable,
+  drainChatDeletions,
   resolveAgentSettings,
+  retryChatDeletions,
+  savedHarborwall,
 } from "./settings.ts";
 
-type Deps = Pick<AppOptions, "database" | "clock" | "config">;
+type Deps = Pick<
+  AppOptions,
+  "database" | "clock" | "config" | "harborwallAvailable"
+>;
 type Selection =
-  | { kind: "available"; definition: string; driver: AgentDriver }
+  | {
+      kind: "available";
+      definition: string;
+      driver: AgentDriver;
+      address?: string;
+    }
   | { kind: "unavailable"; status: string };
 export type ResolveChatDriver = (userId: number) => Selection;
 type Work = (
@@ -85,6 +101,15 @@ const sourceHash = buildDefinition().sourceHash;
 
 function selectDriver(deps: Deps, userId: number): Selection {
   const { model, view } = resolveAgentSettings(deps, userId);
+  const remote = savedHarborwall(deps, userId);
+  if (remote) {
+    return {
+      kind: "available",
+      address: remote.address,
+      driver: createHarborwallDriver(remote),
+      definition: JSON.stringify(["harborwall", sourceHash, remote.address]),
+    };
+  }
   if (!model) return { kind: "unavailable", status: agentUnavailable(view) };
   const driver = createAgentDriver(model, agentEgress(deps.config, model));
   const definition = createHash("sha256")
@@ -146,6 +171,8 @@ export function createAgentTurnRunner(
   }
   const active = new Map<number, Active>();
   const shutdown = new AbortController();
+  const drain = (person: number) =>
+    drainChatDeletions(deps, person).catch(() => {});
 
   function track(id: number, execute: (signal: AbortSignal) => Promise<void>) {
     const controller = new AbortController();
@@ -169,10 +196,19 @@ export function createAgentTurnRunner(
     lost: boolean,
   ) {
     const { id, chat_id, user_id } = turn;
-    writeTransaction(db, () => {
+    const dropped = writeTransaction(db, () => {
       if (!finishTurn(db, { result: JSON.stringify(result) }, { id }).changes)
         throw new Error("Chat turn no longer active");
       const chat = currentChat(db, user_id, chat_id);
+      const replaced =
+        turn.history === "remote" &&
+        progress &&
+        chat.progress &&
+        decodeProgress(chat.progress)?.chat !== progress.chat;
+      if (replaced) {
+        resetHistory(db, chat, now());
+        setRemoteAddress(db, { address: chat.remote_address }, { id: chat.id });
+      }
       if (chat.card_revision === turn.card_revision && result.rows.length > 0)
         proposeCard(db, chat, result.rows);
       if (result.reply)
@@ -190,7 +226,9 @@ export function createAgentTurnRunner(
         );
       if (lost && turn.history === "remote") resetHistory(db, chat, now());
       else if (lost) dropChatReference(db, chat_id);
+      return replaced || (lost && turn.history === "remote");
     });
+    if (dropped) void drain(user_id);
   }
 
   async function settle(
@@ -202,7 +240,7 @@ export function createAgentTurnRunner(
     previous?: AgentProgress,
   ) {
     if (mode !== "recover") markSettling(db, { id: turn.id });
-    const resume = progress ?? previous;
+    const resume = progress;
     const deadline = AbortSignal.any([
       AbortSignal.timeout(settlementMs),
       shutdown.signal,
@@ -250,7 +288,7 @@ export function createAgentTurnRunner(
       }
     }
     const lost = Boolean(resume && (!confirmed || turn.history === "local"));
-    finish(turn, result, confirmed ?? resume, lost);
+    finish(turn, result, confirmed ?? resume ?? previous, lost);
   }
 
   function toolsFor(
@@ -350,7 +388,7 @@ export function createAgentTurnRunner(
   return {
     read(person: Person, after: number) {
       const selected = resolveDriver(person.id);
-      return writeTransaction(db, () => {
+      const { result, dropped } = writeTransaction(db, () => {
         const existing = selectChat(db, { user_id: person.id });
         const chat = existing
           ? refresh(existing, person, selected)
@@ -360,8 +398,13 @@ export function createAgentTurnRunner(
             });
         if (!chat) throw new Error("Chat creation failed");
         recoverChat(chat, selected);
-        return snapshot(chat, person, after);
+        return {
+          result: snapshot(chat, person, after),
+          dropped: existing?.remote_address && !chat.remote_address,
+        };
       });
+      if (dropped) void drain(person.id);
+      return result;
     },
     editCard(person: Person, input: Parameters<typeof editCard>[2]) {
       const chat = editCard(deps, person, input);
@@ -369,6 +412,7 @@ export function createAgentTurnRunner(
     },
     confirmCard(person: Person, input: Parameters<typeof confirmCard>[2]) {
       const chat = confirmCard(deps, person, input);
+      void drain(person.id);
       return snapshot(chat, person, 0);
     },
     start(person: Person, input: z.output<typeof chatStart>, work: Work) {
@@ -388,6 +432,8 @@ export function createAgentTurnRunner(
         if (selected.kind === "unavailable")
           throw new OperationError(503, selected.status);
         const current = refresh(chat, person, selected);
+        if (selected.address)
+          setRemoteAddress(db, { address: selected.address }, { id: chat.id });
         const message = insertMessage(db, {
           chat_id: chat.id,
           role: "user",
@@ -422,6 +468,7 @@ export function createAgentTurnRunner(
         };
       });
       if (claim.run) {
+        void drain(person.id);
         const { selected, id, messages, resume, current, rows } = claim.run;
         track(id, async (signal) => {
           const budget = turnBudget(clock, signal);
@@ -481,7 +528,28 @@ export function createAgentTurnRunner(
               },
             );
             result = foodTurnResult.parse(completed);
-          } catch {
+          } catch (error) {
+            if (
+              error instanceof HarborwallStartUnavailable ||
+              error instanceof AgentDefinitionMismatch
+            ) {
+              const failure = outcome(
+                error instanceof AgentDefinitionMismatch
+                  ? "agent_definition_mismatch"
+                  : "agent_failed",
+              );
+              if (progress?.kind === "turn")
+                await settle(
+                  turn,
+                  selected.driver,
+                  failure,
+                  "keep_result",
+                  progress,
+                  resume,
+                );
+              else finish(turn, failure, undefined, false);
+              return;
+            }
             const stopped = budget.signal.aborted;
             const failure = signal.aborted
               ? outcome("aborted")
@@ -530,7 +598,7 @@ export function createAgentTurnRunner(
       if (!run) throw new OperationError(503, "agent_unavailable");
       run.controller.abort();
     },
-    reset(person: Person, id: number, remove: boolean) {
+    async reset(person: Person, id: number, remove: boolean) {
       writeTransaction(db, () => {
         const chat = currentChat(db, person.id, id);
         requireIdleChat(db, id);
@@ -543,12 +611,18 @@ export function createAgentTurnRunner(
             metadata(person, resolveDriver(person.id), chat),
           );
       });
+      await drain(person.id);
     },
     recover() {
+      void retryChatDeletions(deps).catch(() => {});
       for (const turn of listUnfinishedTurns(db))
         recoverTurn(turn, resolveDriver(turn.user_id));
     },
-    cleanup: () => cleanAgentChats(db, clock.now()),
+    async cleanup() {
+      const result = cleanAgentChats(db, clock.now());
+      await retryChatDeletions(deps);
+      return result;
+    },
     async shutdown() {
       shutdown.abort();
       for (const turn of active.values()) turn.controller.abort();
