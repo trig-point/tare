@@ -1,12 +1,28 @@
 import assert from "node:assert/strict";
+import {
+  MutationObserver,
+  onlineManager,
+  QueryClient,
+} from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { cardPendingRows, todayWithCardConfirms } from "../src/card-confirm.ts";
-import { fixture, json, other, person } from "./outbox-support.mts";
+import { StoredChatClient } from "../src/stored-chat-api.ts";
+import {
+  acknowledgement,
+  fixture,
+  json,
+  other,
+  person,
+  session,
+} from "./outbox-support.mts";
 import { test } from "./support.mts";
 import "./tsx.mts";
 
 const { RejectedEntries } = await import("../src/outbox-editor.tsx");
+const { confirmationOptions, saveAndConfirm } = await import(
+  "../src/stored-chat.tsx"
+);
 
 const row = {
   id: "0eaf7279-f5d9-4e20-b98f-9beec622f04e",
@@ -21,6 +37,201 @@ const confirm = {
   dish_key: crypto.randomUUID(),
   day: "2026-01-01",
 };
+
+test("offline confirmation keeps the tap time and skips meals and logged rows", async (context) => {
+  const { store, replay } = await fixture(context);
+  const instance = replay({ online: () => false });
+  const food = {
+    id: crypto.randomUUID(),
+    words: "Example food",
+    reference: null,
+    servings: 1,
+    food: null,
+    on_hand: null,
+    logged: false,
+  };
+  const meal = {
+    ...food,
+    id: crypto.randomUUID(),
+    on_hand: {
+      meal_id: 1,
+      revision: 1,
+      nutrition: "known" as const,
+      planned: null,
+    },
+  };
+  const logged = { ...food, id: crypto.randomUUID(), logged: true };
+  const snapshot = {
+    chat_id: 1,
+    history_from: 0,
+    messages: [],
+    turn: null,
+    card_revision: 3,
+    card: {
+      local_day: "2026-01-01",
+      dish_key: crypto.randomUUID(),
+      read_only: false,
+      rows: [food, meal, logged],
+    },
+  };
+  const tapped = "2026-01-01T12:00:00.000Z";
+  onlineManager.setOnline(false);
+  context.after(() => onlineManager.setOnline(true));
+  const observer = new MutationObserver(
+    new QueryClient(),
+    confirmationOptions(instance, person),
+  );
+  await observer.mutate({
+    snapshot,
+    rowIds: [food.id, meal.id, logged.id],
+    eatenAt: tapped,
+    kind: "food",
+  });
+  const [entry] = await store.entries(person.id);
+  assert.equal(entry?.body.eaten_at, tapped);
+  assert.deepEqual(entry?.body.row_ids, [food.id]);
+});
+
+test("a turn waits for its manual card row to leave the outbox", async (context) => {
+  const { store, replay } = await fixture(context);
+  await store.cacheSession(0, session());
+  const rowId = crypto.randomUUID();
+  await store.enqueue(
+    "intake",
+    { name: "Example", kcal: 100, provenance: "estimated" },
+    person,
+    rowId,
+  );
+  let online = false;
+  const paths: string[] = [];
+  const instance = replay({
+    online: () => online,
+    fetch: async (path, options) => {
+      paths.push(String(path));
+      return acknowledgement(JSON.parse(String(options?.body)), true);
+    },
+  });
+  assert.equal(await instance.flushCardConfirm(person.id, 1, [rowId]), false);
+  online = true;
+  assert.equal(await instance.flushCardConfirm(person.id, 1, [rowId]), true);
+  assert.deepEqual(paths, ["/api/intake"]);
+});
+
+test("confirming an edited portion queues the saved revision for food and meals", async (context) => {
+  const { store, replay } = await fixture(context);
+  const instance = replay({ online: () => false });
+  const events: string[] = [];
+  for (const kind of ["food", "meal"] as const) {
+    const id = crypto.randomUUID();
+    const snapshot = {
+      chat_id: 1,
+      history_from: 0,
+      messages: [],
+      turn: null,
+      card_revision: 8,
+      card: {
+        local_day: "2026-01-01",
+        dish_key: crypto.randomUUID(),
+        read_only: false,
+        rows: [
+          {
+            id,
+            words: "Example",
+            reference: null,
+            servings: 0.5,
+            food: {
+              name: "Example",
+              brand: null,
+              serving: null,
+              kcal: 100,
+              eating_out_default: false,
+              can_tag_eating_out: false,
+            },
+            on_hand:
+              kind === "meal"
+                ? {
+                    meal_id: 1,
+                    revision: 1,
+                    nutrition: "known" as const,
+                    planned: null,
+                  }
+                : null,
+            logged: false,
+          },
+        ],
+      },
+    };
+    const client = new StoredChatClient(
+      person.id,
+      undefined,
+      async (path, options) => {
+        assert.equal(path, "/api/agent/chat/card");
+        assert.equal(options?.method, "PATCH");
+        events.push("patch");
+        return Response.json(snapshot);
+      },
+    );
+    await saveAndConfirm(
+      () =>
+        client.edit({
+          chat_id: 1,
+          card_revision: 7,
+          rows: [{ id, servings: 0.5 }],
+        }),
+      async (input) => {
+        events.push("queue");
+        return confirmationOptions(instance, person).mutationFn(input);
+      },
+      { kind, rowIds: [id], eatenAt: "2026-01-01T12:00:00.000Z" },
+    );
+    const saved = (await store.entries(person.id)).at(-1);
+    assert.equal(saved?.body.card_revision, 8);
+    assert.deepEqual(saved?.body.row_ids, [id]);
+    assert.equal((saved?.body.rows as { kcal: number }[])[0]?.kcal, 50);
+  }
+  assert.deepEqual(events, ["patch", "queue", "patch", "queue"]);
+  const broken = confirmationOptions(
+    {
+      enqueueCardConfirm: async () => {
+        throw new Error("Storage failed");
+      },
+    } as unknown as typeof instance,
+    person,
+  );
+  const snapshot = {
+    chat_id: 1,
+    history_from: 0,
+    messages: [],
+    turn: null,
+    card_revision: 1,
+    card: {
+      local_day: "2026-01-01",
+      dish_key: crypto.randomUUID(),
+      read_only: false,
+      rows: [
+        {
+          id: crypto.randomUUID(),
+          words: "Example",
+          reference: null,
+          servings: 1,
+          food: null,
+          on_hand: null,
+          logged: false,
+        },
+      ],
+    },
+  };
+  const firstRow = snapshot.card.rows[0];
+  assert.ok(firstRow);
+  await assert.rejects(
+    broken.mutationFn({
+      snapshot,
+      rowIds: [firstRow.id],
+      eatenAt: "2026-01-01T12:00:00.000Z",
+      kind: "food",
+    }),
+  );
+});
 
 test("a card confirmation waits offline, retries a running turn, and settles once", async (context) => {
   const { store, replay } = await fixture(context);
@@ -125,6 +336,7 @@ test("a refused card confirmation stays in the queue", async (context) => {
   assert.equal(saved?.state, "rejected");
   assert.equal(saved?.error_code, "card_changed");
   assert.ok(saved);
+  assert.equal(cardPendingRows([saved], person.id, 1).has(row.id), false);
   const markup = renderToStaticMarkup(
     createElement(RejectedEntries, {
       entries: [saved],

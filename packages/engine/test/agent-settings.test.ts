@@ -17,7 +17,6 @@ import {
 import { test } from "./support/hang-ceiling.ts";
 
 const path = "/api/settings/agent";
-const foodTurnPath = "/api/food/agent/turn";
 const testPath = `${path}/test`;
 const address = "https://model.example.test/v1";
 const api_key = "invented-model-key";
@@ -121,11 +120,6 @@ test("saved settings replace environment settings until cleared, including after
     (await body(await request("GET", undefined, path, rotated))).key_status,
     "reenter",
   );
-  const probe = foodTurnPath;
-  assert.equal(
-    (await (await request("POST", undefined, probe, rotated)).json()).status,
-    "agent_key_required",
-  );
   assert.equal(
     (await body(await request("GET", undefined, path, without()))).can_save,
     false,
@@ -141,7 +135,6 @@ test("saved settings replace environment settings until cleared, including after
     "missing",
   );
   assert.equal((await body(await request("DELETE"))).source, "environment");
-  assert.equal((await request("POST", undefined, probe)).status, 400);
 });
 
 test("food turns use saved credentials and keep the key after a model-only edit", async (context) => {
@@ -149,13 +142,29 @@ test("food turns use saved credentials and keep the key after a model-only edit"
     config: loadConfig({ ...env, TARE_SECRETS_KEY: key }),
   });
   const headers = { ...requestedWith, Cookie: cookie(await signIn()) };
-  const request = (target: string, method: string, body: object) =>
-    app.request(target, { method, headers, body: JSON.stringify(body) });
-  const turn = () =>
-    request(foodTurnPath, "POST", {
-      messages: [{ role: "user", content: "I ate example toast" }],
-      rows: [],
+  const request = (target: string, method: string, body?: object) =>
+    app.request(target, {
+      method,
+      headers,
+      ...(body && { body: JSON.stringify(body) }),
     });
+  const turn = async () => {
+    const chat = await (await request("/api/agent/chat", "GET")).json();
+    const started = await request("/api/agent/chat/turn", "POST", {
+      chat_id: chat.chat_id,
+      client_message_id: crypto.randomUUID(),
+      text: "I ate example toast",
+    });
+    assert.equal(started.status, 202);
+    const { id } = await started.json();
+    while (true) {
+      context.signal.throwIfAborted();
+      const snapshot = await (await request("/api/agent/chat", "GET")).json();
+      if (snapshot.turn?.id === id && snapshot.turn.state === "finished")
+        return snapshot.turn.result;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  };
   const requests: unknown[] = [];
   let reply = "Fixture reply";
   context.mock.method(
@@ -173,15 +182,14 @@ test("food turns use saved credentials and keep the key after a model-only edit"
   );
 
   assert.equal((await request(path, "PUT", draft)).status, 200);
-  assert.equal((await (await turn()).json()).reply, reply);
+  assert.equal((await turn()).reply, reply);
   const endpoint = `${address}/chat/completions`;
   const bearer = `Bearer ${api_key}`;
   assert.deepEqual(requests.at(-1), [endpoint, bearer, draft.model]);
 
   reply = api_key;
   const echoed = await turn();
-  assert.equal(echoed.status, 503);
-  assert.deepEqual(await echoed.json(), {
+  assert.deepEqual(echoed, {
     status: "agent_failed",
     reply: "",
     limit: null,
@@ -193,7 +201,7 @@ test("food turns use saved credentials and keep the key after a model-only edit"
   const edited = await request(path, "PUT", { address, model });
   assert.equal(edited.status, 200);
   assert.equal((await edited.json()).key_status, "set");
-  assert.equal((await (await turn()).json()).reply, reply);
+  assert.equal((await turn()).reply, reply);
   assert.deepEqual(requests.at(-1), [endpoint, bearer, model]);
 });
 

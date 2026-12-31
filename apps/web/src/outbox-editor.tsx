@@ -25,6 +25,9 @@ const cardRefusal: Record<string, string> = {
   card_dishes_together: "Log these dishes together",
   meal_not_due: "Not delivered yet",
   meal_nutrition_pending: "Needs label values",
+  meal_out_of_stock: "None left",
+  meal_nutrition_missing: "Needs label values",
+  mutation_conflict: "Already logged",
 };
 const fieldLabel = (name: string, units: BodyUnits) =>
   name === "weight_kg" ? `Weight (${weightUnit(units)})` : label(name);
@@ -93,12 +96,21 @@ export function RejectedEntries({
                 : label(entry.error_code ?? "rejected")}
             </p>
             {entry.kind === "card_confirm" ? (
-              <p>
-                {cardConfirm
-                  .safeParse(entry.body)
-                  .data?.rows.map((row) => row.name)
-                  .join(", ")}
-              </p>
+              <>
+                <p>
+                  {cardConfirm
+                    .safeParse(entry.body)
+                    .data?.rows.map((row) => row.name)
+                    .join(", ")}
+                </p>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void change(entry, () => replay.resend(entry))}
+                >
+                  Try again
+                </button>
+              </>
             ) : editing === entry.seq &&
               entry.error_code !== "already_saved" ? (
               <EntryEditor
