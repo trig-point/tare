@@ -92,6 +92,20 @@ export async function runFoodGate(config: Config, drivers: GateDrivers) {
         source_food_id: null,
         restaurant: null,
       });
+    insertFood(database, {
+      ...numbers,
+      user_id: person.id,
+      name: "Example mozzarella sticks, 3 pieces",
+      serving_size: 1,
+      serving_unit: "dish",
+      provenance: "estimated",
+      kcal: 250,
+      kcal_low: 200,
+      kcal_high: 300,
+      source: "Guess from food chat",
+      source_food_id: null,
+      restaurant: "Example Bistro",
+    });
     insertSourceFood(database, {
       ...numbers,
       source: "usda",
@@ -160,8 +174,8 @@ export async function runFoodGate(config: Config, drivers: GateDrivers) {
       onHand?: boolean;
       /** A shared dish: one row with this place, half the dish and a guessed range. */
       place?: string | null;
-      /** Restaurant food nobody saved: this many dish rows, each with a share and a guess. */
-      guesses?: number;
+      /** The share of each guessed restaurant row; 1 is food eaten alone, null a share nobody said. */
+      guesses?: (number | null)[];
       /** What the person said one turn before. */
       earlier?: string;
       /** A number the reply text must hold. */
@@ -186,7 +200,27 @@ export async function runFoodGate(config: Config, drivers: GateDrivers) {
           ["Example granola", 3],
           ["Example oat drink", 1],
         ],
-        guesses: 4,
+        guesses: [0.5, 1, 1, 1],
+        newCase: true,
+      },
+      {
+        name: "shared dish without a share",
+        said: "We split the noodles at Example Bistro.",
+        rows: [[null]],
+        guesses: [null],
+        newCase: true,
+      },
+      {
+        name: "food from two restaurants",
+        said: "I had 3 onion rings at Example Bistro, and later two bites of calzone from some other place, I forget the name.",
+        rows: [[null], [null]],
+        guesses: [1],
+        newCase: true,
+      },
+      {
+        name: "saved pieces in another amount",
+        said: "I had 6 mozzarella sticks at Example Bistro.",
+        rows: [["Example mozzarella sticks, 3 pieces", 2]],
         newCase: true,
       },
       {
@@ -338,7 +372,7 @@ export async function runFoodGate(config: Config, drivers: GateDrivers) {
           earlier = card && `I had ${card}.`,
           onHand,
           place,
-          guesses = 0,
+          guesses = [],
           answer,
           pantry,
           withGroceries,
@@ -421,16 +455,18 @@ export async function runFoodGate(config: Config, drivers: GateDrivers) {
             dish.low !== null &&
             dish.high !== null &&
             result.rows[0]?.reference === null
-          : dishes.length === guesses &&
+          : JSON.stringify(
+              dishes
+                .map(({ ate, of }) => (ate === null || !of ? null : ate / of))
+                .sort(),
+            ) === JSON.stringify(guesses) &&
             dishes.every(
               ({ ate, of, low, high, origin }) =>
-                ate !== null &&
-                of !== null &&
                 low !== null &&
                 high !== null &&
                 origin === "guess" &&
                 // A few bites never hold a full order's calories.
-                (ate !== of || high <= 600),
+                (ate === null || ate !== of || high <= 600),
             );
         const batch = pantry
           ? readGroceryBatch(database, { ...owner, clock }).batch

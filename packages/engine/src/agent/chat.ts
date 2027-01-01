@@ -52,7 +52,7 @@ export function readRows(
 }
 
 /** Shown with a food card when the model sends the card without any text. */
-export const cardReply = "Check these before you confirm.";
+const cardReply = "Check these before you confirm.";
 
 export type ChatTurnInput = FoodToolContext & {
   messages: readonly AgentMessage[];

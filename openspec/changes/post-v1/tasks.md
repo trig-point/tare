@@ -1,7 +1,7 @@
 ## 1. Workout screen
 
 - [x] 1.1 Workout screen layouts for an unfolded foldable phone and a wall tablet. CSS over the existing set rows and tabs; no package, no new behavior. (complexity: standard) (gate: none) Done: #420, merge 25f39b5 (MHA-537). Open: nothing for this row.
-- [x] 1.2 Phone alert when a workout rest ends; a PR in the owner's separate private home automation repository, not this one. Built and switched on; the owner confirmed on Jan 1 that the alerts work during workouts. Builds on the rest end time Tare already publishes and the home automation platform's notifications. (complexity: standard) (gate: none)
+- [x] 1.2 Phone alert when a workout rest ends; a PR in the owner's separate private home automation repository, not this one. Built and switched on; the owner confirmed it during workouts. Done: Jan 1 (MHA-536). Open: nothing for this row. Builds on the rest end time Tare already publishes and the home automation platform's notifications. (complexity: standard) (gate: none)
 - [x] 1.3 Body always shows the workout tile, cardio and rest days included, and a "Change workout" choice opens any session for today; two-user test. Builds on the schedule resolver, `today_workout` and the start tile; no package. (complexity: standard) (gate: none) Done: Dec 25 (#449, b4eb48f), live the same evening.
 
 ## 2. Food logging

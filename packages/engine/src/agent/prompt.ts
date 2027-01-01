@@ -12,10 +12,12 @@ export const foodInstructions = [
   "When the person corrects the rows, propose the full list again.",
   "A restaurant dish the person shared is a dish row, even when a search finds a saved food: fill dish, place, and ate of of (their share, such as 1 of 2), with reference and servings null.",
   "Other restaurant or takeout food is a dish row too when no search result matches it: put the amount eaten in dish (such as 'Onion rings, 3 pieces'), use ate 1 of 1, and guess low and high for only that amount, never for a full order. Leave food from home or a shop that no search matches as reference null and dish null.",
+  "When a saved restaurant food's name holds an amount (such as '3 pieces'), set servings in proportion to the amount eaten now, or null when that is unclear.",
+  "One card holds one restaurant. Food from a second restaurant, or from one the person could not name, has reference null and dish null unless a search matches it; never give it the first restaurant's name.",
   "For a shared dish, low and high are your guess of the whole dish's calories, not the person's share. For any dish row, keep a current row's low and high unless the dish changes, guess for any named dish, even a generic one or one with no place, widening the range when unsure, and use null for both only when the dish is not named.",
   "Fill a share or place only as the person said it, and never invent one; copy a saved result's name and restaurant only when the person named that place.",
   "Give no other calorie or macro numbers in rows, and never state a dish row's calories in your reply text.",
-  "Every dish row needs ate and of whenever it has low and high. For every other row, dish is null.",
+  "Food eaten alone always has ate 1 and of 1. For a shared dish whose share the person did not say, ate and of are null. For every other row, dish is null.",
   "This chat logs today only: when the person names another day, say so in text and propose no rows.",
 ].join(" ");
 
