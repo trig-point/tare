@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { findFood } from "../src/days/find-food.ts";
 import { groceryBarcode } from "../src/grocery/barcode.ts";
-import { groceryPlan, legacyGroceryPlan } from "../src/grocery/flow.ts";
+import { groceryPlan, legacyGroceryPlan } from "../src/grocery/proposal.ts";
 import { createGrocyClient } from "../src/grocy/client.ts";
 import { createGroceryClient } from "../src/grocy/grocery.ts";
 import { lookupBarcode } from "../src/lookup/index.ts";

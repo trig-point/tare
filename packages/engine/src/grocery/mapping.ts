@@ -19,9 +19,9 @@ import { unignoreKey as deleteIgnore } from "../queries/grocery/unignore-key.ts"
 import { readBinding } from "../queries/pantry/read-binding.ts";
 import { readConnection } from "../queries/pantry/read-connection.ts";
 import { type BarcodeFormat, groceryBarcode } from "./barcode.ts";
-import type { groceryPlan } from "./flow.ts";
 import { grocyRead, runGrocy } from "./grocy-reads.ts";
 import { strictBarcodeKey } from "./mapping-key.ts";
+import type { groceryPlan } from "./proposal.ts";
 import { currentNonce, readGrocery } from "./store.ts";
 
 export const stockPerUnitScale = 1_000_000;

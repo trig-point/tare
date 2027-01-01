@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { canonical, groceryPlan, sha256 } from "../src/grocery/flow.ts";
+import { canonical, sha256 } from "../src/grocery/flow.ts";
 import { previewOrderOutput } from "../src/grocery/order-preview.ts";
 import { connection } from "../src/grocery/order-setups.ts";
 import { verifyOrderSnapshot } from "../src/grocery/order-snapshots.ts";
+import { groceryPlan } from "../src/grocery/proposal.ts";
 import { mappingHarness } from "./support/grocery-mappings.ts";
 import {
   enabled,

@@ -12,7 +12,8 @@ import {
 } from "../src/grocery/batch-lease.ts";
 import { recoverBatchLine } from "../src/grocery/batch-recovery.ts";
 import { readGroceryBatch } from "../src/grocery/batch-store.ts";
-import { createGroceryService, groceryPlan } from "../src/grocery/flow.ts";
+import { createGroceryService } from "../src/grocery/flow.ts";
+import { groceryPlan } from "../src/grocery/proposal.ts";
 import { newRunnerId, runnerIdPattern } from "../src/grocery/reserved-ids.ts";
 import { readGrocery } from "../src/grocery/store.ts";
 import { createGrocyClient } from "../src/grocy/client.ts";
