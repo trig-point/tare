@@ -3,7 +3,11 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { Ajv2020 } from "ajv/dist/2020.js";
-import { printGate, scoreGate } from "../scripts/chat-gate.mts";
+import {
+  disposableDriver,
+  printGate,
+  scoreGate,
+} from "../scripts/chat-gate.mts";
 import {
   chatSummary,
   defaultContextBytes,
@@ -14,7 +18,7 @@ import {
   buildDefinition,
   definitionFile,
 } from "../src/agent/definition.ts";
-import { turnBudget } from "../src/agent/driver.ts";
+import { type AgentDriver, turnBudget } from "../src/agent/driver.ts";
 import { foodRowCaps } from "../src/agent/food-contract.ts";
 import { createAgentDriver } from "../src/agent/own-key-driver.ts";
 import { agentEgress } from "../src/agent/settings.ts";
@@ -182,4 +186,29 @@ test("the compact context fits a full card and grocery batch", () => {
   assert.ok(Buffer.byteLength(chatSummary(card, lines)) > defaultContextBytes);
   const summary = chatSummary(card, lines, true);
   assert.ok(Buffer.byteLength(summary) <= defaultContextBytes);
+});
+
+test("a failed trial turn counts as one try and keeps an undeleted chat for a retry", async (context) => {
+  context.mock.method(console, "error", () => {});
+  const leftovers = new Set<string>();
+  let reachable = false;
+  const driver = disposableDriver(
+    {
+      async runTurn(_request, save) {
+        await save({ kind: "chat", chat: "trial-chat", event: 0 });
+        throw new Error("turn failed");
+      },
+      async deleteChat() {
+        if (!reachable) throw new Error("offline");
+      },
+    } as Partial<AgentDriver> as AgentDriver,
+    leftovers,
+  );
+  const turn = () =>
+    driver.runTurn({} as Parameters<AgentDriver["runTurn"]>[0], () => {});
+  assert.equal((await turn()).status, "agent_failed");
+  assert.deepEqual([...leftovers], ["trial-chat"]);
+  reachable = true;
+  await turn();
+  assert.equal(leftovers.size, 0);
 });
