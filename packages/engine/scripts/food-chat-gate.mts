@@ -174,8 +174,8 @@ export async function runFoodGate(config: Config, drivers: GateDrivers) {
       onHand?: boolean;
       /** A shared dish: one row with this place, half the dish and a guessed range. */
       place?: string | null;
-      /** The share of each guessed restaurant row; 1 is food eaten alone, null a share nobody said. */
-      guesses?: (number | null)[];
+      /** Each guessed restaurant row by a word of its dish, with its share; 1 is food eaten alone, null a share nobody said. */
+      guesses?: Record<string, number | null>;
       /** What the person said one turn before. */
       earlier?: string;
       /** A number the reply text must hold. */
@@ -186,7 +186,7 @@ export async function runFoodGate(config: Config, drivers: GateDrivers) {
       withGroceries?: boolean;
     }
     const dictated =
-      "Okay so for today, from Example Bistro I had a couple pieces of fried zucchini, only like 2 or 3 of the little dinner rolls, half of a medium calzone because I split it with a friend, and 1 or 2 bites of the flatbread. Then at home I had one example egg, oh another example egg, 150 g of example granola and about a cup of example oat drink.";
+      "Lunch was Example Bistro, I picked at some nachos, maybe four or five chips, then one fish taco, half of a large burrito bowl that we split two ways, and a spoonful of rice pudding. Before that at home 100 g of example rice, no wait, 200 g of example rice, and two example eggs, and a cup of example oat drink.";
     const cases: Case[] = [
       {
         name: "long dictated message",
@@ -197,24 +197,31 @@ export async function runFoodGate(config: Config, drivers: GateDrivers) {
           [null],
           [null],
           ["Example egg", 2],
-          ["Example granola", 3],
+          ["Example rice", 2],
           ["Example oat drink", 1],
         ],
-        guesses: [0.5, 1, 1, 1],
+        guesses: { nacho: 1, taco: 1, burrito: 0.5, pudding: 1 },
         newCase: true,
       },
       {
         name: "shared dish without a share",
         said: "We split the noodles at Example Bistro.",
         rows: [[null]],
-        guesses: [null],
+        guesses: { noodle: null },
         newCase: true,
       },
       {
         name: "food from two restaurants",
         said: "I had 3 onion rings at Example Bistro, and later two bites of calzone from some other place, I forget the name.",
         rows: [[null], [null]],
-        guesses: [1],
+        guesses: { onion: 1 },
+        newCase: true,
+      },
+      {
+        name: "takeout without a place",
+        said: "I had 3 onion rings from some takeout place.",
+        rows: [[null]],
+        guesses: { onion: 1 },
         newCase: true,
       },
       {
@@ -372,7 +379,7 @@ export async function runFoodGate(config: Config, drivers: GateDrivers) {
           earlier = card && `I had ${card}.`,
           onHand,
           place,
-          guesses = [],
+          guesses = {},
           answer,
           pantry,
           withGroceries,
@@ -455,11 +462,16 @@ export async function runFoodGate(config: Config, drivers: GateDrivers) {
             dish.low !== null &&
             dish.high !== null &&
             result.rows[0]?.reference === null
-          : JSON.stringify(
-              dishes
-                .map(({ ate, of }) => (ate === null || !of ? null : ate / of))
-                .sort(),
-            ) === JSON.stringify(guesses) &&
+          : dishes.length === Object.keys(guesses).length &&
+            Object.entries(guesses).every(([word, share]) =>
+              dishes.some(
+                ({ dish, ate, of }) =>
+                  dish?.toLowerCase().includes(word) &&
+                  (share === null
+                    ? ate === null && of === null
+                    : ate !== null && of !== null && ate / of === share),
+              ),
+            ) &&
             dishes.every(
               ({ ate, of, low, high, origin }) =>
                 low !== null &&

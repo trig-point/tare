@@ -421,7 +421,7 @@ function DishRow({
   const range = shownRange(dish);
   const share = shareText(dish);
   const name = dish.dish || row.words;
-  const shared = !dish.ate || dish.ate !== dish.of;
+  const shared = !dish.ate || Number(dish.ate) !== Number(dish.of);
   const rangeLabel = shared ? "Whole dish" : "What you had";
   const amount = (
     field: "low" | "high" | "ate" | "of",
