@@ -30,8 +30,11 @@ const access = {
 };
 const idHeader = "x-harborwall-app-user-id";
 
-test("Harborwall settings and Test are unavailable by default", async (context) => {
-  const { app, signIn } = fixture(context, { config: loadConfig(env) });
+test("Harborwall settings and Test are refused while the option is off", async (context) => {
+  const { app, signIn } = fixture(context, {
+    config: loadConfig(env),
+    harborwallAvailable: false,
+  });
   const headers = { ...requestedWith, Cookie: cookie(await signIn()) };
   const body = JSON.stringify({
     driver: "harborwall",

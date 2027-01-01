@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import type { AgentDriver, AgentTurnOutcome } from "../src/agent/driver.ts";
+import { createHarborwallDriver } from "../src/agent/harborwall-driver.ts";
 import { createAgentDriver } from "../src/agent/own-key-driver.ts";
 import { agentEgress } from "../src/agent/settings.ts";
 import { type Config, loadConfig } from "../src/config.ts";
@@ -49,6 +51,47 @@ export function traceGateDriver(driver: AgentDriver) {
       },
     } satisfies AgentDriver,
   };
+}
+
+/** Deletes each trial's Harborwall conversation once its turn ends. */
+export function disposableDriver(driver: AgentDriver): AgentDriver {
+  return {
+    ...driver,
+    async runTurn(request, save) {
+      let chat: string | undefined;
+      try {
+        return await driver.runTurn(request, (progress) => {
+          chat = progress.chat;
+          return save(progress);
+        });
+      } finally {
+        if (chat)
+          await driver.deleteChat(chat).catch(() => {
+            console.error("WARN a trial conversation was not deleted.");
+          });
+      }
+    },
+  };
+}
+
+function harborwallTrial(env: NodeJS.ProcessEnv) {
+  const {
+    TARE_GATE_HARBORWALL_ADDRESS: address,
+    TARE_GATE_HARBORWALL_KEY: apiKey,
+    TARE_GATE_ACCESS_CLIENT_ID: clientId,
+    TARE_GATE_ACCESS_CLIENT_SECRET: secret,
+  } = env;
+  if (!address) return null;
+  if (!apiKey || !clientId || !secret)
+    throw new TypeError("Missing Harborwall trial settings");
+  return disposableDriver(
+    createHarborwallDriver({
+      address,
+      apiKey,
+      access: { clientId, secret },
+      appUserId: `trial-${randomUUID()}`,
+    }),
+  );
 }
 
 export async function scoreGate<Case extends GateCase>(
@@ -151,7 +194,10 @@ export async function gateMain(
       agentEgress(config, agentModel),
     );
     process.exitCode = printGate(
-      await run(config, { baseline: driver, joined: driver }),
+      await run(config, {
+        baseline: driver,
+        joined: harborwallTrial(process.env) ?? driver,
+      }),
       config,
     );
   } catch (error) {
@@ -159,7 +205,7 @@ export async function gateMain(
     const unsafe = createEgressPredicate(TARE_AGENT_MODEL_API_KEY?.trim());
     const safeName = unsafe(name) ? "[withheld]" : JSON.stringify(name);
     console.error(
-      `FAIL setup or provider (${safeName}): check the three TARE_AGENT_MODEL settings and endpoint.`,
+      `FAIL setup or provider (${safeName}): check the TARE_AGENT_MODEL and TARE_GATE settings and endpoints.`,
     );
     process.exitCode = 1;
   }

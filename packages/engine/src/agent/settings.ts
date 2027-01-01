@@ -34,7 +34,7 @@ import {
 } from "./harborwall-driver.ts";
 import type { agentSettingsView } from "./settings-contract.ts";
 
-const harborwallEnabled = false;
+const harborwallEnabled = true;
 const deletionBudgetMs = 2_000;
 const draining = new WeakMap<
   SettingsDeps["database"],

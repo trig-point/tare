@@ -3,7 +3,11 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { Ajv2020 } from "ajv/dist/2020.js";
-import { printGate, scoreGate } from "../scripts/chat-gate.mts";
+import {
+  disposableDriver,
+  printGate,
+  scoreGate,
+} from "../scripts/chat-gate.mts";
 import {
   chatSummary,
   defaultContextBytes,
@@ -14,7 +18,7 @@ import {
   buildDefinition,
   definitionFile,
 } from "../src/agent/definition.ts";
-import { turnBudget } from "../src/agent/driver.ts";
+import { type AgentDriver, turnBudget } from "../src/agent/driver.ts";
 import { foodRowCaps } from "../src/agent/food-contract.ts";
 import { createAgentDriver } from "../src/agent/own-key-driver.ts";
 import { agentEgress } from "../src/agent/settings.ts";
@@ -182,4 +186,22 @@ test("the compact context fits a full card and grocery batch", () => {
   assert.ok(Buffer.byteLength(chatSummary(card, lines)) > defaultContextBytes);
   const summary = chatSummary(card, lines, true);
   assert.ok(Buffer.byteLength(summary) <= defaultContextBytes);
+});
+
+test("a trial deletes its remote conversation even when the turn fails", async () => {
+  const deleted: string[] = [];
+  const driver = disposableDriver({
+    async runTurn(_request, save) {
+      await save({ kind: "chat", chat: "trial-chat", event: 0 });
+      throw new Error("turn failed");
+    },
+    async deleteChat(chat) {
+      deleted.push(chat);
+    },
+  } as AgentDriver);
+  await assert.rejects(
+    driver.runTurn({} as Parameters<AgentDriver["runTurn"]>[0], () => {}),
+    /turn failed/,
+  );
+  assert.deepEqual(deleted, ["trial-chat"]);
 });
