@@ -299,7 +299,10 @@ test("the food route saves a new grocery draft and returns the food card", async
   });
   const { status, body } = await fake.foodTurn();
   assert.equal(status, 200);
-  assert.equal(body.reply, "Grocery list updated.");
+  assert.equal(
+    body.reply,
+    "Check these before you confirm. Grocery list updated.",
+  );
   assert.deepEqual(toolResults(fake.requests[1]), [
     { error: "invalid_grocery_name" },
     { lines: [1, 2], existing: [] },
