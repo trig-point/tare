@@ -190,6 +190,14 @@ export function foodMatchesQuery(person: number, name: string) {
   };
 }
 
+export function addFoodSearchQuery(
+  person: number,
+  term: string,
+  online: boolean,
+) {
+  return { ...foodMatchesQuery(person, term), enabled: online && term !== "" };
+}
+
 // Ambiguous results are never offered: the person picks only exact matches.
 export async function searchOnline(name: string): Promise<FoodChoice[]> {
   return lookupChoices(

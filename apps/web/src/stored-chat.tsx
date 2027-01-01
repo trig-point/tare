@@ -5,11 +5,11 @@ import {
   agentSettingsPath,
   agentSettingsView,
 } from "../../../packages/engine/src/agent/settings-contract.ts";
-import { addFoodSearchQuery, NumbersForm, searchChoices } from "./add-food.tsx";
+import { NumbersForm, searchChoices } from "./add-food.tsx";
 import { turnEntry } from "./agent-chat-api.ts";
 import { ApiError, api, type Session } from "./api.ts";
 import { cardPendingRows } from "./card-confirm.ts";
-import { usualFoodsQuery } from "./food-api.ts";
+import { addFoodSearchQuery, usualFoodsQuery } from "./food-api.ts";
 import { ChatComposer, FoodChatView } from "./food-chat.tsx";
 import {
   type CardRow,
