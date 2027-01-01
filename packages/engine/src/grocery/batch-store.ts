@@ -40,7 +40,8 @@ import {
   lineReadiness,
   linkingConflicts,
 } from "./batch-lines.ts";
-import { groceryPlan, openRequestOverlaps } from "./flow.ts";
+import { openRequestOverlaps } from "./flow.ts";
+import { groceryPlan } from "./proposal.ts";
 import {
   currentRestore,
   groceryRequestIsCurrent,

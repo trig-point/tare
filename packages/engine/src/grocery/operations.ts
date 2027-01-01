@@ -6,13 +6,12 @@ import {
   type OperationOptions,
   operationPerson,
 } from "../operations/registry.ts";
+import { type GroceryService, groceryStatus } from "./flow.ts";
 import {
-  type GroceryService,
   groceryInput,
   groceryProposal,
-  groceryStatus,
   legacyGroceryPlan,
-} from "./flow.ts";
+} from "./proposal.ts";
 import { runnerId } from "./reserved-ids.ts";
 
 const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);

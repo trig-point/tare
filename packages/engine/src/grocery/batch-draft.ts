@@ -13,7 +13,7 @@ import {
   stockIntentSchema,
 } from "./batch-lines.ts";
 import type { resolveFood } from "./batch-store.ts";
-import { groceryInput } from "./flow.ts";
+import { groceryInput } from "./proposal.ts";
 
 type Line = ReturnType<typeof listBatchLines>[number];
 

@@ -16,13 +16,9 @@ import {
   readGroceryBatch,
   resolveFood,
 } from "./batch-store.ts";
-import {
-  canonical,
-  type GroceryService,
-  groceryInput,
-  groceryPlan,
-} from "./flow.ts";
+import { canonical, type GroceryService } from "./flow.ts";
 import { type GrocyMemo, replayGrocy, runGrocy } from "./grocy-reads.ts";
+import { groceryInput, groceryPlan } from "./proposal.ts";
 
 import { newRunnerId } from "./reserved-ids.ts";
 

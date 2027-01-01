@@ -8,16 +8,12 @@ import { insertFreezeLine } from "../queries/grocery/insert-freeze-line.ts";
 import { insertFreezePlan } from "../queries/grocery/insert-freeze-plan.ts";
 import { listFrozenPlans } from "../queries/grocery/list-frozen-plans.ts";
 import { readOrderLines } from "../queries/grocery/read-order-lines.ts";
-import {
-  canonical,
-  groceryPlan,
-  openRequestOverlaps,
-  touches,
-} from "./flow.ts";
+import { canonical, openRequestOverlaps, touches } from "./flow.ts";
 import { hash, previewOrderInput } from "./order-preview.ts";
 import { type SetupContext, service } from "./order-setups.ts";
 import { checkSnapshot, fetchSnapshotReads } from "./order-snapshots.ts";
 import { linkedFreezeShipped } from "./orders.ts";
+import { groceryPlan } from "./proposal.ts";
 import { newRunnerId } from "./reserved-ids.ts";
 import { openSlotCount } from "./store.ts";
 

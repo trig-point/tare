@@ -10,12 +10,14 @@ import {
   canonical,
   createGroceryService,
   type GroceryService,
-  groceryPlan,
-  groceryProposal,
   groceryStatus,
-  legacyGroceryPlan,
 } from "../src/grocery/flow.ts";
 import { groceryOperations } from "../src/grocery/operations.ts";
+import {
+  groceryPlan,
+  groceryProposal,
+  legacyGroceryPlan,
+} from "../src/grocery/proposal.ts";
 import { newRunnerId, runnerIdPattern } from "../src/grocery/reserved-ids.ts";
 import * as store from "../src/grocery/store.ts";
 import { createGroceryClient } from "../src/grocy/grocery.ts";

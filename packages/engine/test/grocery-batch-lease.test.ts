@@ -9,7 +9,8 @@ import {
   releaseGroceryBatchLease,
   renewGroceryBatchLease,
 } from "../src/grocery/batch-lease.ts";
-import { createGroceryService, groceryPlan } from "../src/grocery/flow.ts";
+import { createGroceryService } from "../src/grocery/flow.ts";
+import { groceryPlan } from "../src/grocery/proposal.ts";
 import * as store from "../src/grocery/store.ts";
 import { createGroceryClient } from "../src/grocy/grocery.ts";
 import { readConnection } from "../src/queries/pantry/read-connection.ts";
