@@ -27,6 +27,7 @@ import { readConnection } from "../queries/pantry/read-connection.ts";
 import { selectSourceFood } from "../queries/select-source-food.ts";
 import { selectSourceFoodByKey } from "../queries/select-source-food-by-key.ts";
 import { groceryBarcode } from "./barcode.ts";
+import { type Draft, fieldsSchema } from "./batch-draft.ts";
 import {
   definiteMiss,
   evidenceSchema,
@@ -40,8 +41,6 @@ import {
 } from "./batch-operations.ts";
 import {
   batchRevisionSchema,
-  type Draft,
-  fieldsSchema,
   readGroceryBatch,
   upsertBatchLine,
 } from "./batch-store.ts";

@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { batchLineLimit, fieldsSchema } from "../grocery/batch-store.ts";
+import { fieldsSchema } from "../grocery/batch-draft.ts";
+import { batchLineLimit } from "../grocery/batch-store.ts";
 import type { AgentToolSchemas } from "./driver.ts";
 import { foodRowCaps, foodRowReference, rowDish } from "./food-contract.ts";
 

@@ -1,5 +1,5 @@
 import { findable } from "../grocy/grocery.ts";
-import { fieldsSchema } from "./batch-store.ts";
+import { fieldsSchema } from "./batch-draft.ts";
 
 const plainPrint: Record<string, string> = {
   "½": "1/2",

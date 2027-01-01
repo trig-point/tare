@@ -17,7 +17,6 @@ import { groceryBarcode } from "./barcode.ts";
 import { grocyRead } from "./grocy-reads.ts";
 import { isRunnerId, runnerId } from "./reserved-ids.ts";
 import * as store from "./store.ts";
-import { currentNonce, foodFingerprint } from "./store.ts";
 
 export const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const amount = z.number().positive().finite();
@@ -181,7 +180,7 @@ export function createProposalReads({
       if (isContainerFood(database, userId, owned.id))
         throw new OperationError(409, "container_food_not_bindable");
       food = owned;
-      foodSeen = foodFingerprint(owned);
+      foodSeen = store.foodFingerprint(owned);
     } else {
       checkOwnedFood(database, ownedFoodValues(input.food.create));
       food = input.food.create;
@@ -334,7 +333,7 @@ export function createProposalReads({
       barcode,
       food_seen: foodSeen,
       generation: row.generation,
-      restore_nonce: currentNonce(database),
+      restore_nonce: store.currentNonce(database),
       binding_seen: seen && {
         change_token: seen.change_token,
         status: seen.status,
