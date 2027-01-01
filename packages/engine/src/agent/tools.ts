@@ -1,16 +1,13 @@
 import { foldName } from "@tare/nutrition";
 import { z } from "zod";
 import { groceryBarcode } from "../grocery/barcode.ts";
+import type { Draft } from "../grocery/batch-draft.ts";
 import {
   type Candidates,
   lookupEvidence,
 } from "../grocery/batch-line-operations.ts";
 import { definiteMiss, evidenceSchema } from "../grocery/batch-lines.ts";
-import {
-  type Draft,
-  readGroceryBatch,
-  upsertBatchLine,
-} from "../grocery/batch-store.ts";
+import { readGroceryBatch, upsertBatchLine } from "../grocery/batch-store.ts";
 import type { GrocyConfig } from "../grocy/config.ts";
 import type { createGroceryClient } from "../grocy/grocery.ts";
 import { operations } from "../operations/index.ts";
