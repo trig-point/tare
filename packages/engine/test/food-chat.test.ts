@@ -242,7 +242,7 @@ test("rows hold only foods this turn returned, read as this person", async (cont
     row("theirs", theirs),
   ]);
   assert.equal(status, 200);
-  assert.deepEqual([body.status, body.reply], ["ok", ""]);
+  assert.deepEqual([body.status, body.reply], ["ok", "Check these before you confirm."]);
   const [pantry, found] = fake.results();
   assert.deepEqual(pantry, { error: "pantry_disabled" });
   assert.deepEqual(

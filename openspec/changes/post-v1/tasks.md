@@ -1,7 +1,7 @@
 ## 1. Workout screen
 
 - [x] 1.1 Workout screen layouts for an unfolded foldable phone and a wall tablet. CSS over the existing set rows and tabs; no package, no new behavior. (complexity: standard) (gate: none) Done: #420, merge 25f39b5 (MHA-537). Open: nothing for this row.
-- [ ] 1.2 Phone alert when a workout rest ends; a PR in the owner's separate private home automation repository, not this one. Built and switched on; not yet tried during a workout. Builds on the rest end time Tare already publishes and the home automation platform's notifications. (complexity: standard) (gate: none)
+- [x] 1.2 Phone alert when a workout rest ends; a PR in the owner's separate private home automation repository, not this one. Built and switched on; the owner confirmed on Jan 1 that the alerts work during workouts. Builds on the rest end time Tare already publishes and the home automation platform's notifications. (complexity: standard) (gate: none)
 - [x] 1.3 Body always shows the workout tile, cardio and rest days included, and a "Change workout" choice opens any session for today; two-user test. Builds on the schedule resolver, `today_workout` and the start tile; no package. (complexity: standard) (gate: none) Done: Dec 25 (#449, b4eb48f), live the same evening.
 
 ## 2. Food logging
@@ -14,6 +14,7 @@
 - [x] 2.6 Mark a day as a holiday: one estimate for the whole day, and the day's goals are not scored except medication; two-user test. Builds on the day sign-off operations, the intake insert and the daily goals read; no package. (complexity: standard) (gate: none) Done: Dec 25 (MHA-569, #446, d8d9132). Open: the app marks only today; an agent marks a past day.
 - [ ] 2.7 OPS (no PR): the owner logs a full day of real food from the food chat. Done when that day needed no other tool and every food logged before went in without a question. The chat itself is built and live. (complexity: standard) (gate: none)
 - [ ] 2.8 OPS (no PR): groceries reach the pantry from a chat agent inside the app. Done when the owner has added one real grocery order that way. The grocery chat's parts are built; the owner wants the agent to come from a separate agent tool. (complexity: standard) (gate: none)
+- [ ] 2.9 The food chat guesses a calorie range for restaurant food eaten alone, for the amount eaten, and every food card comes with a short reply. The owner asked for the guess on Jan 1. Builds on 2.5's guess and 2.2's dish card; no package. (depends on: 2.5) (complexity: standard) (gate: none)
 
 ## 3. Groceries
 
@@ -44,7 +45,7 @@
   "version": 1,
   "tasks": [
     { "task": "1.1", "ticket": "MHA-537", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "1.2", "ticket": "MHA-536", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none", "waitsFor": "the owner's try on a phone with another app open and with the screen locked" },
+    { "task": "1.2", "ticket": "MHA-536", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "1.3", "ticket": "MHA-570", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.1", "ticket": "MHA-504", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "2.2", "ticket": "MHA-544", "noPr": null, "dependsOn": ["2.1", "2.4"], "complexity": "judgment", "gate": "none" },
@@ -54,6 +55,7 @@
     { "task": "2.6", "ticket": "MHA-569", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.7", "ticket": "MHA-413", "noPr": "OPS", "dependsOn": ["2.2","2.5"], "complexity": "standard", "gate": "none", "waitsFor": "the owner trying the food chat with a day of real food" },
     { "task": "2.8", "ticket": "MHA-362", "noPr": "OPS", "dependsOn": [], "complexity": "standard", "gate": "none", "waitsFor": "the owner's agent tool being able to run an agent inside another app" },
+    { "task": "2.9", "ticket": "MHA-621", "noPr": null, "dependsOn": ["2.5"], "complexity": "standard", "gate": "none" },
     { "task": "3.1", "ticket": "MHA-310", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none", "waitsFor": "the owner receiving a delivery-service developer key; applications are closed for now" },
     { "task": "3.2", "ticket": "MHA-155", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "3.3", "ticket": "MHA-576", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
