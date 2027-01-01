@@ -28,20 +28,10 @@ import { assertGroceryRequestAccess, type BatchFence } from "./batch-lease.ts";
 import { runGrocy } from "./grocy-reads.ts";
 import { createGroceryMappingService } from "./mapping.ts";
 import { frozenPlanLive, runFrozenPass } from "./order-runner.ts";
-import {
-  createProposalReads,
-  type groceryInput,
-  groceryPlan,
-  id,
-} from "./proposal.ts";
+import type { BatchIntent, ExpectedTargets, Input, Plan } from "./proposal.ts";
+import { createProposalReads, groceryPlan, id } from "./proposal.ts";
 import { isRunnerId, refuseReserved } from "./reserved-ids.ts";
 import * as store from "./store.ts";
-
-type Input = z.output<typeof groceryInput>;
-type Plan = z.output<typeof groceryPlan>;
-type BatchIntent = Pick<Plan, "unit" | "location" | "product" | "barcode">;
-
-type ExpectedTargets = Pick<Input, "unit" | "location" | "product">;
 
 export const canonical = (plan: Plan) =>
   JSON.stringify(groceryPlan.parse(plan));

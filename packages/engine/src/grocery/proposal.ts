@@ -81,10 +81,13 @@ export const groceryProposal = z.strictObject({
     kcal: z.number().nullable(),
   }),
 });
-type Input = z.output<typeof groceryInput>;
-type Plan = z.output<typeof groceryPlan>;
-type BatchIntent = Pick<Plan, "unit" | "location" | "product" | "barcode">;
-type ExpectedTargets = Pick<Input, "unit" | "location" | "product">;
+export type Input = z.output<typeof groceryInput>;
+export type Plan = z.output<typeof groceryPlan>;
+export type BatchIntent = Pick<
+  Plan,
+  "unit" | "location" | "product" | "barcode"
+>;
+export type ExpectedTargets = Pick<Input, "unit" | "location" | "product">;
 
 type BatchTarget = BatchIntent["unit" | "location" | "product"];
 
