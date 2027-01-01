@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
 import { openDatabase } from "../src/db.ts";
-import { linkingConflicts } from "../src/grocery/batch-lines.ts";
 import {
   type Draft,
   fieldsSchema,
-  readGroceryBatch,
   storedDraftSchema,
+} from "../src/grocery/batch-draft.ts";
+import { linkingConflicts } from "../src/grocery/batch-lines.ts";
+import {
+  readGroceryBatch,
   upsertBatchLine,
 } from "../src/grocery/batch-store.ts";
 import { configuredEgressPredicate } from "../src/pantry/egress.ts";
