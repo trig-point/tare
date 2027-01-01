@@ -6,7 +6,7 @@ import { numbersFrom } from "../logging/schemas.ts";
 import type { ReadBindingTokenResult } from "../queries/grocery/read-binding-token.ts";
 import type { SelectFoodResult } from "../queries/select-food.ts";
 import { groceryBarcode } from "./barcode.ts";
-import type { Draft, DraftSource } from "./batch-store.ts";
+import type { Draft, DraftSource } from "./batch-draft.ts";
 import {
   groceryInput,
   normalizedGroceryName as normalized,
