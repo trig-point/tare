@@ -37,8 +37,10 @@ import "fake-indexeddb/auto";
 import { test } from "./support.mts";
 import "./tsx.mts";
 
-const { AddFood, addFoodSearchQuery, QuickAdd, ScanMiss, searchChoices } =
-  await import("../src/add-food.tsx");
+const { AddFood, addFoodSearchQuery, QuickAdd, searchChoices } = await import(
+  "../src/add-food.tsx"
+);
+const { ScanMiss } = await import("../src/scan-miss.tsx");
 const onlineFood = {
   source_food_id: 7,
   source: "usda" as const,
