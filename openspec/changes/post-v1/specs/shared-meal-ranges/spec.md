@@ -44,12 +44,22 @@ History SHALL be the person's saved foods matched on dish and restaurant, publis
 
 ### Requirement: Shared meal in the food chat
 
-The food chat SHALL show a shared restaurant dish as its own row with an editable place, dish, whole-dish calorie range and share, and SHALL block Confirm while any of these is missing. One card SHALL name one place. The model MAY name the place, dish and share and MAY guess the whole dish's low and high, and SHALL NOT supply any other calorie or macro number. A guess with a missing, zero, reversed or out-of-limit side SHALL be left blank. The card SHALL mark a guess until the person edits it, any saved range or published dish SHALL replace it, and a confirmed guess SHALL be saved with a source that says it was a guess. A saved estimate SHALL fill a blank range, a typed range SHALL be kept whatever the model sends (except beside a published dish with unknown calories and a saved estimate, where the saved range is used), and a published dish with known calories SHALL show them as fixed. Dish rows SHALL be written together and only while online; when the outcome is unknown the retry SHALL send the identical request.
+The food chat SHALL show a shared restaurant dish as its own row with an editable place, dish, whole-dish calorie range and share, and SHALL block Confirm while any of these is missing. One card SHALL name one place. Restaurant food the person ate alone, with no saved or published match, SHALL use the same row: the dish names the amount eaten, the share is 1 of 1, and the range is for that amount only. When the card has a restaurant, food from another one, named or not, SHALL stay a blank row rather than take the card's place. The model MAY name the place, dish and share and MAY guess the row's low and high, and SHALL NOT supply any other calorie or macro number. A guess with a missing, zero, reversed or out-of-limit side SHALL be left blank. The card SHALL mark a guess until the person edits it, any saved range or published dish SHALL replace it, and a confirmed guess SHALL be saved with a source that says it was a guess. A saved estimate SHALL fill a blank range, a typed range SHALL be kept whatever the model sends (except beside a published dish with unknown calories and a saved estimate, where the saved range is used), and a published dish with known calories SHALL show them as fixed. Dish rows SHALL be written together and only while online; when the outcome is unknown the retry SHALL send the identical request.
 
 #### Scenario: Guessed range
 
 - **WHEN** a shared dish with no saved or published numbers gets a usable guess
 - **THEN** the card shows it as a guess and nothing is logged until the person confirms
+
+#### Scenario: Restaurant food eaten alone
+
+- **WHEN** the person names a few pieces or bites of restaurant food that has no saved or published numbers
+- **THEN** the card shows a guess for the amount eaten, not for a full order, and nothing is logged until the person confirms
+
+#### Scenario: Card without text
+
+- **WHEN** the model sends a food card with no reply text
+- **THEN** the chat shows a short reply that asks the person to check the card
 
 #### Scenario: Guess edited
 
