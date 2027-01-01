@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import type { AgentDriver, AgentTurnOutcome } from "../src/agent/driver.ts";
-import { createHarborwallDriver } from "../src/agent/harborwall-driver.ts";
+import {
+  createHarborwallDriver,
+  HarborwallError,
+} from "../src/agent/harborwall-driver.ts";
 import { createAgentDriver } from "../src/agent/own-key-driver.ts";
 import { agentEgress } from "../src/agent/settings.ts";
 import { type Config, loadConfig } from "../src/config.ts";
@@ -53,8 +56,11 @@ export function traceGateDriver(driver: AgentDriver) {
   };
 }
 
-/** Deletes each trial's Harborwall conversation once its turn ends. */
-export function disposableDriver(driver: AgentDriver): AgentDriver {
+/** A Harborwall error fails one try. Chats still in `leftovers` need another delete. */
+export function disposableDriver(
+  driver: AgentDriver,
+  leftovers: Set<string>,
+): AgentDriver {
   return {
     ...driver,
     async runTurn(request, save) {
@@ -62,16 +68,39 @@ export function disposableDriver(driver: AgentDriver): AgentDriver {
       try {
         return await driver.runTurn(request, (progress) => {
           chat = progress.chat;
+          leftovers.add(chat);
           return save(progress);
         });
+      } catch (error) {
+        console.error(`Harborwall try failed (${failureCode(error)}).`);
+        return { status: "agent_failed", reply: "", limit: null };
       } finally {
-        if (chat)
-          await driver.deleteChat(chat).catch(() => {
-            console.error("WARN a trial conversation was not deleted.");
-          });
+        if (chat) await deleteTrial(driver, chat, leftovers);
       }
     },
   };
+}
+
+const failureCode = (error: unknown) =>
+  error instanceof HarborwallError
+    ? error.message
+    : error instanceof Error
+      ? error.constructor.name
+      : "unknown";
+
+async function deleteTrial(
+  driver: AgentDriver,
+  chat: string,
+  leftovers: Set<string>,
+) {
+  try {
+    await driver.deleteChat(chat);
+    leftovers.delete(chat);
+  } catch (error) {
+    console.error(
+      `Trial chat ${JSON.stringify(chat)} not deleted yet (${failureCode(error)}).`,
+    );
+  }
 }
 
 function harborwallTrial(env: NodeJS.ProcessEnv) {
@@ -84,14 +113,12 @@ function harborwallTrial(env: NodeJS.ProcessEnv) {
   if (!address) return null;
   if (!apiKey || !clientId || !secret)
     throw new TypeError("Missing Harborwall trial settings");
-  return disposableDriver(
-    createHarborwallDriver({
-      address,
-      apiKey,
-      access: { clientId, secret },
-      appUserId: `trial-${randomUUID()}`,
-    }),
-  );
+  return createHarborwallDriver({
+    address,
+    apiKey,
+    access: { clientId, secret },
+    appUserId: `trial-${randomUUID()}`,
+  });
 }
 
 export async function scoreGate<Case extends GateCase>(
@@ -193,13 +220,16 @@ export async function gateMain(
       agentModel,
       agentEgress(config, agentModel),
     );
-    process.exitCode = printGate(
-      await run(config, {
-        baseline: driver,
-        joined: harborwallTrial(process.env) ?? driver,
-      }),
-      config,
-    );
+    const remote = harborwallTrial(process.env);
+    const leftovers = new Set<string>();
+    console.log(`Joined side: ${remote ? "Harborwall" : "current model"}`);
+    const score = await run(config, {
+      baseline: driver,
+      joined: remote ? disposableDriver(remote, leftovers) : driver,
+    });
+    if (remote)
+      for (const chat of leftovers) await deleteTrial(remote, chat, leftovers);
+    process.exitCode = printGate(score, config) || (leftovers.size ? 1 : 0);
   } catch (error) {
     const name = error instanceof Error ? error.name : "UnknownError";
     const unsafe = createEgressPredicate(TARE_AGENT_MODEL_API_KEY?.trim());

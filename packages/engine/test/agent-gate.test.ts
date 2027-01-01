@@ -188,20 +188,27 @@ test("the compact context fits a full card and grocery batch", () => {
   assert.ok(Buffer.byteLength(summary) <= defaultContextBytes);
 });
 
-test("a trial deletes its remote conversation even when the turn fails", async () => {
-  const deleted: string[] = [];
-  const driver = disposableDriver({
-    async runTurn(_request, save) {
-      await save({ kind: "chat", chat: "trial-chat", event: 0 });
-      throw new Error("turn failed");
-    },
-    async deleteChat(chat) {
-      deleted.push(chat);
-    },
-  } as Partial<AgentDriver> as AgentDriver);
-  await assert.rejects(
-    driver.runTurn({} as Parameters<AgentDriver["runTurn"]>[0], () => {}),
-    /turn failed/,
+test("a failed trial turn counts as one try and keeps an undeleted chat for a retry", async (context) => {
+  context.mock.method(console, "error", () => {});
+  const leftovers = new Set<string>();
+  let reachable = false;
+  const driver = disposableDriver(
+    {
+      async runTurn(_request, save) {
+        await save({ kind: "chat", chat: "trial-chat", event: 0 });
+        throw new Error("turn failed");
+      },
+      async deleteChat() {
+        if (!reachable) throw new Error("offline");
+      },
+    } as Partial<AgentDriver> as AgentDriver,
+    leftovers,
   );
-  assert.deepEqual(deleted, ["trial-chat"]);
+  const turn = () =>
+    driver.runTurn({} as Parameters<AgentDriver["runTurn"]>[0], () => {});
+  assert.equal((await turn()).status, "agent_failed");
+  assert.deepEqual([...leftovers], ["trial-chat"]);
+  reachable = true;
+  await turn();
+  assert.equal(leftovers.size, 0);
 });
