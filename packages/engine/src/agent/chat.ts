@@ -51,6 +51,9 @@ export function readRows(
   return rows.map((row) => readRow(deps, person, row, claims));
 }
 
+/** Shown with a food card when the model sends the card without any text. */
+export const cardReply = "Check these before you confirm.";
+
 export type ChatTurnInput = FoodToolContext & {
   messages: readonly AgentMessage[];
   rows?: readonly SentRow[];
@@ -290,10 +293,12 @@ export async function runChatTurn(input: ChatTurnInput) {
     },
     () => {},
   );
+  const rows = result.status === "ok" ? food.proposed() : [];
   const answer = {
     ...result,
+    reply: rows.length && !result.reply.trim() ? cardReply : result.reply,
     groceryAdded,
-    rows: result.status === "ok" ? food.proposed() : [],
+    rows,
     progress: [...progress].sort((left, right) => left - right),
   };
   return unsafeText(JSON.stringify(answer)) ? finish("agent_failed") : answer;

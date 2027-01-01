@@ -421,6 +421,8 @@ function DishRow({
   const range = shownRange(dish);
   const share = shareText(dish);
   const name = dish.dish || row.words;
+  const shared = !dish.ate || dish.ate !== dish.of;
+  const rangeLabel = shared ? "Whole dish" : "What you had";
   const amount = (
     field: "low" | "high" | "ate" | "of",
     label: string,
@@ -460,7 +462,7 @@ function DishRow({
       </label>
       {fixed !== null ? (
         <p className="numeric m-0 text-sm">
-          Whole dish: {displayNumber(fixed)} kcal (published)
+          {rangeLabel}: {displayNumber(fixed)} kcal (published)
         </p>
       ) : (
         <fieldset className="m-0 grid gap-1 border-0 p-0">
@@ -468,8 +470,8 @@ function DishRow({
             {published
               ? "No published calories. Logs as unknown."
               : dish.guess && ownRange(dish)
-                ? "Whole dish (guess)"
-                : "Whole dish"}
+                ? `${rangeLabel} (guess)`
+                : rangeLabel}
           </legend>
           <div className="grid grid-cols-2 gap-2">
             {amount("low", "Low kcal", range.low)}
@@ -484,7 +486,9 @@ function DishRow({
         {amount("ate", "You had", dish.ate)}
         {amount("of", "Out of", dish.of)}
       </div>
-      {share && <p className="numeric m-0 text-sm">Your share: {share}</p>}
+      {shared && share && (
+        <p className="numeric m-0 text-sm">Your share: {share}</p>
+      )}
       <Button
         type="button"
         variant="ghost"
