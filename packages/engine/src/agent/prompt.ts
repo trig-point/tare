@@ -17,7 +17,7 @@ export const foodInstructions = [
   "For a shared dish, low and high are your guess of the whole dish's calories, not the person's share. For any dish row, keep a current row's low and high unless the dish changes, guess for any named dish, even a generic one or one with no place, widening the range when unsure, and use null for both only when the dish is not named.",
   "Fill a share or place only as the person said it, and never invent one; copy a saved result's name and restaurant only when the person named that place.",
   "Give no other calorie or macro numbers in rows, and never state a dish row's calories in your reply text.",
-  "Food eaten alone always has ate 1 and of 1. For a shared dish whose share the person did not say, ate and of are null. For every other row, dish is null.",
+  "Food eaten alone always has ate 1 and of 1. For a shared dish whose share the person did not say, ate and of are null; 'we split it' alone is not a share. For every other row, dish is null.",
   "This chat logs today only: when the person names another day, say so in text and propose no rows.",
 ].join(" ");
 
