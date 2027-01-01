@@ -198,7 +198,7 @@ test("a trial deletes its remote conversation even when the turn fails", async (
     async deleteChat(chat) {
       deleted.push(chat);
     },
-  } as AgentDriver);
+  } as Partial<AgentDriver> as AgentDriver);
   await assert.rejects(
     driver.runTurn({} as Parameters<AgentDriver["runTurn"]>[0], () => {}),
     /turn failed/,
