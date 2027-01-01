@@ -6,11 +6,11 @@ import { BarcodeScanner } from "./barcode-scan.tsx";
 import { useOpenChat } from "./chat-popup.tsx";
 import { EatingOutSwitch, useFoodChoiceTag } from "./eating-out.tsx";
 import {
+  addFoodSearchQuery,
   enqueueFood,
   enqueueNumbers,
   type FoodChoice,
   type FoodMatch,
-  foodMatchesQuery,
   lookupBarcode,
   matchingFoods,
   mergeChoices,
@@ -26,6 +26,7 @@ import {
 import type { OutboxReplay } from "./outbox-replay.ts";
 import { photoProbeQuery, savedPhotoProbe } from "./photo-api.ts";
 import { PhotoMeal } from "./photo-meal.tsx";
+import { RowSkeleton } from "./row-skeleton.tsx";
 import { ScanMiss } from "./scan-miss.tsx";
 import {
   Button,
@@ -49,7 +50,7 @@ const press =
   "transition-transform duration-(--motion-press) ease-move active:scale-[0.97]";
 const panel =
   "pt-4 data-[state=active]:animate-[screen-enter_var(--motion-tab)_var(--motion-ease-enter)]";
-export const hint = "text-sm text-ink-2";
+const hint = "text-sm text-ink-2";
 
 export function AddFood({ person, replay, online }: Props) {
   const openChat = useOpenChat();
@@ -359,15 +360,6 @@ function UsualFoods({
   );
 }
 
-export function RowSkeleton() {
-  return (
-    <div
-      aria-hidden="true"
-      className="h-[116px] motion-safe:animate-pulse rounded-(--radius) bg-bg-sunk"
-    />
-  );
-}
-
 function FoodRows({
   label,
   foods,
@@ -485,14 +477,6 @@ function FoodRow({
       {log.isError && <p role="alert">Couldn’t log food</p>}
     </li>
   );
-}
-
-export function addFoodSearchQuery(
-  person: number,
-  term: string,
-  online: boolean,
-) {
-  return { ...foodMatchesQuery(person, term), enabled: online && term !== "" };
 }
 
 export function searchChoices(

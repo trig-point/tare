@@ -19,6 +19,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { upsertSourceFood } from "../../../packages/engine/src/queries/upsert-source-food.ts";
 import { twoUsers } from "../../../packages/engine/test/support/two-users.ts";
 import {
+  addFoodSearchQuery,
   enqueueFood,
   enqueueNumbers,
   type FoodChoice,
@@ -37,7 +38,7 @@ import "fake-indexeddb/auto";
 import { test } from "./support.mts";
 import "./tsx.mts";
 
-const { AddFood, addFoodSearchQuery, QuickAdd, searchChoices } = await import(
+const { AddFood, QuickAdd, searchChoices } = await import(
   "../src/add-food.tsx"
 );
 const { ScanMiss } = await import("../src/scan-miss.tsx");

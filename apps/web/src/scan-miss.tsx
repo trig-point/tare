@@ -1,10 +1,12 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { addFoodSearchQuery, hint, RowSkeleton } from "./add-food.tsx";
 import { ApiError } from "./api.ts";
 import type { BarcodeScan } from "./barcode.ts";
-import { attachFoodBarcode } from "./food-api.ts";
+import { addFoodSearchQuery, attachFoodBarcode } from "./food-api.ts";
+import { RowSkeleton } from "./row-skeleton.tsx";
 import { Button, Input } from "./shared/ui/index.ts";
+
+const hint = "text-sm text-ink-2";
 
 export function ScanMiss({
   scan,
