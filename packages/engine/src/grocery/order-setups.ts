@@ -14,7 +14,7 @@ import { saveStagedSetup } from "../queries/grocery/save-staged-setup.ts";
 import { scanOrderLine } from "../queries/grocery/scan-order-line.ts";
 import { readConnection } from "../queries/pantry/read-connection.ts";
 import type { BarcodeFormat } from "./barcode.ts";
-import { addOf, type GroceryService, groceryInput, sha256 } from "./flow.ts";
+import { addOf, type GroceryService, sha256 } from "./flow.ts";
 import { barcodeFormat } from "./mapping.ts";
 import { strictBarcodeKey } from "./mapping-key.ts";
 import {
@@ -34,6 +34,7 @@ import {
   requireOpenOrderLine,
   type StoredLine,
 } from "./orders.ts";
+import { groceryInput } from "./proposal.ts";
 import { currentNonce } from "./store.ts";
 
 export const setupInput = groceryInput.pick({

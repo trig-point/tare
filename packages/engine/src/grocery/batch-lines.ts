@@ -7,11 +7,11 @@ import type { ReadBindingTokenResult } from "../queries/grocery/read-binding-tok
 import type { SelectFoodResult } from "../queries/select-food.ts";
 import { groceryBarcode } from "./barcode.ts";
 import type { Draft, DraftSource } from "./batch-store.ts";
+import { touches } from "./flow.ts";
 import {
   groceryInput,
   normalizedGroceryName as normalized,
-  touches,
-} from "./flow.ts";
+} from "./proposal.ts";
 
 const { unit, location, product } = groceryInput.shape;
 const id = groceryInput.shape.food.options[0].shape.food_id;

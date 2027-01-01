@@ -12,7 +12,8 @@ import { readFreezePlanLines } from "../queries/grocery/read-freeze-plan-lines.t
 import { releaseInactiveFreeze } from "../queries/grocery/release-inactive-freeze.ts";
 import { reopenLineAttachment } from "../queries/grocery/reopen-line-attachment.ts";
 import { reopenPlanLines } from "../queries/grocery/reopen-plan-lines.ts";
-import type { GroceryRunStop, GroceryService, groceryPlan } from "./flow.ts";
+import type { GroceryRunStop, GroceryService } from "./flow.ts";
+import type { groceryPlan } from "./proposal.ts";
 import { currentNonce, readGrocery, unclaimed } from "./store.ts";
 
 export function frozenPlanLive(database: Database, runnerId: string) {

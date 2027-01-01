@@ -1,78 +1,122 @@
 import type { Database } from "better-sqlite3";
-import type { z } from "zod";
+import { z } from "zod";
+import {
+  checkOwnedFood,
+  ownedFoodInput,
+  ownedFoodValues,
+} from "../foods/create.ts";
+import type { GrocyResult } from "../grocy/client.ts";
+import { type createGroceryClient, findable } from "../grocy/grocery.ts";
 import type { OperationOptions } from "../operations/registry.ts";
 import { OperationError } from "../operations/registry.ts";
+import { isContainerFood } from "../prep/container-food.ts";
 import { readBindingToken } from "../queries/grocery/read-binding-token.ts";
 import { readConnection } from "../queries/pantry/read-connection.ts";
 import { selectFood } from "../queries/select-food.ts";
-import { type BarcodeFormat, groceryBarcode } from "./barcode.ts";
+import { groceryBarcode } from "./barcode.ts";
 import { grocyRead } from "./grocy-reads.ts";
+import { isRunnerId, runnerId } from "./reserved-ids.ts";
+import * as store from "./store.ts";
+import { currentNonce, foodFingerprint } from "./store.ts";
 
-type Target =
-  | { id: number }
-  | { create: { name: string } | { name: string; name_plural: string } };
-type Food = {
-  name: string;
-  serving_size: number | null;
-  serving_unit: string | null;
-  kcal: number | null;
-};
-type ProposalInput = {
-  food: { food_id: number } | { create: Food };
-  unit: Target;
-  location: Target;
-  product: Target;
-  barcode: { code: string; amount: number; format?: BarcodeFormat } | null;
-  amount: number;
-  purchased_date: string;
-  best_before_date: string;
-  quantity_per_serving: number;
-};
-type ProposalPlan = ProposalInput & {
-  food_seen: string | null;
-  generation: number;
-  restore_nonce: string;
-  binding_seen: { change_token: string; status: string } | null;
-  overlaps: string[];
-};
-type Row = {
-  id: number;
-  name: string;
-  active: number;
-  name_plural?: string | null;
-};
-type Product = Row & {
-  qu_id_stock: number;
-  location_id: number;
-  enable_tare_weight_handling: number;
-};
-type BarcodeRow = {
-  product_id: number;
-  amount: number | null;
-  qu_id: number | null;
-};
-type ReadResult<Value, Failure> =
-  | { status: "ok" | "confirmed"; value: Value }
-  | Failure
-  | undefined;
-type ReadMethod<Value, Failure> = (
-  owner: number,
-  key: number,
-  options?: OperationOptions,
-) => Promise<ReadResult<Value, Failure>>;
-type NamedReadMethod<Value, Failure> = (
-  owner: number,
-  key: string,
-  options?: OperationOptions,
-) => Promise<ReadResult<Value[], Failure>>;
+export const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+const amount = z.number().positive().finite();
+// Names the Grocy client can look up and create; anything else would fail as a read error later.
+const label = z.string().max(100).refine(findable);
+const reuseOr = <Create extends z.ZodType>(create: Create) =>
+  z.union([z.strictObject({ id }), z.strictObject({ create })]);
+export const groceryInput = z.strictObject({
+  food: z.union([
+    z.strictObject({ food_id: id }),
+    z.strictObject({ create: ownedFoodInput }),
+  ]),
+  unit: reuseOr(z.strictObject({ name: label, name_plural: label })),
+  location: reuseOr(z.strictObject({ name: label })),
+  product: reuseOr(z.strictObject({ name: label })),
+  barcode: z
+    .strictObject({
+      code: z
+        .string()
+        .regex(/^[0-9A-Za-z]{1,48}$/)
+        .refine(findable),
+      amount,
+    })
+    .nullable(),
+  amount,
+  purchased_date: z.iso.date(),
+  best_before_date: z.union([z.iso.date(), z.literal("never")]),
+  quantity_per_serving: amount,
+});
+const bindingSeen = z
+  .strictObject({ change_token: z.uuid(), status: z.string().max(40) })
+  .nullable();
+export const legacyGroceryPlan = groceryInput.extend({
+  food_seen: z.string().length(64).nullable(),
+  generation: id,
+  restore_nonce: z.string().regex(/^[0-9a-f]{32}$/),
+  binding_seen: bindingSeen,
+  overlaps: z.array(z.uuid()).max(100),
+});
+export const groceryPlan = legacyGroceryPlan.extend({
+  overlaps: z.array(z.union([z.uuid(), runnerId])).max(100),
+  barcode: groceryInput.shape.barcode
+    .unwrap()
+    .extend({
+      format: z.enum(["ean_13", "upc_a", "ean_8", "upc_e"]).optional(),
+    })
+    .nullable(),
+});
+export const normalizedGroceryName = (value: string) =>
+  value.trim().replace(/\s+/g, " ").toLowerCase();
 
-export function createProposalReads<
-  Input extends ProposalInput,
-  Plan extends Input & ProposalPlan,
-  Proposal extends { food: Food },
-  Failure,
-  Values,
->({
+const issue = z.strictObject({ code: z.string(), id: id.nullable() });
+export const groceryProposal = z.strictObject({
+  outcome: z.enum(["plan", "blocked"]),
+  plan: groceryPlan.nullable(),
+  steps: z.array(z.enum(store.stepOrder)),
+  issues: z.array(issue),
+  food: z.strictObject({
+    name: z.string(),
+    serving_size: z.number().nullable(),
+    serving_unit: z.string().nullable(),
+    kcal: z.number().nullable(),
+  }),
+});
+type Input = z.output<typeof groceryInput>;
+type Plan = z.output<typeof groceryPlan>;
+type BatchIntent = Pick<Plan, "unit" | "location" | "product" | "barcode">;
+type ExpectedTargets = Pick<Input, "unit" | "location" | "product">;
+
+type BatchTarget = BatchIntent["unit" | "location" | "product"];
+
+function substitutedTargetChanged(
+  expected: BatchTarget | undefined,
+  input: BatchTarget,
+  actual: { name: string; name_plural?: string | null } | null | undefined,
+) {
+  if (!expected || !("create" in expected) || !("id" in input) || !actual)
+    return false;
+  const same = (left: string, right: string | null | undefined) =>
+    right != null &&
+    normalizedGroceryName(left) === normalizedGroceryName(right);
+  return (
+    !same(expected.create.name, actual.name) ||
+    ("name_plural" in expected.create &&
+      !same(expected.create.name_plural, actual.name_plural))
+  );
+}
+
+const created = (plan: Pick<Plan, "unit" | "location" | "product">) =>
+  (["unit", "location", "product"] as const).filter(
+    (kind) => "create" in plan[kind],
+  );
+/** Steps follow the plan alone, so a replayed plan always numbers them the same way. */
+const planSteps = (plan: Input): store.StepKind[] => [
+  ...created(plan),
+  ...(plan.barcode ? (["barcode"] as const) : []),
+  "stock_add",
+];
+export function createProposalReads({
   database,
   ownerId,
   owner,
@@ -81,89 +125,31 @@ export function createProposalReads<
   checkVersion,
   maybe,
   live,
-  checkOwnedFood,
-  ownedFoodValues,
-  isContainerFood,
-  store,
-  groceryPlan,
-  groceryProposal,
-  issue,
   overlaps,
-  isRunnerId,
-  normalizedGroceryName,
 }: {
   database: Database;
   ownerId: number | null;
   owner: number;
-  client: {
-    unit: ReadMethod<Row, Failure>;
-    unitNamed: NamedReadMethod<Row, Failure>;
-    location: ReadMethod<Row, Failure>;
-    locationNamed: NamedReadMethod<Row, Failure>;
-    product: ReadMethod<Product, Failure>;
-    productNamed: NamedReadMethod<Product, Failure>;
-    barcodeRows: NamedReadMethod<BarcodeRow, Failure>;
-  };
+  client: Pick<
+    ReturnType<typeof createGroceryClient>,
+    | "unit"
+    | "unitNamed"
+    | "location"
+    | "locationNamed"
+    | "product"
+    | "productNamed"
+    | "barcodeRows"
+  >;
   admit: (userId: number) => void;
   checkVersion: (options?: OperationOptions) => Promise<string | null>;
   maybe: <Value>(
-    work: Promise<ReadResult<Value, Failure>>,
+    work: Promise<GrocyResult<Value> | undefined>,
   ) => Promise<Value | null>;
-  live: <Value>(work: Promise<ReadResult<Value, Failure>>) => Promise<Value>;
-  checkOwnedFood: (database: Database, values: Values) => unknown;
-  ownedFoodValues: (
-    input: Extract<Input["food"], { create: unknown }>["create"],
-  ) => Values;
-  isContainerFood: (
-    database: Database,
-    userId: number,
-    foodId: number,
-  ) => boolean;
-  store: {
-    foodFingerprint: (
-      food: NonNullable<ReturnType<typeof selectFood>>,
-    ) => string;
-    currentNonce: (database: Database) => string;
-  };
-  groceryPlan: z.ZodType<Plan>;
-  groceryProposal: z.ZodType<Proposal>;
-  issue: z.ZodType<{ code: string; id: number | null }>;
+  live: <Value>(
+    work: Promise<GrocyResult<Value> | undefined>,
+  ) => Promise<Value>;
   overlaps: (plan: Plan, self: string | null) => string[];
-  isRunnerId: (id: string) => boolean;
-  normalizedGroceryName: (value: string) => string;
 }) {
-  type BatchIntent = Pick<Plan, "unit" | "location" | "product" | "barcode">;
-  type ExpectedTargets = Pick<Input, "unit" | "location" | "product">;
-
-  type BatchTarget = BatchIntent["unit" | "location" | "product"];
-
-  function substitutedTargetChanged(
-    expected: BatchTarget | undefined,
-    input: BatchTarget,
-    actual: { name: string; name_plural?: string | null } | null | undefined,
-  ) {
-    if (!expected || !("create" in expected) || !("id" in input) || !actual)
-      return false;
-    const same = (left: string, right: string | null | undefined) =>
-      right != null &&
-      normalizedGroceryName(left) === normalizedGroceryName(right);
-    return (
-      !same(expected.create.name, actual.name) ||
-      ("name_plural" in expected.create &&
-        !same(expected.create.name_plural, actual.name_plural))
-    );
-  }
-
-  const created = (plan: Pick<Plan, "unit" | "location" | "product">) =>
-    (["unit", "location", "product"] as const).filter(
-      (kind) => "create" in plan[kind],
-    );
-  /** Steps follow the plan alone, so a replayed plan always numbers them the same way. */
-  const planSteps = (plan: Input) => [
-    ...created(plan),
-    ...(plan.barcode ? (["barcode"] as const) : []),
-    "stock_add" as const,
-  ];
   /** Read-only: every Grocy and local read the plan depends on, frozen into one value. */
   function* proposalReads(
     userId: number,
@@ -195,7 +181,7 @@ export function createProposalReads<
       if (isContainerFood(database, userId, owned.id))
         throw new OperationError(409, "container_food_not_bindable");
       food = owned;
-      foodSeen = store.foodFingerprint(owned);
+      foodSeen = foodFingerprint(owned);
     } else {
       checkOwnedFood(database, ownedFoodValues(input.food.create));
       food = input.food.create;
@@ -348,7 +334,7 @@ export function createProposalReads<
       barcode,
       food_seen: foodSeen,
       generation: row.generation,
-      restore_nonce: store.currentNonce(database),
+      restore_nonce: currentNonce(database),
       binding_seen: seen && {
         change_token: seen.change_token,
         status: seen.status,

@@ -41,7 +41,8 @@ import {
   linkingConflicts,
   stockIntentSchema,
 } from "./batch-lines.ts";
-import { groceryInput, groceryPlan, openRequestOverlaps } from "./flow.ts";
+import { openRequestOverlaps } from "./flow.ts";
+import { groceryInput, groceryPlan } from "./proposal.ts";
 import {
   currentRestore,
   groceryRequestIsCurrent,

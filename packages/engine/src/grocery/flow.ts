@@ -7,23 +7,17 @@ import {
   type WriteScope,
   writeTransaction,
 } from "../db.ts";
-import {
-  checkOwnedFood,
-  ownedFoodInput,
-  ownedFoodValues,
-} from "../foods/create.ts";
+import { ownedFoodValues } from "../foods/create.ts";
 import type { GrocyFailure, GrocyResult } from "../grocy/client.ts";
 import type { GrocyConfig } from "../grocy/config.ts";
 import {
   type createGroceryClient,
-  findable,
   groceryStockLogSchema,
   neverExpires,
   purchaseMatches,
 } from "../grocy/grocery.ts";
 import type { OperationOptions } from "../operations/registry.ts";
 import { OperationError } from "../operations/registry.ts";
-import { isContainerFood } from "../prep/container-food.ts";
 import { listSteps } from "../queries/grocery/list-steps.ts";
 import { readDecision } from "../queries/grocery/read-decision.ts";
 import { readRequestById } from "../queries/grocery/read-request-by-id.ts";
@@ -34,63 +28,18 @@ import { assertGroceryRequestAccess, type BatchFence } from "./batch-lease.ts";
 import { runGrocy } from "./grocy-reads.ts";
 import { createGroceryMappingService } from "./mapping.ts";
 import { frozenPlanLive, runFrozenPass } from "./order-runner.ts";
-import { createProposalReads } from "./proposal.ts";
-import { isRunnerId, refuseReserved, runnerId } from "./reserved-ids.ts";
+import {
+  createProposalReads,
+  type groceryInput,
+  groceryPlan,
+  id,
+} from "./proposal.ts";
+import { isRunnerId, refuseReserved } from "./reserved-ids.ts";
 import * as store from "./store.ts";
 
-const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
-const amount = z.number().positive().finite();
-// Names the Grocy client can look up and create; anything else would fail as a read error later.
-const label = z.string().max(100).refine(findable);
-const reuseOr = <Create extends z.ZodType>(create: Create) =>
-  z.union([z.strictObject({ id }), z.strictObject({ create })]);
-export const groceryInput = z.strictObject({
-  food: z.union([
-    z.strictObject({ food_id: id }),
-    z.strictObject({ create: ownedFoodInput }),
-  ]),
-  unit: reuseOr(z.strictObject({ name: label, name_plural: label })),
-  location: reuseOr(z.strictObject({ name: label })),
-  product: reuseOr(z.strictObject({ name: label })),
-  barcode: z
-    .strictObject({
-      code: z
-        .string()
-        .regex(/^[0-9A-Za-z]{1,48}$/)
-        .refine(findable),
-      amount,
-    })
-    .nullable(),
-  amount,
-  purchased_date: z.iso.date(),
-  best_before_date: z.union([z.iso.date(), z.literal("never")]),
-  quantity_per_serving: amount,
-});
-const bindingSeen = z
-  .strictObject({ change_token: z.uuid(), status: z.string().max(40) })
-  .nullable();
-export const legacyGroceryPlan = groceryInput.extend({
-  food_seen: z.string().length(64).nullable(),
-  generation: id,
-  restore_nonce: z.string().regex(/^[0-9a-f]{32}$/),
-  binding_seen: bindingSeen,
-  overlaps: z.array(z.uuid()).max(100),
-});
-export const groceryPlan = legacyGroceryPlan.extend({
-  overlaps: z.array(z.union([z.uuid(), runnerId])).max(100),
-  barcode: groceryInput.shape.barcode
-    .unwrap()
-    .extend({
-      format: z.enum(["ean_13", "upc_a", "ean_8", "upc_e"]).optional(),
-    })
-    .nullable(),
-});
 type Input = z.output<typeof groceryInput>;
 type Plan = z.output<typeof groceryPlan>;
 type BatchIntent = Pick<Plan, "unit" | "location" | "product" | "barcode">;
-
-export const normalizedGroceryName = (value: string) =>
-  value.trim().replace(/\s+/g, " ").toLowerCase();
 
 type ExpectedTargets = Pick<Input, "unit" | "location" | "product">;
 
@@ -105,7 +54,6 @@ export const addOf = (plan: Plan, locationId: number) => ({
   purchased_date: plan.purchased_date,
   location_id: locationId,
 });
-const issue = z.strictObject({ code: z.string(), id: id.nullable() });
 const step = z.strictObject({
   number: id,
   kind: z.enum(store.stepOrder),
@@ -127,18 +75,6 @@ const request = z.strictObject({
       complete: z.boolean(),
     })
     .nullable(),
-});
-export const groceryProposal = z.strictObject({
-  outcome: z.enum(["plan", "blocked"]),
-  plan: groceryPlan.nullable(),
-  steps: z.array(z.enum(store.stepOrder)),
-  issues: z.array(issue),
-  food: z.strictObject({
-    name: z.string(),
-    serving_size: z.number().nullable(),
-    serving_unit: z.string().nullable(),
-    kcal: z.number().nullable(),
-  }),
 });
 const purchaseAdvice = groceryStockLogSchema.pick({
   id: true,
@@ -366,42 +302,16 @@ export function createGroceryService({
     return openRequestOverlaps(database, new Set(touches(plan)), self);
   }
 
-  const { proposalReads, productLocationReads } = createProposalReads<
-    Input,
-    Plan,
-    z.output<typeof groceryProposal>,
-    GrocyFailure,
-    ReturnType<typeof ownedFoodValues>
-  >({
+  const { proposalReads, productLocationReads } = createProposalReads({
     database,
     ownerId,
     owner,
-    client: {
-      unit: client.unit,
-      unitNamed: client.unitNamed,
-      location: client.location,
-      locationNamed: client.locationNamed,
-      product: client.product,
-      productNamed: client.productNamed,
-      barcodeRows: client.barcodeRows,
-    },
+    client,
     admit,
     checkVersion,
     maybe,
     live,
-    checkOwnedFood,
-    ownedFoodValues,
-    isContainerFood,
-    store: {
-      foodFingerprint: store.foodFingerprint,
-      currentNonce: store.currentNonce,
-    },
-    groceryPlan,
-    groceryProposal,
-    issue,
     overlaps,
-    isRunnerId,
-    normalizedGroceryName,
   });
 
   const propose = (...args: Parameters<typeof proposalReads>) =>

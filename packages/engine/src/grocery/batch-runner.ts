@@ -18,12 +18,8 @@ import {
   renewGroceryBatchLease,
 } from "./batch-lease.ts";
 import { closeBatch, readGroceryBatch } from "./batch-store.ts";
-import {
-  canonical,
-  type GroceryRunStop,
-  groceryPlan,
-  normalizedGroceryName as normalize,
-} from "./flow.ts";
+import { canonical, type GroceryRunStop } from "./flow.ts";
+import { groceryPlan, normalizedGroceryName as normalize } from "./proposal.ts";
 import {
   type GroceryStepState,
   groceryBinding,
