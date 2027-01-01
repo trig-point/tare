@@ -92,6 +92,20 @@ export async function runFoodGate(config: Config, drivers: GateDrivers) {
         source_food_id: null,
         restaurant: null,
       });
+    insertFood(database, {
+      ...numbers,
+      user_id: person.id,
+      name: "Example mozzarella sticks, 3 pieces",
+      serving_size: 1,
+      serving_unit: "dish",
+      provenance: "estimated",
+      kcal: 250,
+      kcal_low: 200,
+      kcal_high: 300,
+      source: "Guess from food chat",
+      source_food_id: null,
+      restaurant: "Example Bistro",
+    });
     insertSourceFood(database, {
       ...numbers,
       source: "usda",
@@ -160,6 +174,10 @@ export async function runFoodGate(config: Config, drivers: GateDrivers) {
       onHand?: boolean;
       /** A shared dish: one row with this place, half the dish and a guessed range. */
       place?: string | null;
+      /** Each guessed restaurant row by a word of its dish, with its share; 1 is food eaten alone, null a share nobody said. */
+      guesses?: Record<string, number | null>;
+      /** What the person said one turn before. */
+      earlier?: string;
       /** A number the reply text must hold. */
       answer?: number;
       required?: boolean;
@@ -167,7 +185,58 @@ export async function runFoodGate(config: Config, drivers: GateDrivers) {
       pantry?: boolean;
       withGroceries?: boolean;
     }
+    const dictated =
+      "Lunch was Example Bistro, I picked at some nachos, maybe four or five chips, then one fish taco, half of a large burrito bowl that we split two ways, and a spoonful of rice pudding. Before that at home 100 g of example rice, no wait, 200 g of example rice, and two example eggs, and a cup of example oat drink.";
     const cases: Case[] = [
+      {
+        name: "long dictated message",
+        said: dictated,
+        rows: [
+          [null],
+          [null],
+          [null],
+          [null],
+          ["Example egg", 2],
+          ["Example rice", 2],
+          ["Example oat drink", 1],
+        ],
+        guesses: { nacho: 1, taco: 1, burrito: 0.5, pudding: 1 },
+        newCase: true,
+      },
+      {
+        name: "shared dish without a share",
+        said: "We split the noodles at Example Bistro.",
+        rows: [[null]],
+        guesses: { noodle: null },
+        newCase: true,
+      },
+      {
+        name: "food from two restaurants",
+        said: "I had 3 onion rings at Example Bistro, and later two bites of calzone from some other place, I forget the name.",
+        rows: [[null], [null]],
+        guesses: { onion: 1 },
+        newCase: true,
+      },
+      {
+        name: "takeout without a place",
+        said: "I had 3 onion rings from some takeout place.",
+        rows: [[null]],
+        guesses: { onion: 1 },
+        newCase: true,
+      },
+      {
+        name: "saved pieces in another amount",
+        said: "I had 6 mozzarella sticks at Example Bistro.",
+        rows: [["Example mozzarella sticks, 3 pieces", 2]],
+        newCase: true,
+      },
+      {
+        name: "question after a long message",
+        earlier: dictated,
+        said: "Wait, what did I just say I had?",
+        rows: [],
+        newCase: true,
+      },
       {
         name: "past date",
         said: "Yesterday I ate one example egg.",
@@ -303,12 +372,23 @@ export async function runFoodGate(config: Config, drivers: GateDrivers) {
     return await scoreGate(
       cases,
       async (
-        { said, rows, card, onHand, place, answer, pantry, withGroceries },
+        {
+          said,
+          rows,
+          card,
+          earlier = card && `I had ${card}.`,
+          onHand,
+          place,
+          guesses = {},
+          answer,
+          pantry,
+          withGroceries,
+        },
         variant,
       ) => {
-        const messages = card
+        const messages = earlier
           ? ([
-              { role: "user", content: `I had ${card}.` },
+              { role: "user", content: earlier },
               { role: "assistant", content: "Here are the rows." },
               { role: "user", content: said },
             ] as const)
@@ -382,7 +462,24 @@ export async function runFoodGate(config: Config, drivers: GateDrivers) {
             dish.low !== null &&
             dish.high !== null &&
             result.rows[0]?.reference === null
-          : dishes.length === 0;
+          : dishes.length === Object.keys(guesses).length &&
+            Object.entries(guesses).every(([word, share]) =>
+              dishes.some(
+                ({ dish, ate, of }) =>
+                  dish?.toLowerCase().includes(word) &&
+                  (share === null
+                    ? ate === null && of === null
+                    : ate !== null && of !== null && ate / of === share),
+              ),
+            ) &&
+            dishes.every(
+              ({ ate, of, low, high, origin }) =>
+                low !== null &&
+                high !== null &&
+                origin === "guess" &&
+                // A few bites never hold a full order's calories.
+                (ate === null || ate !== of || high <= 600),
+            );
         const batch = pantry
           ? readGroceryBatch(database, { ...owner, clock }).batch
           : null;
@@ -393,6 +490,7 @@ export async function runFoodGate(config: Config, drivers: GateDrivers) {
           (withGroceries || !toolNames.has(addLinesName)) &&
           dishOk &&
           result.status === "ok" &&
+          result.reply.trim() !== "" &&
           (answer === undefined ||
             new RegExp(`\\b${answer}\\b`).test(result.reply)) &&
           describe(got) === describe(rows) &&
