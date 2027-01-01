@@ -19,11 +19,11 @@ import "./tsx.mts";
 const {
   GroceryBatchCard,
   GroceryBatchSection,
-  RecoveryControls,
   currentPhotoLine,
   mutationMessage,
 } = await import("../src/grocery-batch.tsx");
 const { purchaseFields } = await import("../src/grocery-batch-draft.tsx");
+const { RecoveryControls } = await import("../src/grocery-batch-recovery.tsx");
 const line = {
   number: 1,
   revision: 1,
