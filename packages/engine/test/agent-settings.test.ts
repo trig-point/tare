@@ -83,6 +83,7 @@ test("saved settings replace environment settings until cleared, including after
     source: "environment",
     key_status: "set",
     can_save: true,
+    harborwall_available: true,
     address: env.TARE_AGENT_MODEL_BASE_URL,
     model: null,
   });
@@ -103,6 +104,7 @@ test("saved settings replace environment settings until cleared, including after
       source: "saved",
       key_status: "set",
       can_save: true,
+      harborwall_available: true,
       address,
       model: draft.model,
     },
